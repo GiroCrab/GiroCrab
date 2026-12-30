@@ -891,7 +891,16 @@ public final class AppModel {
     var debitRun: DebitRun?
     var activeTransferIsDebit = false
     /// Replacing the built files ends a submit click that still waits (`cancelOrderStart`): they are what it approved.
-    var collectionFiles: [DebitFile] = [] { didSet { cancelOrderStart() } }
+    var collectionFiles: [DebitFile] = [] { didSet { collectionBuild &+= 1; cancelOrderStart() } }
+    /// The mandates the files were built from (`whatChanged`).
+    @ObservationIgnored var collectionFileMandates: [Int64: Mandate] = [:]
+    /// Files the form had offered were dropped: they may be at the bank already (`collectionFilesHandedIn`). Said next to
+    /// `mandateError`, not in it, so that no error takes its place while files can be submitted. Ends with this collection.
+    var droppedFilesMayBeHandedIn = false
+    /// Newest state of the files: a build that started before it (other date, a file accepted meanwhile) comes too late.
+    @ObservationIgnored var collectionBuild = 0
+    /// Due date of the collection being prepared. Not state of its sheet: that closes for the TAN and comes back after a cancel.
+    var collectionDue = Date()
     var mandateExport = CSVFileDocument(data: Data())
     var showMandateExport = false
     /// Sidebar categories whose sub-categories are shown, kept across launches (#633).
@@ -1771,12 +1780,13 @@ public final class AppModel {
     @ObservationIgnored var bootstrapped = false
 
     /// Create + seed the throw-away demo vault on a background thread; only the finished
-    /// vault is handed back to the main actor.
-    private func openDemoVaultAsync(emptyVaultFallback: Bool = false) async {
+    /// vault is handed back to the main actor, and shown if `stillWanted` says so by then.
+    private func openDemoVaultAsync(emptyVaultFallback: Bool = false, stillWanted: () -> Bool = { true }) async {
         let result: Result<Vault, Error> = await Task.detached(priority: .userInitiated) {
             Result { try Self.makeDemoVault() }
         }.value
         StartupClock.mark("demo vault opened+seeded (background)")
+        guard stillWanted() else { return }
         switch result {
         case .success(let v): adoptDemoVault(v, emptyVaultFallback: emptyVaultFallback)
         case .failure(let error): vaultState = .failed(describe(error))
@@ -2080,21 +2090,12 @@ public final class AppModel {
                 // key (e.g. iCloud Keychain not synced yet) is an error, never a
                 // fresh key that would shadow the real one.
                 let existingSize = (try? FileManager.default.attributesOfItem(atPath: Self.vaultURL.path)[.size] as? Int) ?? 0
-                var key = try await VaultKeyManager.shared.unlock(allowCreate: existingSize == 0)
-                defer { key.resetBytes(in: 0..<key.count) }
+                var keys = try await keyManager.unlockCandidates(allowCreate: existingSize == 0)
+                defer { for i in keys.indices { keys[i].resetBytes(in: 0..<keys[i].count) } }
                 let fileSize = (try? FileManager.default.attributesOfItem(atPath: Self.vaultURL.path)[.size] as? Int) ?? -1
-                Self.debugLog("unlock: vault=\(Self.vaultURL.lastPathComponent) size=\(fileSize) key_created_new=\(VaultKeyManager.shared.lastUnlockCreatedKey)")
-                // Opening (key derivation, migrations) and the emptiness check run off the
-                // main thread: the lock screen's crab keeps moving meanwhile.
-                let path = Self.vaultURL.path
-                let (v, isEmpty) = try await Self.offMain { [key] () throws -> (Vault, Bool) in
-                    let v = try Vault.open(path: path, key: key)
-                    _ = try v.seedStarterCategories()
-                    let connections = (try? v.listBankConnections()) ?? []
-                    return (v, try v.accountCount() == 0 && connections.isEmpty)
-                }
-                StartupClock.mark("own vault opened (background)")
-                await self.adoptOpenedOwnVault(v, isEmpty: isEmpty)
+                Self.debugLog("unlock: vault=\(Self.vaultURL.lastPathComponent) size=\(fileSize) key_created_new=\(keyManager.lastUnlockCreatedKey)")
+                self.vaultKeyRead(created: keyManager.lastUnlockCreatedKey, vaultExists: existingSize > 0)
+                guard let v = try await self.openOwnVault(path: Self.vaultURL.path, key: keys[0], others: Array(keys.dropFirst())) else { return }
                 if CloudSyncManager.shared.isEnabled {
                     await self.performSyncOrAutoAdopt(vault: v)
                 }
@@ -2112,6 +2113,68 @@ public final class AppModel {
         }
     }
 
+    /// Opens the vault with the first of `keys` that fits. A wrong key changes nothing in the file.
+    nonisolated private static func openVault(path: String, keys: [Data], keyManager: VaultKeyManager) throws -> Vault {
+        for (index, key) in keys.enumerated() {
+            do {
+                let vault = try Vault.open(path: path, key: key)
+                keyManager.vaultOpened(with: key)
+                return vault
+            } catch CoreError.WrongKey where index < keys.count - 1 {}
+        }
+        throw CoreError.WrongKey
+    }
+
+    /// Opens and shows the own vault once the owner was authenticated (`unlock()`).
+    /// Nil when `lock()` came while the file was being opened: nothing is shown then
+    /// and the vault, with its file lock, is released.
+    /// `others`: stored keys to try when `key` does not open it (`unlockCandidates`).
+    func openOwnVault(path: String, key: Data, others: [Data] = []) async throws -> Vault? {
+        lockAfterOpening = false
+        isOpeningOwnVault = true
+        let mayHoldRealData = Self.vaultMayHoldRealData // asked before the file exists
+        onOpeningOwnVault?()
+        // Opening (key derivation, migrations) and the emptiness check run off the
+        // main thread: the lock screen's crab keeps moving meanwhile.
+        let (v, isEmpty): (Vault, Bool)
+        let keyManager = keyManager
+        do {
+            (v, isEmpty) = try await Self.offMain { () throws -> (Vault, Bool) in
+                let v = try Self.openVault(path: path, keys: [key] + others, keyManager: keyManager)
+                _ = try v.seedStarterCategories()
+                let connections = (try? v.listBankConnections()) ?? []
+                return (v, try v.accountCount() == 0 && connections.isEmpty)
+            }
+        } catch {
+            isOpeningOwnVault = false
+            throw error
+        }
+        // only here, not when this returns: by then the flag can belong to the next unlock
+        isOpeningOwnVault = false
+        noteSharing()
+        StartupClock.mark("own vault opened (background)")
+        // A first start or a vault known to be empty (demo) has nothing to lock.
+        if lockAfterOpening, !isEmpty || mayHoldRealData {
+            if !isEmpty { AppDefaults.store.set(true, forKey: Self.realDataKey) }
+            // Unlocked from the demo: that goes as well. Not otherwise, it would forget a paused sync.
+            if demoActive { releaseVaultState() }
+            // as after `lock()`: no automatic prompt, a waiting add or import is dropped
+            demoDismissedLock = true
+            pendingOwnVaultAction = nil
+            vaultState = .locked
+            return nil
+        }
+        await adoptOpenedOwnVault(v, isEmpty: isEmpty)
+        return v
+    }
+
+    /// The owner was authenticated and the vault file is being opened; `ownVault` is still nil.
+    @ObservationIgnored private(set) var isOpeningOwnVault = false
+    /// Test hook: called right before the file is opened.
+    @ObservationIgnored var onOpeningOwnVault: (() -> Void)?
+    /// `lock()` came meanwhile: the vault is not shown once it is open.
+    @ObservationIgnored private var lockAfterOpening = false
+
     /// The own vault is open after `unlock()`. An empty vault normally shows demo
     /// data, except when an add/import asked for the own vault (`runInOwnVault`):
     /// then the empty vault is shown and that action runs in it (#487).
@@ -2127,8 +2190,11 @@ public final class AppModel {
             // Nothing synced yet: show demo bookings so the UI can be judged.
             AppDefaults.store.set(false, forKey: Self.realDataKey)
             await hop.value
-            await openDemoVaultAsync(emptyVaultFallback: true)
-            toast = String(localized: "Ihr Tresor ist noch leer – Sie sehen Demo-Daten")
+            await openDemoVaultAsync(emptyVaultFallback: true) { self.ownVault === v && self.vaultState == .unlocking }
+            // locked meanwhile: the lock screen stays
+            if demoActive, ownVault === v {
+                toast = String(localized: "Ihr Tresor ist noch leer – Sie sehen Demo-Daten")
+            }
         } else {
             await useOwnVaultAfterUnlock(v, hop: hop)
             if vault === v, !demoActive { pending?() }
@@ -2203,7 +2269,14 @@ public final class AppModel {
         keyAdoption = .working
         Task {
             do {
-                let current = try await readCurrentKey()
+                // Nil: an earlier try could not store the key of the open vault (`keyNotRestored`).
+                let current: Data?
+                do { current = try await readCurrentKey() } catch VaultKeyManager.KeyError.keyMissing { current = nil }
+                // Already the vault's key, only this device's copy of it is missing or old: that needs no other device.
+                if keyManager.isVaultKey(pasted), keyManager.needsOwnCopy {
+                    try keyManager.importKey(pasted, replacing: current)
+                    noteSharing()
+                }
                 let cloud = CloudSyncManager.shared
                 // A sync already running would make this one return at once and leave
                 // the previous run's result behind (#1503): wait for it first.
@@ -2218,23 +2291,36 @@ public final class AppModel {
                     self.keyAdoption = .notFound(KeyAdoptionState.notFoundMessage(location: cloud.location), searched: cloud.folderName)
                     return
                 }
-                if pasted != current {
+                if pasted != current, !keyManager.isVaultKey(pasted) {
+                    // `--fresh-vault`: `current` belongs to the user's real vault, not to this one.
+                    if options.freshVault { throw VaultKeyManager.KeyError.throwAwayKey }
+                    // First, so that quitting halfway never hides the reminder.
+                    let backedUp = AppDefaults.store.bool(forKey: Self.vaultBackedUpKey)
+                    self.vaultKeyChanged()
                     try v.rekey(newKey: pasted)
                     do {
                         // On failure importKey writes `current` back into the keychain.
-                        try VaultKeyManager.shared.importKey(pasted, replacing: current)
+                        try keyManager.importKey(pasted, replacing: current)
+                    } catch VaultKeyManager.KeyError.keyNotRestored(let status) {
+                        // `current` may be stored nowhere any more; the user still has the pasted key
+                        self.vaultRekeyed()
+                        throw VaultKeyManager.KeyError.keyNotRestored(status)
                     } catch {
                         // keep vault and keychain consistent: both on `current` again
-                        try? v.rekey(newKey: current)
+                        if let current, (try? v.rekey(newKey: current)) != nil, backedUp {
+                            AppDefaults.store.set(true, forKey: Self.vaultBackedUpKey) // the backup still is of this key
+                        }
                         throw error
                     }
+                    self.vaultRekeyed()
+                    noteSharing()
                 }
                 await cloud.sync(vault: v)
                 // Locked (or swapped) during the awaits: a released vault is never shown again.
                 guard self.ownVault === v else { self.keyAdoption = .idle; return }
                 self.finishKeyAdoption(vault: v)
                 self.keyAdoption = .done
-                self.toast = String(localized: "Tresor-Schlüssel übernommen – Abgleich aktiv")
+                self.toast = [String(localized: "Tresor-Schlüssel übernommen – Abgleich aktiv"), self.keySharingNotice].compactMap { $0 }.joined(separator: "\n")
             } catch {
                 self.keyAdoption = .failed(describe(error)); self.toast = describe(error)
             }
@@ -2246,22 +2332,34 @@ public final class AppModel {
     /// key leaves the clipboard; the buttons count down to it (#909).
     var isCopyingVaultKey = false
     var vaultKeyCopiedUntil: Date?
+    /// Counts key changes: a copy that waited for Touch ID meanwhile is dropped.
+    @ObservationIgnored var vaultKeyGeneration = 0
+    /// The key generation of the last backup made with accounts in it, see `backupSaved()`.
+    @ObservationIgnored var backupGeneration: Int?
     /// Tests replace both: no Keychain, no real clipboard.
     @ObservationIgnored var exportVaultKey: () async throws -> String = { try await VaultKeyManager.shared.exportKeyBase64() }
     @ObservationIgnored var putVaultKeyOnClipboard: (String) -> Bool = { VaultKeyManager.copyKeyToPasteboard($0) }
 
     /// Test hooks so recovery tests never touch the user's real vault or Keychain.
     @ObservationIgnored var recoveryVaultURLOverride: URL?
-    @ObservationIgnored var readCurrentKey: () async throws -> Data = { try await VaultKeyManager.shared.unlock() }
-    @ObservationIgnored var storeRecoveredKeyHandler: (Data) throws -> Void = { try VaultKeyManager.shared.storeRecoveredKey($0) }
+    @ObservationIgnored var keyManager = VaultKeyManager.shared
+    @ObservationIgnored lazy var readCurrentKey: () async throws -> Data = { [keyManager] in try await keyManager.unlock() }
+    @ObservationIgnored lazy var storeRecoveredKeyHandler: (Data) throws -> Void = { [keyManager] in try keyManager.storeRecoveredKey($0) }
 
-    /// True when the last unlock failed because the keychain entry for an existing vault is missing.
+    /// Shown below the switch, and in the toast after pasting a key.
+    var keySharingNotice: String?
+
+    func noteSharing() { keySharingNotice = keyManager.sharingNote?.text }
+
+    /// True when the last unlock failed because no stored key opens the existing vault: the
+    /// keychain entry is missing or belongs to another key. (A damaged file looks like a wrong
+    /// key as well; a pasted key is stored only if it opens the vault.)
     public var isMissingKeyRecoveryAllowed: Bool {
         guard ownVault == nil, !demoActive, case .failed(let msg) = vaultState else { return false }
-        return msg == VaultKeyManager.KeyError.keyMissing.errorDescription
+        return msg == VaultKeyManager.KeyError.keyMissing.errorDescription || msg == describe(CoreError.WrongKey)
     }
 
-    /// Recovery when `tresor.girocrab` exists on disk (or in iCloud) while the keychain lost its entry (`KeyError.keyMissing`).
+    /// Recovery when `tresor.girocrab` exists on disk (or in iCloud) while no stored key opens it (`isMissingKeyRecoveryAllowed`).
     private func adoptSyncKeyWhileLocked(_ pasted: Data) {
         keyAdoption = .working
         let path = (recoveryVaultURLOverride ?? Self.vaultURL).path
@@ -2279,7 +2377,9 @@ public final class AppModel {
                         return (v, try v.accountCount() == 0 && connections.isEmpty)
                     }
                     guard attempt == self.keyAdoptionAttempt else { return }
+                    self.vaultKeyChanged() // before the key: quitting in between must not hide the reminder
                     try storeKey(pasted)
+                    noteSharing()
                     // like `unlock()`: `useOwnVaultAfterUnlock` opens the UI only from `.unlocking`
                     self.vaultState = .unlocking
                     await self.adoptOpenedOwnVault(opened, isEmpty: isEmpty)
@@ -2292,7 +2392,7 @@ public final class AppModel {
                     guard self.ownVault === opened else { self.keyAdoption = .idle; return }
                     self.finishKeyAdoption(vault: opened)
                     self.keyAdoption = .done
-                    self.toast = String(localized: "Tresor-Schlüssel übernommen – Abgleich aktiv")
+                    self.toast = [String(localized: "Tresor-Schlüssel übernommen – Abgleich aktiv"), self.keySharingNotice].compactMap { $0 }.joined(separator: "\n")
                 } else {
                     // The provisional vault at the final path goes away unless its key was stored.
                     var keepFile = false
@@ -2315,7 +2415,9 @@ public final class AppModel {
                         return
                     }
                     guard attempt == self.keyAdoptionAttempt else { return }
+                    self.vaultKeyChanged() // before the key: quitting in between must not hide the reminder
                     try storeKey(pasted)
+                    noteSharing()
                     keepFile = true
                     self.vaultState = .unlocking
                     await self.adoptOpenedOwnVault(opened, isEmpty: !hasData)
@@ -2324,7 +2426,7 @@ public final class AppModel {
                     guard self.ownVault === opened else { self.keyAdoption = .idle; return }
                     self.finishKeyAdoption(vault: opened)
                     self.keyAdoption = .done
-                    self.toast = String(localized: "Tresor-Schlüssel übernommen – Abgleich aktiv")
+                    self.toast = [String(localized: "Tresor-Schlüssel übernommen – Abgleich aktiv"), self.keySharingNotice].compactMap { $0 }.joined(separator: "\n")
                 }
             } catch {
                 self.keyAdoption = .failed(describe(error)); self.toast = describe(error)
@@ -2468,7 +2570,9 @@ public final class AppModel {
         // The vault swap below changes the menu bar's menus: not while one is open (#3055).
         if MenuBarTracking.isMenuOpen {
             let own = ownVault
+            isLeavingDemo = true
             await MenuBarTracking.closeOpenMenu()
+            isLeavingDemo = false
             // locked (maybe unlocking again), or switched to the demo, meanwhile
             guard vaultState == .unlocking, ownVault === own else { return }
         }
@@ -2594,7 +2698,9 @@ public final class AppModel {
     }
 
     /// The personal vault is what is shown (not the demo): must be locked in the background.
-    var holdsRealData: Bool { ownVault != nil && !demoActive }
+    var holdsRealData: Bool { ownVault != nil && (!demoActive || isLeavingDemo) }
+    /// The own vault is open and shown as soon as the menu bar's menu is closed; the demo stays until then.
+    @ObservationIgnored private var isLeavingDemo = false
 
     /// Demo only: shows the lock screen once so the protection can be tried out.
     /// Unlocking afterwards opens the personal vault (or comes back to the demo while it is empty).
@@ -2614,7 +2720,12 @@ public final class AppModel {
     }
 
     func lock() {
-        guard holdsRealData else { return }
+        guard holdsRealData else {
+            // The file is just being opened: `openOwnVault` locks as soon as that is done.
+            // While Touch ID still asks there is nothing to do: the vault stays closed without it.
+            if isOpeningOwnVault { lockAfterOpening = true }
+            return
+        }
         // an open tag sheet keeps what it changed
         if showTagManager { applyTagDraft() }
         demoDismissedLock = true

@@ -32,6 +32,22 @@ final class HeaderSyncTextTests: XCTestCase {
         XCTAssertEqual(partly.text, String(localized: "Teilweise noch nie aktualisiert"))
     }
 
+    /// #4295: "in 0 Sekunden" right after a fetch; a bank clock slightly ahead must not read as future either.
+    func testFetchUnderAMinuteAgoIsJustNow() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let t = Int64(now.timeIntervalSince1970)
+        let justNow = String(localized: "gerade eben")
+        for age: Int64 in [-5, 0, 59] {
+            let text = try XCTUnwrap(AppModel.syncSpanText([("A", t - age)], now: now)).text
+            XCTAssertEqual(text, String(localized: "Aktualisiert \(justNow)"), "\(age) s")
+        }
+        let minute = try XCTUnwrap(AppModel.syncSpanText([("A", t - 60)], now: now)).text
+        XCTAssertFalse(minute.contains(justNow))
+        // Another device's clock may be hours ahead (fetch times are synced): that is not "just now".
+        let ahead = try XCTUnwrap(AppModel.syncSpanText([("A", t + 7_200)], now: now)).text
+        XCTAssertFalse(ahead.contains(justNow))
+    }
+
     func testGroupHeaderIgnoresOtherBanks() throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         let group = try XCTUnwrap(model.groups.first { g in g.accounts.contains { $0.connectionId != nil } })

@@ -63,6 +63,22 @@ extension AppModel {
 }
 
 extension AppModel {
+    /// After a password was written under `profile`: false when its login was deleted
+    /// meanwhile (another device). The password goes again then with the clean-up of deleted
+    /// logins, which has it on its list: now or, if that fails, the next time. Throws when the
+    /// vault cannot tell: the password stays then, and the caller reports the failed save.
+    func keepsAdvanziaPassword(
+        profile: String, pin: VaultPin, keychain: AdvanziaKeychainClient,
+        removeStore: @escaping @MainActor (UUID) async -> Bool = { await removePortalDataStore($0) }
+    ) async throws -> Bool {
+        // Tasks of their own: closing the form cancels the save, not the check and the clean-up.
+        let orphaned = try await Task { try await pin.run { try $0.advanziaPasswordWritten(profileId: profile) } }.value
+        guard orphaned else { return true }
+        let tools = PortalCleanupTools(keychain: keychain, removeStore: removeStore)
+        await Task { await removeDeletedPortalStores(using: tools) }.value
+        return false
+    }
+
     func advanziaSettingsDidSave(pin: VaultPin) async {
         await pin.checkpoint()
         do {

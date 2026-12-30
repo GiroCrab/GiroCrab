@@ -41,6 +41,8 @@ pub enum CoreError {
     SessionClosed,
     /// This app version may no longer contact the bank (signed banking
     /// policy, see `banking_gate`). `message` is already localised by the app.
+    /// Also an order that is not sent because the user first has to look at it
+    /// again (`Vault::ensure_collections_unchanged`).
     BankingBlocked {
         message: String,
     },
