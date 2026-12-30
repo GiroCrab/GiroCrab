@@ -457,6 +457,7 @@ struct MoneyMoneyExportImportView: View {
     }
 
     private func runImport() {
+        if let refusal = AppModel.ownVaultRefusal { error = refusal; return }
         guard let data = fileData else { return }
         let (name, tgt, cats, notes) = (fileName, target, keepCategories, keepNotes)
         importing = true

@@ -100,12 +100,15 @@ final class KeychainBypassTests: XCTestCase {
         model.lock()
     }
 
-    /// Passwords, browser data and the stored sync switch belong to the installed app.
+    /// Passwords, browser data, the document folder and the stored sync switch belong to the installed app.
     func testADemoRunKeepsAwayFromPasswordsAndSyncSettings() throws {
         let key = "girocrab.sync.enabled", saved = AppDefaults.store.object(forKey: key)
         defer { AppDefaults.store.set(saved, forKey: key) }
         AppDefaults.store.set(true, forKey: key)
-        _ = start("--demo-seed")
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString), model = start("--demo-seed")
+        model.setDocumentMirror(folder)
+        XCTAssertNil(model.documentMirrorPath)
+        XCTAssertNil(AppDefaults.store.object(forKey: "documents.mirrorDir"))
         // refused before the system sees the (incomplete) query
         XCTAssertEqual(AdvanziaKeychainClient.system.add([:]), errSecNotAvailable)
         XCTAssertFalse(AdvanziaLocalSession.dataStore(profile: UUID().uuidString).isPersistent)

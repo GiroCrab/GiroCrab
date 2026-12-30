@@ -31,9 +31,12 @@ extension AppModel {
     }
 
     func addRah10Connection(bytes: Data, password: String, name: String, bankKeys: [Rah10BankKeyCandidate], expected: [String], completion: @escaping (Bool) -> Void) {
+        if let refusal = Self.ownVaultRefusal { toast = refusal; completion(false); return }
         // taken now: adding may wait for the policy, after the assistant closed
         let history = newLoginHistory
-        let add = { [self] in
+        withFreshBankingPolicy { [self] in
+            guard bankingAllowsAdding(bankingGate(forNew: .finTsGeneric)) else { completion(false); return }
+            if demoActive, let ov = ownVault { useVault(ov, demo: false) }
             guard let pin = pinVault() else { completion(false); return }
             Task {
                 do {
@@ -55,9 +58,6 @@ extension AppModel {
                     completion(false)
                 }
             }
-        }
-        withFreshBankingPolicy { [self] in
-            guard bankingAllowsAdding(bankingGate(forNew: .finTsGeneric)), runInOwnVault(add) else { completion(false); return }
         }
     }
 }
