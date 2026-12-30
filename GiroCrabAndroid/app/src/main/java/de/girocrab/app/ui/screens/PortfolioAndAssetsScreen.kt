@@ -46,7 +46,6 @@ import de.girocrab.app.model.DepotValuePoint
 import de.girocrab.app.model.Holding
 import de.girocrab.app.model.AccountKind
 import de.girocrab.app.model.ManualLoan
-import de.girocrab.app.model.VaultState
 import de.girocrab.app.model.TangibleAsset
 import de.girocrab.app.ui.theme.LocalGiroColors
 import java.text.NumberFormat
@@ -468,7 +467,7 @@ private fun AssetsTab(
         items(assets, key = { it.id }) { a ->
             val click = when {
                 editable -> Modifier.clickable { editing = a }
-                state.vaultState == VaultState.Own -> Modifier.clickable { onOpenHistory(a) }
+                state.vaultState == de.girocrab.app.model.VaultState.Own -> Modifier.clickable { onOpenHistory(a) }
                 else -> Modifier
             }
             Card(Modifier.fillMaxWidth().then(click)) {
