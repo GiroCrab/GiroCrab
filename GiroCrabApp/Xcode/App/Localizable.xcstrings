@@ -7641,6 +7641,17 @@
         }
       }
     },
+    "Auf diesem Gerät ist noch ein Schlüssel gespeichert, der nicht zu Ihrem Tresor passt. Der passende liegt nur im iCloud-Schlüsselbund, deshalb bleibt das Teilen an. Wählen Sie hier „Tresor-Schlüssel kopieren“ und dann „Schlüssel einfügen …“, danach lässt es sich ausschalten." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This device still stores a key that does not fit your vault. The one that fits is only in iCloud Keychain, so sharing stays on. Choose “Copy vault key” and then “Paste key…” here; after that you can switch it off."
+          }
+        }
+      }
+    },
     "Auf diesem Mac gesucht: %lld weitere PDFs gefunden." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -13068,6 +13079,17 @@
         }
       }
     },
+    "Das Teilen über den iCloud-Schlüsselbund ist auf diesem Gerät jetzt aus. Liegt dort ein anderer Schlüssel, bleibt er für Ihre anderen Geräte erhalten." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sharing via iCloud Keychain is now off on this device. If another key is stored there, it is kept for your other devices."
+          }
+        }
+      }
+    },
     "Das erste eingeblendete Element steht ganz links." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14399,13 +14421,13 @@
         }
       }
     },
-    "Der Tresor-Schlüssel konnte nicht im Schlüsselbund gespeichert werden (Fehler %d). Der Tresor bleibt bis zum Beenden geöffnet – bitte GiroCrab nicht beenden, den Schlüsselbund prüfen (Schlüsselbundverwaltung) und den Vorgang wiederholen." : {
+    "Der Tresor-Schlüssel konnte nicht im Schlüsselbund gespeichert werden (Fehler %d). Der Tresor bleibt bis zum Beenden geöffnet – bitte GiroCrab nicht beenden, den Schlüsselbund prüfen (Schlüsselbundverwaltung) und den Vorgang wiederholen. Er nutzt jetzt den eingefügten Schlüssel: Bewahren Sie ihn auf." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The vault key could not be saved in the keychain (error %d). The vault stays open until you quit – please do not quit GiroCrab, check the keychain (Keychain Access) and try again."
+            "value" : "The vault key could not be saved in the keychain (error %d). The vault stays open until you quit – please do not quit GiroCrab, check the keychain (Keychain Access) and try again. It now uses the pasted key: keep that key."
           }
         }
       }
@@ -24391,13 +24413,13 @@
         }
       }
     },
-    "Im iCloud-Schlüsselbund liegt schon der Schlüssel eines anderen Tresors, etwa von einem anderen Gerät. GiroCrab ersetzt ihn nicht, sonst ließe sich der andere Tresor womöglich nicht mehr öffnen. Sollen beide Geräte denselben Schlüssel nutzen, wählen Sie dort „Tresor-Schlüssel kopieren“ und hier „Schlüssel einfügen …“. Soll dieses Gerät einen eigenen Schlüssel behalten, lassen Sie das Teilen über den iCloud-Schlüsselbund hier ausgeschaltet." : {
+    "Im iCloud-Schlüsselbund liegt schon ein anderer Tresor-Schlüssel, etwa von einem anderen Gerät. GiroCrab ersetzt ihn nicht, sonst ließe sich der Tresor dort womöglich nicht mehr öffnen. Das Teilen bleibt hier aus. Sollen beide Geräte denselben Schlüssel nutzen, wählen Sie dort „Tresor-Schlüssel kopieren“ und hier „Schlüssel einfügen …“. Gibt es das andere Gerät nicht mehr, übertragen Sie den Schlüssel auf diesem Weg zwischen Ihren übrigen Geräten." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "iCloud Keychain already holds the key of another vault, for example from another device. GiroCrab does not replace it, because the other vault might then no longer open. If both devices should use the same key, choose “Copy vault key” there and “Paste key…” here. If this device should keep a key of its own, leave sharing via iCloud Keychain switched off here."
+            "value" : "iCloud Keychain already holds another vault key, for example from another device. GiroCrab does not replace it, because the vault there might then no longer open. Sharing stays off here. If both devices should use the same key, choose “Copy vault key” there and “Paste key…” here. If the other device no longer exists, transfer the key between your remaining devices this way."
           }
         }
       }

@@ -1,11 +1,21 @@
+import GiroCrabCore
 import Security
 import XCTest
 @testable import GiroCrabUI
 
-/// The key items in memory: the own copies (`login`, `device`) and the one in iCloud Keychain.
+/// iCloud Keychain: one place for all devices of an Apple Account.
+private final class FakeICloud: @unchecked Sendable {
+    var key: Data?
+    init(_ key: Data? = nil) { self.key = key }
+}
+
+/// The key items of one device in memory, and the one it sees in iCloud Keychain.
 private final class FakeVaultKeychain: @unchecked Sendable {
     enum Slot: String { case login, device, icloud }
-    var keys: [Slot: Data]
+    /// An iPhone has no login keychain.
+    let phone: Bool
+    let icloud: FakeICloud
+    private(set) var local: [Slot: Data]
     var marker: Data?
     /// Status for an operation on a slot, e.g. "delete icloud".
     var failures: [String: OSStatus] = [:]
@@ -13,29 +23,36 @@ private final class FakeVaultKeychain: @unchecked Sendable {
     /// Whether a key was stored somewhere after every single change.
     private(set) var neverEmpty = true
 
-    init(_ keys: [Slot: Data] = [:]) { self.keys = keys }
-
-    private func slots(_ q: [String: Any]) -> [Slot] {
-        let dataProtection = q[kSecUseDataProtectionKeychain as String] as? Bool == true
-        if q[kSecAttrSynchronizable as String] as? String == kSecAttrSynchronizableAny as String {
-            return dataProtection ? [.icloud, .device] : [.login]
-        }
-        if q[kSecAttrSynchronizable as String] as? Bool == true { return [.icloud] }
-        return [dataProtection ? .device : .login]
+    init(own: Data? = nil, stranded: Data? = nil, icloud: FakeICloud = FakeICloud(), phone: Bool = false) {
+        self.phone = phone
+        self.icloud = icloud
+        local = [:]
+        local[phone ? .device : .login] = own
+        if let stranded { local[.device] = stranded }
     }
 
-    private func change(_ operation: String, _ q: [String: Any], _ body: (Slot) -> OSStatus) -> OSStatus {
-        var result = errSecItemNotFound
-        for slot in slots(q) {
-            if let failure = failures["\(operation) \(slot.rawValue)"] { return failure }
-            let status = body(slot)
-            if status == errSecSuccess {
-                result = status
-                changes.append("\(operation) \(slot.rawValue)")
-                neverEmpty = neverEmpty && !keys.isEmpty
-            } else if status != errSecItemNotFound { return status }
-        }
-        return result
+    var own: Data? { local[ownSlot] }
+    var ownSlot: Slot { phone ? .device : .login }
+
+    subscript(slot: Slot) -> Data? {
+        get { slot == .icloud ? icloud.key : local[slot] }
+        set { if slot == .icloud { icloud.key = newValue } else { local[slot] = newValue } }
+    }
+
+    private func slot(_ q: [String: Any]) -> Slot {
+        if q[kSecAttrSynchronizable as String] as? Bool == true { return .icloud }
+        return phone || q[kSecUseDataProtectionKeychain as String] as? Bool == true ? .device : .login
+    }
+
+    private func change(_ operation: String, _ q: [String: Any], to value: Data?) -> OSStatus {
+        let slot = slot(q)
+        if let failure = failures["\(operation) \(slot.rawValue)"] { return failure }
+        if operation == "add", self[slot] != nil { return errSecDuplicateItem }
+        if operation != "add", self[slot] == nil { return errSecItemNotFound }
+        self[slot] = value
+        changes.append("\(operation) \(slot.rawValue)")
+        neverEmpty = neverEmpty && !(local.isEmpty && icloud.key == nil)
+        return errSecSuccess
     }
 
     private func isMarker(_ q: [String: Any]) -> Bool {
@@ -45,41 +62,41 @@ private final class FakeVaultKeychain: @unchecked Sendable {
     var client: AdvanziaKeychainClient {
         AdvanziaKeychainClient(copy: { q in
             if self.isMarker(q) { return (self.marker == nil ? errSecItemNotFound : errSecSuccess, self.marker) }
-            for slot in self.slots(q) {
-                if let failure = self.failures["copy \(slot.rawValue)"] { return (failure, nil) }
-                if let key = self.keys[slot] { return (errSecSuccess, key) }
-            }
-            return (errSecItemNotFound, nil)
+            if let failure = self.failures["copy \(self.slot(q).rawValue)"] { return (failure, nil) }
+            let key = self[self.slot(q)]
+            return (key == nil ? errSecItemNotFound : errSecSuccess, key)
         }, add: { q in
             let value = q[kSecValueData as String] as? Data
             if self.isMarker(q) { self.marker = value; return errSecSuccess }
-            return self.change("add", q) { slot in
-                guard self.keys[slot] == nil else { return errSecDuplicateItem }
-                self.keys[slot] = value
-                return errSecSuccess
-            }
+            return self.change("add", q, to: value)
         }, update: { q, attributes in
-            self.change("update", q) { slot in
-                guard self.keys[slot] != nil else { return errSecItemNotFound }
-                self.keys[slot] = attributes[kSecValueData as String] as? Data
-                return errSecSuccess
-            }
+            self.change("update", q, to: attributes[kSecValueData as String] as? Data)
         }, delete: { q in
             if self.isMarker(q) { self.marker = nil; return errSecSuccess }
-            return self.change("delete", q) { self.keys.removeValue(forKey: $0) == nil ? errSecItemNotFound : errSecSuccess }
+            return self.change("delete", q, to: nil)
         })
     }
 }
 
 /// The vault key of this and of the other devices survives switching the sharing and pasting a key.
-/// Everything runs against `FakeVaultKeychain`, never the user's keychain.
+/// Everything runs against `FakeVaultKeychain`, never the user's keychain; `phone` runs the iPhone's way.
+@MainActor
 final class VaultKeyProtectionTests: XCTestCase {
     private let own = Data(repeating: 2, count: 32)
     private let other = Data(repeating: 1, count: 32)
     private let pasted = Data(repeating: 3, count: 32)
+    private var folder: URL!
 
-    override func setUp() { reset() }
-    override func tearDown() { reset() }
+    override func setUp() async throws {
+        reset()
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent("vault-keys-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+
+    override func tearDown() async throws {
+        reset()
+        try? FileManager.default.removeItem(at: folder)
+    }
 
     private func reset() {
         for name in ["GIROCRAB_NO_KEYCHAIN", "GIROCRAB_DEMO_SEED"] { unsetenv(name) }
@@ -87,7 +104,7 @@ final class VaultKeyProtectionTests: XCTestCase {
     }
 
     private func manager(_ keychain: FakeVaultKeychain, sharing: Bool = false) -> VaultKeyManager {
-        let manager = VaultKeyManager(keychain: keychain.client, ownerCheck: {})
+        let manager = VaultKeyManager(keychain: keychain.client, usesLoginKeychain: !keychain.phone, ownerCheck: {})
         manager.syncViaICloudKeychain = sharing
         return manager
     }
@@ -99,22 +116,106 @@ final class VaultKeyProtectionTests: XCTestCase {
         }
     }
 
+    private func makeVault(_ name: String, key: Data) throws -> String {
+        let path = folder.appendingPathComponent(name).path
+        _ = try Vault.open(path: path, key: key).seedDemoData()
+        return path
+    }
+
+    /// Unlocks like the app: asks once, then tries the stored keys on the vault file.
+    @discardableResult
+    private func open(_ path: String, _ manager: VaultKeyManager) async throws -> Vault {
+        let model = AppModel(options: LaunchOptions(arguments: [], environment: [:]))
+        model.keyManager = manager
+        let keys = try await manager.unlockCandidates()
+        let vault = try await model.openOwnVault(path: path, key: keys[0], others: Array(keys.dropFirst()))
+        return try XCTUnwrap(vault)
+    }
+
+    // MARK: - Two devices
+
+    /// B shares since an older version: its key is only in iCloud Keychain, until its vault is opened once.
+    func testWhatOneDeviceDoesNeverLocksOutTheOther() async throws {
+        let actions: [(String, (VaultKeyManager) async throws -> Void)] = [
+            ("paste", { try $0.importKey(self.pasted, replacing: self.own) }),
+            ("stop sharing", { try await $0.setICloudKeychainSync(false) }),
+            ("reset", { $0.destroyKey() }),
+        ]
+        for phone in [false, true] {
+            for (name, action) in actions {
+                let icloud = FakeICloud(own)
+                let a = FakeVaultKeychain(own: own, icloud: icloud), b = FakeVaultKeychain(icloud: icloud, phone: phone)
+                let path = try makeVault("\(name) \(phone)", key: own)
+                try await open(path, manager(b, sharing: true))
+                XCTAssertEqual(b.own, own)
+                try await action(manager(a, sharing: true))
+                do { try await open(path, manager(b, sharing: true)) } catch { XCTFail("\(name), phone \(phone): \(error)") }
+            }
+        }
+    }
+
+    // MARK: - Which key opens the vault
+
+    func testAnOwnCopyThatDoesNotFitGivesWayToTheSharedKey() async throws {
+        for phone in [false, true] {
+            let keychain = FakeVaultKeychain(own: other, icloud: FakeICloud(own), phone: phone)
+            let manager = manager(keychain, sharing: true)
+            try await open(try makeVault("stale \(phone)", key: own), manager)
+            XCTAssertEqual(keychain.changes, [], "the user has not decided anything")
+            let key = try await manager.unlock()
+            XCTAssertEqual(key, own, "copied and shared: the key of the open vault")
+            // the only copy that fits stays, until the user pastes it here
+            await assertRefused(.otherOwnCopy) { try await manager.setICloudKeychainSync(false) }
+            XCTAssertEqual(keychain.changes, [])
+            XCTAssertTrue(manager.hasOtherOwnCopy)
+            try manager.importKey(own, replacing: own)
+            try await manager.setICloudKeychainSync(false)
+            XCTAssertEqual(keychain.own, own)
+            XCTAssertNil(keychain.icloud.key)
+        }
+    }
+
+    func testAForeignSharedKeyIsNeverKeptAsTheOwnCopy() async throws {
+        for phone in [false, true] {
+            let keychain = FakeVaultKeychain(icloud: FakeICloud(other), phone: phone)
+            let manager = manager(keychain)
+            let path = try makeVault("foreign \(phone)", key: own)
+            do { try await open(path, manager); XCTFail("wrong key") } catch CoreError.WrongKey {}
+            XCTAssertEqual(keychain.changes, [])
+            // pasting the right one helps, and iCloud keeps the other device's
+            try manager.storeRecoveredKey(own)
+            try await open(path, manager)
+            XCTAssertEqual(keychain.own, own)
+            XCTAssertEqual(keychain.icloud.key, other)
+        }
+    }
+
+    #if os(macOS)
+    /// An Xcode build left its key where other builds cannot read it.
+    func testAStrandedKeyIsCopiedOnceItOpenedTheVault() async throws {
+        let keychain = FakeVaultKeychain(stranded: own)
+        try await open(try makeVault("stranded", key: own), manager(keychain))
+        XCTAssertEqual(keychain.changes, ["add login"])
+    }
+    #endif
+
     // MARK: - Another vault's key in iCloud Keychain
 
     func testSharingNeverReplacesTheKeyOfAnotherDevice() async throws {
-        let keychain = FakeVaultKeychain([.login: own, .icloud: other])
-        let manager = manager(keychain)
-        await assertRefused(.otherKeyInICloud) { try await manager.setICloudKeychainSync(true) }
-        XCTAssertEqual(keychain.keys, [.login: own, .icloud: other])
-        XCTAssertEqual(keychain.changes, [])
-        XCTAssertFalse(manager.syncViaICloudKeychain)
-        let key = try await manager.unlock()
-        XCTAssertEqual(key, own)
+        for phone in [false, true] {
+            let keychain = FakeVaultKeychain(own: own, icloud: FakeICloud(other), phone: phone)
+            let manager = manager(keychain)
+            await assertRefused(.otherKeyInICloud) { try await manager.setICloudKeychainSync(true) }
+            XCTAssertEqual(keychain.changes, [])
+            XCTAssertFalse(manager.syncViaICloudKeychain)
+            let key = try await manager.unlock()
+            XCTAssertEqual(key, own)
+        }
     }
 
     func testAnUnreadableICloudKeyIsNotTakenForNone() async {
         for sharing in [false, true] {
-            let keychain = FakeVaultKeychain([.login: own, .icloud: other])
+            let keychain = FakeVaultKeychain(own: own, icloud: FakeICloud(other))
             keychain.failures["copy icloud"] = errSecInteractionNotAllowed
             let manager = manager(keychain, sharing: sharing)
             await assertRefused(.keychain(errSecInteractionNotAllowed)) { try await manager.setICloudKeychainSync(!sharing) }
@@ -124,40 +225,84 @@ final class VaultKeyProtectionTests: XCTestCase {
     }
 
     func testStoppingLeavesTheKeyOfAnotherDevice() async throws {
-        let keychain = FakeVaultKeychain([.login: own, .icloud: other])
+        let keychain = FakeVaultKeychain(own: own, icloud: FakeICloud(other))
         let manager = manager(keychain, sharing: true)
         try await manager.setICloudKeychainSync(false)
-        XCTAssertEqual(keychain.keys, [.login: own, .icloud: other])
+        XCTAssertEqual(keychain.changes, [])
         XCTAssertFalse(manager.syncViaICloudKeychain)
     }
 
-    func testPastingAKeyWithoutSharingLeavesICloudAlone() async throws {
-        // `[:]`: this device had its key only from iCloud Keychain so far
-        for ownCopy in [[.login: other], [:]] as [[FakeVaultKeychain.Slot: Data]] {
-            let keychain = FakeVaultKeychain(ownCopy.merging([.icloud: other]) { $1 })
-            let manager = manager(keychain)
-            try manager.importKey(pasted, replacing: other)
-            XCTAssertEqual(keychain.keys, [.login: pasted, .icloud: other])
-            let key = try await manager.unlock()
-            XCTAssertEqual(key, pasted, "the own key, not the one in iCloud")
+    // MARK: - Pasting a key
+
+    /// It changes only this device. The sharing goes on only if iCloud Keychain has the pasted key already.
+    func testPastingAKeyNeverChangesICloud() throws {
+        for phone in [false, true] {
+            for (shared, sharing) in [(own, true), (other, true), (pasted, true), (nil, true), (other, false)] as [(Data?, Bool)] {
+                for recovery in [false, true] {
+                    let keychain = FakeVaultKeychain(own: own, icloud: FakeICloud(shared), phone: phone)
+                    let manager = manager(keychain, sharing: sharing)
+                    if recovery { try manager.storeRecoveredKey(pasted) } else { try manager.importKey(pasted, replacing: own) }
+                    XCTAssertEqual(keychain.own, pasted)
+                    XCTAssertEqual(keychain.icloud.key, shared)
+                    XCTAssertEqual(manager.syncViaICloudKeychain, sharing && shared == pasted)
+                    XCTAssertEqual(manager.endedSharing, sharing && shared != pasted, "said, not silent")
+                }
+            }
         }
     }
 
-    func testPastingAKeyWhileSharingNeverReplacesTheKeyOfAnotherDevice() async {
-        let keychain = FakeVaultKeychain([.login: own, .icloud: other])
-        let manager = manager(keychain, sharing: true)
-        await assertRefused(.otherKeyInICloud) { try manager.importKey(pasted, replacing: own) }
-        XCTAssertEqual(keychain.changes, [])
+    func testAPastedKeyThatCannotBeStoredLeavesThePreviousOne() async {
+        for phone in [false, true] {
+            let keychain = FakeVaultKeychain(own: own, phone: phone)
+            keychain.failures["delete \(keychain.ownSlot.rawValue)"] = errSecInteractionNotAllowed
+            let manager = manager(keychain, sharing: true)
+            await assertRefused(.keychain(errSecInteractionNotAllowed)) { try manager.importKey(pasted, replacing: own) }
+            XCTAssertEqual(keychain.own, own)
+            XCTAssertTrue(manager.syncViaICloudKeychain)
+        }
     }
 
-    func testRecoveryKeepsTheKeyOfAnotherDeviceAndStopsSharing() async throws {
-        let keychain = FakeVaultKeychain([.icloud: other]) // arrived after the failed unlock
-        let manager = manager(keychain, sharing: true)
-        try manager.storeRecoveredKey(pasted)
-        XCTAssertEqual(keychain.keys, [.login: pasted, .icloud: other])
-        XCTAssertFalse(manager.syncViaICloudKeychain)
-        let key = try await manager.unlock()
-        XCTAssertEqual(key, pasted)
+    /// Neither the pasted nor the previous key could be stored: the vault stays on the pasted one, which
+    /// the user still has, and pasting it again works.
+    func testPastingAgainAfterNothingCouldBeStored() async throws {
+        let cloud = CloudSyncManager.shared
+        cloud.setFolderForTesting(folder)
+        defer { cloud.setFolderForTesting(nil); cloud.stopAutoSync() }
+        // `other`: iCloud Keychain holds another key and must not get in the way
+        for shared in [nil, other] as [Data?] {
+            let path = try makeVault("again \(shared == nil)", key: own)
+            let keychain = FakeVaultKeychain(own: own, icloud: FakeICloud(shared))
+            let model = AppModel(options: LaunchOptions(arguments: [], environment: [:]))
+            model.keyManager = manager(keychain, sharing: true)
+            model.vaultState = .unlocking
+            _ = try await model.openOwnVault(path: path, key: own)
+
+            keychain.failures["add login"] = errSecInteractionNotAllowed
+            await paste(pasted, into: model)
+            XCTAssertEqual(model.keyAdoption, .failed(VaultKeyManager.KeyError.keyNotRestored(errSecInteractionNotAllowed).localizedDescription))
+            XCTAssertNil(keychain.own)
+            XCTAssertTrue(model.isUnlocked)
+
+            keychain.failures = [:]
+            await paste(pasted, into: model)
+            XCTAssertEqual(model.keyAdoption, .done)
+            XCTAssertEqual(keychain.own, pasted)
+            XCTAssertNotNil(model.keySharingNotice)
+            XCTAssertTrue(model.toast?.contains(model.keySharingNotice ?? "–") == true)
+            model.stopAutoSync()
+            cloud.stopAutoSync()
+            await cloud.waitUntilIdle()
+            model.lock()
+            await cloud.waitForPendingFlush()
+            for name in try FileManager.default.contentsOfDirectory(atPath: folder.path) where !name.hasPrefix("again") {
+                try FileManager.default.removeItem(at: folder.appendingPathComponent(name)) // this round's snapshot
+            }
+        }
+    }
+
+    private func paste(_ key: Data, into model: AppModel) async {
+        model.adoptSyncKey(key.base64EncodedString())
+        for _ in 0..<200 where model.keyAdoption == .working { try? await Task.sleep(for: .milliseconds(50)) }
     }
 
     // MARK: - Throw-away keys
@@ -165,10 +310,11 @@ final class VaultKeyProtectionTests: XCTestCase {
     func testADemoRunNeverChangesTheKeychain() async {
         setenv("GIROCRAB_DEMO_SEED", "1", 1)
         for sharing in [false, true] {
-            let keychain = FakeVaultKeychain([.login: own, .icloud: own])
+            let keychain = FakeVaultKeychain(own: own, icloud: FakeICloud(own))
             let manager = manager(keychain, sharing: sharing)
             await assertRefused(.throwAwayKey) { try await manager.setICloudKeychainSync(!sharing) }
             await assertRefused(.throwAwayKey) { try manager.importKey(pasted, replacing: own) }
+            manager.vaultOpened(with: pasted)
             XCTAssertEqual(keychain.changes, [])
             XCTAssertEqual(manager.syncViaICloudKeychain, sharing)
         }
@@ -177,106 +323,95 @@ final class VaultKeyProtectionTests: XCTestCase {
     // MARK: - Interruption and errors
 
     func testSwitchingNeverLeavesTheKeychainEmpty() async throws {
-        // the last one: shared by an older version, which kept no own copy
-        for (keys, sharing) in [([.login: own], false), ([.device: own], false), ([.icloud: own], true)] as [([FakeVaultKeychain.Slot: Data], Bool)] {
-            let keychain = FakeVaultKeychain(keys)
-            let manager = manager(keychain, sharing: sharing)
-            try await manager.setICloudKeychainSync(!sharing)
-            try await manager.setICloudKeychainSync(sharing)
-            XCTAssertTrue(keychain.neverEmpty, "\(keychain.changes)")
-            XCTAssertEqual(keychain.keys[.login], own)
+        for phone in [false, true] {
+            // the second: shared by an older version, which kept no own copy
+            for keychain in [FakeVaultKeychain(own: own, phone: phone), FakeVaultKeychain(icloud: FakeICloud(own), phone: phone)] {
+                let sharing = keychain.icloud.key != nil
+                let manager = manager(keychain, sharing: sharing)
+                try await manager.setICloudKeychainSync(!sharing)
+                try await manager.setICloudKeychainSync(sharing)
+                XCTAssertTrue(keychain.neverEmpty, "\(keychain.changes)")
+                XCTAssertEqual(keychain.own, own)
+            }
         }
     }
 
     func testAFailedDeletionKeepsSharingOn() async {
-        let keychain = FakeVaultKeychain([.login: own, .icloud: own])
+        let keychain = FakeVaultKeychain(own: own, icloud: FakeICloud(own))
         keychain.failures["delete icloud"] = errSecInteractionNotAllowed
         let manager = manager(keychain, sharing: true)
         await assertRefused(.keychain(errSecInteractionNotAllowed)) { try await manager.setICloudKeychainSync(false) }
         XCTAssertTrue(manager.syncViaICloudKeychain)
-        XCTAssertEqual(keychain.keys, [.login: own, .icloud: own])
-    }
-
-    func testAFailedImportRestoresThePreviousKey() async {
-        for (operation, sharing) in [("update icloud", true), ("delete login", false)] {
-            let keychain = FakeVaultKeychain([.login: own, .icloud: own])
-            keychain.failures[operation] = errSecInteractionNotAllowed
-            let manager = manager(keychain, sharing: sharing)
-            await assertRefused(.keychain(errSecInteractionNotAllowed)) { try manager.importKey(pasted, replacing: own) }
-            XCTAssertEqual(keychain.keys, [.login: own, .icloud: own], operation)
-        }
+        XCTAssertEqual(keychain.changes, [])
     }
 
     func testWithoutTheEntitlementSharingStaysOff() async {
-        let keychain = FakeVaultKeychain([.login: own])
+        let keychain = FakeVaultKeychain(own: own)
         keychain.failures["add icloud"] = errSecMissingEntitlement
         let manager = manager(keychain)
         await assertRefused(.iCloudSyncUnavailable) { try await manager.setICloudKeychainSync(true) }
-        XCTAssertEqual(keychain.keys, [.login: own])
+        XCTAssertEqual(keychain.own, own)
         XCTAssertFalse(manager.syncViaICloudKeychain)
     }
 
     // MARK: - The normal way
 
     func testSharingAndStopping() async throws {
-        let keychain = FakeVaultKeychain([.login: own])
-        let manager = manager(keychain)
-        try await manager.setICloudKeychainSync(true)
-        XCTAssertEqual(keychain.keys, [.login: own, .icloud: own])
-        XCTAssertTrue(manager.syncViaICloudKeychain)
-        try await manager.setICloudKeychainSync(false)
-        XCTAssertEqual(keychain.keys, [.login: own])
-        XCTAssertFalse(manager.syncViaICloudKeychain)
-    }
-
-    func testANewDeviceTakesTheSharedKeyAndKeepsACopy() async throws {
-        let keychain = FakeVaultKeychain([.icloud: other])
-        let manager = manager(keychain)
-        let key = try await manager.unlock(allowCreate: true)
-        XCTAssertEqual(key, other)
-        XCTAssertFalse(manager.lastUnlockCreatedKey)
-        try await manager.setICloudKeychainSync(true)
-        XCTAssertEqual(keychain.keys, [.login: other, .icloud: other])
-        XCTAssertEqual(keychain.changes, ["add login"], "the shared key is not written again")
+        for phone in [false, true] {
+            let keychain = FakeVaultKeychain(own: own, phone: phone)
+            let manager = manager(keychain)
+            try await manager.setICloudKeychainSync(true)
+            XCTAssertEqual(keychain.icloud.key, own)
+            XCTAssertTrue(manager.syncViaICloudKeychain)
+            try await manager.setICloudKeychainSync(false)
+            XCTAssertNil(keychain.icloud.key)
+            XCTAssertEqual(keychain.own, own)
+            XCTAssertFalse(manager.syncViaICloudKeychain)
+        }
     }
 
     func testAFirstStartStoresTheNewKeyWhereTheSwitchSays() async throws {
-        for sharing in [false, true] {
-            let keychain = FakeVaultKeychain()
-            let manager = manager(keychain, sharing: sharing)
-            let key = try await manager.unlock(allowCreate: true)
-            XCTAssertTrue(manager.lastUnlockCreatedKey)
-            XCTAssertEqual(keychain.keys, sharing ? [.login: key, .icloud: key] : [.login: key])
+        for phone in [false, true] {
+            for sharing in [false, true] {
+                let keychain = FakeVaultKeychain(phone: phone)
+                let manager = manager(keychain, sharing: sharing)
+                let keys = try await manager.unlockCandidates(allowCreate: true)
+                XCTAssertTrue(manager.lastUnlockCreatedKey)
+                XCTAssertEqual([keychain.own], keys)
+                XCTAssertEqual(keychain.icloud.key, sharing ? keys[0] : nil)
+                XCTAssertFalse(manager.endedSharing)
+            }
         }
-    }
-
-    func testPastingAKeyWhileSharing() throws {
-        // `pasted` in iCloud: another device already shares the key that is pasted here
-        for shared in [own, pasted] {
-            let keychain = FakeVaultKeychain([.login: own, .icloud: shared])
-            try manager(keychain, sharing: true).importKey(pasted, replacing: own)
-            XCTAssertEqual(keychain.keys, [.login: pasted, .icloud: pasted])
-            XCTAssertFalse(keychain.changes.contains("delete icloud"))
-        }
+        // a new device takes the shared key instead of creating one
+        let manager = manager(FakeVaultKeychain(icloud: FakeICloud(other)))
+        let keys = try await manager.unlockCandidates(allowCreate: true)
+        XCTAssertEqual(keys, [other])
+        XCTAssertFalse(manager.lastUnlockCreatedKey)
     }
 
     #if os(macOS)
     func testTheTouchIDChoiceFollowsThePastedKey() async throws {
-        let keychain = FakeVaultKeychain([.login: own])
+        let keychain = FakeVaultKeychain(own: own)
         keychain.marker = VaultKeyManager.biometricsOffValue(for: own)
         let manager = manager(keychain)
-        _ = try await manager.unlock()
+        try await open(try makeVault("touch-id", key: own), manager)
+        XCTAssertFalse(manager.requireBiometrics)
         try manager.importKey(pasted, replacing: own)
         XCTAssertTrue(VaultKeyManager.isBiometricsOff(stored: keychain.marker, key: pasted))
         XCTAssertFalse(manager.requireBiometrics)
     }
     #endif
 
-    func testResettingTheAppRemovesEveryCopy() {
-        let keychain = FakeVaultKeychain([.login: own, .device: own, .icloud: own])
-        keychain.marker = VaultKeyManager.biometricsOffValue(for: own)
-        manager(keychain, sharing: true).destroyKey()
-        XCTAssertEqual(keychain.keys, [:])
-        XCTAssertNil(keychain.marker)
+    func testResettingTheAppRemovesEveryCopyItCan() {
+        for failing in [nil, "delete login", "delete icloud"] {
+            let keychain = FakeVaultKeychain(own: own, stranded: own, icloud: FakeICloud(own))
+            keychain.marker = VaultKeyManager.biometricsOffValue(for: own)
+            if let failing { keychain.failures[failing] = errSecInteractionNotAllowed }
+            manager(keychain, sharing: true).destroyKey()
+            XCTAssertEqual(keychain.own == nil, failing != "delete login")
+            XCTAssertNil(keychain[.device])
+            XCTAssertEqual(keychain.icloud.key == nil, failing != "delete icloud")
+            XCTAssertNil(keychain.marker)
+        }
     }
 }

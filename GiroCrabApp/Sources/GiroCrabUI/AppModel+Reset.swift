@@ -21,6 +21,7 @@ extension AppModel {
             }
         }
         releaseVaultState()
+        keySharingNotice = nil
         allAccountsCollapsed = false
         expandedCategories = []
         let logProblem: String?

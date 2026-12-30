@@ -997,6 +997,7 @@ struct SyncFolderSection: View {
                     .onChange(of: keychainSync) { _, on in
                         guard on != VaultKeyManager.shared.syncViaICloudKeychain else { return }
                         keySharingError = nil
+                        model.keySharingNotice = nil
                         Task {
                             do { try await VaultKeyManager.shared.setICloudKeychainSync(on) }
                             catch { keychainSync = VaultKeyManager.shared.syncViaICloudKeychain; keySharingError = error.localizedDescription }
@@ -1004,7 +1005,7 @@ struct SyncFolderSection: View {
                     }
                     // without the entitlement it could only fail (#909); switching off always works
                     .disabled(!VaultKeyManager.canShareViaICloudKeychain && !keychainSync)
-                VaultKeyCopyErrorLabel(error: keySharingError)
+                VaultKeyCopyErrorLabel(error: keySharingError ?? model.keySharingNotice)
                 if let note = KeychainSyncNote.text(available: VaultKeyManager.canShareViaICloudKeychain) {
                     Text(note).appFont(.caption).foregroundStyle(.secondary)
                 }
@@ -1037,6 +1038,11 @@ struct SyncFolderSection: View {
                 .appFont(.caption).foregroundStyle(.secondary)
         } header: { Text("Abgleich zwischen Geräten").appSectionHeader() }
         .onChange(of: sync.keyMismatch) { _, bad in if bad { showKeySheet = true } }
+        .onChange(of: model.keyAdoption) { _, state in
+            guard state == .done else { return }
+            keySharingError = nil // may no longer be true with the pasted key
+            keychainSync = VaultKeyManager.shared.syncViaICloudKeychain
+        }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { r in
             if case .success(let url) = r {
                 Task {
