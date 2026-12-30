@@ -1,54 +1,6 @@
 import Foundation
 import GiroCrabCore
 
-/// Everything the figures of the groups depend on.
-struct GroupingRequest: Equatable {
-    /// The selection with all its filters, without the opened groups.
-    let selection: BookingFilter
-    /// The level the chart draws.
-    let place: BookingGrouping.Place
-    /// Nothing is opened: a selection that only has the other direction shows that one.
-    let mayChangeSide: Bool
-    /// Currency of the sums: a single account has its own.
-    let currency: String
-    let revision: Int
-    let vaultRevision: Int
-
-    /// The same groups, read again: every new list raises `revision`, also one of an opened group.
-    func isSameLevel(as other: Self?) -> Bool {
-        guard let other else { return false }
-        return selection == other.selection && place.path == other.place.path && place.by == other.place.by
-            && currency == other.currency && vaultRevision == other.vaultRevision
-    }
-}
-
-/// What the chart of the groups shows.
-struct GroupedPage: Equatable {
-    var request: GroupingRequest
-    /// Not the requested side when the selection only has the other one.
-    let side: FlowSide
-    let groups: BookingGroups
-
-    static func load(_ request: GroupingRequest, from vault: Vault) throws -> GroupedPage {
-        let page = { (side: FlowSide) in
-            let filter = AppModel.open(request.place.path, in: request.selection, side: side)
-            return GroupedPage(request: request, side: side,
-                               groups: try vault.groupBookings(filter: filter, by: (request.place.by ?? .counterparty).core, side: side))
-        }
-        let wanted = try page(request.place.side)
-        // an opened group is one of its direction
-        guard wanted.groups.groups.isEmpty, request.mayChangeSide else { return wanted }
-        let other = try page(request.place.side == .expenses ? .income : .expenses)
-        return other.groups.groups.isEmpty ? wanted : other
-    }
-
-    /// The sum of the picked group, nothing when this selection does not have it; without one that of all groups.
-    func sum(of picked: BookingGroupKey?) -> Int64 {
-        guard let picked else { return groups.totalCents }
-        return groups.groups.first { $0.key == picked }?.sumCents ?? 0
-    }
-}
-
 /// Groups above the booking list (docs/GRUPPIEREN_UI.md).
 extension AppModel {
     /// The bookings of the opened groups: `filter` narrowed step by step, by the core's rule.
@@ -181,16 +133,6 @@ extension AppModel {
                   page.groups.groups.indices.contains(index) else { return }
             grouping.fallBack(to: page.side)
             openGroup(page.groups.groups[index], in: page, uncategorized: uncategorizedLabel)
-        }
-    }
-}
-
-extension BookingGroup {
-    func title(uncategorized: String) -> String {
-        switch key {
-        case .uncategorized: uncategorized
-        case .category(_, direct: true): String(localized: "Direkt: \(name)")
-        default: name.isEmpty ? String(localized: "Ohne Namen") : name
         }
     }
 }
