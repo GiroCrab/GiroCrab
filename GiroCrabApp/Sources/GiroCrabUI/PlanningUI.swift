@@ -420,6 +420,7 @@ struct BudgetEditorSheet: View {
                     .appFont(.body, monospacedDigit: true).frame(maxWidth: 160)
                 Text("€ pro Monat").foregroundStyle(BandText.secondary)
             }
+            .sensitive(.amounts)
             Text("Ausgaben der Unterkategorien zählen mit.").appFont(.caption).foregroundStyle(BandText.tertiary)
             HStack {
                 if category?.budgetCents != nil {

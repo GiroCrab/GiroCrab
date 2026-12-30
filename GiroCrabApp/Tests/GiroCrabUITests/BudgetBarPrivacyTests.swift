@@ -2,7 +2,8 @@ import SwiftUI
 import XCTest
 @testable import GiroCrabUI
 
-/// The budget bar shows how much of a budget is spent: its length and its colour are hidden with the amounts.
+/// The budget bar shows how much of a budget is spent: its length and its colour are hidden with the amounts,
+/// like the budget in the editor.
 @MainActor
 final class BudgetBarPrivacyTests: XCTestCase {
     func testTheBarIsHiddenWithTheAmounts() throws {
@@ -26,5 +27,16 @@ final class BudgetBarPrivacyTests: XCTestCase {
     func testTheSpokenShareNearTheLimit() {
         XCTAssertTrue(BudgetBar.spokenValue(100.2, redaction: []).contains("101"))
         XCTAssertTrue(BudgetBar.spokenValue(99.9, redaction: []).contains("100"))
+    }
+
+    /// A picture does not draw the text field itself; its unit stands under the same cover.
+    func testTheBudgetInTheEditorIsHiddenWithTheAmounts() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let category = try XCTUnwrap(model.categories.first { $0.budgetCents != nil })
+        let editor = BudgetEditorSheet(categoryID: category.id).environment(model)
+        XCTAssertTrue(try DrawnContent(editor).text.contains("pro Monat"))
+        let hidden = try DrawnContent(editor.environment(\.reportRedaction, .amounts)).text
+        XCTAssertFalse(hidden.contains("pro Monat"), hidden)
+        XCTAssertTrue(hidden.contains("Monatsbudget"), "control: the rest of the editor stays")
     }
 }
