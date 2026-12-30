@@ -1,3 +1,4 @@
+#if os(macOS) // the section is on the Mac only (`SidebarPart.offered`)
 import SwiftUI
 import XCTest
 import GiroCrabCore
@@ -496,6 +497,30 @@ final class SidebarTagsTests: XCTestCase {
         XCTAssertEqual(model.selectedBooking?.id, booking)
     }
 
+    /// The list needs one part with both tags; the booking still has both, on different parts.
+    func testASplitBookingStaysInTheInspectorWhenNoPartHasBothTags() async throws {
+        let model = demo()
+        let vault = try XCTUnwrap(model.vault)
+        let auto = try tag("Auto", model), family = try tag("Familie", model)
+        let account = try XCTUnwrap(model.allAccounts.first { $0.name == "Bargeld" })
+        let booking = try vault.saveManualBooking(accountId: account.id, bookingId: nil, setup: setup(-30_00))
+        try vault.setTransactionSplits(transactionId: booking, splits: [
+            TransactionSplitInput(uuid: nil, categoryId: nil, amountCents: -20_00, note: ""),
+            TransactionSplitInput(uuid: nil, categoryId: nil, amountCents: -10_00, note: "")])
+        let parts = try vault.listTransactionSplits(transactionId: booking).map(\.uuid)
+        try vault.setPartTags(bookingId: booking, partUuid: parts[0], tagIds: [auto, family])
+        try vault.setPartTags(bookingId: booking, partUuid: parts[1], tagIds: [family])
+        model.sidebarSelection = .tag(auto)
+        model.toggleTagFilter(family)
+        await awaitList(model)
+        model.selectedBookingID = booking
+        let selected = try XCTUnwrap(model.selectedBooking)
+        model.removePartTag(family, from: try XCTUnwrap(selected.parts.first { $0.uuid == parts[0] }), of: selected)
+        await awaitList(model)
+        XCTAssertFalse(model.bookings.contains { $0.id == booking })
+        XCTAssertEqual(model.selectedBooking?.id, booking)
+    }
+
     func testAMergedTagOpensTheOneItWentInto() async throws {
         let model = demo()
         let auto = try tag("Auto", model), family = try tag("Familie", model)
@@ -507,7 +532,6 @@ final class SidebarTagsTests: XCTestCase {
         XCTAssertFalse(model.bookings.isEmpty)
     }
 
-    #if os(macOS)
     /// The section reads its sums by itself: when it appears and after an edit.
     func testTheSectionReadsItsSums() async throws {
         let model = demo()
@@ -531,7 +555,6 @@ final class SidebarTagsTests: XCTestCase {
         model.removeTag(auto, from: [booking])
         try await wait(for: count - 1)
     }
-    #endif
 
     func testClickingATagReplacesTheSelection() {
         let tag = SidebarItem.tag(1)
@@ -539,3 +562,4 @@ final class SidebarTagsTests: XCTestCase {
         XCTAssertEqual(SidebarItem.combining([.category(1), tag], previous: .category(1)), tag)
     }
 }
+#endif

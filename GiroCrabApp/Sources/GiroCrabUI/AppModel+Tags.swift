@@ -62,9 +62,9 @@ extension AppModel {
     /// The list of a tag holds other bookings after the tags of one changed. What stays of a multiple selection stays
     /// selected; a single booking that lost the tag stays in the inspector, where the next tag may follow.
     private func reloadListOfTag() {
-        guard case .tag(let id) = sidebarSelection else { return }
-        // the tag filter above the list narrows it, too
-        if !isMultiSelection, let b = selectedBooking, !tagFilter.tagIDs.union([id]).isSubset(of: b.tags.map(\.id)) { keepSticky(b) }
+        guard isTagSelected else { return }
+        // whether it leaves the list depends on every filter, for a split booking part by part
+        if !isMultiSelection, let b = selectedBooking { keepSticky(b) }
         if selectionLoadTask != nil { startSelectionLoad() } else { reloadScopeBookings() }
     }
 
