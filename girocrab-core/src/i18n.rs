@@ -740,6 +740,9 @@ fn english(de: &str) -> Option<&'static str> {
             "{0} documents downloaded, all of them were already stored."
         }
         "1 Dokument aus dem Postfach geladen." => "1 document downloaded from the mailbox.",
+        "{0} Dokumente aus dem Postfach konnten nicht gespeichert werden." => {
+            "{0} documents from the mailbox could not be saved."
+        }
         "{0} Dokumente aus dem Postfach geladen." => "{0} documents downloaded from the mailbox.",
         "Keine neuen Dokumente im Sparkassen-Postfach." => {
             "No new documents in the Sparkasse mailbox."

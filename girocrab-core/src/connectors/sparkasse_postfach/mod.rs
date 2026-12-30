@@ -1327,6 +1327,9 @@ impl<'a> Runner<'a> {
             };
             return Ok(Reopen::Interrupted(reason));
         }
+        if active_page(&page.body).is_some_and(|n| n as usize == steps + 1) {
+            return Ok(Reopen::Page(page));
+        }
         let (mut page, stuck) = self.rewind(ctx, page).await?;
         if stuck {
             return Ok(Reopen::Stuck(page));

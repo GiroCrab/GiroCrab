@@ -3059,23 +3059,30 @@ fn store_fetch_inner(
                 "sparkasse postfach: received={received} saved={stored} unassigned={unassigned} duplicate_by_content={} failed={failed}",
                 received - stored - failed
             ));
+            if failed > 0 {
+                data.warnings.push(trf(
+                    "{0} Dokumente aus dem Postfach konnten nicht gespeichert werden.",
+                    &[&failed],
+                ));
+            }
+            let loaded = received - failed;
             // Without a hint, a statements fetch that adds nothing to its account makes the
             // app say the bank may offer no statements per FinTS (`statementsNote`).
-            if data.single_account && data.hints.is_empty() {
+            if data.single_account && data.hints.is_empty() && loaded > 0 {
                 if stored == 0 && failed == 0 && data.warnings.is_empty() {
-                    data.hints.push(if received == 1 {
+                    data.hints.push(if loaded == 1 {
                         tr("1 Dokument geladen, es war schon vorhanden.").into()
                     } else {
                         trf(
                             "{0} Dokumente geladen, alle waren schon vorhanden.",
-                            &[&received],
+                            &[&loaded],
                         )
                     });
                 } else if documents_elsewhere == 0 {
-                    data.hints.push(if received == 1 {
+                    data.hints.push(if loaded == 1 {
                         tr("1 Dokument aus dem Postfach geladen.").into()
                     } else {
-                        trf("{0} Dokumente aus dem Postfach geladen.", &[&received])
+                        trf("{0} Dokumente aus dem Postfach geladen.", &[&loaded])
                     });
                 }
             }
