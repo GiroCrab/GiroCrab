@@ -21,7 +21,8 @@ Doku der Schnittstelle: <https://docs.stripe.com/api>.
   dieses Recht, kommen die Umsätze ohne Namen und mit einem Hinweis.
 * Ein geheimer Schlüssel (`sk_…`) kann Geld bewegen und wird abgelehnt, bevor etwas gesendet wird. Schlüssel und
   Antworten aus dem Testmodus werden ebenfalls abgelehnt.
-* Der Schlüssel steht im Passwortfeld (Tresor), der Name ist nur Anzeige. Nur `https://api.stripe.com` bekommt ihn,
+* Der Schlüssel steht im Passwortfeld (Tresor); am Namen erkennt GiroCrab den Zugang. Nur `https://api.stripe.com`
+  bekommt den Schlüssel,
   Weiterleitungen werden nicht verfolgt. Aus Fehlermeldungen von Stripe werden Schlüsselteile entfernt.
 * **Je Stripe-Konto ein eigener Zugang.** Einen Schlüssel nur durch einen neuen desselben Stripe-Kontos ersetzen: Die
   beiden abgefragten Antworten nennen das Konto nicht, der Schlüssel eines anderen Kontos würde dessen Umsätze unter
