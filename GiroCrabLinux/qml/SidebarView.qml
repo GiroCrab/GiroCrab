@@ -118,7 +118,8 @@ Rectangle {
         const top = topRows.length
         // several picked accounts: on from the row last clicked, or the first picked one when that was taken away
         const from = sel.startsWith("accounts:") ? AccountPicking.startRow(sel, all.map(rowKey), AccountPicking.lead) : sel
-        let i = all.findIndex(r => rowKey(r) === from)
+        // "": none of them is on screen (section folded), and captions have that key too
+        let i = from === "" ? -1 : all.findIndex(r => rowKey(r) === from)
         if (i < 0) i = delta > 0 ? -1 : all.length
         for (i += delta; i >= 0 && i < all.length; i += delta) {
             const key = rowKey(all[i])

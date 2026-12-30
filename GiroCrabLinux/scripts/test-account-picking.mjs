@@ -92,3 +92,21 @@ test("↑/↓ go on from a picked row, also after the last clicked one was taken
     const view = readFileSync(new URL("../qml/SidebarView.qml", import.meta.url), "utf8");
     assert.match(view, /AccountPicking\.startRow\(sel, all\.map\(rowKey\), AccountPicking\.lead\)/);
 });
+
+test("↑/↓ with none of the picked accounts on screen starts at the ends, not at a caption", () => {
+    const view = readFileSync(new URL("../qml/SidebarView.qml", import.meta.url), "utf8");
+    const at = view.indexOf("    function moveSelection(delta) {"), body = view.slice(at, view.indexOf("\n    }\n", at) + 6);
+    const move = (sel, delta) => {
+        const row = key => ({ key });
+        const w = vm.createContext({ AppModel: { sidebarSelection: sel, selectFromSidebar: k => { w.selected = k; } }, AccountPicking: picking(), rowKey: r => r.key,
+            topRows: [row("newBookings"), row("assets")], rows: [row("all"), row(""), row("planned"), row(""), row("category:1")],
+            list: { topMargin: 0, contentY: 0, positionViewAtIndex() {} }, ListView: { Contain: 0 } });
+        vm.runInContext(body, w);
+        w.moveSelection(delta);
+        return w.selected;
+    };
+    assert.equal(move("accounts:3,7", 1), "newBookings");
+    assert.equal(move("accounts:3,7", -1), "category:1");
+    assert.equal(move("account:3", 1), "newBookings", "as with a single account");
+    assert.equal(move("all", 1), "planned");
+});
