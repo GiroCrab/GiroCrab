@@ -517,14 +517,7 @@ extension AppModel {
                 // not after a lock or in another vault: there is no form to go back to
                 if vault != nil, vault === ranIn { reopenOrderForm(message: message, bankName: bankName) }
             } else {
-                dropOrderForm()
-                showUnconfirmedCancel(session, outcome, ranIn: ranIn)
-                if activeTransferIsDebit {
-                    transferCancelNotice?.debit = true
-                    transferCancelNotice?.unsentFiles = unsentFiles
-                    transferCancelNotice?.session = nil  // asked again, the core knows no more
-                    if case .cancellationFailed = outcome {} else { mandateError = UnconfirmedTransferCancel.debitUnclear }
-                }
+                dropOrderForm(session, outcome, ranIn: ranIn, unsentFiles: unsentFiles)
             }
             activeTransferIsDebit = false
             activeTransferIsBatch = false
@@ -559,8 +552,8 @@ extension AppModel {
         }
     }
 
-    /// The order went out, or may have: one more click must not send it again.
-    private func dropOrderForm() {
+    /// The order went out, or may have: one more click must not send it again, and the user hears why its form is empty.
+    private func dropOrderForm(_ session: TransferSession, _ outcome: CancelOutcome, ranIn: Vault?, unsentFiles: Bool) {
         if activeTransferIsDebit {
             collectionFiles = []
             mandatesVersion += 1
@@ -572,6 +565,13 @@ extension AppModel {
             transferDraft = TransferDraft(accountID: transferDraft.accountID, instant: false)
         }
         reloadAll()
+        showUnconfirmedCancel(session, outcome, ranIn: ranIn)
+        if activeTransferIsDebit {
+            transferCancelNotice?.debit = true
+            transferCancelNotice?.unsentFiles = unsentFiles
+            transferCancelNotice?.session = nil  // asked again, the core knows no more
+            if case .cancellationFailed = outcome {} else { mandateError = UnconfirmedTransferCancel.debitUnclear }
+        }
     }
 
     /// "Status erneut prüfen": cancel again; the core re-queries before it resends anything.
