@@ -19033,17 +19033,6 @@
         }
       }
     },
-    "Entwickler-Tresor mit öffentlich bekanntem Schlüssel: bitte keine echten Zugangsdaten eintragen." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Developer vault with a publicly known key: please do not enter real credentials."
-          }
-        }
-      }
-    },
     "EquatePlus: %lld Programme aktualisiert." : {
       "extractionState" : "manual",
       "localizations" : {

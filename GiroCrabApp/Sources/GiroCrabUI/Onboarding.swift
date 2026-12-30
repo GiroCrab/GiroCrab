@@ -27,8 +27,7 @@ struct DemoBanner: View {
 
     var body: some View {
         let button = HStack(spacing: 14) {
-            // a demo run never syncs: there is nothing to restore from
-            if !AppModel.vaultMayHoldRealData, !VaultKeyManager.isThrowAwayRun {
+            if !AppModel.vaultMayHoldRealData {
                 Button("Aus iCloud wiederherstellen …") { CloudSyncManager.shared.isEnabled = true; showRestore = true }
             }
             Button(AppModel.vaultMayHoldRealData ? "Zurück zum eigenen Tresor" : "Eigenes Konto anlegen") { model.showOwnVault() }
@@ -136,10 +135,8 @@ struct EmptyVaultCard: View {
                 Label("Vorhandene Daten importieren", systemImage: "square.and.arrow.down.on.square")
             }
             #endif
-            if !VaultKeyManager.isThrowAwayRun {
-                Button { CloudSyncManager.shared.isEnabled = true; showRestore = true } label: {
-                    Label("Aus iCloud wiederherstellen …", systemImage: "icloud.and.arrow.down")
-                }
+            Button { CloudSyncManager.shared.isEnabled = true; showRestore = true } label: {
+                Label("Aus iCloud wiederherstellen …", systemImage: "icloud.and.arrow.down")
             }
             Divider()
             Label("Sichern Sie Ihren Tresor, sobald Konten eingerichtet sind: „Tresor sichern …“ unter Einstellungen › Sicherheit. Geht der Schlüssel dieses Geräts verloren, lässt sich der Tresor ohne Sicherung oder passenden Schlüssel nicht öffnen.", systemImage: "exclamationmark.shield")

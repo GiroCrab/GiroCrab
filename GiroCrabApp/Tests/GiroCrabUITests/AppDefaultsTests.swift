@@ -49,28 +49,6 @@ final class AppDefaultsTests: XCTestCase {
         }
     }
 
-    /// A demo run starts with the user's settings and changes none of them, also when it is reset.
-    func testAThrowAwayRunNeverWritesTheUsersSettings() {
-        let users = InMemoryDefaults()
-        users.set("groß", forKey: "size")
-        users.set(true, forKey: "sync")
-        users.set(true, forKey: AppModel.realDataKey)
-        let store = AppDefaults.makeStore(unitTests: false, throwAway: true, base: users)
-        XCTAssertEqual(store.string(forKey: "size"), "groß")
-        XCTAssertNil(store.object(forKey: AppModel.realDataKey), "says nothing about the demo's vault")
-        store.set("klein", forKey: "size")
-        store.set(false, forKey: AppModel.realDataKey)
-        store.removeObject(forKey: "sync")
-        XCTAssertEqual(store.string(forKey: "size"), "klein")
-        XCTAssertNil(store.object(forKey: "sync"))
-        XCTAssertEqual(store.object(forKey: AppModel.realDataKey) as? Bool, false)
-        store.removePersistentDomain(forName: "de.girocrab.app")
-        XCTAssertNil(store.object(forKey: "size"))
-        XCTAssertEqual(users.string(forKey: "size"), "groß")
-        XCTAssertTrue(users.bool(forKey: "sync"))
-        XCTAssertEqual(users.object(forKey: AppModel.realDataKey) as? Bool, true)
-    }
-
     /// A read always sees the last write: the file-backed suite used before lost
     /// writes now and then on CI, or went back to an older value.
     func testEveryReadSeesTheLastWrite() {

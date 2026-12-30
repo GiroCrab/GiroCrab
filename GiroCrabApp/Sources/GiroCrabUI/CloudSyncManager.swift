@@ -26,7 +26,8 @@ public final class CloudSyncManager {
     }
     /// Legacy plaintext key file of v0.4.0. Never written anymore; removed on sync.
     private let legacyKeyFileName = "tresor.key"
-    private let defaults = AppDefaults.store
+    /// A throw-away run never syncs: it starts with the sync off and keeps the switch and a picked folder to itself.
+    private let defaults: UserDefaults = VaultKeyManager.isThrowAwayRun ? InMemoryDefaults() : AppDefaults.store
     /// Modification date of each peer snapshot when it was last merged.
     @ObservationIgnored private var seen: [String: Double]
     /// Same for peers this vault's key didn't open (not retried until they change).
@@ -76,7 +77,7 @@ public final class CloudSyncManager {
     /// The sync folder can't be read (macOS: no permission for iCloud Drive yet).
     public private(set) var folderAccessDenied = false
 
-    private init() {
+    init() {
         isEnabled = defaults.bool(forKey: K.enabled)
         folderChosen = defaults.bool(forKey: K.chosen)
         location = .folder
@@ -121,7 +122,6 @@ public final class CloudSyncManager {
 
     private var defaultMacICloudURL: URL? {
         // `resolve` creates or migrates the folder: in a test run that is the developer's own (#4117).
-        // A demo or development run never syncs (`sync`), so it needs no folder either.
         guard !AppModel.runningUnitTests, !VaultKeyManager.keychainBypassed else { return nil }
         let cloudDocs = cloudDocsForTesting ?? Self.cloudDocsURL
         guard FileManager.default.fileExists(atPath: cloudDocs.path) else { return nil }

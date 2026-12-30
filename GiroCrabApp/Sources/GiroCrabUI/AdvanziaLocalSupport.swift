@@ -8,9 +8,8 @@ struct AdvanziaKeychainClient: @unchecked Sendable {
     var add: ([String: Any]) -> OSStatus
     var update: ([String: Any], [String: Any]) -> OSStatus
     var delete: ([String: Any]) -> OSStatus
-    /// A demo or `--fresh-vault` run can hold a restored backup with the user's logins: it must not
-    /// read, change or delete their passwords.
-    static var system: Self { VaultKeyManager.isThrowAwayRun ? .unavailable : device }
+    /// A restored backup can name the user's logins: a demo or development run leaves their passwords alone.
+    static var system: Self { VaultKeyManager.keychainBypassed ? .unavailable : device }
     private static let device = Self(copy: { query in
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
@@ -91,7 +90,7 @@ enum AdvanziaLocalSecrets {
 @MainActor
 enum AdvanziaLocalSession {
     static func dataStore(profile: String) -> WKWebsiteDataStore {
-        guard let id = UUID(uuidString: profile) else { return .nonPersistent() }
+        guard !VaultKeyManager.isThrowAwayRun, let id = UUID(uuidString: profile) else { return .nonPersistent() }
         return WKWebsiteDataStore(forIdentifier: id)
     }
     static func clear(profile: String) async {

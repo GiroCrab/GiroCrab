@@ -89,11 +89,9 @@ final class EnableBankingKeySyncTests: XCTestCase {
             func saveLogin(syncKey: String, applicationID: String) throws { used = true }
         }
         let options = LaunchOptions(arguments: ["--fresh-vault"], environment: [:])
-        let model = AppModel(options: options)
+        let model = AppModel(options: options), store = Recorder()
         XCTAssertFalse(model.isDemo)
-        let store = Recorder()
-        model.enableBankingKeyStore = store
-        model.enableBankingLoginStore = store
+        (model.enableBankingKeyStore, model.enableBankingLoginStore) = (store, store)
         let wasOn = VaultKeyManager.shared.syncViaICloudKeychain
         VaultKeyManager.shared.syncViaICloudKeychain = true // only now: opening the vault looks into the store as well
         VaultKeyManager.launchOptions = options

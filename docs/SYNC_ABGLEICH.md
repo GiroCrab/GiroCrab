@@ -58,8 +58,7 @@ für alle Geräte. Das Ausschalten lässt ihn liegen, wenn der Tresor seit dem S
 anderer Schlüssel liegt als der dieses Tresors. Ein Gerät, das den Tresor seit dem Update noch nicht geöffnet hat, braucht ihn danach wieder.
 
 Demo- und Entwicklerläufe (`--demo-seed`, `--fresh-vault`, `GIROCRAB_DEMO_SEED`, `GIROCRAB_NO_KEYCHAIN`) öffnen nie den eigenen
-Tresor, gleichen nichts ab und ändern weder den Tresor-Schlüssel noch den geteilten Enable-Banking-Zugang, auch nicht beim
-Zurücksetzen. Die Banking-Sperre und die kurze Probe, ob der Schlüsselbund erreichbar ist, gibt es auch dort.
+Tresor, gleichen nichts ab und ändern weder den Tresor-Schlüssel noch den geteilten Enable-Banking-Zugang, auch nicht beim Zurücksetzen.
 
 Passt kein gespeicherter Schlüssel, bietet der Sperrbildschirm „Schlüssel einfügen …“ an. Bekannte Grenze: Stammt der
 Schlüssel in iCloud von einem Gerät, das es nicht mehr gibt, lässt sich das Teilen nicht einschalten.

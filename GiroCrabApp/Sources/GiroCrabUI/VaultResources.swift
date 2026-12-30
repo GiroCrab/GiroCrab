@@ -30,14 +30,15 @@ struct VaultResources {
     }
 
     /// The resources of the app's own (single) vault.
-    static func current(vaultURL: URL = AppModel.vaultURL) -> VaultResources {
+    static func current() -> VaultResources {
         let bypass = VaultKeyManager.keychainBypassed
         return VaultResources(
-            vaultURL: vaultURL,
-            extraPaths: (bypass ? [] : [vaultURL.deletingLastPathComponent().appendingPathComponent("tresor.key")])
+            vaultURL: AppModel.vaultURL,
+            extraPaths: (bypass ? [] : [AppModel.vaultURL.deletingLastPathComponent().appendingPathComponent("tresor.key")])
                 + [AppModel.quickLookDirectory],
             clearAppLog: { AppLog.clearShared() },
             clearSettings: {
+                if VaultKeyManager.isThrowAwayRun { return } // those of the installed app
                 CloudSyncManager.shared.resetForAppReset()
                 if let id = Bundle.main.bundleIdentifier {
                     AppDefaults.store.removePersistentDomain(forName: id)
@@ -47,7 +48,7 @@ struct VaultResources {
                 // Dev runs with the keychain bypass never touched the real items.
                 if !bypass { KeychainEnableBankingKeyStore.deleteStoredApplication() }
             },
-            clearKey: { VaultKeyManager.shared.destroyKey() }
+            clearKey: { if !bypass { VaultKeyManager.shared.destroyKey() } }
         )
     }
 }

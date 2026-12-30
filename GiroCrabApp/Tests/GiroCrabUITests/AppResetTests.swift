@@ -64,20 +64,24 @@ final class AppResetTests: XCTestCase {
         XCTAssertFalse(r.filePaths.contains { $0.lastPathComponent.contains("banking-policy") })
     }
 
-    /// The whole reset in a demo run: only the demo's own vault goes.
-    func testResetInADemoRunLeavesTheUsersFiles() async throws {
+    /// The whole reset in a demo run: only the demo's own vault goes. The key: `testADemoRunNeverChangesTheKeychain`.
+    func testResetInADemoRunLeavesTheUsersFilesAndSettings() async throws {
+        let cloud = CloudSyncManager.shared, wasOn = cloud.isEnabled
+        cloud.isEnabled = true
         let options = LaunchOptions(arguments: ["--demo-seed"], environment: [:])
         VaultKeyManager.launchOptions = options
-        defer { VaultKeyManager.launchOptions = .current }
+        defer { VaultKeyManager.launchOptions = .current; cloud.isEnabled = wasOn }
+        AppDefaults.store.removeObject(forKey: ViewSets.activeKey)
         let users = [touch("tresor.girocrab"), touch("tresor.girocrab-wal"), touch("tresor.key")]
-        let own = touch("tresor-dev.girocrab")
-        XCTAssertEqual(AppModel.vaultURL.lastPathComponent, own.lastPathComponent)
-        let model = AppModel(options: options)
-        var resources = VaultResources.current(vaultURL: own)
+        var resources = VaultResources.current() // its files, but in `dir`
+        resources.vaultURL = touch(resources.vaultURL.lastPathComponent)
+        resources.extraPaths = resources.extraPaths.map { dir.appendingPathComponent($0.lastPathComponent) }
         resources.clearKeychainItems = {} // never the real ones, even if the guard were gone
-        await model.resetApp(resources: resources, authenticate: false)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: own.path))
+        await AppModel(options: options).resetApp(resources: resources, authenticate: false)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: resources.vaultURL.path))
         for url in users { XCTAssertTrue(FileManager.default.fileExists(atPath: url.path), url.lastPathComponent) }
+        XCTAssertTrue(AppDefaults.store.bool(forKey: "girocrab.sync.enabled"))
+        XCTAssertNil(AppDefaults.store.object(forKey: ViewSets.activeKey), "no view chosen for the installed app")
     }
 
     func testResetAppRestartsAtDemo() async throws {

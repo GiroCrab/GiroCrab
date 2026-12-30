@@ -122,8 +122,6 @@ public final class VaultKeyManager: @unchecked Sendable {
     /// `GIROCRAB_NO_KEYCHAIN` is for development builds only: a release build would open an
     /// empty vault under that fixed key that looks like the user's own. The throw-away runs
     /// stay, but a release build refuses an own vault there (`AppModel.ownVaultRefusal`).
-    /// Only this app's vault key and passwords are meant: the banking lock and the
-    /// probe item (`probeDataProtectionKeychain`) use the keychain here as well.
     public static var keychainBypassed: Bool {
         #if DEBUG
         if envFlag("GIROCRAB_NO_KEYCHAIN") { return true }
@@ -132,20 +130,17 @@ public final class VaultKeyManager: @unchecked Sendable {
     }
 
     /// A demo or `--fresh-vault` run, started by environment or by launch argument: nothing in
-    /// it belongs to the user, so it must not touch their vault, key or log either, and settings
-    /// that go through `AppDefaults.store` stay in memory.
+    /// it belongs to the user, so it must not touch their vault, key, log or sync settings either.
     static var isThrowAwayRun: Bool {
         envFlag("GIROCRAB_DEMO_SEED") || launchOptions.demoSeed || launchOptions.freshVault
     }
 
     /// Whether a throw-away run may open `tresor-dev.girocrab`; tests replace it.
-    nonisolated(unsafe) static var allowsDeveloperVault: Bool = {
-        #if DEBUG
-        true
-        #else
-        false
-        #endif
-    }()
+    #if DEBUG
+    nonisolated(unsafe) static var allowsDeveloperVault = true
+    #else
+    nonisolated(unsafe) static var allowsDeveloperVault = false
+    #endif
 
     /// How this process was started; tests replace it.
     nonisolated(unsafe) static var launchOptions = LaunchOptions.current
@@ -162,7 +157,8 @@ public final class VaultKeyManager: @unchecked Sendable {
         !keychainBypassed || biometricsPromptInBypass
     }
 
-    private static let devKey = Data(repeating: 0x42, count: 32)
+    /// `--fresh-vault` has its own file and key (`AppModel.openFreshVault`).
+    private static var devKey: Data { Data(repeating: launchOptions.freshVault ? 0x5A : 0x42, count: 32) }
 
     /// Whether unlocking asks for Touch ID / Face ID. Only macOS can switch it off;
     /// iOS always asks. On macOS the choice lives in the keychain next to the key

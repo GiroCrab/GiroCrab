@@ -10,11 +10,14 @@ final class KeychainBypassTests: XCTestCase {
     override func setUp() {
         super.setUp()
         for n in names { unsetenv(n) }
+        _ = CloudSyncManager.shared // as in a normal start, for the tests after these
         AppDefaults.store.removeObject(forKey: VaultKeyManager.requireBiometricsDefaultsKey)
     }
 
     override func tearDown() {
+        AppDefaults.store.removeObject(forKey: "girocrab.hasRealData")
         VaultKeyManager.launchOptions = .current
+        VaultKeyManager.allowsDeveloperVault = true
         for n in names { unsetenv(n) }
         AppDefaults.store.removeObject(forKey: VaultKeyManager.requireBiometricsDefaultsKey)
         super.tearDown()
@@ -44,70 +47,79 @@ final class KeychainBypassTests: XCTestCase {
             XCTAssertTrue(VaultKeyManager.keychainBypassed, argument)
             XCTAssertFalse(VaultKeyManager.unlockAsksForBiometry, argument)
             let names = VaultResources.current().filePaths.map(\.lastPathComponent)
-            XCTAssertTrue(names.contains("tresor-dev.girocrab"), argument)
-            XCTAssertFalse(names.contains("tresor.girocrab"), argument)
+            XCTAssertTrue(names[0].hasPrefix(argument.hasSuffix("fresh-vault") ? "GiroCrab-Fresh" : "tresor-dev"), argument)
             XCTAssertFalse(names.contains("tresor.key"), argument)
         }
         VaultKeyManager.launchOptions = LaunchOptions(arguments: ["--view", "alle"], environment: [:])
         XCTAssertFalse(VaultKeyManager.keychainBypassed)
-        let names = VaultResources.current().filePaths.map(\.lastPathComponent)
-        XCTAssertTrue(names.contains("tresor.girocrab"))
-        XCTAssertTrue(names.contains("tresor.key"))
+        XCTAssertTrue(Set(VaultResources.current().filePaths.map(\.lastPathComponent)).isSuperset(of: ["tresor.girocrab", "tresor.key"]))
     }
 
-    /// A release build has no place for the user's own accounts in a demo run: the key is public, and
-    /// the vault would be missing at the next normal start.
-    func testADemoRunRefusesOwnAccounts() async {
-        let demo = LaunchOptions(arguments: ["--demo-seed"], environment: [:])
-        VaultKeyManager.launchOptions = demo
-        let allowed = VaultKeyManager.allowsDeveloperVault
-        AppDefaults.store.set(false, forKey: AppModel.realDataKey)
-        defer {
-            VaultKeyManager.allowsDeveloperVault = allowed
-            AppDefaults.store.removeObject(forKey: AppModel.realDataKey)
-        }
-        let model = AppModel(options: demo)
-        var unlocks = 0, ran = false
-        model.requestOwnVaultUnlock = { unlocks += 1 }
-
-        VaultKeyManager.allowsDeveloperVault = false
-        let refusal = AppModel.ownVaultRefusal
-        XCTAssertNotNil(refusal)
-        model.runInOwnVault { ran = true }
-        XCTAssertEqual(model.toast, refusal)
-        model.toast = nil
-        model.showOwnVault()
-        XCTAssertEqual(model.toast, refusal)
-        model.adoptSyncKey(String(repeating: "ab", count: 32))
-        XCTAssertEqual(model.keyAdoption, .failed(refusal ?? ""))
-        XCTAssertEqual(model.vaultState, .open)
-        model.previewLock()
-        XCTAssertEqual(model.vaultState, .locked)
-        model.unlock()
-        XCTAssertEqual(model.vaultState, .open, "back in the demo")
-        XCTAssertTrue(model.demoActive)
-        XCTAssertFalse(model.hasOwnVault)
-        XCTAssertNil(model.pendingOwnVaultAction)
-        XCTAssertFalse(ran)
-        XCTAssertEqual(unlocks, 0)
-        // the demo bank stays usable
-        model.runInOwnVault(allowDemo: true) { ran = true }
-        XCTAssertTrue(ran)
-
-        VaultKeyManager.allowsDeveloperVault = true
-        model.runInOwnVault {}
-        XCTAssertEqual(unlocks, 1)
-        VaultKeyManager.launchOptions = .current
+    /// The key is public, and the vault would be missing at the next normal start.
+    func testAReleaseBuildRefusesOwnAccountsInADemoRun() {
         VaultKeyManager.allowsDeveloperVault = false
         XCTAssertNil(AppModel.ownVaultRefusal, "a normal start is never refused")
+        for argument in ["--demo-seed", "--fresh-vault"] {
+            let model = start(argument), refusal = AppModel.ownVaultRefusal, logins = model.connections.count
+            XCTAssertNotNil(refusal)
+            XCTAssertTrue(model.demoActive, "never on to the user's own vault")
+            XCTAssertEqual(model.toast, argument == "--fresh-vault" ? refusal : nil)
+            model.requestOwnVaultUnlock = { XCTFail("unlocks") }
+            model.bankingPolicy = BankingPolicy(publicKeys: [], store: MemoryBankingPolicyStore(), fetcher: nil, bundled: nil, distribution: .developerID, bundleVersion: "1")
+            var keyfileAdded: Bool?
+            let ways: [(String, () -> Void)] = [
+                ("import", { model.openMoneyMoneyImport() }), ("own vault", { model.showOwnVault() }),
+                ("bank", { model.addFinTsConnection(name: "Bank", blz: "10000000", url: "https://bank.invalid", login: "kunde") }),
+                ("keyfile", { model.addRah10Connection(bytes: Data(), password: "", name: "", bankKeys: [], expected: []) { keyfileAdded = $0 } }),
+            ]
+            for (name, add) in ways { model.toast = nil; add(); XCTAssertEqual(model.toast, refusal, name) }
+            XCTAssertEqual(keyfileAdded, false, "the form must not wait")
+            XCTAssertFalse(model.showMoneyMoneyImport)
+            model.adoptSyncKey(String(repeating: "ab", count: 32))
+            XCTAssertEqual(model.keyAdoption, .failed(refusal ?? ""))
+            model.unlock()
+            XCTAssertEqual(model.vaultState, .open, "back in the demo")
+            XCTAssertFalse(model.hasOwnVault)
+            XCTAssertEqual(model.connections.count, logins)
+        }
     }
 
-    /// A restored backup can name the user's logins; their passwords belong to the installed app.
-    func testADemoRunHasNoPasswords() {
-        VaultKeyManager.launchOptions = LaunchOptions(arguments: ["--fresh-vault"], environment: [:])
+    /// Development builds: locking and unlocking leads back to the same vault.
+    func testAFreshVaultOpensAgainAfterLocking() async throws {
+        AppDefaults.store.set(false, forKey: "girocrab.hasRealData") // the answer for the user's own vault
+        let model = start("--keep-fresh-vault")
+        let file = AppModel.tempVaultURL("GiroCrab-Fresh")
+        defer { for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: file.path + suffix) } }
+        guard AppModel.vaultURL == file else { return XCTFail("unlocks another file") }
+        _ = try XCTUnwrap(model.vault).createOfflineAccount(name: "Test", kind: .cash, currency: "EUR", openingCents: 0)
+        model.lock()
+        model.unlock()
+        for _ in 0..<200 where model.vaultState == .unlocking { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertEqual(model.allAccounts.map(\.name), ["Test"])
+        XCTAssertEqual(AppDefaults.store.object(forKey: "girocrab.hasRealData") as? Bool, false)
+        model.lock()
+    }
+
+    /// Passwords, browser data and the stored sync switch belong to the installed app.
+    func testADemoRunKeepsAwayFromPasswordsAndSyncSettings() throws {
+        let key = "girocrab.sync.enabled", saved = AppDefaults.store.object(forKey: key)
+        defer { AppDefaults.store.set(saved, forKey: key) }
+        AppDefaults.store.set(true, forKey: key)
+        _ = start("--demo-seed")
         // refused before the system sees the (incomplete) query
         XCTAssertEqual(AdvanziaKeychainClient.system.add([:]), errSecNotAvailable)
-        XCTAssertEqual(AdvanziaKeychainClient.system.update([:], [:]), errSecNotAvailable)
+        XCTAssertFalse(AdvanziaLocalSession.dataStore(profile: UUID().uuidString).isPersistent)
+        let cloud = CloudSyncManager()
+        XCTAssertFalse(cloud.isEnabled)
+        try cloud.setFolder(FileManager.default.temporaryDirectory, chosen: true)
+        cloud.isEnabled = false
+        XCTAssertEqual(AppDefaults.store.object(forKey: key) as? Bool, true)
+        XCTAssertNil(AppDefaults.store.object(forKey: "girocrab.sync.bookmark"))
+    }
+
+    private func start(_ argument: String) -> AppModel {
+        VaultKeyManager.launchOptions = LaunchOptions(arguments: [argument], environment: [:])
+        return AppModel(options: VaultKeyManager.launchOptions)
     }
 
     func testBypassStillPromptsBiometricsExceptDemoSeedOrOptOut() {
