@@ -1,6 +1,6 @@
 {
   "connector": "enablebanking",
-  "description": "Standardfall Erstattung (#3042, Anwendungsfall „Erstattung zu einer früheren Zahlung“). Eine Fahrt und ihre volle Erstattung tragen dieselbe Bankreferenz (#3705). Der zweite Abruf überlappt und bringt die Teilerstattung eines Kaufs mit eigener Referenz. Erwartet: Fahrt und Erstattung bleiben zwei Buchungen, auch nach dem zweiten Abruf; Beide Erstattungen bleiben ohne Kategorie, weil keine Regel den Einkauf kennt (#3735), und zählen bis zur Zuordnung als Einnahme (docs/KATEGORIEROLLEN.md). Keine echten Daten.",
+  "description": "Standardfall Erstattung (#3042, Anwendungsfall „Erstattung zu einer früheren Zahlung“). Eine Fahrt und ihre volle Erstattung tragen dieselbe Bankreferenz (#3705). Der zweite Abruf überlappt und bringt die Teilerstattung eines Kaufs mit eigener Referenz. Erwartet: Fahrt und Erstattung bleiben zwei Buchungen, auch nach dem zweiten Abruf; beide Erstattungen bleiben ohne Kategorie, weil keine Regel den Einkauf kennt (#3735), und zählen bis zur Zuordnung als Einnahme (docs/KATEGORIEROLLEN.md). Keine echten Daten.",
   "fetches": [
     {
       "accounts": [
