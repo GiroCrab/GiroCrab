@@ -1072,7 +1072,7 @@ impl Vault {
                              OR REPLACE(UPPER(IFNULL(a.account_number, '')), ' ', '') LIKE ?{c} ESCAPE '\\'"
                         ));
                         if let Ok(cents) = parse_cents(term) {
-                            args.push(Box::new(cents.abs()));
+                            args.push(Box::new(cents.saturating_abs()));
                             alt.push_str(&format!(" OR ABS(t.amount_cents) = ?{}", args.len()));
                         }
                     }

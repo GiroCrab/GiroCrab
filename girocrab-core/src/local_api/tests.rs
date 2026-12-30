@@ -492,6 +492,41 @@ fn search_cannot_probe_hidden_fields() {
     }
 }
 
+/// The search knows the numbers of the account a booking is on, not those of others.
+#[test]
+fn search_does_not_tell_the_number_of_another_account() {
+    let (_d, v) = demo();
+    let (giro, id) = searchable(&v);
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE accounts SET iban = 'DE91100000000123456789', account_number = '99990000'
+             WHERE id <> ?1",
+            [giro],
+        )
+        .unwrap();
+    share(&v, &[giro], |s| s.share_account_numbers = true);
+    assert!(finds(&v, "77778888", id), "control");
+    for q in ["DE91100000000123456789", "99990000"] {
+        assert!(all_pages(&v, json!({ "search": q }), 500).is_empty(), "{q}");
+    }
+}
+
+/// The smallest number an amount can be read as, for both ways to search.
+#[test]
+fn search_takes_the_smallest_amount() {
+    let (_d, v) = demo();
+    let (giro, _) = searchable(&v);
+    for all in [false, true] {
+        share(&v, &[giro], |s| {
+            s.share_account_numbers = all;
+            s.share_notes = all;
+        });
+        let hits = all_pages(&v, json!({ "search": "-92233720368547758,08" }), 500);
+        assert!(hits.is_empty(), "all shared: {all}");
+    }
+}
+
 /// By default (no numbers, no notes) every hit shows the word that was searched for.
 #[test]
 fn a_hit_shows_what_was_searched() {
@@ -504,8 +539,6 @@ fn a_hit_shows_what_was_searched() {
     );
     assert!(!finds(&v, "Zebrazweck Flusspferd", id));
     assert!(finds(&v, "47,11", id), "the amount");
-    // the smallest number an amount can be read as
-    assert!(!finds(&v, "-92233720368547758,08", id));
     let mut hits = 0;
     for q in ["Miete", "Zebrakonto", "rewe", "DE", "[IBAN]", "12", "INGB"] {
         for t in all_pages(&v, json!({ "search": q }), 7) {
