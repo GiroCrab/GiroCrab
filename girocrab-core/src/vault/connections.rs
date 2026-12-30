@@ -460,6 +460,11 @@ fn deduplicate_inner(conn: &Connection) -> CoreResult<u32> {
         let Some(kind) = ConnectorKind::from_str(&kind_s) else {
             continue;
         };
+        // A DAB access label can coincide with another independent access
+        // after vault sync. Never fold those rows using this display label.
+        if kind == ConnectorKind::Dab {
+            continue;
+        }
         let norm = normalize_login(kind, &login);
         if norm.is_empty() {
             continue;

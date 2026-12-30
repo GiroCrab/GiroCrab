@@ -10,6 +10,8 @@ final class SyncLogTests: XCTestCase {
     override func setUp() async throws {
         model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         XCTAssertEqual(model.vaultState, .open)
+        // These tests inject a finished step without creating a bank session.
+        model.syncVaultRevision = model.vaultRevision
     }
 
     override func tearDown() async throws { model = nil }

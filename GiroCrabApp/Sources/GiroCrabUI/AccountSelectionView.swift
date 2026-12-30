@@ -14,8 +14,9 @@ final class AccountSelectionDraft {
     /// What was on when the list was loaded.
     private var original: Set<String> = []
     private var snapshot: ConnectionAccountSelectionSnapshot?
+    private var needsReplayRetry = false
 
-    var hasChanges: Bool { loaded && enabled != original }
+    var hasChanges: Bool { loaded && (enabled != original || needsReplayRetry) }
 
     /// Held-back accounts start as "Abrufen" off: the user has to opt in.
     func adopt(_ rows: [ConnectionAccountChoice]) {
@@ -61,6 +62,7 @@ final class AccountSelectionDraft {
             }
             if switchedOff { model.showArchivedAccounts = false }
             original = Set(refs)
+            needsReplayRetry = false
             await reload(model: model, connectionId: connectionId)
             error = nil
             model.reloadAll()
@@ -68,18 +70,44 @@ final class AccountSelectionDraft {
         } catch {
             self.error = describe(error)
             // The choice can be stored although a held-back import failed afterwards: go on from there.
-            if let fresh = await stored(model: model, connectionId: connectionId),
-               Set(fresh.choices.filter(\.enabled).map(\.accountRef)) == Set(refs) {
+            if let fresh = await stored(model: model, connectionId: connectionId) {
+                let prior = snapshot
+                let storedAsRequested = prior.map {
+                    fresh.dabIncarnation == $0.dabIncarnation
+                        && Set(fresh.choices.map(\.accountRef)) == Set($0.choices.map(\.accountRef))
+                        && Set(fresh.choices.filter(\.enabled).map(\.accountRef)) == Set(refs)
+                        && Set(fresh.archivedRefs).isDisjoint(with: Set(refs))
+                        && Set($0.archivedRefs).subtracting(refs).isSubset(of: Set(fresh.archivedRefs))
+                } ?? false
+                let changed = prior.map {
+                    fresh.dabIncarnation != $0.dabIncarnation
+                        || Set(fresh.choices.map(\.accountRef)) != Set($0.choices.map(\.accountRef))
+                        || Set(fresh.choices.filter(\.enabled).map(\.accountRef)) != Set($0.choices.filter(\.enabled).map(\.accountRef))
+                        || Set(fresh.choices.filter(\.pending).map(\.accountRef)) != Set($0.choices.filter(\.pending).map(\.accountRef))
+                        || Set(fresh.archivedRefs) != Set($0.archivedRefs)
+                } ?? true
                 snapshot = fresh
-                adopt(fresh.choices)
+                if storedAsRequested || changed {
+                    adopt(fresh.choices)
+                    needsReplayRetry = true
+                    if !storedAsRequested {
+                        // Show the current choice for review; do not silently replay
+                        // the user's stale archive/restore decisions.
+                        self.error = String(localized: "Kontenauswahl geändert. Bitte erneut prüfen.")
+                    }
+                }
+                // A failed write with unchanged data keeps the user's edits.
             }
+            // If recovery cannot read, retain the draft and its prior snapshot.
+            // Core revalidates the DAB snapshot before the next write.
             return false
         }
     }
 
     /// For a sheet's "Speichern": nothing to do (true) unless the selection was changed.
     func saveIfChanged(model: AppModel, connectionId: Int64) async -> Bool {
-        hasChanges ? await save(model: model, connectionId: connectionId) : true
+        guard !saving else { return false }
+        return hasChanges ? await save(model: model, connectionId: connectionId) : true
     }
 }
 

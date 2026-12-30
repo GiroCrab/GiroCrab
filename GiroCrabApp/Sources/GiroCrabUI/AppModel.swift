@@ -28,6 +28,13 @@ public final class AppModel {
         didSet {
             if vault !== oldValue { visaPortalWriteGate = VisaPortalWriteGate() }
             vaultRevision &+= 1
+            // Sync IDs are scoped to one vault revision, including a
+            // single abruf or a batch whose dialog cancellation is suspended.
+            if syncRunActive || syncingConnectionID != nil || activeSession != nil ||
+                webLoginConnection != nil || pendingLogin != nil || setupRequest != nil ||
+                !syncQueue.isEmpty || dabConflictPausedByBrowserID != nil {
+                invalidateSyncForVaultChange()
+            }
             cancelOrderStart()  // a click that waits for the policy check was made for the vault before (also a restore)
             dropWaitingSync()   // so was one that waits for a sync
             selectionKpiTask?.cancel()
@@ -57,6 +64,7 @@ public final class AppModel {
             advanziaWorkflow?.cancel()
             // connection ids belong to one vault: the demo must not show the own vault's progress
             historyIncomplete = [:]
+            historyReports = [:]
             // account ids of another vault: an archived account of this one must not stay in the menu
             if vault !== oldValue { documentAccountIDs = [] }
             refreshSelectedAccountEligibility()
@@ -1006,13 +1014,19 @@ public final class AppModel {
             // while this one is still being dismissed
             if webLoginConnection == nil, let id = portalBatchConnectionID, let closed = oldValue, closed.id == id {
                 portalBatchConnectionID = nil
-                let generation = syncBatchGeneration
-                let openedAt = portalBatchOpenedAt
-                afterWebLoginDismiss = { [weak self] in
-                    self?.continueSyncBatchAfterPortal(generation: generation, connection: closed, openedAt: openedAt)
+                if closed.connector != .dab {
+                    let generation = syncBatchGeneration
+                    let openedAt = portalBatchOpenedAt
+                    afterWebLoginDismiss = { [weak self] in
+                        self?.continueSyncBatchAfterPortal(generation: generation, connection: closed, openedAt: openedAt)
+                    }
                 }
             }
-            if webLoginConnection == nil, let closed = oldValue { webLoginClosedInSyncRun(closed) }
+            if webLoginConnection == nil, let closed = oldValue {
+                // Inline DAB has no outer sheet dismissal continuation.
+                if closed.connector == .dab { afterWebLoginDismiss = nil }
+                webLoginClosedInSyncRun(closed)
+            }
         }
     }
     /// The portal login "Alle Konten abrufen" opened and waits for (`webLoginConnection`).
@@ -1025,6 +1039,8 @@ public final class AppModel {
     /// Bumped whenever a sync batch starts or ends: a continuation scheduled for an
     /// earlier batch must not resume a later one.
     @ObservationIgnored var syncBatchGeneration = 0
+    /// A dequeued entry was refused because this specific browser prompt was open.
+    @ObservationIgnored var dabConflictPausedByBrowserID: Int64?
     /// Connector key per login (`fints:<BLZ>`, …) for the banking policy.
     var connectionKeys: [Int64: String] = [:]
     /// Showing the throw-away demo vault (also when the own vault is still empty).
@@ -1074,7 +1090,12 @@ public final class AppModel {
     @ObservationIgnored var localApiReloadPending: ObjectIdentifier?
     var activeChallenge: ActiveChallenge?
     var payeeCheck: PendingPayeeCheck?
-    var syncingConnectionID: Int64? { didSet { if syncingConnectionID == nil { resumePaymentLink() } } }
+    var syncingConnectionID: Int64? {
+        didSet {
+            if syncingConnectionID != nil { syncVaultRevision = vaultRevision }
+            else { resumePaymentLink() }
+        }
+    }
     /// The one account the running sync of `syncingConnectionID` covers
     /// ("<Konto> abrufen", statements), nil for the whole login. Set with it by
     /// `startSync`; read only through `isSyncing(_:)` (#1572).
@@ -1248,6 +1269,7 @@ public final class AppModel {
     var syncQueue: [BankConnection] = []
     /// What the login waiting in `syncQueue` outside a run was asked for (`waitsForBankDialog`).
     @ObservationIgnored var queuedSyncTargets = SyncTargets()
+    @ObservationIgnored var queuedSyncSelectedAccountID: Int64?
     /// "Alle abrufen" over several logins: every login with its status. Non-nil keeps the
     /// sync window (`SyncRunSheet`) open, also after the run until the user closes it.
     var syncRun: SyncRun?
@@ -1259,6 +1281,9 @@ public final class AppModel {
     /// Bumped by every sync start, cancel, skip and lock: a deferred step of
     /// an older one (e.g. the end of "Überspringen") checks it before acting.
     @ObservationIgnored var syncGeneration = 0
+    /// Bank dialogs retired by a sync or vault switch can still be closing.
+    /// Their ownership outlives a vault revision; never carry the old connection ID.
+    var closingSyncDialogs = 0
     /// How often a fetch of each login told the state of its history (`rememberHistory`).
     @ObservationIgnored var historyReports: [Int64: Int] = [:]
     /// Security lock for bank connections; tests swap in their own instance.
@@ -2822,7 +2847,7 @@ public final class AppModel {
         batchDraft.pin = ""
         standingDraft = StandingDraft()
         standingOrders = []
-        Task { await session?.cancel() }
+        closeSyncDialog(session)
     }
 
     // MARK: - Off-main vault access

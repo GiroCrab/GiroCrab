@@ -70,6 +70,33 @@ final class AccountSelectionTests: XCTestCase {
         XCTAssertTrue(second, draft.error ?? "")
     }
 
+    #if os(macOS)
+    @MainActor
+    func testStaleDABDraftReloadsBeforeAnotherSave() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let vault = try XCTUnwrap(model.vault)
+        for connection in try vault.listBankConnections() { try vault.deleteBankConnection(connectionId: connection.id) }
+        _ = try vault.addBankConnection(connector: .dab, displayName: "DAB", loginName: "demo")
+        let id = try vault.seedDemoAccountSelection()
+        let draft = AccountSelectionDraft()
+        await draft.load(model: model, connectionId: id)
+        let original = try vault.connectionAccountSelectionSnapshot(connectionId: id)
+        let refs = original.choices.filter(\.enabled).map(\.accountRef)
+        try XCTSkipIf(refs.count < 2)
+        // Another editor disables a different account while this draft is open.
+        draft.enabled.remove(refs[0])
+        _ = try vault.setConnectionAccountChoicesFromSnapshot(connectionId: id, snapshot: original, enabledRefs: Array(refs.dropLast()))
+        let stale = await draft.save(model: model, connectionId: id)
+        XCTAssertFalse(stale)
+        XCTAssertEqual(draft.enabled, Set(refs.dropLast()))
+        XCTAssertTrue(draft.hasChanges, "the current selection must still be confirmed and replayed")
+        // The user explicitly chooses again on the refreshed data.
+        draft.enabled.insert(refs[1])
+        let retry = await draft.save(model: model, connectionId: id)
+        XCTAssertTrue(retry, draft.error ?? "")
+    }
+    #endif
+
     @MainActor
     func testASaveWithoutAStoredStateSaysSo() async throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))

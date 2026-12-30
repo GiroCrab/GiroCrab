@@ -353,6 +353,262 @@ final class SyncBatchTests: XCTestCase {
         XCTAssertEqual(model.syncBatchProgress?.current, 2)
     }
 
+    #if os(iOS)
+    func testDABDoesNotOpenUnsupportedIOSBrowser() {
+        let dab = BankConnection(id: 891, connector: .dab, displayName: "DAB", loginName: "Test access",
+                                 bankCode: "70120400", sfSymbol: "banknote", lastSyncUnix: nil, allAccountsArchived: false)
+        XCTAssertFalse(model.usesPortal(dab))
+        XCTAssertFalse(model.requestBrowserLogin(dab))
+        XCTAssertNil(model.webLoginConnection)
+    }
+    #endif
+
+    #if os(macOS)
+    func testDABLoginRefusesAnotherBrowserOrBatch() throws {
+        let other = try XCTUnwrap(batch.first)
+        let vault = try XCTUnwrap(model.vault)
+        let dabID = try vault.addBankConnection(connector: .dab, displayName: "DAB", loginName: "demo")
+        model.reloadAccounts()
+        let dab = try XCTUnwrap(model.connections.first { $0.id == dabID })
+        model.webLoginConnection = dab
+        XCTAssertEqual(model.webLoginConnection?.id, dabID)
+        model.toast = nil
+        XCTAssertTrue(model.requestBrowserLogin(dab))
+        model.requestSync(dab)
+        XCTAssertNil(model.toast, "same access is an idempotent request")
+        XCTAssertEqual(model.webLoginConnection?.id, dabID)
+        let prompt = PendingLogin(connection: other)
+        model.pendingLogin = prompt
+        XCTAssertFalse(model.canRequestBrowserLogin(other))
+        XCTAssertFalse(model.requestBrowserLogin(other))
+        XCTAssertEqual(model.pendingLogin?.id, prompt.id)
+        model.pendingLogin = nil
+        model.requestSync(other)
+        model.requestSyncAll()
+        XCTAssertEqual(model.webLoginConnection?.id, dabID)
+        XCTAssertNil(model.syncRun)
+        XCTAssertNil(model.syncingConnectionID)
+    }
+
+    func testDirectDABBrowserRespectsInterlockEvenWithoutPortalRouting() throws {
+        let other = try XCTUnwrap(batch.first)
+        let vault = try XCTUnwrap(model.vault)
+        let dabID = try vault.addBankConnection(connector: .dab, displayName: "DAB", loginName: "demo")
+        model.reloadAccounts()
+        let dab = try XCTUnwrap(model.connections.first { $0.id == dabID })
+        XCTAssertFalse(model.usesPortal(dab))
+        model.webLoginConnection = other
+        XCTAssertFalse(model.requestBrowserLogin(dab))
+        XCTAssertEqual(model.webLoginConnection?.id, other.id)
+    }
+
+    func testDABPromptConflictPreservesExistingBrowserPause() throws {
+        let next = try XCTUnwrap(batch.first)
+        let vault = try XCTUnwrap(model.vault)
+        let dabID = try vault.addBankConnection(connector: .dab, displayName: "DAB", loginName: "demo")
+        model.reloadAccounts()
+        let dab = try XCTUnwrap(model.connections.first { $0.id == dabID })
+        model.syncRun = SyncRun(logins: [(dabID, "DAB"), (next.id, next.displayName)])
+        model.syncQueue = [next]
+        model.dabConflictPausedByBrowserID = 9876
+        model.pendingLogin = PendingLogin(connection: next)
+        model.requestSync(dab)
+        XCTAssertEqual(model.dabConflictPausedByBrowserID, 9876)
+        XCTAssertEqual(model.syncRun?.status(of: next.id), .waiting)
+        guard case .skipped? = model.syncRun?.status(of: dabID) else { return XCTFail("conflicting entry not skipped") }
+    }
+
+    func testDABConflictSkipsOnlyDequeuedEntry() throws {
+        let logins = batch
+        try XCTSkipIf(logins.count < 2)
+        let vault = try XCTUnwrap(model.vault)
+        let dabID = try vault.addBankConnection(connector: .dab, displayName: "DAB", loginName: "demo")
+        model.reloadAccounts()
+        let dab = try XCTUnwrap(model.connections.first { $0.id == dabID })
+        let first = logins[0], next = logins[1]
+        model.syncRun = SyncRun(logins: [(first.id, first.displayName), (next.id, next.displayName)])
+        model.syncQueue = [next]
+        model.webLoginConnection = dab
+        model.requestSync(first)
+        guard case .skipped? = model.syncRun?.status(of: first.id) else { return XCTFail("conflicting entry not skipped") }
+        XCTAssertEqual(model.syncRun?.status(of: next.id), .waiting)
+        XCTAssertEqual(model.syncQueue.map(\.id), [next.id])
+        XCTAssertEqual(model.webLoginConnection?.id, dabID)
+        XCTAssertEqual(model.dabConflictPausedByBrowserID, dabID)
+        model.cancelWebLogin()
+        XCTAssertNil(model.dabConflictPausedByBrowserID)
+        XCTAssertTrue(model.syncQueue.isEmpty, "Explicit close advances the paused queue only once")
+    }
+
+    func testDABZeroTransactionCompletionCountsAsFetched() async throws {
+        let vault = try XCTUnwrap(model.vault)
+        let dabID = try vault.addBankConnection(connector: .dab, displayName: "DAB", loginName: "demo")
+        model.reloadAccounts()
+        let dab = try XCTUnwrap(model.connections.first { $0.id == dabID })
+        model.syncRun = SyncRun(logins: [(dabID, "DAB")])
+        model.syncRun?.start(dabID)
+        model.webLoginConnection = dab
+        model.completeDABLogin(dab, imported: 0)
+        // The row is terminal before another browser request can interleave.
+        XCTAssertEqual(model.syncRun?.isFinished, true)
+        XCTAssertNil(model.webLoginConnection)
+        guard case .done(let imported, _)? = model.syncRun?.status(of: dabID) else {
+            return XCTFail("DAB completion with no new transactions must not be skipped")
+        }
+        XCTAssertEqual(imported, 0)
+    }
+
+    func testRetryDuringDABRunStaysQueued() throws {
+        let other = try XCTUnwrap(batch.first)
+        let vault = try XCTUnwrap(model.vault)
+        let dabID = try vault.addBankConnection(connector: .dab, displayName: "DAB", loginName: "demo")
+        model.reloadAccounts()
+        let dab = try XCTUnwrap(model.connections.first { $0.id == dabID })
+        model.syncRun = SyncRun(logins: [(other.id, other.displayName), (dabID, "DAB")])
+        model.syncRun?.skip(other.id, reason: "Test")
+        model.syncRun?.start(dabID)
+        model.webLoginConnection = dab
+        model.retryInSyncRun(other.id)
+        XCTAssertEqual(model.syncRun?.status(of: other.id), .waiting)
+        XCTAssertEqual(model.syncQueue.map(\.id), [other.id])
+        XCTAssertEqual(model.webLoginConnection?.id, dabID)
+    }
+
+    func testDABPausedQueueSurvivesCompetingBrowserClose() async throws {
+        let logins = batch
+        try XCTSkipIf(logins.count < 2)
+        let vault = try XCTUnwrap(model.vault)
+        let dabID = try vault.addBankConnection(connector: .dab, displayName: "DAB", loginName: "demo")
+        model.reloadAccounts()
+        let dab = try XCTUnwrap(model.connections.first { $0.id == dabID })
+        let first = logins[0], next = logins[1]
+        model.syncRun = SyncRun(logins: [(first.id, first.displayName), (next.id, next.displayName)])
+        model.syncQueue = [next]
+        model.webLoginConnection = dab
+        model.requestSync(first)
+        XCTAssertEqual(model.dabConflictPausedByBrowserID, dabID)
+        model.webLoginConnection = nil
+        // The scheduled continuation must not advance over another browser.
+        model.webLoginConnection = first
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(model.syncQueue.map(\.id), [next.id])
+        XCTAssertEqual(model.dabConflictPausedByBrowserID, dabID)
+        model.webLoginConnection = nil
+        try await waitUntil("paused queue resumed") { model.syncQueue.isEmpty }
+        XCTAssertNil(model.dabConflictPausedByBrowserID)
+    }
+
+    func testDirectDABBrowserDoesNotTakeOverWaitingBatch() throws {
+        let other = try XCTUnwrap(batch.first)
+        let vault = try XCTUnwrap(model.vault)
+        let dabID = try vault.addBankConnection(connector: .dab, displayName: "DAB", loginName: "demo")
+        model.reloadAccounts()
+        let dab = try XCTUnwrap(model.connections.first { $0.id == dabID })
+        model.syncRun = SyncRun(logins: [(other.id, other.displayName), (dab.id, dab.displayName)])
+        model.syncQueue = [dab]
+        XCTAssertFalse(model.canRequestBrowserLogin(dab))
+        XCTAssertFalse(model.requestBrowserLogin(dab))
+        XCTAssertNil(model.webLoginConnection)
+        XCTAssertEqual(model.syncRun?.status(of: dab.id), .waiting)
+        XCTAssertEqual(model.syncQueue.map(\.id), [dab.id])
+    }
+
+    func testUnrelatedBrowserCloseDoesNotAdvanceIdleRun() async throws {
+        let logins = batch
+        try XCTSkipIf(logins.count < 2)
+        let first = logins[0], next = logins[1]
+        model.syncRun = SyncRun(logins: [(first.id, first.displayName), (next.id, next.displayName)])
+        model.syncQueue = [next]
+        model.webLoginConnection = first
+        model.webLoginConnection = nil
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(model.syncQueue.map(\.id), [next.id])
+        XCTAssertNil(model.syncRun?.running)
+    }
+
+    func testInlineDABCompletionDiscardsStalePortalCallback() throws {
+        let vault = try XCTUnwrap(model.vault)
+        let dabID = try vault.addBankConnection(connector: .dab, displayName: "DAB", loginName: "demo")
+        model.reloadAccounts()
+        let dab = try XCTUnwrap(model.connections.first { $0.id == dabID })
+        model.syncRun = SyncRun(logins: [(dabID, "DAB")])
+        model.syncRun?.start(dabID)
+        model.webLoginConnection = dab
+        model.portalBatchConnectionID = dabID
+        model.afterWebLoginDismiss = { XCTFail("Inline DAB must never invoke an old sheet callback") }
+        model.failDABLogin(dab)
+        XCTAssertNil(model.afterWebLoginDismiss)
+        XCTAssertNil(model.webLoginConnection)
+        XCTAssertNil(model.portalBatchConnectionID)
+        XCTAssertEqual(model.syncRun?.failedCount, 1)
+    }
+
+    func testDABClosedBrowserCannotAdvanceAfterVaultRevisionChange() async throws {
+        let next = try XCTUnwrap(batch.first)
+        let vault = try XCTUnwrap(model.vault)
+        let dabID = try vault.addBankConnection(connector: .dab, displayName: "DAB", loginName: "demo")
+        model.reloadAccounts()
+        let dab = try XCTUnwrap(model.connections.first { $0.id == dabID })
+        model.syncRun = SyncRun(logins: [(dabID, "DAB"), (next.id, next.displayName)])
+        model.syncRun?.start(dabID)
+        model.syncQueue = [next]
+        model.webLoginConnection = dab
+        model.endPortalBatch(for: dab)
+        model.webLoginImportedInSyncRun(dabID, imported: 0)
+        model.webLoginConnection = nil
+        // The browser-close continuation has been queued but has not run yet.
+        model.useVault(vault, demo: true)
+        XCTAssertNil(model.syncRun)
+        XCTAssertTrue(model.syncQueue.isEmpty)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertNil(model.syncingConnectionID)
+        XCTAssertNil(model.webLoginConnection)
+        XCTAssertNil(model.activeChallenge)
+    }
+
+    func testDABVaultRevisionChangeClearsOldRun() throws {
+        let vault = try XCTUnwrap(model.vault)
+        let dabID = try vault.addBankConnection(connector: .dab, displayName: "DAB", loginName: "demo")
+        model.reloadAccounts()
+        let dab = try XCTUnwrap(model.connections.first { $0.id == dabID })
+        model.syncRun = SyncRun(logins: [(dabID, "DAB")])
+        model.syncRun?.start(dabID)
+        model.webLoginConnection = dab
+        model.portalBatchConnectionID = dabID
+        model.afterWebLoginDismiss = { XCTFail("Old vault callback must not run") }
+        // Even a revision change retaining the same core object invalidates the sheet.
+        model.useVault(vault, demo: true)
+        XCTAssertNil(model.webLoginConnection)
+        XCTAssertNil(model.syncRun)
+        XCTAssertNil(model.portalBatchConnectionID)
+        XCTAssertNil(model.afterWebLoginDismiss)
+    }
+
+    func testDABFailureDoesNotAdvanceAnotherRunningLogin() throws {
+        let other = try XCTUnwrap(batch.first)
+        let vault = try XCTUnwrap(model.vault)
+        let dabID = try vault.addBankConnection(connector: .dab, displayName: "DAB", loginName: "demo")
+        model.reloadAccounts()
+        let dab = try XCTUnwrap(model.connections.first { $0.id == dabID })
+        var run = SyncRun(logins: [(other.id, other.displayName), (dab.id, dab.displayName)])
+        run.start(other.id)
+        model.syncRun = run
+        model.syncQueue = [dab]
+        model.portalBatchConnectionID = dabID
+        model.webLoginConnection = dab
+        model.afterWebLoginDismiss = { XCTFail("Stale portal continuation") }
+        model.failDABLogin(dab)
+        XCTAssertNil(model.afterWebLoginDismiss)
+        XCTAssertEqual(model.syncRun?.status(of: other.id), .running)
+        guard case .failed? = model.syncRun?.status(of: dabID) else { return XCTFail("DAB failure not recorded") }
+        XCTAssertNil(model.webLoginConnection)
+        XCTAssertNil(model.portalBatchConnectionID)
+        XCTAssertTrue(model.syncQueue.isEmpty)
+        let log = try vault.listSyncLog(filter: SyncLogFilter(connectionId: dabID, onlyErrors: true, search: nil, limit: 0))
+        XCTAssertEqual(log.first?.outcome, .error)
+    }
+    #endif
+
     /// A browser window closed without a fetch is no success: the login is skipped
     /// (with "Erneut versuchen"), and the run goes on exactly once.
     func testClosingTheBrowserWindowWithoutAnImportSkipsTheLogin() async throws {

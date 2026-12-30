@@ -12,9 +12,9 @@ use rust_decimal::{Decimal, prelude::ToPrimitive};
 use serde::Deserialize;
 use std::{collections::HashSet, sync::Arc};
 
-// Part 1 provides storage but no browser UI. Part 2 enables this on macOS.
+// The browser UI is now included; expose DAB only on macOS.
 // Shared vaults can still contain DAB data, but new browser captures require this flag.
-pub(crate) const AVAILABLE: bool = false;
+pub(crate) const AVAILABLE: bool = cfg!(target_os = "macos");
 
 pub(crate) fn unavailable() -> CoreError {
     CoreError::InvalidInput {
@@ -463,12 +463,54 @@ pub(super) fn live_incarnation(
 
 #[uniffi::export]
 impl Vault {
+    /// Atomically allocate the local Keychain profile for the original live login.
+    pub fn dab_credential_profile(
+        &self,
+        connection_id: i64,
+        incarnation: i64,
+        candidate: String,
+    ) -> CoreResult<String> {
+        if !AVAILABLE {
+            return Err(unavailable());
+        }
+        self.dab_credential_profile_inner(connection_id, incarnation, candidate)
+    }
+
+    /// Revoke the current local credential profile before attempting Keychain
+    /// removal. The abandoned profile is queued even if the operating system
+    /// cannot remove its secret immediately.
+    pub fn dab_rotate_credential_profile(
+        &self,
+        connection_id: i64,
+        incarnation: i64,
+        previous: String,
+        candidate: String,
+    ) -> CoreResult<()> {
+        if !AVAILABLE {
+            return Err(unavailable());
+        }
+        self.dab_rotate_credential_profile_inner(connection_id, incarnation, previous, candidate)
+    }
+
     /// Pin the incarnation of the live login before starting a browser batch.
     pub fn dab_sync_incarnation(&self, connection_id: i64) -> CoreResult<i64> {
         if !AVAILABLE {
             return Err(unavailable());
         }
         self.dab_sync_incarnation_inner(connection_id)
+    }
+
+    /// Confirm that an entirely excluded bank inventory hides no active known
+    /// account. This is a deliberate skip, not a successful data refresh.
+    pub fn dab_has_no_active_accounts(
+        &self,
+        connection_id: i64,
+        incarnation: i64,
+    ) -> CoreResult<bool> {
+        if !AVAILABLE {
+            return Err(unavailable());
+        }
+        self.dab_has_no_active_accounts_inner(connection_id, incarnation)
     }
 
     /// Called only after a full bank inventory was captured successfully.
@@ -499,6 +541,84 @@ impl Vault {
 }
 
 impl Vault {
+    fn dab_credential_profile_inner(
+        &self,
+        connection_id: i64,
+        incarnation: i64,
+        candidate: String,
+    ) -> CoreResult<String> {
+        crate::banking_gate::check_connector("dab")?;
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        if !live_incarnation(&tx, connection_id, incarnation)? {
+            return Err(invalid());
+        }
+        let key = format!("web.portal_store.{connection_id}");
+        let removed = Self::setting_inner(&tx, crate::vault::accounts::DAB_KEYCHAINS_REMOVED)?
+            .unwrap_or_default();
+        let available = |id: &str| {
+            uuid::Uuid::parse_str(id).ok().is_some_and(|uuid| {
+                !removed
+                    .lines()
+                    .any(|entry| uuid::Uuid::parse_str(entry).ok() == Some(uuid))
+            })
+        };
+        let profile = match Self::setting_inner(&tx, &key)? {
+            Some(id) if available(&id) => id,
+            _ => {
+                if !available(&candidate) {
+                    return Err(invalid());
+                }
+                Self::set_setting_inner(&tx, &key, &candidate)?;
+                candidate
+            }
+        };
+        tx.commit()?;
+        Ok(profile)
+    }
+
+    fn dab_rotate_credential_profile_inner(
+        &self,
+        connection_id: i64,
+        incarnation: i64,
+        previous: String,
+        candidate: String,
+    ) -> CoreResult<()> {
+        let previous = uuid::Uuid::parse_str(&previous).map_err(|_| invalid())?;
+        let next = uuid::Uuid::parse_str(&candidate).map_err(|_| invalid())?;
+        if previous == next {
+            return Err(invalid());
+        }
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        let key = format!("web.portal_store.{connection_id}");
+        if !live_incarnation(&tx, connection_id, incarnation)? {
+            return Err(invalid());
+        }
+        let stored = Self::setting_inner(&tx, &key)?.ok_or_else(invalid)?;
+        if uuid::Uuid::parse_str(&stored).ok() != Some(previous) {
+            return Err(invalid());
+        }
+        let queue = crate::vault::accounts::DAB_KEYCHAINS_REMOVED;
+        let mut removed = Self::setting_inner(&tx, queue)?.unwrap_or_default();
+        if removed
+            .lines()
+            .any(|id| uuid::Uuid::parse_str(id).ok() == Some(next))
+        {
+            return Err(invalid());
+        }
+        if !removed.lines().any(|id| id == stored) {
+            if !removed.is_empty() {
+                removed.push('\n');
+            }
+            removed.push_str(&stored);
+            Self::set_setting_inner(&tx, queue, &removed)?;
+        }
+        Self::set_setting_inner(&tx, &key, &candidate)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     fn dab_sync_incarnation_inner(&self, connection_id: i64) -> CoreResult<i64> {
         use rusqlite::OptionalExtension;
         crate::banking_gate::check_connector("dab")?;
@@ -511,6 +631,24 @@ impl Vault {
         )
         .optional()?
         .ok_or_else(invalid)
+    }
+
+    fn dab_has_no_active_accounts_inner(
+        &self,
+        connection_id: i64,
+        incarnation: i64,
+    ) -> CoreResult<bool> {
+        crate::banking_gate::check_connector("dab")?;
+        let db = self.db()?;
+        if !live_incarnation(&db, connection_id, incarnation)? {
+            return Err(invalid());
+        }
+        Ok(!db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM accounts WHERE connection_id=?1
+                AND deleted_ms IS NULL AND archived_unix IS NULL AND access_revoked=0)",
+            [connection_id],
+            |r| r.get::<_, bool>(0),
+        )?)
     }
 
     /// Called only after a full bank inventory was captured successfully.
@@ -930,6 +1068,73 @@ mod tests {
     }
 
     #[test]
+    fn dab_capture_distinguishes_excluded_products_from_pending_and_stored() {
+        let dir = crate::test_support::TempDir::new("dab_excluded");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = test_login(&v);
+        let token = v.dab_sync_incarnation_inner(id).unwrap();
+        let capture = cash_capture("1234567890", "10,00");
+        let first = v
+            .clone()
+            .import_dab_snapshot_inner(id, token, capture.clone())
+            .unwrap();
+        assert_eq!((first.accounts_updated, first.accounts_excluded), (1, 0));
+        assert!(!v.dab_has_no_active_accounts_inner(id, token).unwrap());
+        let account = v.list_accounts().unwrap()[0].id;
+        v.set_account_archived(account, true).unwrap();
+        let archived = v
+            .clone()
+            .import_dab_snapshot_inner(id, token, capture.clone())
+            .unwrap();
+        assert_eq!(
+            (archived.accounts_updated, archived.accounts_excluded),
+            (0, 1)
+        );
+        assert!(v.dab_has_no_active_accounts_inner(id, token).unwrap());
+        assert!(
+            v.complete_dab_account_sync_inner(id, token, vec![])
+                .is_err()
+        );
+        let last: Option<i64> = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT last_sync_unix FROM bank_connections WHERE id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(last, None);
+        v.set_account_archived(account, false).unwrap();
+        let second = {
+            let db = v.db().unwrap();
+            db.execute("INSERT INTO bank_connections(connector,display_name,login_name) VALUES ('dab','Second','Second')", []).unwrap();
+            db.last_insert_rowid()
+        };
+        let second_token = v.dab_sync_incarnation_inner(second).unwrap();
+        let pending = v
+            .clone()
+            .import_dab_snapshot_inner(second, second_token, capture.clone())
+            .unwrap();
+        assert_eq!(
+            (pending.accounts_updated, pending.accounts_excluded),
+            (0, 0)
+        );
+        assert!(v.connection_account_choices(second).unwrap()[0].pending);
+        v.clone()
+            .set_connection_account_choices(second, vec![])
+            .unwrap();
+        let disabled = v
+            .clone()
+            .import_dab_snapshot_inner(second, second_token, capture)
+            .unwrap();
+        assert_eq!(
+            (disabled.accounts_updated, disabled.accounts_excluded),
+            (0, 1)
+        );
+    }
+
+    #[test]
     fn dab_review_stale_selection_keeps_unseen_product_live() {
         let dir = crate::test_support::TempDir::new("dab_stale_selection");
         let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
@@ -1036,6 +1241,14 @@ mod tests {
             .unwrap();
         let before_restore = v.connection_account_selection_snapshot(id).unwrap();
         v.set_account_archived(a, false).unwrap();
+        assert!(
+            !v.connection_account_choices(id)
+                .unwrap()
+                .iter()
+                .find(|c| c.account_ref == "cash:1234567890")
+                .unwrap()
+                .enabled
+        );
         assert!(
             v.clone()
                 .set_connection_account_choices_from_snapshot(
@@ -1334,9 +1547,10 @@ mod tests {
         v.db().unwrap().execute_batch("CREATE TEMP TRIGGER fail_second_dab BEFORE INSERT ON accounts
             WHEN NEW.external_ref='cash:2345678901' BEGIN SELECT RAISE(ABORT, 'test transient failure'); END;").unwrap();
         let refs: Vec<_> = numbers.iter().map(|n| format!("cash:{n}")).collect();
+        let draft = v.connection_account_selection_snapshot(id).unwrap();
         assert!(
             v.clone()
-                .set_connection_account_choices(id, refs.clone())
+                .set_connection_account_choices_from_snapshot(id, draft.clone(), refs.clone())
                 .is_err()
         );
         assert_eq!(v.list_accounts().unwrap().len(), 1);
@@ -1352,7 +1566,17 @@ mod tests {
         v.clone()
             .import_dab_snapshot_inner(id, token, cash_capture(numbers[1], "12,00"))
             .unwrap();
-        v.clone().set_connection_account_choices(id, refs).unwrap();
+        // The pre-commit draft is stale. Refreshing after the committed choice
+        // allows retrying just the remaining capture, not the completed one.
+        assert!(
+            v.clone()
+                .set_connection_account_choices_from_snapshot(id, draft, refs.clone())
+                .is_err()
+        );
+        let current = v.connection_account_selection_snapshot(id).unwrap();
+        v.clone()
+            .set_connection_account_choices_from_snapshot(id, current, refs)
+            .unwrap();
         let accounts = v.list_accounts().unwrap();
         assert_eq!(accounts.len(), 3);
         assert_eq!(
@@ -1491,6 +1715,13 @@ mod tests {
             .add_bank_connection(ConnectorKind::Dab, "DAB".into(), "demo".into())
             .unwrap();
         assert_eq!(v.list_bank_connections().unwrap()[0].id, id);
+        // The magic label still reuses the simulated login on this vault.
+        assert_eq!(
+            v.add_bank_connection(ConnectorKind::Dab, "DAB".into(), " Demo ".into())
+                .unwrap(),
+            id
+        );
+        assert_eq!(v.list_bank_connections().unwrap().len(), 1);
         if !AVAILABLE {
             assert!(v.dab_sync_incarnation(id).is_err());
         }
@@ -1714,6 +1945,36 @@ mod tests {
     }
 
     #[test]
+    fn dab_complete_sync_requires_currency_qualified_refs() {
+        let dir = crate::test_support::TempDir::new("dab_complete_fx");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = test_login(&v);
+        let token = v.dab_sync_incarnation_inner(id).unwrap();
+        let number = "000000001234";
+        for currency in ["EUR", "USD"] {
+            let capture = json!({"product":"cash","currency":currency,"number":number,
+                "opening":"0,00","balance":"0,00","date":"03.02.2026","rows":[]});
+            assert_eq!(
+                v.clone()
+                    .import_dab_snapshot_inner(id, token, capture.to_string())
+                    .unwrap()
+                    .accounts_updated,
+                1
+            );
+        }
+        assert!(
+            v.complete_dab_account_sync_inner(id, token, vec![format!("cash:{number}")])
+                .is_err()
+        );
+        v.complete_dab_account_sync_inner(
+            id,
+            token,
+            vec![format!("cash:{number}"), format!("cash:USD:{number}")],
+        )
+        .unwrap();
+    }
+
+    #[test]
     fn dab_rejects_future_balance_and_out_of_period_booking() {
         let mut c = json!({"product":"cash","currency":"EUR","number":"1234567890","opening":"0,00",
             "balance":"12,34","date":"03.02.2026","rows":[["01.02.2026","12,34","","01.02.2026","","Ertrag"]]});
@@ -1759,6 +2020,124 @@ mod tests {
             .import_dab_snapshot_inner(id, v.dab_sync_incarnation_inner(id).unwrap(), d.to_string())
             .unwrap();
         assert!(v.list_holdings(account).unwrap().is_empty());
+    }
+
+    #[test]
+    fn dab_old_incarnation_cannot_recreate_keychain_mapping() {
+        let dir = crate::test_support::TempDir::new("dab_profile_incarnation");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = test_login(&v);
+        let old = v.dab_sync_incarnation_inner(id).unwrap();
+        let first = uuid::Uuid::new_v4().to_string();
+        assert_eq!(
+            v.dab_credential_profile_inner(id, old, first.clone())
+                .unwrap(),
+            first
+        );
+        v.delete_bank_connection(id).unwrap();
+        let next = uuid::Uuid::new_v4().to_string();
+        assert!(
+            v.dab_credential_profile_inner(id, old, next.clone())
+                .is_err()
+        );
+        crate::sync_merge::revive_connection(&v.db().unwrap(), id).unwrap();
+        let current = v.dab_sync_incarnation_inner(id).unwrap();
+        assert!(
+            v.dab_credential_profile_inner(id, old, next.clone())
+                .is_err()
+        );
+        assert_eq!(
+            v.dab_credential_profile_inner(id, current, next.clone())
+                .unwrap(),
+            next
+        );
+        assert!(
+            v.get_setting("web.dab_keychain.removed".into())
+                .unwrap()
+                .unwrap()
+                .contains(&first)
+        );
+    }
+
+    #[test]
+    fn dab_profile_allocation_never_reuses_queued_keychain_uuid() {
+        let dir = crate::test_support::TempDir::new("dab_profile_queued");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = test_login(&v);
+        let incarnation = v.dab_sync_incarnation_inner(id).unwrap();
+        let old = uuid::Uuid::new_v4().to_string();
+        let fresh = uuid::Uuid::new_v4().to_string();
+        v.set_setting(
+            crate::vault::accounts::DAB_KEYCHAINS_REMOVED.into(),
+            old.to_uppercase(),
+        )
+        .unwrap();
+        assert!(
+            v.dab_credential_profile_inner(id, incarnation, old.clone())
+                .is_err()
+        );
+        let key = format!("web.portal_store.{id}");
+        v.set_setting(key.clone(), old.clone()).unwrap();
+        assert!(
+            v.dab_credential_profile_inner(id, incarnation, old.clone())
+                .is_err()
+        );
+        assert_eq!(
+            v.dab_credential_profile_inner(id, incarnation, fresh.clone())
+                .unwrap(),
+            fresh
+        );
+        assert_eq!(v.get_setting(key).unwrap().as_deref(), Some(fresh.as_str()));
+        assert_eq!(
+            v.get_setting(crate::vault::accounts::DAB_KEYCHAINS_REMOVED.into())
+                .unwrap()
+                .as_deref(),
+            Some(old.to_uppercase().as_str())
+        );
+    }
+
+    #[test]
+    fn dab_forgetting_credentials_revokes_mapping_before_cleanup() {
+        let dir = crate::test_support::TempDir::new("dab_profile_forget");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = test_login(&v);
+        let incarnation = v.dab_sync_incarnation_inner(id).unwrap();
+        let old = uuid::Uuid::new_v4().to_string();
+        let next = uuid::Uuid::new_v4().to_string();
+        v.dab_credential_profile_inner(id, incarnation, old.clone())
+            .unwrap();
+        v.dab_rotate_credential_profile_inner(id, incarnation, old.clone(), next.clone())
+            .unwrap();
+        assert_eq!(
+            v.dab_credential_profile_inner(id, incarnation, old.clone())
+                .unwrap(),
+            next
+        );
+        assert!(
+            v.dab_rotate_credential_profile_inner(
+                id,
+                incarnation,
+                old.clone(),
+                uuid::Uuid::new_v4().to_string()
+            )
+            .is_err()
+        );
+        assert!(
+            v.dab_rotate_credential_profile_inner(id, incarnation, next.clone(), old.clone())
+                .is_err()
+        );
+        assert_eq!(
+            v.get_setting("web.dab_keychain.removed".into())
+                .unwrap()
+                .as_deref(),
+            Some(old.as_str())
+        );
+        v.acknowledge_dab_keychain_removals(vec![old]).unwrap();
+        assert!(
+            v.get_setting("web.dab_keychain.removed".into())
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]

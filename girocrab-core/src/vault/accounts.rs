@@ -24,6 +24,9 @@ pub(crate) const IN_TOTAL_SQL: &str =
 /// Setting with the browser data stores of deleted logins (one identifier per line,
 /// #3001): the app removes them and takes them off the list.
 pub(crate) const PORTAL_STORES_REMOVED: &str = "web.portal_store.removed";
+/// DAB keeps its credentials in a separate Keychain entry, not a persistent WebKit store.
+pub(crate) const DAB_KEYCHAINS_REMOVED: &str = "web.dab_keychain.removed";
+const DAB_CLEANUP_MIGRATION: &str = "web.dab_keychain.cleanup_v1";
 /// Which order put each of them there (`<identifier> <order>` per line). Kept apart from the
 /// list: an app version without orders takes a line it cannot read off without removing anything.
 const PORTAL_STORE_ORDERS: &str = "web.portal_store.removed_orders";
@@ -46,6 +49,8 @@ impl Vault {
         if store_id.is_empty() {
             return Ok(());
         }
+        // Classify old mixed entries before appending a new WebKit-only entry.
+        Self::migrate_dab_cleanup_queue_inner(db, true)?;
         let mut listed = Self::portal_store_removals_inner(db)?;
         let order = Some(uuid::Uuid::new_v4().to_string());
         match listed.iter_mut().find(|r| r.store_id == store_id) {
@@ -82,6 +87,44 @@ impl Vault {
         // the list last: an order without its entry does no harm
         Self::set_setting_inner(db, PORTAL_STORE_ORDERS, &orders.join("\n"))?;
         Self::set_setting_inner(db, PORTAL_STORES_REMOVED, &stores.join("\n"))
+    }
+
+    /// Run under the caller's lock and transaction. Empty startup cleanup must not
+    /// write to the vault (a change would schedule iCloud sync, even after a failed restore).
+    /// Before appending a newly typed WebKit entry, finalize migration in that same
+    /// transaction so that a later cleanup cannot mistake the new entry for legacy DAB work.
+    fn migrate_dab_cleanup_queue_inner(
+        db: &Connection,
+        before_new_portal_removal: bool,
+    ) -> CoreResult<()> {
+        if Self::setting_inner(db, DAB_CLEANUP_MIGRATION)?.is_some() {
+            return Ok(());
+        }
+        // Ordered entries are already typed browser/Advanzia work, including
+        // those left by a newer main build before installing a DAB build.
+        let legacy: Vec<_> = Self::portal_store_removals_inner(db)?
+            .into_iter()
+            .filter(|entry| entry.order.is_none())
+            .map(|entry| entry.store_id)
+            .collect();
+        if legacy.is_empty() && !before_new_portal_removal {
+            return Ok(());
+        }
+        if !legacy.is_empty() {
+            let pending = Self::setting_inner(db, DAB_KEYCHAINS_REMOVED)?.unwrap_or_default();
+            let mut ids: Vec<_> = pending.lines().collect();
+            for id in &legacy {
+                if !ids.contains(&id.as_str()) {
+                    ids.push(id.as_str());
+                }
+            }
+            let classified = ids.join("\n");
+            if classified != pending {
+                Self::set_setting_inner(db, DAB_KEYCHAINS_REMOVED, &classified)?;
+            }
+        }
+        Self::set_setting_inner(db, DAB_CLEANUP_MIGRATION, "1")?;
+        Ok(())
     }
 
     /// Fills `initial_balance_cents` from the largest historical absolute
@@ -254,7 +297,33 @@ impl Vault {
         if left != listed {
             Self::set_portal_store_removals(db, &left)?;
         }
+        // DAB's Keychain list is also device-owned. A restored live profile
+        // may once again use an ID retired since the backup was written.
+        let pending = Self::setting_inner(db, DAB_KEYCHAINS_REMOVED)?.unwrap_or_default();
+        let left = Self::dab_keychains_not_in_use(db, &pending)?.join("\n");
+        if left != pending {
+            Self::set_setting_inner(db, DAB_KEYCHAINS_REMOVED, &left)?;
+        }
         Ok(())
+    }
+
+    /// A profile can be restored using a differently cased UUID. Never send
+    /// a deletion for a still-live login to the Keychain worker.
+    fn dab_keychains_not_in_use(db: &Connection, pending: &str) -> CoreResult<Vec<String>> {
+        let mut left = Vec::new();
+        for id in pending.lines().filter(|id| !id.is_empty()) {
+            let live: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM bank_connections b JOIN settings s
+                  ON s.key = 'web.portal_store.' || b.id
+                  WHERE b.deleted_ms IS NULL AND lower(s.value) = lower(?1))",
+                [id],
+                |r| r.get(0),
+            )?;
+            if !live {
+                left.push(id.to_string());
+            }
+        }
+        Ok(left)
     }
 
     /// The entries of `listed` that no live login keeps its browser data or password under.
@@ -309,7 +378,24 @@ impl Vault {
         // moves to the list of stores the app still has to remove
         let store_key = format!("web.portal_store.{connection_id}");
         if let Some(store) = Self::setting_inner(db, &store_key)? {
-            Self::add_portal_store_removal(db, &store)?;
+            let is_dab: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM bank_connections WHERE id = ?1 AND connector = 'dab')",
+                [connection_id],
+                |r| r.get(0),
+            )?;
+            if is_dab {
+                let mut removed =
+                    Self::setting_inner(db, DAB_KEYCHAINS_REMOVED)?.unwrap_or_default();
+                if !removed.lines().any(|l| l == store) {
+                    if !removed.is_empty() {
+                        removed.push('\n');
+                    }
+                    removed.push_str(&store);
+                    Self::set_setting_inner(db, DAB_KEYCHAINS_REMOVED, &removed)?;
+                }
+            } else {
+                Self::add_portal_store_removal(db, &store)?;
+            }
             db.execute("DELETE FROM settings WHERE key = ?1", [store_key])?;
         }
         // stored secrets of this connection (PIN, portal user name `pin.conn.<id>.login`);
@@ -416,6 +502,44 @@ impl Vault {
 #[uniffi::export]
 impl Vault {
     // ---------------------------------------------------------------- bank connections
+
+    /// Older experimental builds queued DAB Keychain UUIDs in the common
+    /// WebKit list. Preserve those obligations once, without acknowledging
+    /// WebKit work or discarding credentials queued during migration.
+    pub fn migrate_dab_cleanup_queue(&self) -> CoreResult<()> {
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        Self::migrate_dab_cleanup_queue_inner(&tx, false)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Pending DAB Keychain work, excluding profiles that a live login uses.
+    pub fn dab_keychain_removals(&self) -> CoreResult<Vec<String>> {
+        let db = self.db()?;
+        let pending = Self::setting_inner(&db, DAB_KEYCHAINS_REMOVED)?.unwrap_or_default();
+        Self::dab_keychains_not_in_use(&db, &pending)
+    }
+
+    /// Acknowledge only completed DAB Keychain entries. Browser cleanup has
+    /// separate, order-aware acknowledgement (`acknowledge_portal_store_removals`).
+    pub fn acknowledge_dab_keychain_removals(&self, removed: Vec<String>) -> CoreResult<()> {
+        let key = DAB_KEYCHAINS_REMOVED;
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        let done: std::collections::HashSet<&str> = removed.iter().map(String::as_str).collect();
+        let pending = Self::setting_inner(&tx, key)?.unwrap_or_default();
+        let remaining = pending
+            .lines()
+            .filter(|id| !done.contains(id))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if remaining != pending {
+            Self::set_setting_inner(&tx, key, &remaining)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
 
     pub fn list_bank_connections(&self) -> Result<Vec<BankConnection>, CoreError> {
         let db = self.db()?;

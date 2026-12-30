@@ -3213,6 +3213,15 @@ fn store_fetch_inner(
         }
         Ok(SyncSummary {
             accounts_updated,
+            accounts_excluded: data
+                .accounts
+                .iter()
+                .filter(|a| {
+                    archived_ids.contains_key(&a.external_ref)
+                        || (blocked_refs.contains(&a.external_ref)
+                            && !pending_refs.contains(&a.external_ref))
+                })
+                .count() as u32,
             transactions_imported: imported,
             transactions_categorized: categorized,
             transactions_skipped_archived: skipped_archived,

@@ -573,6 +573,7 @@ mod tests {
     fn summary() -> SyncSummary {
         SyncSummary {
             accounts_updated: 1,
+            accounts_excluded: 0,
             transactions_imported: 3,
             transactions_categorized: 0,
             transactions_skipped_archived: 0,
