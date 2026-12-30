@@ -44,7 +44,6 @@ import de.girocrab.app.model.Holding
 import de.girocrab.app.model.AccountKind
 import de.girocrab.app.model.ManualLoan
 import de.girocrab.app.model.TangibleAsset
-import de.girocrab.app.model.VaultState
 import de.girocrab.app.ui.theme.LocalGiroColors
 import java.text.NumberFormat
 import java.time.LocalDate
@@ -151,7 +150,7 @@ private fun DepotTab(
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (state.vaultState == VaultState.Own) {
+                if (state.vaultState == de.girocrab.app.model.VaultState.Own) {
                     TextButton(
                         onClick = onRefreshAssetPrices,
                         enabled = !state.assetPriceRefreshing,
