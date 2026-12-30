@@ -324,7 +324,16 @@ fn keep_live_copy(conn: &Connection, keep: i64, dup: i64) -> CoreResult<()> {
         (Some(keep_ms), Some(dup_ms)) => {
             // a third copy may still be in use: then the bookings deleted together with either
             // of these two come back, and the account counts as created after both deletions
-            let newer = keep_ms.max(dup_ms);
+            let mut newer = keep_ms.max(dup_ms);
+            // not the stamp of a booking deleted on its own in the other copy: it stays deleted
+            while conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM transactions WHERE deleted_ms = ?1
+                    AND ((account_id = ?2 AND ?1 != ?3) OR (account_id = ?4 AND ?1 != ?5)))",
+                params![newer, keep, keep_ms, dup, dup_ms],
+                |r| r.get(0),
+            )? {
+                newer += 1;
+            }
             for (id, ms) in [(keep, keep_ms), (dup, dup_ms)] {
                 conn.execute(
                     "UPDATE transactions SET deleted_ms = ?1 WHERE account_id = ?2 AND deleted_ms = ?3",
@@ -334,6 +343,13 @@ fn keep_live_copy(conn: &Connection, keep: i64, dup: i64) -> CoreResult<()> {
             conn.execute(
                 "UPDATE accounts SET deleted_ms = ?1 WHERE id = ?2",
                 params![newer, keep],
+            )?;
+            // the newer archive edit: the copy in use has to go above it
+            conn.execute(
+                "UPDATE accounts AS k SET archived_unix = d.archived_unix,
+                        archived_ms = d.archived_ms, archive_unknown = d.archive_unknown
+                   FROM accounts d WHERE k.id = ?1 AND d.id = ?2 AND d.archived_ms > k.archived_ms",
+                [keep, dup],
             )?;
             return Ok(());
         }
@@ -2071,7 +2087,8 @@ mod tests {
 
     /// A login stored three times, only one copy in use: the bookings of both deleted ones come
     /// back, whichever copies are merged first, and stay after a sync with a device that still has
-    /// the later deletion, its clock running ahead. One deleted on its own stays deleted.
+    /// the later deletion, its clock running ahead. One deleted on its own stays deleted, also at
+    /// the moment of the other copy's deletion, and the account is not archived again.
     #[test]
     fn dedup_keeps_the_bookings_of_two_deleted_copies() {
         let ahead = crate::dates::now_ms() + 600_000;
@@ -2085,13 +2102,21 @@ mod tests {
                  VALUES ({id}, {id}, 900, 'DE1', 'Giro', 1, {deleted});
                  INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, deleted_ms)
                  VALUES ({id}, 'with-{id}', '2026-11-01', -100, {deleted}),
-                        ({id}, 'alone-{id}', '2026-11-02', -200, 40);"
+                        ({id}, 'alone-{id}', '2026-11-02', -200, 40),
+                        ({id}, 'late-{id}', '2026-11-03', -300, {ahead});
+                 UPDATE accounts SET archived_unix = 1, archived_ms = deleted_ms + 5000
+                  WHERE id = {id} AND deleted_ms = {ahead};
+                 DELETE FROM transactions WHERE external_id = 'late-{id}'
+                    AND (SELECT deleted_ms FROM accounts WHERE id = {id}) = {ahead};"
             ))
             .unwrap();
         };
-        let shown = |v: &Vault| -> Vec<String> {
-            v.db()
-                .unwrap()
+        // bookings of the account and whether it is archived
+        let shown = |v: &Vault| -> (Vec<String>, bool) {
+            let db = v.db().unwrap();
+            let archived = "SELECT count(*) FROM accounts WHERE deleted_ms IS NULL AND archived_unix IS NOT NULL";
+            let archived: i64 = db.query_row(archived, [], |r| r.get(0)).unwrap();
+            let bookings = db
                 .prepare(
                     "SELECT t.external_id FROM transactions t JOIN accounts a ON a.id = t.account_id
                       WHERE a.deleted_ms IS NULL AND t.deleted_ms IS NULL ORDER BY 1",
@@ -2100,9 +2125,11 @@ mod tests {
                 .query_map([], |r| r.get(0))
                 .unwrap()
                 .collect::<Result<_, _>>()
-                .unwrap()
+                .unwrap();
+            (bookings, archived > 0)
         };
-        let all = ["with-901", "with-902", "with-903"];
+        let all = ["with-901", "with-902", "with-903"].map(String::from);
+        let all = (all.to_vec(), false);
         for (first, second, live) in [
             (901, 902, 903),
             (902, 901, 903),
