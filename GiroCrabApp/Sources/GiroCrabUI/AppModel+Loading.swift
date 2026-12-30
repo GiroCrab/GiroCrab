@@ -1941,8 +1941,12 @@ extension AppModel {
             if case .accounts = shownSelection, accounts.count > 1 { items.append(("EUR", 0)) }
         }
         let split = HeaderTotal.split(items)
-        return split.others.isEmpty ? nil : split
+        // accounts of one foreign currency only: the sums it replaces count euros (groups) or carry no currency
+        return split.others.isEmpty && split.currency == "EUR" ? nil : split
     }
+
+    /// Currency of `headerBalance`.
+    var headerCurrency: String { headerTotalSplit?.currency ?? balanceCurrency }
 
     var headerBalance: (label: String, cents: Int64)? {
         // An order selection shows its evidence instead of a balance (#337): the
@@ -1965,7 +1969,7 @@ extension AppModel {
         }
         guard !isOrderSelection, let hb = headerBalance else { return nil }
         let split = HeaderTotal.split(AllAccountsTotal.totals(of: allAccounts).map { ($0.currency, $0.cents) })
-        guard split.currency == balanceCurrency, split.cents != hb.cents else { return nil }
+        guard split.currency == headerCurrency, split.cents != hb.cents else { return nil }
         return split.cents
     }
 
@@ -1990,7 +1994,7 @@ extension AppModel {
         guard let hb = headerBalance else { return nil }
         guard !isOrderSelection else { return hb }
         if let split = displayHeaderTotalSplit(showUsedCredit: showUsedCredit) { return (hb.label, split.cents) }
-        return (hb.label, UsedCreditDisplay.adjust(hb.cents, currency: balanceCurrency,
+        return (hb.label, UsedCreditDisplay.adjust(hb.cents, currency: headerCurrency,
                                                  accounts: displayHeaderAccounts, enabled: showUsedCredit))
     }
 
@@ -2001,7 +2005,7 @@ extension AppModel {
         }
         guard !isOrderSelection, let hb = displayHeaderBalance(showUsedCredit: showUsedCredit) else { return nil }
         let split = HeaderTotal.split(AllAccountsTotal.totals(of: allAccounts, showUsedCredit: showUsedCredit))
-        guard split.currency == balanceCurrency, split.cents != hb.cents else { return nil }
+        guard split.currency == headerCurrency, split.cents != hb.cents else { return nil }
         return split.cents
     }
 

@@ -569,6 +569,40 @@ final class AccountGroupsTests: XCTestCase {
         XCTAssertEqual(model.headerBalance?.cents, g.balanceCents)
     }
 
+    /// A group whose accounts all have the same foreign currency shows their sum in it, not zero.
+    func testAGroupOfOneForeignCurrencyShowsItsSum() throws {
+        let vault = try XCTUnwrap(model.vault)
+        let ids = try [700_00, 50_00].map { try vault.createOfflineAccount(name: "Dollar \($0)", kind: .cash, currency: "USD", openingCents: $0) }
+        model.reloadAccounts()
+        let uuid = try XCTUnwrap(model.createUserGroup(name: "Reise (569)", moving: ids[0]))
+        model.sidebarSelection = .userGroup(uuid)
+        XCTAssertEqual(model.bookingBandFigure?.value, Money.format(700_00, currency: "USD"))
+        let second = try XCTUnwrap(model.allAccounts.first { $0.id == ids[1] })
+        model.moveAccount(second.id, to: uuid)
+        XCTAssertEqual(model.bookingBandFigure?.value, Money.format(750_00, currency: "USD"))
+        let header = try DrawnContent(StreamHeaderCard(part: .diagram).environment(try XCTUnwrap(model)).frame(width: 900))
+        XCTAssertFalse(header.contains("Zusätzlich"), header.text)
+
+        // a euro account beside them: the euros, and the dollars next to them
+        let eur = try vault.createOfflineAccount(name: "Euro (569)", kind: .cash, currency: "EUR", openingCents: 5_00)
+        model.reloadAccounts()
+        model.moveAccount(eur, to: uuid)
+        XCTAssertEqual(model.bookingBandFigure?.value, Money.format(5_00, currency: "EUR"))
+        XCTAssertEqual(model.headerTotalSplit?.others.map(\.cents), [750_00])
+    }
+
+    /// „Alle Konten“ with accounts in dollars only does not call them euros.
+    func testAllAccountsInOneForeignCurrencyKeepIt() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--fresh-vault"], environment: [:]))
+        let vault = try XCTUnwrap(model.vault)
+        _ = try vault.createOfflineAccount(name: "Dollar", kind: .cash, currency: "USD", openingCents: 700_00)
+        _ = try vault.createOfflineAccount(name: "Festgeld", kind: .timeDeposit, currency: "USD", openingCents: 100_00)
+        model.reloadAll()
+        model.sidebarSelection = .allAccounts
+        XCTAssertEqual(model.bookingBandFigure?.value, Money.format(700_00, currency: "USD"))
+        XCTAssertEqual(model.headerOverallTotal, 800_00, "the line below, in the same currency")
+    }
+
     // MARK: view switch & per-device state
 
     func testViewChoiceAndCollapseStatePersist() throws {

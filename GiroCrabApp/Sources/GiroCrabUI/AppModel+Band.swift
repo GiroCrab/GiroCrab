@@ -30,7 +30,7 @@ extension AppModel {
                let used = a.usedCreditForDisplay(enabled: showUsedCredit) {
                 return BandFigure(value: Money.format(used, currency: a.currency), caption: String(localized: "Verbraucht"))
             }
-            let currency = isOrderSelection ? orderSelectionCurrency ?? balanceCurrency : balanceCurrency
+            let currency = isOrderSelection ? orderSelectionCurrency ?? headerCurrency : headerCurrency
             return BandFigure(value: Money.format(balance.cents, currency: currency), caption: balance.label)
         }
         return filteredAccountsBandFigure(showUsedCredit: showUsedCredit)
