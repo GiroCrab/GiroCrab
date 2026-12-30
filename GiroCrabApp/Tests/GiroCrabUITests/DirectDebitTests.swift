@@ -137,7 +137,7 @@ final class DirectDebitTests: XCTestCase {
         var changed = model.mandates
         let i = try XCTUnwrap(changed.firstIndex { $0.id == model.collectionLines[0].id })
         changed[i].unclearDues = [day(3)]
-        model.refreshCollectionLines(from: changed)
+        model.refreshCollectionLines(from: changed, of: changed[0].accountId)
         XCTAssertFalse(model.collectionLines[0].included)
         await settle()
         XCTAssertTrue(model.collectionFiles.isEmpty)
@@ -152,7 +152,7 @@ final class DirectDebitTests: XCTestCase {
         var changed = model.mandates
         let i = try XCTUnwrap(changed.firstIndex { $0.id == model.collectionLines[0].id })
         changed[i].unclearDues = [day(3)]
-        model.refreshCollectionLines(from: changed)
+        model.refreshCollectionLines(from: changed, of: changed[0].accountId)
         XCTAssertFalse(model.collectionLines[0].included)
         model.collectionLines[0].included = true
         await settle()
@@ -168,6 +168,7 @@ final class DirectDebitTests: XCTestCase {
             ("name", false, { $0.debtorName = "Anders" }), ("reference", false, { $0.reference = "M-NEU" }),
             ("date", false, { $0.signedDate = "2020-01-02" }), ("scheme", false, { $0.scheme = $0.scheme == .core ? .b2b : .core }),
             ("sequence", false, { $0.nextSequence = "OOFF" }), ("inactive", false, { $0.active = false }),
+            ("one-off", false, { $0.oneOff.toggle() }), ("default purpose", true, { $0.defaultPurpose = "Anders" }),
             ("note", true, { $0.note = "Anders" }), ("default amount", true, { $0.defaultAmountCents = 1 }),
         ]
         await model.reloadMandates()
@@ -176,27 +177,54 @@ final class DirectDebitTests: XCTestCase {
             var now = built
             change(&now)
             XCTAssertNotEqual(now, built, "control: \(name)")
-            XCTAssertEqual(now.givesSameDebit(as: built), same, name)
+            XCTAssertEqual(now.givesSameDebit(as: built, purpose: "Beitrag"), same, name)
         }
+        var empty = try XCTUnwrap(model.mandates.first), other = empty
+        other.defaultPurpose = "Anders"
+        XCTAssertFalse(other.givesSameDebit(as: empty, purpose: " "), "an empty purpose takes the default")
+        empty.defaultPurpose = "Anders"
+        XCTAssertTrue(other.givesSameDebit(as: empty, purpose: " "))
         for (name, kept, change) in changes where ["IBAN", "note"].contains(name) {
             for moment in ["built", "being built", "closed"] {
                 model.openCollection()
                 var changed = model.mandates
                 change(&changed[try XCTUnwrap(changed.firstIndex { $0.id == model.collectionLines[0].id })])
                 model.buildCollection(dueDate: due)
-                if moment == "being built" { model.refreshCollectionLines(from: changed) }
+                if moment == "being built" { model.refreshCollectionLines(from: changed, of: changed[0].accountId) }
                 await settle()
                 if moment != "being built" {
                     XCTAssertFalse(model.collectionFiles.isEmpty, "control: \(name)")
                     model.showCollectionSheet = moment == "built"
-                    model.refreshCollectionLines(from: changed)
+                    model.refreshCollectionLines(from: changed, of: changed[0].accountId)
                     if moment == "closed" { model.reopenCollection() }
                 }
                 XCTAssertEqual(!model.collectionFiles.isEmpty, kept, "\(name), \(moment)")
-                XCTAssertEqual(model.mandateError, kept ? nil : AppModel.collectionStatusChanged, "\(name), \(moment)")
+                XCTAssertEqual(model.mandateError, kept ? nil : AppModel.collectionFilesOutdated, "\(name), \(moment)")
                 XCTAssertTrue(model.collectionLines[0].included, "\(name): the tick stays")
             }
         }
+    }
+
+    /// Deleted on another device, or with a new reference (a new mandate there): neither a line nor a file stays.
+    func testAMandateGoneElsewhereLeavesTheForm() async throws {
+        await model.reloadMandates()
+        model.openCollection()
+        model.buildCollection(dueDate: Calendar.current.date(byAdding: .day, value: 5, to: Date())!)
+        await settle()
+        let before = model.collectionLines.map(\.id), gone = before[0], account = model.collectionLines[0].mandate.accountId
+        model.refreshCollectionLines(from: [], of: account + 1)
+        XCTAssertEqual(model.collectionLines.map(\.id), before, "another account's page says nothing about these")
+        XCTAssertFalse(model.collectionFiles.isEmpty, "control")
+
+        try XCTUnwrap(model.vault).deleteMandate(id: gone)
+        await model.reloadMandates()
+        XCTAssertEqual(model.collectionLines.map(\.id), Array(before.dropFirst()))
+        XCTAssertTrue(model.collectionFiles.isEmpty)
+        XCTAssertEqual(model.mandateError, AppModel.collectionStatusChanged)
+        model.buildCollection(dueDate: Calendar.current.date(byAdding: .day, value: 5, to: Date())!)
+        await settle()
+        XCTAssertFalse(model.collectionFiles.isEmpty, "the others can go out")
+        XCTAssertNil(model.mandateError)
     }
 
     /// The core refuses after the login because a mandate changed: the files must not be saved or marked either.

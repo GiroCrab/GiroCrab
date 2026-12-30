@@ -356,8 +356,10 @@ extension Mandate {
 
     /// Whether a debit file built from `other` is right for this mandate. Everything counts, also what is added to
     /// `Mandate` later, except what no file contains; a new collection is `hasCollectionUnknown`.
-    func givesSameDebit(as other: Mandate) -> Bool {
+    /// `purpose`: what the form says, the default only fills an empty one.
+    func givesSameDebit(as other: Mandate, purpose: String) -> Bool {
         var m = self
+        if !purpose.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { m.defaultPurpose = other.defaultPurpose }
         (m.note, m.defaultAmountCents) = (other.note, other.defaultAmountCents)
         (m.lastCollected, m.unclearDue, m.unclearDues) = (other.lastCollected, other.unclearDue, other.unclearDues)
         return m == other

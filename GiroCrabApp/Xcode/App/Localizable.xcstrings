@@ -17810,6 +17810,17 @@
         }
       }
     },
+    "Ein Mandat hat sich geändert, die Dateien wurden deshalb verworfen. Bitte prüfen und neu erzeugen, aber nicht, wenn sie schon bei der Bank eingereicht sind." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A mandate has changed, so the files were discarded. Please check and create them again, but not if they have already been submitted to the bank."
+          }
+        }
+      }
+    },
     "Ein Passwort ist gespeichert." : {
       "extractionState" : "manual",
       "localizations" : {

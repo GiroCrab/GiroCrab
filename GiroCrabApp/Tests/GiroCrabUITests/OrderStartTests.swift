@@ -466,7 +466,7 @@ final class OrderStartTests: XCTestCase {
         XCTAssertNil(model.activeTransfer)
         XCTAssertTrue(model.showCollectionSheet)
         XCTAssertTrue(model.collectionFiles.isEmpty, "they have the old IBAN")
-        XCTAssertEqual(model.mandateError, AppModel.collectionStatusChanged)
+        XCTAssertEqual(model.mandateError, AppModel.collectionFilesOutdated)
         XCTAssertEqual(model.collectionLines.first { $0.id == old.id }?.mandate.debtorIban, draft.iban, "the form shows the new one")
 
         // built again it goes out
@@ -508,10 +508,10 @@ final class OrderStartTests: XCTestCase {
         elsewhere.lastCollected = day(5)
         XCTAssertEqual(elsewhere.openCollectionHint, hint, "control")
         model.mandateError = "Eine ältere Meldung."
-        model.refreshCollectionLines(from: [elsewhere])
+        model.refreshCollectionLines(from: model.mandates.map { $0.id == elsewhere.id ? elsewhere : $0 }, of: elsewhere.accountId)
         XCTAssertFalse(model.collectionLines[i].included)
         XCTAssertEqual(model.mandateError, "Eine ältere Meldung. " + AppModel.collectionStatusChanged)
-        model.refreshCollectionLines(from: [elsewhere])
+        model.refreshCollectionLines(from: model.mandates.map { $0.id == elsewhere.id ? elsewhere : $0 }, of: elsewhere.accountId)
         XCTAssertEqual(model.mandateError, "Eine ältere Meldung. " + AppModel.collectionStatusChanged, "once")
     }
 
@@ -552,7 +552,7 @@ final class OrderStartTests: XCTestCase {
         model.buildCollection(dueDate: due)
         var elsewhere = line.mandate
         elsewhere.lastCollected = DateText.iso(due)
-        model.refreshCollectionLines(from: [elsewhere])
+        model.refreshCollectionLines(from: model.mandates.map { $0.id == elsewhere.id ? elsewhere : $0 }, of: elsewhere.accountId)
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertTrue(model.collectionFiles.isEmpty)
         model.buildCollection(dueDate: due)

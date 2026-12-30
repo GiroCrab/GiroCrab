@@ -35,7 +35,7 @@ extension AppModel {
         guard load > mandatesShown else { return true } // a newer load is already shown
         mandatesShown = load
         mandates = r.0
-        refreshCollectionLines(from: mandates)
+        refreshCollectionLines(from: mandates, of: acc)
         creditorID = r.1
         suggestedCreditorID = r.2
         openMandateReturns = r.3
@@ -47,11 +47,19 @@ extension AppModel {
         String(localized: "Der Status eines Mandats hat sich geändert. Bitte die Auswahl prüfen.")
     }
 
+    static var collectionFilesOutdated: String {
+        String(localized: "Ein Mandat hat sich geändert, die Dateien wurden deshalb verworfen. Bitte prüfen und neu erzeugen, aber nicht, wenn sie schon bei der Bank eingereicht sind.")
+    }
+
     /// The form shows what became of its mandates (a hint, the next sequence type). Entries stay, and so does a tick
-    /// unless the bank has or may have a collection the user was not told about when ticking (#4044).
-    func refreshCollectionLines(from mandates: [Mandate]) {
+    /// unless the bank has or may have a collection the user was not told about when ticking (#4044). A mandate of
+    /// `account` that is gone (deleted on another device; a new reference is a new mandate there) leaves the form.
+    /// `mandates`: all of the account.
+    func refreshCollectionLines(from mandates: [Mandate], of account: Int64) {
         let current = Dictionary(uniqueKeysWithValues: mandates.map { ($0.id, $0) })
-        var unticked = false
+        let gone = { (l: CollectionLine) in l.mandate.accountId == account && current[l.id] == nil }
+        var unticked = collectionLines.contains { $0.included && gone($0) }
+        collectionLines.removeAll(where: gone)
         for i in collectionLines.indices {
             guard let m = current[collectionLines[i].id] else { continue }
             if collectionLines[i].included, m.hasCollectionUnknown(to: collectionLines[i].mandate) {
@@ -64,29 +72,32 @@ extension AppModel {
         if unticked { collectionBuild &+= 1 }
         guard showCollectionSheet, debitRun == nil else { return }
         dropOutdatedFiles()
-        if unticked { tellStatusChanged() }
+        if unticked { tell(Self.collectionStatusChanged) }
     }
 
     /// Next to what the form already says, e.g. that the order was cancelled.
-    private func tellStatusChanged() {
-        if mandateError?.contains(Self.collectionStatusChanged) == true { return }
-        mandateError = [mandateError, Self.collectionStatusChanged].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
+    private func tell(_ change: String) {
+        if mandateError?.contains(change) == true { return }
+        mandateError = [mandateError, change].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
     }
 
-    /// Whether the file still says what the form shows: its mandates are ticked and as they were when it was built
-    /// (another device can have changed the IBAN since). Only such a file may be saved, marked or submitted.
-    func isCurrent(_ file: DebitFile) -> Bool {
-        let ticked = Dictionary(uniqueKeysWithValues: collectionLines.filter(\.included).map { ($0.id, $0.mandate) })
-        return file.mandateIds.allSatisfy { id in
-            guard let now = ticked[id], let built = collectionFileMandates[id] else { return false }
-            return now.givesSameDebit(as: built)
+    /// Why the files must not be used any more, else nil: a mandate in them is no longer ticked, or not as it was when
+    /// they were built (another device can have changed its IBAN since).
+    func whatChanged(since files: [DebitFile]) -> String? {
+        let ticked = Dictionary(uniqueKeysWithValues: collectionLines.filter(\.included).map { ($0.id, $0) })
+        let ids = files.flatMap(\.mandateIds)
+        guard ids.allSatisfy({ ticked[$0] != nil }) else { return Self.collectionStatusChanged }
+        let same = ids.allSatisfy { id in
+            guard let line = ticked[id], let built = collectionFileMandates[id] else { return false }
+            return line.mandate.givesSameDebit(as: built, purpose: line.purpose)
         }
+        return same ? nil : Self.collectionFilesOutdated
     }
 
     private func dropOutdatedFiles() {
-        if collectionFiles.allSatisfy(isCurrent) { return }
+        guard let change = whatChanged(since: collectionFiles) else { return }
         collectionFiles = []
-        tellStatusChanged()
+        tell(change)
     }
 
     /// Open returns of one mandate, newest first.

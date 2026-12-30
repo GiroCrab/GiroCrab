@@ -86,6 +86,8 @@ struct CollectionSheet: View {
         .fileExporter(isPresented: Binding(get: { exporting != nil }, set: { if !$0 { exporting = nil } }),
                       document: XMLFileDocument(data: Data((exporting?.xml ?? "").utf8)), contentType: .xml,
                       defaultFilename: exporting?.fileName ?? "lastschrift.xml") { _ in exporting = nil }
+        // files dropped (a mandate changed, another date): nothing of them is saved or confirmed any more
+        .onChange(of: model.collectionFiles.isEmpty) { _, none in if none { exporting = nil; b2bConfirmed = false } }
     }
 
     private var filesList: some View {
