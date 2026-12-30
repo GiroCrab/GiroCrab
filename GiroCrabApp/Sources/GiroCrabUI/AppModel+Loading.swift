@@ -1232,7 +1232,10 @@ extension AppModel {
                 self.dropPendingPage()
                 self.scopeLoadTask = nil // done: a ⌘A taken over by `publish` may load the rest
                 self.publish(p, filter: filter, held: read)
-                // selectionFlow always uses scope .all and is unchanged here.
+                if case .tag = self.sidebarSelection { // its tiles count the list, which a tag edit or a search changes
+                    self.selectionFlow = (p.flow.consumptionCents, p.flow.investedCents, p.flow.incomeCents)
+                }
+                // elsewhere selectionFlow uses scope .all and is unchanged here
             } catch {
                 guard !Task.isCancelled, let self else { return }
                 // no new list: a ⌘A waiting for it ends with the error (#1696)

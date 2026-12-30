@@ -1243,8 +1243,7 @@ extension CategoryReplacement {
 /// What the sums of the sidebar's tags were read for.
 struct TagSumsRequest: Equatable {
     let filter: BookingFilter
-    let tags: [GiroCrabCore.Tag]
-    let revision, vaultRevision, totalsVersion: Int
+    let tagsRevision, revision, vaultRevision, totalsVersion: Int
 }
 
 extension Vault {

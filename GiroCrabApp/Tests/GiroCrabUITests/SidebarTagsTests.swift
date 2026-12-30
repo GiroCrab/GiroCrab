@@ -146,14 +146,116 @@ final class SidebarTagsTests: XCTestCase {
     func testLateSumsAreDropped() async throws {
         let model = demo()
         model.tagsCollapsed = false
-        await model.loadTagSums()
-        let whole = model.tagSums
-        model.period = .months12
-        let late = Task { await model.loadTagSums() }
-        await Task.yield() // the read of twelve months is on its way
-        model.period = .all
-        await late.value
+        // only the list of a tag has a period of its own that the sums follow
+        model.sidebarSelection = .tag(try tag("Urlaub", model))
+        func sums(_ period: Period) async -> [Int64: TagTotal] {
+            model.period = period
+            await awaitList(model)
+            await model.loadTagSums()
+            return model.tagSums
+        }
+        let year = await sums(.year(2000)), late = try XCTUnwrap(model.tagSumsRequest)
+        let whole = await sums(.all)
+        XCTAssertNotEqual(whole, year, "precondition: the late sums are others")
+        await model.loadTagSums(late)
         XCTAssertEqual(model.tagSums, whole)
+    }
+
+    /// The number of bookings of a tag stays the same here, its sum does not.
+    func testTheSumsAreReadAgainAfterEveryTagEdit() async throws {
+        let model = demo()
+        let vault = try XCTUnwrap(model.vault), account = try XCTUnwrap(model.allAccounts.first { $0.name == "Bargeld" })
+        func book(_ cents: Int64) throws -> Int64 { try vault.saveManualBooking(accountId: account.id, bookingId: nil, setup: setup(cents)) }
+        let split = try book(-30_00), first = try book(-5_00), other = try book(-7_00)
+        try vault.setTransactionSplits(transactionId: split, splits: [
+            TransactionSplitInput(uuid: nil, categoryId: nil, amountCents: -20_00, note: ""),
+            TransactionSplitInput(uuid: nil, categoryId: nil, amountCents: -10_00, note: "")])
+        let trip = try vault.createTag(name: "Reise", colorHex: "").id
+        model.reloadTags()
+        model.reloadBookings()
+        model.tagsCollapsed = false
+        let booking = try XCTUnwrap(try vault.listBookingsByIds(ids: [split]).first)
+        for (part, sum) in zip(booking.parts, [-20_00, -30_00] as [Int64]) {
+            model.addPartTag(named: "Reise", to: part, of: booking)
+            await model.loadTagSums()
+            XCTAssertEqual(model.tags.first { $0.id == trip }?.bookingCount, 1)
+            XCTAssertEqual(model.tagSums[trip]?.sumCents, sum)
+        }
+        model.removePartTag(trip, from: booking.parts[0], of: booking)
+        model.addTag(trip, to: [first])
+        await model.loadTagSums()
+        XCTAssertEqual(model.tagSums[trip]?.sumCents, -15_00)
+        model.tagsCollapsed = true
+        model.removeTag(trip, from: [first])
+        model.addTag(trip, to: [other])
+        model.tagsCollapsed = false
+        await model.loadTagSums()
+        XCTAssertEqual(model.tagSums[trip]?.sumCents, -17_00, "edited while folded")
+    }
+
+    /// The figures above the list count the list: after a tag edit and during a search.
+    func testTheFiguresFollowTheListOfATag() async throws {
+        let model = demo()
+        let auto = try tag("Auto", model)
+        model.sidebarSelection = .tag(auto)
+        await awaitList(model)
+        func assertFigures(_ step: String) throws {
+            let flow = try XCTUnwrap(model.page?.flow)
+            XCTAssertEqual([model.consumptionThisMonth, model.investedThisMonth, model.incomeThisMonth],
+                           [flow.consumptionCents, flow.investedCents, flow.incomeCents], step)
+        }
+        let before = model.consumptionThisMonth
+        let expense = try XCTUnwrap(model.bookings.first { $0.amountCents < 0 && $0.splitCount == 0 })
+        model.removeTag(auto, from: [expense.id])
+        await awaitList(model)
+        XCTAssertNotEqual(model.consumptionThisMonth, before)
+        try assertFigures("tag taken off")
+        let after = model.consumptionThisMonth
+        model.searchText = try XCTUnwrap(model.bookings.first { $0.counterparty != model.bookings.last?.counterparty }?.counterparty)
+        model.reloadListInBackground()
+        await awaitList(model)
+        XCTAssertNotEqual(model.consumptionThisMonth, after)
+        try assertFigures("search")
+    }
+
+    /// Several bookings of a tag's list get one tag after the other.
+    func testTaggingInATagKeepsTheMultipleSelection() async throws {
+        let model = demo()
+        let auto = try tag("Auto", model), family = try tag("Familie", model)
+        model.sidebarSelection = .tag(auto)
+        await awaitList(model)
+        let chosen = Set(model.bookings.filter { $0.splitCount == 0 }.prefix(3).map(\.id))
+        XCTAssertEqual(chosen.count, 3)
+        model.selectedBookingID = model.bookings.first { chosen.contains($0.id) }?.id
+        model.selectedBookingIDs = chosen
+        model.addTag(family, to: Array(chosen))
+        await awaitList(model)
+        XCTAssertEqual(model.selectedBookingIDs, chosen)
+        let gone = try XCTUnwrap(chosen.first { $0 != model.selectedBookingID })
+        model.removeTag(auto, from: [gone])
+        await awaitList(model)
+        XCTAssertEqual(model.selectedBookingIDs, chosen.subtracting([gone]), "what is left of it")
+    }
+
+    /// A refund linked to an expense lowers it in the row, the header and the list alike.
+    func testALinkedRefundCountsTheSameInRowAndHeader() async throws {
+        let model = demo()
+        let vault = try XCTUnwrap(model.vault), account = try XCTUnwrap(model.allAccounts.first { $0.name == "Bargeld" })
+        let expense = try vault.saveManualBooking(accountId: account.id, bookingId: nil, setup: setup(-60_00))
+        let refund = try vault.saveManualBooking(accountId: account.id, bookingId: nil, setup: setup(40_00))
+        let trip = try vault.createTag(name: "Reise", colorHex: "").id
+        try vault.setBookingTags(bookingId: expense, tagIds: [trip])
+        try vault.setNetRefundsInStats(on: true)
+        await model.linkRefund(RefundEndpointPair(bookingID: refund, ownPart: "", paysBack: true, candidate: RefundCandidate(
+            transactionId: expense, part: "", partLabel: "", accountId: account.id, bookingDate: DateText.iso(Date()), counterparty: "Laden",
+            merchantName: "", amountCents: -60_00, openCents: 60_00, currency: "EUR", categoryId: nil)))
+        model.reloadTags()
+        model.tagsCollapsed = false
+        model.sidebarSelection = .tag(trip)
+        await awaitList(model)
+        await model.loadTagSums()
+        XCTAssertEqual(model.tagSums[trip]?.sumCents, -20_00)
+        XCTAssertEqual(model.headerBalance?.cents, -20_00)
     }
 
     private func setup(_ cents: Int64) -> ManualBookingSetup {
@@ -236,6 +338,16 @@ final class SidebarTagsTests: XCTestCase {
         XCTAssertEqual(model.titlePrivacy, .tagNames)
         model.sidebarSelection = .allAccounts
         XCTAssertEqual(model.titlePrivacy, .labels)
+    }
+
+    /// A tag has no pin for its filters, so no separator stands alone at the start of the filter row.
+    func testTheFilterRowOfATagStartsWithAFilter() throws {
+        let model = demo(), rows = BookingHeaderLayout().visibleRows
+        XCTAssertEqual(Array(rows.prefix(2)), [.item(.categorySums), .separator("standard")])
+        model.sidebarSelection = .category(try XCTUnwrap(model.categoryTree.first).id)
+        XCTAssertEqual(model.offeredHeaderRows(rows), rows)
+        model.sidebarSelection = .tag(try XCTUnwrap(model.tags.first).id)
+        XCTAssertEqual(model.offeredHeaderRows(rows), Array(rows.dropFirst(2)))
     }
 
     func testClickingATagReplacesTheSelection() {

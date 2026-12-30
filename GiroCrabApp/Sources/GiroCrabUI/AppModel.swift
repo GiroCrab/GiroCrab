@@ -151,6 +151,8 @@ public final class AppModel {
     @ObservationIgnored var otherCurrenciesTask: Task<Void, Never>?
     /// Live tags in list order with their booking counts (#228).
     var tags: [GiroCrabCore.Tag] = []
+    /// Counts the writes of tags (`reloadTags`): their number of bookings can stay the same.
+    var tagsRevision = 0
     var categoryTree: [CategoryNode] = []
     var bookings: [Booking] = [] {
         didSet {

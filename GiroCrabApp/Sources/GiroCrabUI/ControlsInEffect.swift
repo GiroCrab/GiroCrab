@@ -16,6 +16,18 @@ extension AppModel {
         }
     }
 
+    /// What stands in the filter row. A tag's list has no pin or switch for the sums on the left, so the separator after
+    /// it would open the row.
+    func offeredHeaderRows(_ rows: [BookingHeaderLayout.Row]) -> [BookingHeaderLayout.Row] {
+        let hasSumsControl = showsCategorySumsPin || showsCategorySumsSwitch
+        let offered = rows.filter {
+            guard case .item(let item) = $0 else { return true }
+            return offersHeaderItem(item) && (item != .categorySums || hasSumsControl)
+        }
+        guard !hasSumsControl else { return offered }
+        return Array(offered.drop { if case .separator = $0 { true } else { false } })
+    }
+
     /// What the filter menu shows on its button: only filters that work on the open page, the direction only when
     /// no control of its own names it.
     func filterMenuLabel(directionShown: Bool) -> (title: String, symbol: String, active: Bool) {

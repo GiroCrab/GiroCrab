@@ -9,7 +9,9 @@ extension AppModel {
     static let tagPalette = ["#2E86DE", "#27AE60", "#E67E22", "#8E44AD", "#C0392B", "#16A085", "#D4AC0D", "#7F8C8D"]
 
     /// The tag list with booking counts: one indexed aggregate, cheap enough for the main thread.
+    /// Every write of tags calls it, so the sums in the sidebar are read again.
     func reloadTags() {
+        tagsRevision &+= 1
         guard let vault else { tags = []; return }
         runCore { tags = try vault.listTags() }
         // a deleted or merged tag leaves the list filter
@@ -30,13 +32,17 @@ extension AppModel {
             search: nil, dateFrom: query.from, dateTo: query.to, limit: 0, offset: 0, scope: scope,
             merchantKey: nil, direction: query.filter.direction, checked: query.filter.checked, wholeDays: false,
             amountMinCents: query.filter.amount.minCents, amountMaxCents: query.filter.amount.maxCents)
-        return TagSumsRequest(filter: filter, tags: tags, revision: refundRevision, vaultRevision: vaultRevision,
+        return TagSumsRequest(filter: filter, tagsRevision: tagsRevision, revision: refundRevision, vaultRevision: vaultRevision,
                               totalsVersion: totalsVersion)
     }
 
     /// Reads the sums off the main thread (one pass over the bookings); the old ones stay until then.
     func loadTagSums() async {
         guard let request = tagSumsRequest, request != tagSumsLoaded else { return }
+        await loadTagSums(request)
+    }
+
+    func loadTagSums(_ request: TagSumsRequest) async {
         guard let rows = try? await vaultOffMain({ try $0.tagTotals(filter: request.filter) }),
               !Task.isCancelled, request == tagSumsRequest else { return }
         tagSumsLoaded = request
@@ -44,9 +50,10 @@ extension AppModel {
         if sums != tagSums { tagSums = sums }
     }
 
-    /// The list of a tag holds other bookings after the tags of one changed.
+    /// The list of a tag holds other bookings after the tags of one changed. What stays of a multiple selection stays selected.
     private func reloadListOfTag() {
-        if case .tag = sidebarSelection { reloadListInBackground() }
+        guard case .tag = sidebarSelection else { return }
+        if selectionLoadTask != nil { startSelectionLoad() } else { reloadScopeBookings() }
     }
 
     // MARK: - Tag filter of the booking list (#228, part 3)
