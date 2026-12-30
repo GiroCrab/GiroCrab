@@ -1116,16 +1116,19 @@ public final class AppModel {
     var toastHiding: [String]?
     /// The toast says that something was left unchanged: no success checkmark.
     var toastIsNotice = false
-    /// Text of the error alert. Clearing it also clears title and retry.
+    /// Text of the error alert. Setting it is a new error, so title, retry and alternatives come after it.
     var errorMessage: String? {
         didSet {
-            guard errorMessage == nil else { return }
-            let onClose = errorOnClose
             errorTitle = nil; errorRetry = nil; errorAlternatives = []
-            errorCloseTitle = nil; errorOnClose = nil
+            errorCloseTitle = nil
+            guard errorMessage == nil else { errorNumber += 1; return }
+            let onClose = errorOnClose
+            errorOnClose = nil
             onClose?()
         }
     }
+    /// Tells two errors with the same text apart (`ModelErrorAlert`).
+    private(set) var errorNumber = 0
     /// Title of the closing button (nil = "OK").
     var errorCloseTitle: String?
     /// Runs when the alert is closed with that button (not with retry or an alternative):
