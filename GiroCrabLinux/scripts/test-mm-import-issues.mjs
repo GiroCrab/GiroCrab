@@ -83,6 +83,7 @@ test("issue details redact the counterparty and amount with the correct privacy 
     const headingMarker = bodyAfter("Sensitive", view.slice(view.indexOf("text: issueGroup.modelData.title")));
     const sensitive = readFileSync(new URL("../qml/Sensitive.qml", import.meta.url), "utf8");
     const visible = sensitive.match(/\bvisible: ([\s\S]*?)\n    z:/)[1];
+    const mask = sensitive.match(/property int mask: ([\s\S]*?)\n    \/\/\//)[1];
     const app = readFileSync(new URL("../qml/AppModel.qml", import.meta.url), "utf8");
     const effectiveRedaction = app.match(/readonly property int effectiveRedaction: (.*)/)[1];
     const modelData = { name: "A B", amount_cents: -12345 };
@@ -91,10 +92,13 @@ test("issue details redact the counterparty and amount with the correct privacy 
         const scope = vm.runInNewContext(effectiveRedaction, { redaction, redactPersonal, redactAmounts });
         const amounts = /amounts:\s*true/.test(marker);
         const when = vm.runInNewContext(marker.match(/when:\s*([^;}]+)/)?.[1] ?? "true", { modelData });
-        return vm.runInNewContext(visible, {
+        const context = {
             when, parent: {}, amounts, labels: false, tagName: false,
+            categoryName: false, groupName: false, securityName: false,
             AppModel: { effectiveRedaction: scope, redactPersonal, redactLabels, redactAmounts },
-        });
+        };
+        context.root = { mask: vm.runInNewContext(mask, context) };
+        return vm.runInNewContext(visible, context);
     }
     assert.equal(obscured(nameMarker, redactAmounts), false);
     assert.equal(obscured(nameMarker, redactPersonal), true);

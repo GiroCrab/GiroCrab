@@ -62,21 +62,30 @@ struct InspectorSectionCard: View {
 /// a hint, „Zurücksetzen“ once something changed, and „Fertig“.
 struct InspectorLayoutBar: View {
     @Binding var editing: Bool
-    /// Same setting as Einstellungen › Allgemein › Detailgrad.
+    /// Same setting as Einstellungen › Allgemein › Detailgrad (Mac: „Ansicht anpassen“ › Infospalte ›
+    /// „Ausführliche Infospalte“).
     @Binding var detail: InspectorDetail
     let canReset: Bool
     let reset: () -> Void
 
     var controls: some View {
         HStack(spacing: 12) {
-            // switch without text: off = Einfach, on = Erweitert (same setting as Einstellungen › Allgemein)
-            Toggle("Detailgrad", isOn: Binding(get: { detail == .advanced }, set: { detail = $0 ? .advanced : .simple }))
+            // switch without text: off = Einfach, on = Erweitert
+            #if os(macOS)
+            Toggle("Ausführliche Infospalte", isOn: InspectorDetail.isAdvanced($detail))
+                .toggleStyle(.switch)
+                .labelsHidden()
+                .controlSize(.mini)
+                .help("Ausführliche Infospalte")
+            #else
+            Toggle("Detailgrad", isOn: InspectorDetail.isAdvanced($detail))
                 .toggleStyle(.switch)
                 .labelsHidden()
                 .controlSize(.mini)
                 .help(Text("Detailgrad: Einfach / Erweitert"))
                 .accessibilityLabel(Text("Detailgrad"))
                 .accessibilityValue(Text(detail.title))
+            #endif
             if editing {
                 Text("Ziehen zum Verschieben")
                     .appFont(.caption)

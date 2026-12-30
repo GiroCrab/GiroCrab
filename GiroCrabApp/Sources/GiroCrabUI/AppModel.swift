@@ -67,6 +67,8 @@ public final class AppModel {
     @ObservationIgnored var visaPortalWriteGate = VisaPortalWriteGate()
     /// Securities depot view: inventory or activities (toolbar on macOS, header on iOS).
     var depotTab: DepotTab = .positions { didSet { if oldValue != depotTab { noteNavigation() } } }
+    /// What a jump or „Zurück“ still has to show in the view it opened; gone as soon as another view opens.
+    var arrival: ViewArrival?
     /// Manual loans (GitHub #36), see ManualLoansUI.swift.
     @ObservationIgnored let loanStore = ManualLoanStore()
     /// Automatic interest for offline savings accounts (#1785), see SavingsInterestUI.swift.
@@ -162,9 +164,9 @@ public final class AppModel {
     @ObservationIgnored var bookingIndexByID: [Booking.ID: Int] = [:]
     var page: BookingPage?
     /// Balance after each loaded booking and per loaded day (#577); empty unless
-    /// Ansicht › Saldo anzeigen and the selection is accounts (`listHasBalances`).
+    /// „Saldo anzeigen“ and the selection is accounts (`listHasBalances`).
     var listBalances = ListBalances()
-    /// Watches Ansicht › Saldo anzeigen, which the settings window can change too.
+    /// Watches „Saldo anzeigen“, which the settings window can change too.
     @ObservationIgnored private var runningBalanceObserver: NSKeyValueObservation?
     /// Order evidence of the current selection, one entry per booking currency
     /// (never added up), primary currency first (#337); the tiles and the
@@ -547,15 +549,19 @@ public final class AppModel {
     @ObservationIgnored var suspendsPeriodReload = false
 
     /// Label of the header filter menu: "Status: Alle" or the active filters.
-    var filterTitle: String {
-        guard directionFilter != .all else { return String(localized: "Status: \(statusFilter.title)") }
-        let kind = directionFilter == .income ? String(localized: "Einnahmen") : String(localized: "Ausgaben")
+    var filterTitle: String { filterTitle(direction: directionFilter) }
+
+    func filterTitle(direction: BookingDirection) -> String {
+        guard direction != .all else { return String(localized: "Status: \(statusFilter.title)") }
+        let kind = direction == .income ? String(localized: "Einnahmen") : String(localized: "Ausgaben")
         return statusFilter == .all ? kind : "\(statusFilter.title) · \(kind)"
     }
 
     /// Filled icon while any filter is active.
-    var filterSymbol: String {
-        statusFilter == .all && directionFilter == .all && !excludesSubcategories
+    var filterSymbol: String { filterSymbol(direction: directionFilter) }
+
+    func filterSymbol(direction: BookingDirection) -> String {
+        statusFilter == .all && direction == .all && !excludesSubcategories
             ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill"
     }
     /// Income / expenses only (GitHub #53); filtered in the core, so totals and CSV follow.
@@ -757,8 +763,6 @@ public final class AppModel {
     var hiddenSidebarParts: Set<SidebarPart> = SidebarPart.loadHidden() {
         didSet {
             SidebarPart.saveHidden(hiddenSidebarParts)
-            // without its field a search would keep accounts out of the list unseen
-            if hiddenSidebarParts.contains(.accountTools) { sidebarAccountSearch = "" }
         }
     }
     var collapsedUserGroups: Set<String> = Set(AppDefaults.store.stringArray(forKey: "sidebar.collapsedUserGroups") ?? []) {
@@ -778,9 +782,17 @@ public final class AppModel {
         }
     }
     /// Explicit per-device choice; `nil` = "Nach Gruppe" once groups exist.
-    var accountViewChoice: AccountSidebarMode? = AppDefaults.store.string(forKey: "sidebar.accountView").flatMap(AccountSidebarMode.init) {
-        didSet { AppDefaults.store.set(accountViewChoice?.rawValue, forKey: "sidebar.accountView") }
+    var accountViewChoice: AccountSidebarMode? = AccountSidebarMode.loadChoice() {
+        didSet { AppDefaults.store.set(accountViewChoice?.rawValue, forKey: AccountSidebarMode.defaultsKey) }
     }
+    #if os(macOS)
+    /// „Einfach“ or „Erweitert“; changed by `switchView(to:)`.
+    var viewMode: ViewMode = .advanced
+    /// The tab „Ansicht anpassen“ shows.
+    var viewTab: ViewTab = .sidebar
+    /// Counted up by „Abschnitte ordnen …“ there: the inspector starts its edit mode.
+    var inspectorLayoutRequest = 0
+    #endif
     /// Settings tab on screen (set to `.groups` by "Gruppen bearbeiten …").
     var settingsTab: SettingsTab = .general
     /// macOS: the main window opens Settings when this is set (see `openSettings(_:)`).
@@ -843,6 +855,10 @@ public final class AppModel {
     var mandateError: String?
     var mandateNote: String?
     var mandatesVersion = 0 { didSet { refreshSidebarCounts() } }
+    /// Number of the last mandate load started and of the one shown: loads run side by side (page, sync),
+    /// and an older one that ends later must not bring back its list.
+    @ObservationIgnored var mandatesLoad = 0
+    @ObservationIgnored var mandatesShown = 0
     var creditorID = ""
     var suggestedCreditorID = ""
     var collectionLines: [CollectionLine] = []
@@ -1360,6 +1376,9 @@ public final class AppModel {
         ViewLayout.migrateDiagramSwitch()
         HeaderBandOptions.migrate()
         InspectorDetail.migrate()
+        #if os(macOS)
+        prepareViewSets()
+        #endif
         if let level = options.inspectorDetail { AppDefaults.store.set(level.rawValue, forKey: InspectorDetail.defaultsKey) }
         runningBalanceObserver = AppDefaults.store.observe(\.showRunningBalance, options: [.old, .new]) { [weak self] _, change in
             guard let on = change.newValue, on != change.oldValue else { return }
@@ -1516,10 +1535,6 @@ public final class AppModel {
                     if name == "collection-files" { self.buildCollection(dueDate: Date().addingTimeInterval(5 * 86_400)) }
                 }
             }
-        #if os(macOS)
-        case "toolbar":
-            ToolbarLayoutStore.shared.isCustomizing = true // Ansicht › Symbolleiste anpassen … (#2049)
-        #endif
         case "tags", "tags-accounts":
             // Konten › Tags verwalten … (#228); `tags-accounts`: the first tag's bookings per account
             showTagManager = true
@@ -1858,7 +1873,7 @@ public final class AppModel {
             prepared = try Self.preparedDemoVaultPath(ProcessInfo.processInfo.environment)
         } catch {
             // refused before anything is touched: the own vault stays as it was
-            vaultState = .failed(describe(error))
+            leaveMainView(to: .failed(describe(error)))
             return
         }
         if prepared == nil {
@@ -1902,7 +1917,7 @@ public final class AppModel {
             selectedBookingID = (bookings.first(where: { $0.flow == .consumption && $0.documentCount > 0 }) ?? bookings.first(where: { $0.flow == .consumption }))?.id
             #endif
         } catch {
-            vaultState = .failed(describe(error))
+            leaveMainView(to: .failed(describe(error)))
         }
     }
 
@@ -1910,11 +1925,14 @@ public final class AppModel {
     private static var freshVaultWiped = false
 
     /// Developer switch --fresh-vault: empty personal vault without Keychain.
-    /// Wiped only once per launch: SwiftUI may build further `AppModel`s
+    /// Unit tests get a file per model: pending work of an earlier test's model can
+    /// still hold its vault, and with it the vault lock (#3872).
+    /// The app wipes its file only once per launch: SwiftUI may build further `AppModel`s
     /// (`State(initialValue:)` runs on every `RootView` init), and wiping again
     /// would delete the file the live model is still writing to.
     private func openFreshVault() {
-        let url = Self.tempVaultURL("GiroCrab-Fresh")
+        let ownFile = Self.runningUnitTests && !options.keepFreshVault
+        let url = Self.tempVaultURL(ownFile ? "GiroCrab-Fresh-\(UUID().uuidString)" : "GiroCrab-Fresh")
         // --keep-fresh-vault reopens the file as it is (e.g. a restored copy).
         if !Self.freshVaultWiped, !options.keepFreshVault {
             Self.freshVaultWiped = true
@@ -2087,7 +2105,7 @@ public final class AppModel {
             action()
         } else {
             pendingOwnVaultAction = action
-            vaultState = .locked
+            leaveMainView(to: .locked)
             if let request = requestOwnVaultUnlock { request() } else { unlock() }
         }
     }
@@ -2123,7 +2141,7 @@ public final class AppModel {
                     self.keyAdoption = .idle
                     self.adoptSyncKey(text)
                 }
-                vaultState = .locked
+                leaveMainView(to: .locked)
                 if let request = requestOwnVaultUnlock { request() } else { unlock() }
             } else if isMissingKeyRecoveryAllowed {
                 adoptSyncKeyWhileLocked(pasted)
@@ -2494,7 +2512,7 @@ public final class AppModel {
         if let ov = ownVault {
             useVault(ov, demo: false)
         } else {
-            vaultState = .locked
+            leaveMainView(to: .locked)
             unlock()
         }
     }
@@ -2523,7 +2541,7 @@ public final class AppModel {
         guard demoActive, ownVault == nil, !Self.vaultMayHoldRealData else { return }
         lockPreview = true
         demoDismissedLock = true
-        vaultState = .locked
+        leaveMainView(to: .locked)
     }
 
     /// Leaves the lock-screen preview back to the demo (never offered with real data).
@@ -2542,6 +2560,16 @@ public final class AppModel {
         releaseVaultState()
         scheduledBankSyncPaused = hadSchedule
         vaultState = .locked
+    }
+
+    /// Shows the lock screen in place of the main view without releasing a vault (leaving the demo,
+    /// or a demo that does not open).
+    /// `lock()` and the reset end the text editing in `releaseVaultState()`.
+    private func leaveMainView(to state: VaultState) {
+        #if os(macOS)
+        ToolbarSearch.endEditing()
+        #endif
+        vaultState = state
     }
 
     /// Cancels every task, drops the vault and clears what it loaded (shared by `lock()` and the app reset).

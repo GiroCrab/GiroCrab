@@ -87,7 +87,7 @@ final class SidebarPartsTests: XCTestCase {
             menus.append(hits[1])
         }
         let sidebarMenu = host.menuTitles(at: NSPoint(x: 90, y: 6), in: window) // footer, below the text
-        XCTAssertGreaterThan(sidebarMenu.count, SidebarPart.allCases.count)
+        XCTAssertEqual(sidebarMenu, ["Ansicht anpassen …"])
         XCTAssertFalse(menus.contains([]), "a row without any menu")
         XCTAssertTrue(menus.contains(sidebarMenu))
         // „Neue Umsätze“ is the first row; the other two titles belong to one kind of row only
@@ -166,8 +166,8 @@ final class SidebarPartsTests: XCTestCase {
     }
 }
 
-private extension NSView {
-    var firstTable: NSTableView? {
+extension NSView {
+    fileprivate var firstTable: NSTableView? {
         (self as? NSTableView) ?? subviews.lazy.compactMap(\.firstTable).first
     }
 
@@ -187,7 +187,7 @@ private extension NSView {
         return nil
     }
 
-    func menuTitles(at point: NSPoint, in window: NSWindow) -> [String] {
+    fileprivate func menuTitles(at point: NSPoint, in window: NSWindow) -> [String] {
         contextMenu(at: point, in: window)?.items.map(\.title) ?? []
     }
 }
