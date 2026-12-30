@@ -914,9 +914,11 @@ struct SyncFolderSection: View {
                     Task {
                         // Share the vault key via iCloud Keychain (not as a file in iCloud Drive).
                         if !keychainSync {
+                            keySharingError = nil
                             do {
                                 try await VaultKeyManager.shared.setICloudKeychainSync(true)
                                 keychainSync = true
+                                model.noteSharing()
                             } catch let error as VaultKeyManager.KeyError {
                                 switch error {
                                 case .otherKeyInICloud, .vaultNotOpened: keySharingError = error.localizedDescription

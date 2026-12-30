@@ -234,11 +234,12 @@ public final class VaultKeyManager: @unchecked Sendable {
     /// The own copy stays all the time, so no interruption can lose the key.
     public func setICloudKeychainSync(_ enabled: Bool) async throws {
         guard !Self.keychainBypassed else { throw KeyError.throwAwayKey }
+        if enabled, !canShare() { throw KeyError.iCloudSyncUnavailable }
         guard vaultKey != nil else {
             // no stored key is proven yet: neither share one nor take one away
             if enabled { throw KeyError.vaultNotOpened }
             syncViaICloudKeychain = false
-            sharingNote = .leftInICloud
+            sharingNote = canShare() ? .leftInICloud : nil
             return
         }
         var key = try await unlock()

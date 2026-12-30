@@ -80,9 +80,6 @@ nur kurz in der Zwischenablage. **Tresor sichern …** schreibt eine Datei, die 
 Schlüssel fehlt oder gewechselt hat. Bekommt dieses Gerät einen neuen Schlüssel, erscheint der Hinweis wieder. Ob die Datei
 noch vorhanden oder aktuell ist, weiß GiroCrab nicht.
 
-Ändert ein anderes Gerät den Schlüssel über den iCloud-Schlüsselbund, bemerkt dieses Gerät das nicht. Solange der Tresor hier
-noch mit dem alten Schlüssel offen ist, passt ein kopierter Schlüssel nicht zu ihm. Eine Sicherung ist davon nicht betroffen.
-
 **Altlast aus v0.4.0:** Damals lag der Schlüssel als Datei `tresor.key` im iCloud-Ordner. GiroCrab löscht sie beim
 nächsten Abgleich. In iCloud-Versionen oder im Papierkorb kann sie noch liegen; einen Schlüsselwechsel gibt es bisher nicht.
 
