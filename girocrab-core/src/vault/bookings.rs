@@ -2192,10 +2192,10 @@ impl PageSums {
     }
 
     /// The net sums keep every currency apart, also within one account: the sums of `add`
-    /// take whatever is booked on a single account (`planning::counts_in_sums`).
+    /// take whatever is booked on a single account (`planning::counts_in_sums`). A booking
+    /// without a currency is in the account's, over several accounts in EUR.
     fn add_net(&mut self, currency: &str, share: i64) {
-        let currency = if currency.is_empty() { "EUR" } else { currency };
-        if currency.eq_ignore_ascii_case(&self.net_currency) {
+        if currency.is_empty() || currency.eq_ignore_ascii_case(&self.net_currency) {
             self.net += share;
         } else {
             *self.net_others.entry(currency.to_uppercase()).or_default() += share;
