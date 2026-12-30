@@ -266,6 +266,17 @@ final class VaultKeyProtectionTests: XCTestCase {
         }
     }
 
+    /// A Mac that can never share: no advice to open the vault or to switch it on again.
+    func testSwitchingBeforeOpeningWhereSharingIsNotAvailable() async throws {
+        let keychain = FakeVaultKeychain(own: own)
+        let manager = manager(keychain, sharing: true, canShare: false)
+        try await manager.setICloudKeychainSync(false)
+        XCTAssertNil(manager.sharingNote)
+        await assertRefused(.iCloudSyncUnavailable) { try await manager.setICloudKeychainSync(true) }
+        XCTAssertFalse(manager.syncViaICloudKeychain)
+        XCTAssertEqual(keychain.changes, [])
+    }
+
     // MARK: - Pasting a key
 
     /// It changes only this device. The sharing goes on only if iCloud Keychain has the pasted key already.
