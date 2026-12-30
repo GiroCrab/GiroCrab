@@ -21836,13 +21836,13 @@
         }
       }
     },
-    "Gerade läuft ein Abruf, deshalb wurde dieser Auftrag nicht gesendet. Sie können warten oder den Abruf unterbrechen. Er startet danach von selbst neu." : {
+    "Gerade läuft ein Abruf, deshalb wurde dieser Auftrag nicht gesendet. Sie können warten oder den Abruf unterbrechen und dann erneut freigeben. Der Abruf startet danach von selbst neu." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "A fetch is running, so this order was not sent. You can wait or interrupt the fetch. It starts again by itself afterwards."
+            "value" : "A fetch is running, so this order was not sent. You can wait, or interrupt the fetch and then approve the order again. The fetch then restarts by itself."
           }
         }
       }

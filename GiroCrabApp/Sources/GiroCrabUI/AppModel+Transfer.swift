@@ -316,7 +316,7 @@ extension AppModel {
         // its login begins anew, and the user has to approve it again
         return advanziaWorkflow?.usesBank == true
             ? String(localized: "Der Advanzia-Abruf ist noch nicht fertig. Dieser Auftrag wurde nicht gesendet. Sie können den Abruf unterbrechen und dann erneut freigeben. Der Abruf beginnt danach von vorn, mit einer neuen Anmeldung bei Advanzia.")
-            : String(localized: "Gerade läuft ein Abruf, deshalb wurde dieser Auftrag nicht gesendet. Sie können warten oder den Abruf unterbrechen. Er startet danach von selbst neu.")
+            : String(localized: "Gerade läuft ein Abruf, deshalb wurde dieser Auftrag nicht gesendet. Sie können warten oder den Abruf unterbrechen und dann erneut freigeben. Der Abruf startet danach von selbst neu.")
     }
 
     /// Ends a click still waiting in `startOrder`, dropping its order and PIN at once. Call it from whatever

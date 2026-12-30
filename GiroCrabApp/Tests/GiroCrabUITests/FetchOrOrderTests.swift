@@ -15,7 +15,7 @@ final class FetchOrOrderTests: XCTestCase {
     private var model: AppModel!
     private var fetcher: HeldFetcher?
     private let iban = "DE89370400440532013000"
-    private let notSent = String(localized: "Gerade läuft ein Abruf, deshalb wurde dieser Auftrag nicht gesendet. Sie können warten oder den Abruf unterbrechen. Er startet danach von selbst neu.")
+    private let notSent = String(localized: "Gerade läuft ein Abruf, deshalb wurde dieser Auftrag nicht gesendet. Sie können warten oder den Abruf unterbrechen und dann erneut freigeben. Der Abruf startet danach von selbst neu.")
     private let stopping = String(localized: "Gerade läuft ein Abruf, deshalb wurde dieser Auftrag nicht gesendet. Bitte warten Sie einen Moment und geben Sie ihn dann erneut frei.")
     private var orders: [OrderSession] { BankVault.orders }
     private var fetches: [FetchSession] { BankVault.fetches }
