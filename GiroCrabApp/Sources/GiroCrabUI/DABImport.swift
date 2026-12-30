@@ -1007,9 +1007,10 @@ enum DABSecrets {
         return true
     }
 
-    static func delete(_ profile: UUID, using client: AdvanziaKeychainClient = .system) throws {
+    static func delete(_ profile: UUID, using client: AdvanziaKeychainClient = .system, whileRetired: () throws -> Bool = { true }) throws {
         attemptLock.lock()
         defer { attemptLock.unlock() }
+        guard try whileRetired() else { throw Failure.unavailable }
         // An entitlement error does not prove a protected item is absent.
         // Attempt both stores before reporting whether cleanup is complete.
         var incomplete = false
@@ -1711,10 +1712,20 @@ struct DABImportSheet: View {
                 remembered = false
                 rememberedAccessSuffix = nil
             }
-            // The UUID is durably retired; a failed deletion remains queued.
-            try await Task.detached { try DABSecrets.delete(uuid) }.value
-            try await pin.run { try $0.acknowledgeRemovedPortalStores(dabKeychain: true, removed: [uuid.uuidString]) }
+            // A failed deletion remains queued. A restored live profile must
+            // never be deleted on the strength of the old rotation alone.
+            try await deleteRetiredProfile(uuid, pin)
         } catch { }
+    }
+
+    private func deleteRetiredProfile(_ uuid: UUID, _ pin: VaultPin) async throws {
+        guard model.isCurrent(pin), presentationRevision == model.vaultRevision else { throw CancellationError() }
+        try await pin.run { vault in
+            try DABSecrets.delete(uuid, whileRetired: {
+                try vault.dabKeychainRemovals().contains { UUID(uuidString: $0) == uuid }
+            })
+            try vault.acknowledgeDabKeychainRemovals(removed: [uuid.uuidString])
+        }
     }
 
     private func forgetQuick() {
@@ -1737,8 +1748,7 @@ struct DABImportSheet: View {
                 includePost = false
                 excludeExAnte = true
                 rememberedAccessSuffix = nil
-                try await Task.detached { try DABSecrets.delete(uuid) }.value
-                try await pin.run { try $0.acknowledgeRemovedPortalStores(dabKeychain: true, removed: [uuid.uuidString]) }
+                try await deleteRetiredProfile(uuid, pin)
                 keyHint = String(localized: "Gespeicherte DAB-Anmeldung entfernt.")
             } catch {
                 keyHint = String(localized: "Schlüsselbund-Eintrag konnte nicht entfernt werden.")

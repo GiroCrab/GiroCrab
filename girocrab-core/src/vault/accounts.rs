@@ -27,23 +27,66 @@ pub(crate) const PORTAL_STORES_REMOVED: &str = "web.portal_store.removed";
 /// DAB keeps its credentials in a separate Keychain entry, not a persistent WebKit store.
 pub(crate) const DAB_KEYCHAINS_REMOVED: &str = "web.dab_keychain.removed";
 const DAB_CLEANUP_MIGRATION: &str = "web.dab_keychain.cleanup_v1";
+/// Which order put each of them there (`<identifier> <order>` per line). Kept apart from the
+/// list: an app version without orders takes a line it cannot read off without removing anything.
+const PORTAL_STORE_ORDERS: &str = "web.portal_store.removed_orders";
+
+/// A browser data store the app still has to remove.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct PortalStoreRemoval {
+    pub store_id: String,
+    /// New each time the store is listed, so that a finished removal takes off only what it was
+    /// asked for. `None`: listed by an app version without orders.
+    pub order: Option<String>,
+}
 
 impl Vault {
-    /// Adds a browser-store identifier to the removal list, without duplicates.
+    /// Puts a browser-store identifier on the removal list, or renews its order if it is there.
     /// Caller holds the database lock (and transaction): purge and app queueing
     /// both use this, so neither overwrites the other's entry (#3001, #3805).
     pub(crate) fn add_portal_store_removal(db: &Connection, store_id: &str) -> CoreResult<()> {
+        if store_id.is_empty() {
+            return Ok(());
+        }
         // Classify old mixed entries before appending a new WebKit-only entry.
         Self::migrate_dab_cleanup_queue_inner(db, true)?;
-        let mut removed = Self::setting_inner(db, PORTAL_STORES_REMOVED)?.unwrap_or_default();
-        if !removed.lines().any(|l| l == store_id) {
-            if !removed.is_empty() {
-                removed.push('\n');
-            }
-            removed.push_str(store_id);
-            Self::set_setting_inner(db, PORTAL_STORES_REMOVED, &removed)?;
+        let mut listed = Self::portal_store_removals_inner(db)?;
+        let order = Some(uuid::Uuid::new_v4().to_string());
+        match listed.iter_mut().find(|r| r.store_id == store_id) {
+            Some(removal) => removal.order = order,
+            None => listed.push(PortalStoreRemoval {
+                store_id: store_id.to_string(),
+                order,
+            }),
         }
-        Ok(())
+        Self::set_portal_store_removals(db, &listed)
+    }
+
+    fn portal_store_removals_inner(db: &Connection) -> CoreResult<Vec<PortalStoreRemoval>> {
+        let listed = Self::setting_inner(db, PORTAL_STORES_REMOVED)?.unwrap_or_default();
+        let orders = Self::setting_inner(db, PORTAL_STORE_ORDERS)?.unwrap_or_default();
+        let orders: HashMap<&str, &str> =
+            orders.lines().filter_map(|l| l.rsplit_once(' ')).collect();
+        Ok(listed
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(|store| PortalStoreRemoval {
+                store_id: store.to_string(),
+                order: orders.get(store).map(|o| o.to_string()),
+            })
+            .collect())
+    }
+
+    fn set_portal_store_removals(db: &Connection, listed: &[PortalStoreRemoval]) -> CoreResult<()> {
+        let stores: Vec<&str> = listed.iter().map(|r| r.store_id.as_str()).collect();
+        let orders: Vec<String> = listed
+            .iter()
+            .filter_map(|r| Some(format!("{} {}", r.store_id, r.order.as_ref()?)))
+            .collect();
+        // the list last: an order without its entry does no harm
+        Self::set_setting_inner(db, PORTAL_STORE_ORDERS, &orders.join("\n"))?;
+        Self::set_setting_inner(db, PORTAL_STORES_REMOVED, &stores.join("\n"))
     }
 
     /// Run under the caller's lock and transaction. Empty startup cleanup must not
@@ -57,16 +100,22 @@ impl Vault {
         if Self::setting_inner(db, DAB_CLEANUP_MIGRATION)?.is_some() {
             return Ok(());
         }
-        let legacy = Self::setting_inner(db, PORTAL_STORES_REMOVED)?.unwrap_or_default();
+        // Ordered entries are already typed browser/Advanzia work, including
+        // those left by a newer main build before installing a DAB build.
+        let legacy: Vec<_> = Self::portal_store_removals_inner(db)?
+            .into_iter()
+            .filter(|entry| entry.order.is_none())
+            .map(|entry| entry.store_id)
+            .collect();
         if legacy.is_empty() && !before_new_portal_removal {
             return Ok(());
         }
         if !legacy.is_empty() {
             let pending = Self::setting_inner(db, DAB_KEYCHAINS_REMOVED)?.unwrap_or_default();
             let mut ids: Vec<_> = pending.lines().collect();
-            for id in legacy.lines() {
-                if !ids.contains(&id) {
-                    ids.push(id);
+            for id in &legacy {
+                if !ids.contains(&id.as_str()) {
+                    ids.push(id.as_str());
                 }
             }
             let classified = ids.join("\n");
@@ -239,6 +288,64 @@ impl Vault {
         Self::purge_connection_secrets(db, connection_id)
     }
 
+    /// After a restore or merge: a login that came back keeps its browser data (and password), so
+    /// what it uses is no longer to be removed.
+    pub(crate) fn keep_stores_in_use(db: &Connection) -> Result<(), CoreError> {
+        let listed = Self::portal_store_removals_inner(db)?;
+        let left = Self::without_stores_in_use(db, &listed)?;
+        if left != listed {
+            Self::set_portal_store_removals(db, &left)?;
+        }
+        // DAB's Keychain list is also device-owned. A restored live profile
+        // may once again use an ID retired since the backup was written.
+        let pending = Self::setting_inner(db, DAB_KEYCHAINS_REMOVED)?.unwrap_or_default();
+        let left = Self::dab_keychains_not_in_use(db, &pending)?.join("\n");
+        if left != pending {
+            Self::set_setting_inner(db, DAB_KEYCHAINS_REMOVED, &left)?;
+        }
+        Ok(())
+    }
+
+    /// A profile can be restored using a differently cased UUID. Never send
+    /// a deletion for a still-live login to the Keychain worker.
+    fn dab_keychains_not_in_use(db: &Connection, pending: &str) -> CoreResult<Vec<String>> {
+        let mut left = Vec::new();
+        for id in pending.lines().filter(|id| !id.is_empty()) {
+            let live: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM bank_connections b JOIN settings s
+                  ON s.key = 'web.portal_store.' || b.id
+                  WHERE b.deleted_ms IS NULL AND lower(s.value) = lower(?1))",
+                [id],
+                |r| r.get(0),
+            )?;
+            if !live {
+                left.push(id.to_string());
+            }
+        }
+        Ok(left)
+    }
+
+    /// The entries of `listed` that no live login keeps its browser data or password under.
+    fn without_stores_in_use(
+        db: &Connection,
+        listed: &[PortalStoreRemoval],
+    ) -> CoreResult<Vec<PortalStoreRemoval>> {
+        let mut left = Vec::new();
+        for removal in listed {
+            let store = removal.store_id.as_str();
+            let own_store: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM settings
+                  WHERE key LIKE 'web.portal_store.%' AND key <> ?1 AND value = ?2)",
+                [PORTAL_STORES_REMOVED, store],
+                |r| r.get(0),
+            )?;
+            if !own_store && !crate::connectors::advanzia::profile_in_use(db, store)? {
+                left.push(removal.clone());
+            }
+        }
+        Ok(left)
+    }
+
     /// Removes the device-local settings of deleted login `connection_id`: stored
     /// PIN, RAH-10 keys, TAN choice, portal cookies, its Enable Banking application, document
     /// settings and the account choice. Runs for local deletes and for deletions a merge brings in.
@@ -406,24 +513,29 @@ impl Vault {
         Ok(())
     }
 
-    /// Acknowledge only completed entries in the selected cleanup queue. Hold
-    /// the vault lock from reading to writing, so newly queued IDs survive.
-    pub fn acknowledge_removed_portal_stores(
-        &self,
-        dab_keychain: bool,
-        removed: Vec<String>,
-    ) -> CoreResult<()> {
-        let key = if dab_keychain {
-            DAB_KEYCHAINS_REMOVED
-        } else {
-            PORTAL_STORES_REMOVED
-        };
+    /// Pending DAB Keychain work, excluding profiles that a live login uses.
+    pub fn dab_keychain_removals(&self) -> CoreResult<Vec<String>> {
+        let db = self.db()?;
+        let pending = Self::setting_inner(&db, DAB_KEYCHAINS_REMOVED)?.unwrap_or_default();
+        Self::dab_keychains_not_in_use(&db, &pending)
+    }
+
+    /// Acknowledge only completed DAB Keychain entries. Browser cleanup has
+    /// separate, order-aware acknowledgement (`acknowledge_portal_store_removals`).
+    pub fn acknowledge_dab_keychain_removals(&self, removed: Vec<String>) -> CoreResult<()> {
+        let key = DAB_KEYCHAINS_REMOVED;
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
         let done: std::collections::HashSet<&str> = removed.iter().map(String::as_str).collect();
         let pending = Self::setting_inner(&tx, key)?.unwrap_or_default();
-        let remaining: Vec<_> = pending.lines().filter(|id| !done.contains(id)).collect();
-        Self::set_setting_inner(&tx, key, &remaining.join("\n"))?;
+        let remaining = pending
+            .lines()
+            .filter(|id| !done.contains(id))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if remaining != pending {
+            Self::set_setting_inner(&tx, key, &remaining)?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -474,20 +586,40 @@ impl Vault {
         Ok(())
     }
 
-    /// Takes the store identifiers the app removed off the list in one transaction;
-    /// identifiers queued meanwhile stay listed.
+    /// The browser data stores the app still has to remove, each with the order that listed it.
+    /// Leaves out what a live login uses, should it still be listed (`keep_stores_in_use` failed).
+    pub fn portal_store_removals(&self) -> Result<Vec<PortalStoreRemoval>, CoreError> {
+        let db = self.db()?;
+        let listed = Self::portal_store_removals_inner(&db)?;
+        Self::without_stores_in_use(&db, &listed)
+    }
+
+    /// Takes what the app removed off the list in one transaction. An entry listed anew
+    /// meanwhile has another order and stays: its login may have left new data behind.
+    pub fn acknowledge_portal_store_removals(
+        &self,
+        removals: Vec<PortalStoreRemoval>,
+    ) -> Result<(), CoreError> {
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        let mut listed = Self::portal_store_removals_inner(&tx)?;
+        listed.retain(|r| !removals.contains(r));
+        Self::set_portal_store_removals(&tx, &listed)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Takes store identifiers off the list in one transaction, whatever order listed them;
+    /// others stay. After a removal use [`Self::acknowledge_portal_store_removals`].
     pub fn forget_portal_store_removals(&self, store_ids: Vec<String>) -> Result<(), CoreError> {
         if store_ids.is_empty() {
             return Ok(());
         }
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
-        let removed = Self::setting_inner(&tx, PORTAL_STORES_REMOVED)?.unwrap_or_default();
-        let kept: Vec<&str> = removed
-            .lines()
-            .filter(|line| !store_ids.iter().any(|id| id.as_str() == *line))
-            .collect();
-        Self::set_setting_inner(&tx, PORTAL_STORES_REMOVED, &kept.join("\n"))?;
+        let mut listed = Self::portal_store_removals_inner(&tx)?;
+        listed.retain(|r| !store_ids.contains(&r.store_id));
+        Self::set_portal_store_removals(&tx, &listed)?;
         tx.commit()?;
         Ok(())
     }

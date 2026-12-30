@@ -854,6 +854,8 @@ final class DABImportTests: XCTestCase {
         XCTAssertTrue(try DABSecrets.savePreferences(testID, documents: nil, filter: true, using: fake))
         XCTAssertNil(fakeStore[testID.uuidString + ":false"])
         XCTAssertNotNil(fakeStore[testID.uuidString + ":true"])
+        XCTAssertThrowsError(try DABSecrets.delete(testID, using: fake, whileRetired: { false }))
+        XCTAssertEqual(try DABSecrets.read(testID, using: fake), first, "a restored live profile stays")
         try DABSecrets.delete(testID,using:fake)
         XCTAssertFalse(try DABSecrets.savePreferences(testID, documents: true, filter: false, using: fake))
         XCTAssertThrowsError(try DABSecrets.save(first, testID, using: fake, whileMapped: { false }))
