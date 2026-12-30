@@ -522,6 +522,21 @@ final class FetchOrOrderTests: XCTestCase {
         }
     }
 
+    /// The click waits for the banking policy when the repeat asks, and the user goes back.
+    func testTheRepeatNoticesThatAWaitingClickEndsWithoutAnOrder() async throws {
+        _ = try await runFetch()
+        try await refuseAndPause()
+        try holdPolicy()
+        model.startTransfer()
+        XCTAssertNotNil(model.waitingOrderStart, "control")
+        try await noRepeat("the click waits", fetches: 1)
+        model.cancelOrderStart()
+        closeForm()
+        try await releasePolicy()
+        try await waitUntil("the repeat") { fetches.count == 2 }
+        XCTAssertTrue(orders.isEmpty)
+    }
+
     func testTheRepeatKeepsToTheAccount() async throws {
         let account = try XCTUnwrap(model.allAccounts.first { $0.connectionId == (try? login.id) && !$0.isArchived })
         model.requestSyncAccount(account)

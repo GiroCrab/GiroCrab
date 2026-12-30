@@ -1270,7 +1270,8 @@ public final class AppModel {
     /// Bumped by every toggle of `netRefundsInStats`: only the newest write publishes its result.
     var netRefundsWriteGeneration = 0
     var transferBusy = false
-    @ObservationIgnored var waitingOrderStart: (id: UUID, action: @MainActor () -> Void)?
+    /// Observed: a stopped fetch waits for its end (`mayRepeatFetch`).
+    var waitingOrderStart: (id: UUID, action: @MainActor () -> Void)?
     /// Fetches waiting for the banking policy (`startFetch`), each with its login (nil: a run) and how to ask again.
     var fetchesStarting: [(id: UUID, login: Int64?, start: @MainActor () -> Void)] = []
     /// Dropped by a fetch the user asks for or cancels, and with the vault.
