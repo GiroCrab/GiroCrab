@@ -88,6 +88,9 @@ struct AdvanziaPrompt: View {
             if let error = flow.error {
                 Text(error).appFont(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             }
+            if let refusal = flow.refusal {
+                Text(refusal).appFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if flow.showBrowser, let browser = flow.browser {
                 AdvanziaWebHost(browser: browser).sensitive().macFrame(minWidth: 760, minHeight: 480)
                 Text("Zugangsdaten und Freigabeverfahren ändern Sie unter „Bankzugang bearbeiten“.")
@@ -105,7 +108,7 @@ struct AdvanziaPrompt: View {
                     Button("Bankseite ausblenden") { flow.showBrowser = false }
                 } else if flow.phase == .credentials {
                     Button("Anmelden", action: submitPassword).buttonStyle(.borderedProminent)
-                        .keyboardShortcut(.defaultAction).disabled(password.isEmpty || flow.submittingCode)
+                        .keyboardShortcut(.defaultAction).disabled(password.isEmpty || !flow.canSubmitPassword)
                 } else if flow.phase == .sms {
                     Button("Bestätigen", action: submitCode).buttonStyle(.borderedProminent)
                         .keyboardShortcut(.defaultAction)
@@ -120,18 +123,28 @@ struct AdvanziaPrompt: View {
             .task(id: flow.showBrowser) { flow.browser?.webView.uiDelegate = uiDelegate }
             .onDisappear { code = ""; password = "" }
     }
-    private func submitPassword() { let submitted = password; password = ""; flow.submitPassword(submitted) }
+    private func submitPassword() {
+        guard flow.canSubmitPassword else { return } // keeps what was typed
+        let submitted = password; password = ""; flow.submitPassword(submitted)
+    }
     private func submitCode() { let submitted = code; code = ""; flow.submitCode(submitted) }
 }
+
+/// The background and the sheet take turns showing one web view. The newest host takes it over;
+/// SwiftUI still updates the old host once before removing it, which must not take the web view back.
+final class AdvanziaWebHostOwner { weak var attached: PortalBrowser? }
 
 #if os(macOS)
 struct AdvanziaWebHost: NSViewRepresentable {
     let browser: PortalBrowser
-    func makeNSView(context: Context) -> NSView { let view = NSView(); attach(to: view); return view }
-    func updateNSView(_ view: NSView, context: Context) { attach(to: view) }
-    private func attach(to view: NSView) {
+    func makeCoordinator() -> AdvanziaWebHostOwner { AdvanziaWebHostOwner() }
+    func makeNSView(context: Context) -> NSView { let view = NSView(); attach(to: view, context.coordinator); return view }
+    func updateNSView(_ view: NSView, context: Context) { attach(to: view, context.coordinator) }
+    private func attach(to view: NSView, _ owner: AdvanziaWebHostOwner) {
+        guard owner.attached !== browser else { return }
+        owner.attached = browser
         let web = browser.webView
-        guard web.superview !== view else { return }
+        view.subviews.forEach { $0.removeFromSuperview() }
         web.removeFromSuperview(); web.frame = view.bounds
         web.autoresizingMask = [.width, .height]; view.addSubview(web)
     }
@@ -139,11 +152,14 @@ struct AdvanziaWebHost: NSViewRepresentable {
 #else
 struct AdvanziaWebHost: UIViewRepresentable {
     let browser: PortalBrowser
-    func makeUIView(context: Context) -> UIView { let view = UIView(); attach(to: view); return view }
-    func updateUIView(_ view: UIView, context: Context) { attach(to: view) }
-    private func attach(to view: UIView) {
+    func makeCoordinator() -> AdvanziaWebHostOwner { AdvanziaWebHostOwner() }
+    func makeUIView(context: Context) -> UIView { let view = UIView(); attach(to: view, context.coordinator); return view }
+    func updateUIView(_ view: UIView, context: Context) { attach(to: view, context.coordinator) }
+    private func attach(to view: UIView, _ owner: AdvanziaWebHostOwner) {
+        guard owner.attached !== browser else { return }
+        owner.attached = browser
         let web = browser.webView
-        guard web.superview !== view else { return }
+        view.subviews.forEach { $0.removeFromSuperview() }
         web.removeFromSuperview(); web.frame = view.bounds
         web.autoresizingMask = [.flexibleWidth, .flexibleHeight]; view.addSubview(web)
     }

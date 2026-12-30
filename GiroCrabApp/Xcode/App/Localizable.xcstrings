@@ -2476,17 +2476,6 @@
         }
       }
     },
-    "%lld von %lld Buchungen sind aufgeteilt, ihre Teile haben eigene Kategorien und Darlehenszuordnungen. Mit der Kategorie „%@“ wird ihre Aufteilung samt Darlehenszuordnung entfernt." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld of %lld bookings are split, and their parts have their own categories and loan assignments. Giving them the category “%@” removes their split and loan assignments."
-          }
-        }
-      }
-    },
     "%lld von %lld Buchungen sind aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%@“ wird ihre Aufteilung entfernt." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -5274,17 +5263,6 @@
         }
       }
     },
-    "Alle %lld anzeigen" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Show all %lld"
-          }
-        }
-      }
-    },
     "Alle (%lld)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7648,6 +7626,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Switch to the bank's own interface …"
+          }
+        }
+      }
+    },
+    "Auf diesem Gerät ist noch ein Schlüssel gespeichert, der nicht zu Ihrem Tresor passt. Der passende liegt nur im iCloud-Schlüsselbund. Damit er nicht verloren geht, wählen Sie hier „Tresor-Schlüssel kopieren“ und dann „Schlüssel einfügen …“. Vorher lässt sich das Teilen nicht ausschalten." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This device still stores a key that does not fit your vault. The one that fits is only in iCloud Keychain. To keep it from getting lost, choose “Copy vault key” and then “Paste key…” here. Until then, sharing cannot be switched off."
           }
         }
       }
@@ -12672,6 +12661,17 @@
       },
       "shouldTranslate" : false
     },
+    "Damit gehen auch verloren: %@." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This is lost as well: %@."
+          }
+        }
+      }
+    },
     "Darlehen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -12767,6 +12767,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Loan assignment"
+          }
+        }
+      }
+    },
+    "Darlehenszuordnungen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Loan assignments"
           }
         }
       }
@@ -13046,6 +13057,28 @@
         }
       }
     },
+    "Das Teilen ist hier aus. Der iCloud-Schlüsselbund blieb unverändert, weil der Tresor noch nicht geöffnet war. Um den Schlüssel dieses Geräts dort zu entfernen, öffnen Sie den Tresor und schalten Sie das Teilen ein und wieder aus." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sharing is off here. iCloud Keychain was left unchanged, because the vault had not been opened yet. To remove this device’s key there, open the vault and switch sharing on and off again."
+          }
+        }
+      }
+    },
+    "Das Teilen ist hier aus. Der iCloud-Schlüsselbund blieb unverändert, weil diese App-Version ihn nicht erreicht. Liegt dort ein Schlüssel, bleibt er erhalten." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sharing is off here. iCloud Keychain was left unchanged, because this version of the app cannot reach it. If a key is stored there, it is kept."
+          }
+        }
+      }
+    },
     "Das Teilen über den iCloud-Schlüsselbund benötigt ein signiertes Release-Build von GiroCrab und ist in dieser Version nicht verfügbar. Die Option bleibt aus. Kopieren Sie den Tresor-Schlüssel stattdessen manuell („Tresor-Schlüssel kopieren“) und fügen Sie ihn auf dem anderen Gerät ein." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -13053,6 +13086,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sharing via iCloud Keychain requires a signed release build of GiroCrab and is not available in this version. The option stays off. Copy the vault key manually instead (“Copy vault key”) and paste it on the other device."
+          }
+        }
+      }
+    },
+    "Das Teilen über den iCloud-Schlüsselbund ist auf diesem Gerät jetzt aus. Liegt dort ein anderer Schlüssel, bleibt er für Ihre anderen Geräte erhalten." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sharing via iCloud Keychain is now off on this device. If another key is stored there, it is kept for your other devices."
           }
         }
       }
@@ -13948,6 +13992,17 @@
         }
       }
     },
+    "Der Advanzia-Abruf ist noch nicht fertig. Dieser Auftrag wurde nicht gesendet. Bitte das Formular schließen, den Abruf beenden oder abbrechen und den Auftrag dann erneut freigeben." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The Advanzia retrieval is not finished yet. This order was not sent. Please close the form, finish or cancel the retrieval, and then approve the order again."
+          }
+        }
+      }
+    },
     "Der Advanzia-Bankkontostand konnte nicht bestätigt werden. Es wurden keine Umsätze importiert." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -13981,6 +14036,17 @@
         }
       }
     },
+    "Der Advanzia-Zugang wurde inzwischen gelöscht. Ein gespeichertes Passwort wird entfernt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The Advanzia login has been deleted in the meantime. Any saved password will be removed."
+          }
+        }
+      }
+    },
     "Der Anbieter liefert Logos für Händler, Banken und Wertpapiere. Er erhält nur die Website-Domain. Ohne Anbieter nutzt GiroCrab eingebaute Logos, Initialen oder Symbole." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14010,6 +14076,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The order reached the bank, but the reply is not clear. The transfer may already have been executed.\n\nPlease check your account (transactions or online banking) before sending it again. GiroCrab has recorded it as “status unclear”.\n\nReference (EndToEnd ID): %1$@\nBank: %2$@"
+          }
+        }
+      }
+    },
+    "Der Bankzugang dieses Kontos ist nicht mehr vorhanden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The bank connection of this account no longer exists."
           }
         }
       }
@@ -14256,6 +14333,17 @@
         }
       }
     },
+    "Der Status eines Mandats hat sich geändert. Bitte die Auswahl prüfen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The status of a mandate has changed. Please check your selection."
+          }
+        }
+      }
+    },
     "Der Tag hat danach keinen gespeicherten Kurs mehr. Ein neuer Import kann ihn zurückbringen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14366,13 +14454,13 @@
         }
       }
     },
-    "Der Tresor mit allen Konten und Buchungen, der Tresor-Schlüssel (auch im iCloud-Schlüsselbund und damit auf Ihren anderen Geräten, z. B. am Mac: dort angelegte Tresore und iCloud-Drive-Sicherungen sind dann nicht mehr lesbar), Ihr Enable-Banking-Zugang und alle Einstellungen werden gelöscht. Ohne eigenes Backup sind die Daten verloren. Zugriffe bei Ihren Banken und Dokumente in Ihrem Dokumentenordner bleiben bestehen. Zur Bestätigung werden Sie nach %@ oder Ihrem Gerätecode gefragt." : {
+    "Der Tresor mit allen Konten und Buchungen, der Tresor-Schlüssel (auch im iCloud-Schlüsselbund: Hat ein anderes Gerät, z. B. Ihr Mac, den Schlüssel nur von dort, kann es seinen Tresor danach nicht mehr öffnen; auch Sicherungen in iCloud Drive können unlesbar werden), Ihr Enable-Banking-Zugang und alle Einstellungen werden gelöscht. Ohne eigenes Backup sind die Daten verloren. Zugriffe bei Ihren Banken und Dokumente in Ihrem Dokumentenordner bleiben bestehen. Zur Bestätigung werden Sie nach %@ oder Ihrem Gerätecode gefragt." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The vault with all accounts and transactions, the vault key (including in iCloud Keychain and thus on your other devices, e.g. your Mac: vaults and iCloud Drive backups made there become unreadable), your Enable Banking access and all settings will be deleted. Without your own backup the data is lost. Access granted at your banks and documents in your documents folder remain. To confirm, you will be asked for %@ or your device passcode."
+            "value" : "The vault with all accounts and transactions, the vault key (including in iCloud Keychain: another device, e.g. your Mac, that has the key only from there can no longer open its vault; backups in iCloud Drive may become unreadable as well), your Enable Banking access and all settings will be deleted. Without your own backup the data is lost. Access granted at your banks and documents in your documents folder remain. To confirm, you will be asked for %@ or your device passcode."
           }
         }
       }
@@ -14388,13 +14476,23 @@
         }
       }
     },
-    "Der Tresor-Schlüssel konnte nicht im Schlüsselbund gespeichert werden (Fehler %d). Der Tresor bleibt bis zum Beenden geöffnet – bitte GiroCrab nicht beenden, den Schlüsselbund prüfen (Schlüsselbundverwaltung) und den Vorgang wiederholen." : {
+    "Der Tresor-Schlüssel konnte nicht im Schlüsselbund gespeichert werden (Fehler %d). Der Tresor bleibt bis zum Beenden geöffnet – bitte GiroCrab nicht beenden, den Schlüsselbund prüfen (Schlüsselbundverwaltung) und den Vorgang wiederholen. Er nutzt jetzt den eingefügten Schlüssel: Bewahren Sie ihn auf." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The vault key could not be saved in the keychain (error %d). The vault stays open until you quit – please do not quit GiroCrab, check the keychain (Keychain Access) and try again."
+            "value" : "The vault key could not be saved in the keychain (error %d). The vault stays open until you quit – please do not quit GiroCrab, check the keychain (Keychain Access) and try again. It now uses the pasted key: keep that key."
+          }
+        }
+      }
+    },
+    "Der Tresor-Schlüssel ließ sich auf diesem Gerät nicht speichern. Bis das klappt, schalten Sie das Teilen auf Ihren anderen Geräten nicht aus. GiroCrab versucht es beim nächsten Öffnen des Tresors erneut." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The vault key could not be saved on this device. Until that works, do not turn off sharing on your other devices. GiroCrab tries again the next time you open the vault."
           }
         }
       }
@@ -14637,6 +14735,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Derivative / structured product"
+          }
+        }
+      }
+    },
+    "Detailansicht bei Buchungsauswahl" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Details on transaction selection"
           }
         }
       }
@@ -15109,17 +15218,6 @@
         }
       }
     },
-    "Die Buchung ist aufgeteilt, ihre Teile haben eigene Kategorien und Darlehenszuordnungen. Mit der Kategorie „%@“ wird die Aufteilung samt Darlehenszuordnung entfernt." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "This booking is split, and its parts have their own categories and loan assignments. Giving it the category “%@” removes its split and loan assignments."
-          }
-        }
-      }
-    },
     "Die Buchung ist aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%@“ wird die Aufteilung entfernt." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -15380,6 +15478,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The approval has expired. Please restart the sync."
+          }
+        }
+      }
+    },
+    "Die Fälligkeit ist vorbei. Bitte die Dateien neu erzeugen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The due date has passed. Please create the files again."
           }
         }
       }
@@ -15752,6 +15861,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The search ends after 90 seconds at the latest."
+          }
+        }
+      }
+    },
+    "Die Suche filtert die Monate und „Zahlungen“ nach Wertpapier. Kennzahlen, Diagramm und „Monatsübersicht“ zählen alles." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The search filters the months and “Payments” by security. Figures, chart and “Monthly overview” count everything."
           }
         }
       }
@@ -16186,13 +16306,13 @@
         }
       }
     },
-    "Die übrigen Dateien dieses Einzugs wurden nicht gesendet. Bereiten Sie den Einzug für deren Mandate neu vor." : {
+    "Die übrigen Dateien dieses Einzugs wurden nicht gesendet. Haben Sie davon schon welche selbst bei der Bank eingereicht, erzeugen Sie nur diese neu und markieren Sie sie als eingezogen. Für die restlichen dieser Dateien bereiten Sie den Einzug neu vor." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The other files of this collection were not sent. Prepare the collection again for their mandates."
+            "value" : "The other files of this collection were not sent. If you have already submitted any of them to the bank yourself, create only those again and mark them as collected. For the rest of these files, prepare the collection again."
           }
         }
       }
@@ -17762,6 +17882,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "An account without a bank connection. You enter the bookings yourself."
+          }
+        }
+      }
+    },
+    "Ein Mandat hat sich geändert, die Dateien wurden deshalb verworfen. Bitte prüfen und neu erzeugen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A mandate has changed, so the files were discarded. Please check and create them again."
           }
         }
       }
@@ -19404,6 +19535,17 @@
         }
       }
     },
+    "Erstattungszuordnungen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Refund assignments"
+          }
+        }
+      }
+    },
     "Erste Ausführung" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -20137,6 +20279,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Apply the filters to the categories, too"
+          }
+        }
+      }
+    },
+    "Filter aufheben" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clear filter"
           }
         }
       }
@@ -21668,6 +21821,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Reviewed"
+          }
+        }
+      }
+    },
+    "Gerade läuft ein Abruf. Dieser Auftrag wurde nicht gesendet. Bitte danach erneut freigeben." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A fetch is running. This order was not sent. Please approve it again afterwards."
           }
         }
       }
@@ -24292,6 +24456,17 @@
         }
       }
     },
+    "Im Demo- und Entwicklermodus ändert GiroCrab den Schlüsselbund nicht." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In demo and developer mode GiroCrab does not change the keychain."
+          }
+        }
+      }
+    },
     "Im Finder anzeigen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -24376,6 +24551,39 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The app’s iCloud container holds no vault yet. If your other device (e.g. the Mac app) syncs through a folder of its own, choose that folder here; if it uses the folder “GiroCrab” in iCloud Drive, choose that one. Otherwise switch on syncing on the other device, wait for the first upload and try again."
+          }
+        }
+      }
+    },
+    "Im iCloud-Schlüsselbund liegt ein anderer Tresor-Schlüssel als auf diesem Gerät, der hiesige wird also nicht geteilt. Sollen beide Geräte denselben nutzen, wählen Sie auf dem anderen „Tresor-Schlüssel kopieren“ und hier „Schlüssel einfügen …“. Sonst schalten Sie das Teilen hier aus." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud Keychain holds a different vault key than this device, so this device’s key is not shared. If both devices should use the same key, choose “Copy vault key” on the other one and “Paste key…” here. Otherwise switch sharing off here."
+          }
+        }
+      }
+    },
+    "Im iCloud-Schlüsselbund liegt schon ein anderer Tresor-Schlüssel, etwa von einem anderen Gerät. GiroCrab ersetzt ihn nicht, sonst ließe sich der Tresor dort womöglich nicht mehr öffnen. Das Teilen bleibt hier aus. Sollen beide Geräte denselben Schlüssel nutzen, wählen Sie dort „Tresor-Schlüssel kopieren“ und hier „Schlüssel einfügen …“. Gibt es das andere Gerät nicht mehr, übertragen Sie den Schlüssel auf diesem Weg zwischen Ihren übrigen Geräten." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud Keychain already holds another vault key, for example from another device. GiroCrab does not replace it, because the vault there might then no longer open. Sharing stays off here. If both devices should use the same key, choose “Copy vault key” there and “Paste key…” here. If the other device no longer exists, transfer the key between your remaining devices this way."
+          }
+        }
+      }
+    },
+    "Im iCloud-Schlüsselbund liegt zurzeit kein Tresor-Schlüssel, etwa weil ein anderes Gerät das Teilen ausgeschaltet hat. Um ihn wieder zu teilen, schalten Sie das Teilen hier aus und wieder ein." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud Keychain currently holds no vault key, for example because another device switched sharing off. To share it again, switch sharing off and on again here."
           }
         }
       }
@@ -25339,6 +25547,17 @@
         }
       }
     },
+    "Ist die Infospalte ausgeblendet, zeigt bei der Buchungsdichte „Standard“ die ausgewählte Buchung ihre Details in der Liste." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "When the inspector is hidden, the selected transaction shows its details in the list at “Standard” density."
+          }
+        }
+      }
+    },
     "Ja" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -25467,6 +25686,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Per share vs. previous year"
+          }
+        }
+      }
+    },
+    "Je Wertpapier" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "By security"
           }
         }
       }
@@ -26270,6 +26500,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No Retrieval"
+          }
+        }
+      }
+    },
+    "Kein Abruf, solange ein Auftragsformular offen ist. Bitte danach erneut abrufen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No fetch while an order form is open. Please fetch again afterwards."
           }
         }
       }
@@ -29626,6 +29867,17 @@
         }
       }
     },
+    "Letzte Zahlung im Zeitraum" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Last payment in the period"
+          }
+        }
+      }
+    },
     "Letzten Abruf anzeigen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -29754,6 +30006,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Delivery"
+          }
+        }
+      }
+    },
+    "Liegt der Schlüssel dieses Geräts im iCloud-Schlüsselbund, wird er dort für alle Geräte entfernt; hier bleibt er gespeichert. Ein anderer Schlüssel bleibt dort liegen. Andere Geräte mit einer eigenen Kopie öffnen ihren Tresor weiter. Ein Gerät, das ihn nur aus iCloud hat, braucht ihn wieder: Fügen Sie ihn dort mit „Schlüssel einfügen …“ ein, oder schalten Sie das Teilen hier wieder ein." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "If this device’s key is in iCloud Keychain, it is removed there for all devices; it stays stored here. A different key there is left alone. Other devices with their own copy still open their vault. A device that only has it from iCloud needs it again: paste it there with “Paste key…”, or switch sharing on again here."
           }
         }
       }
@@ -31056,6 +31319,17 @@
         }
       }
     },
+    "Mit den entfernten Teilen gehen auch verloren: %@." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lost along with the removed parts: %@."
+          }
+        }
+      }
+    },
     "Mit einer Erstattung verknüpft" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -32099,6 +32373,39 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Net against the whole year before"
+          }
+        }
+      }
+    },
+    "Netto im Zeitraum." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Net in the period."
+          }
+        }
+      }
+    },
+    "Netto im Zeitraum. Rendite: Brutto der letzten zwölf Monate, bei einzelnen Zahlungen nur das Netto." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Net in the period. Yield: gross of the last twelve months, only the net amount for some payments."
+          }
+        }
+      }
+    },
+    "Netto im Zeitraum. Rendite: Brutto der letzten zwölf Monate." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Net in the period. Yield: gross of the last twelve months."
           }
         }
       }
@@ -33372,6 +33679,17 @@
         }
       }
     },
+    "Nicht mehr teilen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stop Sharing"
+          }
+        }
+      }
+    },
     "Nicht mehr vorschlagen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -33775,6 +34093,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No Tags Yet"
+          }
+        }
+      }
+    },
+    "Noch keine Zahlung in diesem Zeitraum." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No payment in this period yet."
           }
         }
       }
@@ -34603,6 +34932,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Next step"
+          }
+        }
+      }
+    },
+    "Nächster Zeitraum" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Next period"
           }
         }
       }
@@ -37409,6 +37749,17 @@
         }
       }
     },
+    "Rendite %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yield %@"
+          }
+        }
+      }
+    },
     "Rendite 12 Monate" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -37416,6 +37767,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Yield, 12 months"
+          }
+        }
+      }
+    },
+    "Rendite auf den Einstand %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yield on cost %@"
           }
         }
       }
@@ -38873,6 +39235,28 @@
         }
       }
     },
+    "Sichern Sie Ihren Tresor, sobald Konten eingerichtet sind: „Tresor sichern …“ unter Einstellungen › Sicherheit. Geht der Schlüssel dieses Geräts verloren, lässt sich der Tresor ohne Sicherung oder passenden Schlüssel nicht öffnen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Back up your vault once accounts are set up: “Back Up Vault…” under Settings › Security. If this device’s key is lost, the vault cannot be opened without a backup or the matching key."
+          }
+        }
+      }
+    },
+    "Sichern Sie Ihren Tresor. Geht der Schlüssel dieses Geräts verloren, lässt sich der Tresor ohne Sicherung oder passenden Schlüssel nicht öffnen. Den Schlüssel zu kopieren ist keine Sicherung." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Back up your vault. If this device’s key is lost, the vault cannot be opened without a backup or the matching key. Copying the key is not a backup."
+          }
+        }
+      }
+    },
     "Sichern Sie das Passwort jetzt in der Passwörter-App oder Ihrem Passwortmanager. Die Zwischenablage wird nach 60 Sekunden geleert." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -38990,6 +39374,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Silver"
+          }
+        }
+      }
+    },
+    "Sind die verworfenen Dateien schon bei der Bank eingereicht, bitte nur neu erzeugen und als eingezogen markieren, nicht noch einmal einreichen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "If the discarded files have already been submitted to the bank, please only create them again and mark them as collected; do not submit them again."
           }
         }
       }
@@ -41537,6 +41932,28 @@
         }
       }
     },
+    "Teile entfernen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove parts"
+          }
+        }
+      }
+    },
+    "Teile entfernen?" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove parts?"
+          }
+        }
+      }
+    },
     "Teile ergeben nicht den Betrag" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -42144,6 +42561,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Copy vault key?"
+          }
+        }
+      }
+    },
+    "Tresor-Schlüssel nicht mehr teilen?" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stop sharing the vault key?"
           }
         }
       }
@@ -44436,6 +44864,17 @@
         }
       }
     },
+    "Vorheriger Zeitraum" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Previous period"
+          }
+        }
+      }
+    },
     "Vorheriges Konto" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -44981,6 +45420,16 @@
         }
       }
     },
+    "Weitere Aktionen" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "More Actions"
+          }
+        }
+      }
+    },
     "Weitere Buchungen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -45120,6 +45569,17 @@
         }
       }
     },
+    "Weitere aufklappen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Expand others"
+          }
+        }
+      }
+    },
     "Weitere eigene Daten, z. B. Bankzugänge oder Vorlagen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -45127,6 +45587,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Other data of yours, such as bank connections or templates"
+          }
+        }
+      }
+    },
+    "Weitere zusammenfassen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Combine others"
           }
         }
       }
@@ -46106,6 +46577,17 @@
         }
       }
     },
+    "Während eines Auftrags ist kein Abruf möglich. Bitte danach erneut abrufen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fetching isn't possible while an order is in progress. Please fetch again afterwards."
+          }
+        }
+      }
+    },
     "Währung" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -46377,6 +46859,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Shows the category in every transaction row. When off, it only appears in the transaction's details. An account's menu can also hide it for that account only."
+          }
+        }
+      }
+    },
+    "Zeigt die letzte Zahlung" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shows the last payment"
           }
         }
       }
@@ -47109,6 +47602,17 @@
         }
       }
     },
+    "Zuletzt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Last"
+          }
+        }
+      }
+    },
     "Zuletzt %@: %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -47155,6 +47659,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Last checked"
+          }
+        }
+      }
+    },
+    "Zum Blättern einen Zeitraum mit Anfang und Ende wählen, z. B. einen Monat" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "To step back and forth, choose a period with a beginning and an end, such as a month"
           }
         }
       }
@@ -47694,6 +48208,17 @@
         }
       }
     },
+    "auf Einstand" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "on cost"
+          }
+        }
+      }
+    },
     "auf den Einstand %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -47900,6 +48425,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "for %lld of %lld positions"
+          }
+        }
+      }
+    },
+    "gerade eben" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "just now"
           }
         }
       }
@@ -49241,6 +49777,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Open earlier billing periods in the portal. “Import Transactions” imports all recognised transactions and closes the window."
+          }
+        }
+      }
+    },
+    "Öffnen Sie zuerst Ihren Tresor. Erst dann steht fest, welcher Schlüssel geteilt werden soll." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open your vault first. Only then is it certain which key should be shared."
           }
         }
       }

@@ -553,9 +553,7 @@ struct ConnectionEditSheet: View {
                                     dismiss()
                                     // locked or switched meanwhile: the login is not this vault's
                                     guard model.isUnlocked, model.vaultRevision == revision else { return }
-                                    model.webLoginConnection = model.connections.first { $0.id == connection.id } ?? connection
-                                    // no view update sees the id change if save() just ended its fetch
-                                    model.updateQuirionSession()
+                                    model.openWebLogin(model.connections.first { $0.id == connection.id } ?? connection)
                                 } else if let message = draft.error {
                                     model.showError(String(localized: "Kontenauswahl nicht gespeichert"), message)
                                 }

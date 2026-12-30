@@ -132,6 +132,24 @@ pub fn form_input(account_id: i64, f: &Form) -> Result<MandateInput, String> {
     })
 }
 
+/// The stored mandate as an edit that only switches it off.
+pub fn switched_off(m: &Mandate) -> MandateInput {
+    MandateInput {
+        account_id: m.account_id,
+        debtor_name: m.debtor_name.clone(),
+        debtor_iban: m.debtor_iban.clone(),
+        debtor_bic: m.debtor_bic.clone(),
+        reference: m.reference.clone(),
+        signed_date: m.signed_date.clone(),
+        scheme: m.scheme,
+        one_off: m.one_off,
+        default_amount_cents: m.default_amount_cents,
+        default_purpose: m.default_purpose.clone(),
+        note: m.note.clone(),
+        active: false,
+    }
+}
+
 /// The form of a stored mandate.
 pub fn form_of(m: &Mandate, date: &dyn Fn(&str) -> String) -> Form {
     Form {
@@ -397,6 +415,19 @@ pub fn file_line(f: &DebitFile, eur: &dyn Fn(i64) -> String) -> Line {
     }
 }
 
+/// Status after `n` mandates were marked as collected. `failed` names those whose final collection
+/// this was and that could not be switched off; that comes first, it needs the user.
+pub fn collected_status(n: usize, failed: &[String]) -> String {
+    let marked = format!("{n} Mandate als eingezogen markiert.");
+    if failed.is_empty() {
+        return marked;
+    }
+    format!(
+        "Achtung, nicht deaktiviert: {}. Nach dem letzten Einzug bitte im Reiter „Mandate“ von Hand deaktivieren, sonst ist das Mandat nach der Fälligkeit wieder zum Einzug vorausgewählt. {marked}",
+        failed.join(", ")
+    )
+}
+
 /// File name safe for every file system.
 pub fn safe_file_name(name: &str) -> String {
     let s: String = name
@@ -512,6 +543,7 @@ mod tests {
             last_collected: None,
             next_sequence: "FRST".into(),
             unclear_due: None,
+            unclear_dues: Vec::new(),
         }
     }
 

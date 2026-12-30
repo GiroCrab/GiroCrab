@@ -373,6 +373,9 @@ impl Vault {
         let tag_uuids = crate::tags::rule_tag_uuids(&tx, &rule.tag_ids)?;
         // 0 = no category (#580)
         let category = (rule.category_id != 0).then_some(rule.category_id);
+        if let Some(category) = category {
+            crate::planning::ensure_live_category(&tx, category)?;
+        }
         let kind = match rule.match_kind {
             MatchKind::Keyword => "keyword",
             MatchKind::Regex => "regex",
@@ -778,6 +781,37 @@ mod expression_rule_tests {
         });
         assert!(err.is_err(), "unsupported field can't be saved");
         let _ = std::fs::remove_file(p);
+    }
+
+    /// Deleting a category deletes its rules: an editor still open must not save one for it.
+    #[test]
+    fn a_rule_never_names_a_deleted_category() {
+        let (_dir, v) = crate::test_support::open("rule-deleted-category");
+        let gone = v
+            .create_category("Test-Weg".into(), None, String::new(), String::new())
+            .unwrap();
+        let rule = Rule {
+            id: 0,
+            name: "Laden".into(),
+            category_id: gone,
+            field: RuleField::Any,
+            match_kind: MatchKind::Keyword,
+            pattern: "Laden".into(),
+            case_sensitive: false,
+            min_amount_cents: None,
+            max_amount_cents: None,
+            account_ids: Vec::new(),
+            priority: 0,
+            enabled: true,
+            match_count: 0,
+            tag_ids: Vec::new(),
+        };
+        let id = v.save_rule(rule.clone()).unwrap();
+        let before = v.list_rules().unwrap().len();
+        v.delete_category(gone).unwrap();
+        assert!(v.save_rule(rule.clone()).is_err(), "new rule");
+        assert!(v.save_rule(Rule { id, ..rule }).is_err(), "open editor");
+        assert_eq!(v.list_rules().unwrap().len(), before - 1);
     }
 }
 

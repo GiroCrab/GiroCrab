@@ -4,6 +4,11 @@ Diese Seite beschreibt die Buchungsliste im Hauptfenster (`BookingStreamView`, `
 `GiroCrabApp/Sources/GiroCrabUI/BookingListView.swift`). Auf macOS stehen **Standard**, **Großzügig** und **Kompakt**
 unter Darstellung › Ansicht anpassen … › Buchungsliste zur Wahl. Standard bleibt zweizeilig und zeigt die Details im Inspektor. Großzügig zeigt die Details
 unter jeder Buchung. Kompakt klappt die Details für die ausgewählte Buchung auf.
+Ist auf dem Mac Ansicht anpassen › Buchungsliste › „Detailansicht bei Buchungsauswahl“ an (Standard: aus) und in Standard der
+Inspektor ausgeblendet, zeigt die ausgewählte Buchung die Zeile wie in Großzügig.
+Ein weiterer Klick auf die Zeile klappt sie wieder zu (nicht auf den markierbaren Text).
+Das Zuklappen wartet das Doppelklick-Intervall ab; ein Doppelklick (außer auf markierbaren Text und Bedienelemente)
+öffnet die Notiz im Inspektor.
 
 ## Grundprinzip
 
@@ -19,6 +24,16 @@ Die Karten Cashflow und Monatsbudgets liegen auf dem neutralen Seitengrund. Tren
 schließt ohne Leerband direkt an die Analysen an. Sind die Analysen ausgeblendet, beginnt die Liste direkt unter der Kopfleiste.
 Kopfbereich und Analysen haben denselben seitlichen Innenabstand von 16 pt.
 Der Scrollbalken behält oben und unten einen kleinen Abstand, damit seine Enden vollständig sichtbar sind (#932).
+
+Im Zeitraum-Knopf der Filterzeile stehen **‹ ›** vor dem Namen und blättern um einen Zeitraum (`PeriodSetting.stepped`): Monat, Quartal
+und Jahr nach dem Kalender, „30 Tage“, „90 Tage“, „12 Monate“, „3 Jahre“ und eigene Zeiträume um ihre Länge. Ein eigener Zeitraum aus
+ganzen Kalendermonaten blättert nach Monaten. Ausnahme: Ist er genau so lang wie „30 Tage“ und Co. und endet er ein Vielfaches seiner
+Länge vor heute (1. bis 30. November am 30. Dezember), blättert er nach Tagen. Ein so erreichter Zeitraum wird mit seinen Daten
+gespeichert; zu „30 Tage“ führt › nur am selben Tag zurück. „Gesamter Zeitraum“ und „Seit letztem
+Gehalt“ haben keinen Nachbarn; dort sind beide ausgegraut. Beide stehen links, damit sie nicht wandern, wenn der Name kürzer oder länger wird. Beim laufenden
+Zeitraum ist › ausgegraut. Zurück geht es beliebig weit. Einen Zeitraum aus dem Menü merkt sich die
+App relativ zu heute („letzter Monat“), einen älteren mit seinem Datum. Auf iPhone und iPad bleibt die Filterzeile nach einem
+Wechsel des Zeitraums stehen, damit man weiterblättern kann.
 
 | Element | Verhalten |
 | --- | --- |
@@ -79,7 +94,7 @@ In Kompakt scrollen ↑ und ↓ nur so weit, bis die Auswahl sichtbar ist. Ist d
 | --- | --- |
 | Gerade Zeile | `Theme.row` (weiß / dunkles Blau) |
 | Ungerade Zeile | `Theme.rowAlternate` (hellgrau / etwas helleres Blau); gezählt wird über die ganze Liste |
-| Vorgemerkt (noch nicht gebucht) | Schrägstreifen (`PendingHatch`, `Theme.pendingStripe`) über der Zeilenfarbe, in allen drei Dichten mit 35 % Deckkraft. Uhr, gestricheltes Signet und Betragsrahmen bleiben sichtbar. |
+| Vorgemerkt (noch nicht gebucht) | Zeilenfarbe wie bei gebuchten Zeilen, darüber ein Schleier in derselben Farbe, siehe „Vorgemerkte Zeilen“. |
 | Ausgewählt | Mac: deckende Fläche und 4 pt breite Markierung links wie in der Seitenleiste (`ListSelectionFill`). iOS: `Theme.selection` darüber. |
 
 Auf dem Mac verwendet „Akzent“ die auf Kontrast geprüfte Farbe des Kopfbands. Bei „Dezent“ werden
@@ -90,6 +105,25 @@ dieselbe Vordergrundfarbe. Negative Beträge behalten ihr Vorzeichen.
 Kategorie- und Symbolfarben werden in der Helligkeit an die Auswahl angepasst. Tags erhalten eine
 eigene deckende Fläche, Bildlogos behalten ihre Farben. `RowTextTests` prüft die Farbpaare für
 alle vier Farbstile in Hell und Dunkel sowie mit „Kontrast erhöhen“.
+
+### Vorgemerkte Zeilen
+
+`PendingRow` (`PendingRow.swift`) legt fest, wie eine noch nicht gebuchte Zeile aussieht, auf Mac, iPhone und iPad und in allen
+drei Dichten gleich:
+
+- Alle Texte und Symbole stehen in der Textfarbe, auch Kategorie, Konto, Tags, Neu-Punkt, gezeichnete Logos und Gutschriften
+  (das Plus bleibt). Etiketten und Logokacheln haben denselben neutralen Grauton. Bildlogos erscheinen in Graustufen.
+- Darüber liegt ein Schleier in der Zeilenfarbe. Seine Deckkraft wird berechnet: so stark, wie es 4,5:1 für Text auf einem
+  Etikett zulässt (mit „Kontrast erhöhen“ 7:1). Auf dem Mac sind das 37,5 % in Hell und 46,5 % in Dunkel.
+- Unter dem Betrag steht „Vorgemerkt“ mit einer Uhr in der Warnfarbe (`PendingLabel`). Der Schleier spart diese Stelle aus.
+  Fehlt der Platz, entfällt die Uhr; das Wort wird nie gekürzt. Auf iPhone und iPad zeigt eine zu lange Kategorie dann
+  nur ihr Symbol.
+  In gestapelten Zeilen (iPhone, Bedienungshilfen-Schriftgrößen) bleibt der Name stehen und wird notfalls gekürzt.
+  In „Kompakt“ entfällt eine Kategorie ohne Platz ganz, wie in gebuchten Zeilen.
+- Die ausgewählte Zeile hat keinen Schleier und sieht aus wie jede ausgewählte Zeile.
+
+Eine Farbe in der Buchungszeile, die nicht aus `RowText` kommt, braucht deshalb `RowTint`, sonst bleibt sie in vorgemerkten
+Zeilen bunt. `PendingRowTests` misst Kontrast und Farben an der gezeichneten Zeile.
 
 ### Saldo
 
@@ -105,6 +139,8 @@ Die Kompaktzeile bekommt dafür keine zusätzliche Zeile. iOS hat keine Tooltips
 | Name, Verwendungszweck, Gegenkonto, Bestellnummer | `.sensitive()` |
 | Betrag, Saldo (Zeile und Tag) | `.sensitive(.amounts)`; Tooltip über `redaction.masking(…, .amounts)` |
 | Kategorie-Etikett | `.sensitive(.labels)`; Tooltip über `redaction.masking(…, .labels)` |
+| Kontextmenü: Tags, Darlehen, Offline-Konten | `SensitiveMenu`: gesperrter Eintrag ohne Untermenü, solange die Namen verborgen sind |
+| Kontextmenü: „Nach „…“ suchen“ | Name über `redaction.masking(…)`, dann gesperrt |
 | Datum, Tagesüberschrift | sichtbar |
 
 Prüfen: `swift run GiroCrabMac --demo-seed --redact --screenshot /tmp/r.png` und `--redact=labels`.

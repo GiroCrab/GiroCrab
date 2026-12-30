@@ -160,6 +160,7 @@
 //!   older build would read one as a keyword rule, so it must not open or merge them.
 //! - 82: `transaction_splits.tags_ms`, the edit stamp of one part's tags (#2773); NULL = the
 //!   booking's `transactions.tags_ms`.
+//! - 83: `hidden_part_tags`, the tags of entries a booking does not show at the moment (#3974).
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -258,6 +259,7 @@ const STEPS: &[Step] = &[
     Step::Hook(advanzia_category_provenance),   // 80 (#3355)
     Step::Sql(""),                              // 81: counter-booking rules (#3510)
     Step::Hook(crate::tags::part_stamps),       // 82 (#2773)
+    Step::Sql(crate::tags::HIDDEN_PART_TAGS),   // 83 (#3974)
 ];
 
 fn advanzia_category_provenance(conn: &Connection) -> CoreResult<()> {
@@ -1767,7 +1769,7 @@ pub(crate) mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 82);
+        assert_eq!(SCHEMA_VERSION, 83);
     }
 
     /// A vault written by schema 55 with a pair from the switch to camt whose
