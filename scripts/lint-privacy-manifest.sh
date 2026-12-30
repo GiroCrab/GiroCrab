@@ -12,6 +12,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 MANIFEST=GiroCrabApp/Xcode/App/PrivacyInfo.xcprivacy
+SOURCES=(GiroCrabApp/Sources/GiroCrabUI GiroCrabApp/Xcode/App girocrab-core/src)
+for dir in "${SOURCES[@]}"; do # a moved folder would otherwise pass unseen
+  [[ -d "$dir" ]] || { echo "$0: folder $dir is missing, adjust SOURCES" >&2; exit 1; }
+done
 
 declared=$(python3 -I -c '
 import plistlib, sys
@@ -26,7 +30,7 @@ check() { # check <category> <ERE of its APIs>
   grep -qx "$1" <<<"$declared" && return
   local hits
   # Whole-line comments do not count.
-  hits=$(grep -rnE --include='*.swift' --include='*.rs' "$2" GiroCrabApp/Sources/GiroCrabUI GiroCrabApp/Xcode/App girocrab-core/src \
+  hits=$(grep -rnE --include='*.swift' --include='*.rs' "$2" "${SOURCES[@]}" \
     | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' || true)
   [[ -z "$hits" ]] && return
   echo "$MANIFEST does not declare NSPrivacyAccessedAPICategory$1, used in:" >&2
