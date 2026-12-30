@@ -496,7 +496,7 @@ fn matching_disambiguates_same_month_rows_handles_high_numbers_nfd_and_doc_types
     ]);
 
     let (docs, covered) =
-        extract_documents(TEST_BLZ, &[acct], None, &zip, "application/zip", &refs).unwrap();
+        extract_documents(TEST_BLZ, &[acct], &zip, "application/zip", &refs).unwrap();
     assert_eq!(docs.len(), 4);
     assert_eq!(covered.len(), 4);
     // Steuerbescheinigung -> steuer, Zinsabrechnung -> abrechnung, Auszug 105 -> kontoauszug
@@ -509,8 +509,8 @@ fn matching_disambiguates_same_month_rows_handles_high_numbers_nfd_and_doc_types
     assert_eq!(docs[3].doc_type, "postbox");
     assert_eq!(docs[3].account_ref, "");
 
-    // Option B: when `default_account` is Some (sole Girokonto), general mailbox
-    // documents without "zu Konto ..." are assigned to it, and DD_MM_YYYY in
+    // General mailbox documents without "zu Konto ..." stay without an account,
+    // also in a login with a single Girokonto (#4112), and DD_MM_YYYY in
     // filenames still produces an ISO date. Non-PDF entries in the ZIP are skipped.
     let notice_zip = build_zip(&[
         (b"README.txt", b"not a pdf", false, true),
@@ -525,14 +525,13 @@ fn matching_disambiguates_same_month_rows_handles_high_numbers_nfd_and_doc_types
     let (notice_docs, _) = extract_documents(
         TEST_BLZ,
         &[LoginAccount::new(sole_iban.clone(), &sole_iban, TEST_ACCT)],
-        Some(sole_iban.as_str()),
         &notice_zip,
         "application/zip",
         &[],
     )
     .unwrap();
     assert_eq!(notice_docs.len(), 1);
-    assert_eq!(notice_docs[0].account_ref, sole_iban);
+    assert_eq!(notice_docs[0].account_ref, "");
     assert_eq!(notice_docs[0].date, "2025-12-01");
 
     // Multi-byte UTF-8 file name without ".pdf" must never panic in strip_pdf_ext.
@@ -574,7 +573,6 @@ fn matching_disambiguates_same_month_rows_handles_high_numbers_nfd_and_doc_types
     let (partial_docs, partial_covered) = extract_documents(
         TEST_BLZ,
         &[LoginAccount::new(sole_iban.clone(), &sole_iban, TEST_ACCT)],
-        None,
         &partial_zip,
         "application/zip",
         &[&bundle_row, &missing_row],
@@ -595,7 +593,6 @@ fn matching_disambiguates_same_month_rows_handles_high_numbers_nfd_and_doc_types
     let (single, single_covered) = extract_documents(
         TEST_BLZ,
         &[LoginAccount::new(test_iban(), &test_iban(), TEST_ACCT)],
-        None,
         b"%PDF-1.4 single",
         "application/pdf",
         &[&rows[0]],
@@ -776,7 +773,6 @@ async fn multi_page_trusted_fetch_posts_each_pages_checkboxes_to_its_own_form_an
         &portal,
         &accounts,
         &[iban.as_str()],
-        None,
         &mut state,
     )
     .await
@@ -836,7 +832,6 @@ async fn quiet_sync_without_trust_cookie_skips_without_sending_requests() {
         &portal,
         &[],
         &[test_iban().as_str()],
-        None,
         &mut state,
     )
     .await
@@ -916,7 +911,6 @@ async fn push_tan_device_registration_preserves_trust_cookie_even_if_inbox_fails
         &portal,
         &[],
         &[test_iban().as_str()],
-        None,
         &mut state,
     )
     .await
@@ -997,7 +991,6 @@ async fn device_registration_with_active_pushtan_polls_before_posting_senden() {
         &portal,
         &[],
         &[test_iban().as_str()],
-        None,
         &mut state,
     )
     .await
@@ -1038,7 +1031,6 @@ async fn cancelled_context_stops_before_any_request() {
         &portal,
         &[],
         &[test_iban().as_str()],
-        None,
         &mut state,
     )
     .await
@@ -1101,7 +1093,6 @@ async fn quiet_sync_clears_expired_trust_cookie_and_does_not_create_empty_state(
         &portal,
         &[],
         &[test_iban().as_str()],
-        None,
         &mut empty,
     )
     .await
@@ -1142,7 +1133,6 @@ async fn quiet_sync_clears_expired_trust_cookie_and_does_not_create_empty_state(
         &portal2,
         &[],
         &[test_iban().as_str()],
-        None,
         &mut expired,
     )
     .await
@@ -1159,16 +1149,18 @@ fn unresolved_named_account_never_falls_back_to_default_and_conflicts_score_zero
     let sole_iban = test_iban();
     let accounts = [LoginAccount::new(sole_iban.clone(), &sole_iban, TEST_ACCT)];
 
-    // Named account NOT in login -> must stay unassigned, NEVER fall back to default_account.
+    // One match: the named account of the login.
     assert_eq!(
-        resolve_doc_account(&accounts, TEST_BLZ, Some(OTHER_ACCT), Some(&sole_iban)),
-        ""
-    );
-    // General document without account number -> uses default_account.
-    assert_eq!(
-        resolve_doc_account(&accounts, TEST_BLZ, None, Some(&sole_iban)),
+        resolve_doc_account(&accounts, TEST_BLZ, Some(TEST_ACCT)),
         sole_iban
     );
+    // Named account NOT in login -> must stay unassigned, never the only account.
+    assert_eq!(
+        resolve_doc_account(&accounts, TEST_BLZ, Some(OTHER_ACCT)),
+        ""
+    );
+    // No account number -> no account, not the login's only Girokonto (#4112).
+    assert_eq!(resolve_doc_account(&accounts, TEST_BLZ, None), "");
 
     // Conflicting file_account vs row.account_number must score 0.
     let row_other = InboxRow {
@@ -1195,7 +1187,6 @@ fn unresolved_named_account_never_falls_back_to_default_and_conflicts_score_zero
         extract_documents(
             TEST_BLZ,
             &accounts,
-            Some(&sole_iban),
             b"%PDF-1.4 ambiguous",
             "application/pdf",
             &[&row_test, &row_other],
@@ -1317,7 +1308,6 @@ async fn interrupted_reopen_preserves_downloaded_docs_and_marks_incomplete() {
         &portal,
         &accounts,
         &[iban.as_str()],
-        Some(iban.as_str()),
         &mut state,
     )
     .await
@@ -1474,7 +1464,6 @@ async fn cross_page_duplicate_same_day_rows_get_distinct_scan_wide_ids() {
         &portal,
         &accounts,
         &[iban.as_str()],
-        Some(iban.as_str()),
         &mut state,
     )
     .await
@@ -1517,12 +1506,7 @@ fn masked_card_number_resolves_to_matching_fints_card_account() {
     );
     // Non-matching card stays unassigned (never falls back to Girokonto).
     assert_eq!(
-        resolve_doc_account(
-            &accounts,
-            TEST_BLZ,
-            Some("1234********9999"),
-            Some(&giro_iban)
-        ),
+        resolve_doc_account(&accounts, TEST_BLZ, Some("1234********9999")),
         ""
     );
     // Ambiguous two cards with identical prefix/suffix stay unassigned.
@@ -1552,7 +1536,6 @@ fn masked_card_number_resolves_to_matching_fints_card_account() {
     let (docs, covered) = extract_documents(
         TEST_BLZ,
         &accounts,
-        Some(&giro_iban),
         b"%PDF-1.4 visa",
         "application/pdf",
         &row_refs,
@@ -1760,7 +1743,6 @@ async fn rows_with_byte_identical_pdfs_stay_remembered_until_the_document_is_del
         &portal,
         &accounts,
         &[iban.as_str()],
-        None,
         &mut state,
     )
     .await
@@ -1986,7 +1968,6 @@ async fn run_chip_tan(
         portal,
         &[],
         &[test_iban().as_str()],
-        None,
         &mut state,
     )
     .await;
@@ -2107,7 +2088,6 @@ async fn chip_tan_is_left_out_when_skipped_or_in_a_quiet_sync() {
         &portal,
         &[],
         &[test_iban().as_str()],
-        None,
         &mut state,
     )
     .await
@@ -2193,7 +2173,6 @@ async fn fetch_statements(
         portal,
         &accounts,
         &[iban.as_str()],
-        None,
         &mut state,
     )
     .await
@@ -2368,4 +2347,66 @@ fn a_full_scan_of_long_pages_keeps_its_first_row() {
         state.insert_doc(format!("row-{n}"), Vec::new());
     }
     assert!(state.contains_doc("row-0"));
+}
+
+#[test]
+fn a_row_naming_no_account_takes_the_one_in_the_file_name() {
+    // #4112: two accounts in the login; the row names none, the file name one of them
+    let other_iban = german_iban(TEST_BLZ, OTHER_ACCT).unwrap();
+    let accounts = [
+        LoginAccount::new(test_iban(), &test_iban(), TEST_ACCT),
+        LoginAccount::new(other_iban.clone(), &other_iban, OTHER_ACCT),
+    ];
+    let row = |id: &str, title: &str| InboxRow {
+        id: id.into(),
+        title: title.into(),
+        date: "2026-12-01".into(),
+        account_number: None,
+        checkbox_name: "cb".into(),
+        checkbox_value: id.into(),
+    };
+    let named = row("r1", "Zinsabrechnung November 2026");
+    let foreign = row("r2", "Entgeltinformation November 2026");
+    let plain = row("r3", "Kundeninformation November 2026");
+    let zip = build_zip(&[
+        (
+            format!("Zinsabrechnung_November_2026_Konto_{TEST_ACCT}.pdf").as_bytes(),
+            b"%PDF-1.4 zins",
+            false,
+            true,
+        ),
+        (
+            b"Entgeltinformation_November_2026_Konto_7777777777.pdf",
+            b"%PDF-1.4 entgelt",
+            false,
+            true,
+        ),
+        (
+            b"Kundeninformation_November_2026.pdf",
+            b"%PDF-1.4 info",
+            false,
+            true,
+        ),
+    ]);
+    let (docs, _) = extract_documents(
+        TEST_BLZ,
+        &accounts,
+        &zip,
+        "application/zip",
+        &[&named, &foreign, &plain],
+    )
+    .unwrap();
+    let by_title = |t: &str| {
+        docs.iter()
+            .find(|d| d.title == t)
+            .map(|d| d.account_ref.as_str())
+    };
+    // one match: that account
+    assert_eq!(
+        by_title("Zinsabrechnung November 2026"),
+        Some(test_iban().as_str())
+    );
+    // a number of no account of the login, or none at all: no account
+    assert_eq!(by_title("Entgeltinformation November 2026"), Some(""));
+    assert_eq!(by_title("Kundeninformation November 2026"), Some(""));
 }
