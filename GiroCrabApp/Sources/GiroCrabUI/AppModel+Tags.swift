@@ -43,8 +43,13 @@ extension AppModel {
     }
 
     func loadTagSums(_ request: TagSumsRequest) async {
-        guard let rows = try? await vaultOffMain({ try $0.tagTotals(filter: request.filter) }),
-              !Task.isCancelled, request == tagSumsRequest else { return }
+        let read: [TagTotal]?
+        do { read = try await vaultOffMain { try $0.tagTotals(filter: request.filter) } } catch {
+            // no sums instead of the ones of other filters
+            if !Task.isCancelled, request == tagSumsRequest { (tagSums, tagSumsLoaded) = ([:], nil) }
+            return
+        }
+        guard let rows = read, !Task.isCancelled, request == tagSumsRequest else { return }
         tagSumsLoaded = request
         let sums = Dictionary(rows.compactMap { row in row.tagId.map { ($0, row) } }, uniquingKeysWith: { a, _ in a })
         if sums != tagSums { tagSums = sums }
@@ -58,7 +63,8 @@ extension AppModel {
     /// selected; a single booking that lost the tag stays in the inspector, where the next tag may follow.
     private func reloadListOfTag() {
         guard case .tag(let id) = sidebarSelection else { return }
-        if !isMultiSelection, let b = selectedBooking, !b.tags.contains(where: { $0.id == id }) { keepSticky(b) }
+        // the tag filter above the list narrows it, too
+        if !isMultiSelection, let b = selectedBooking, !tagFilter.tagIDs.union([id]).isSubset(of: b.tags.map(\.id)) { keepSticky(b) }
         if selectionLoadTask != nil { startSelectionLoad() } else { reloadScopeBookings() }
     }
 
@@ -556,8 +562,10 @@ extension AppModel {
     func mergeTags(_ sources: Set<Int64>, into target: Int64) {
         guard let vault else { return }
         runCore {
-            for s in sources where s != target { try vault.mergeTagInto(source: s, target: target) }
-            if case .tag(let id) = sidebarSelection, sources.contains(id) { sidebarSelection = .tag(target) }
+            for s in sources where s != target {
+                try vault.mergeTagInto(source: s, target: target)
+                if sidebarSelection == .tag(s) { sidebarSelection = .tag(target) }
+            }
         }
         afterTagEdit()
     }

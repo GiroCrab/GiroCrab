@@ -448,6 +448,52 @@ final class SidebarTagsTests: XCTestCase {
         XCTAssertNil(model.selectedBookingID)
     }
 
+    /// ⌘-click after a booking left the list: what is deleted is what is highlighted.
+    func testABookingThatLeftTheListIsNotSelectedWithOthers() async throws {
+        let model = demo()
+        let auto = try tag("Auto", model)
+        model.sidebarSelection = .tag(auto)
+        await awaitList(model)
+        let plain = model.bookings.filter { $0.splitCount == 0 }.map(\.id)
+        model.selectedBookingID = plain[0]
+        model.removeTag(auto, from: [plain[0]])
+        await awaitList(model)
+        model.selectBooking(plain[1], toggle: true)
+        XCTAssertEqual(model.selectedBookingIDs, [plain[1]])
+        model.selectBooking(plain[2], toggle: true)
+        model.askDeleteSelectedBookings()
+        XCTAssertEqual(model.bookingsToDelete, [plain[1], plain[2]].sorted())
+        model.selectBooking(plain[2], toggle: true)
+        XCTAssertEqual(model.selectedBookingID, plain[1])
+        // the same with ⇧: a single booking, since the start of the range is not in the list
+        model.selectBooking(plain[1])
+        model.removeTag(auto, from: [plain[1]])
+        await awaitList(model)
+        model.selectBooking(plain[3], extend: true)
+        XCTAssertEqual(model.selectedBookingIDs, [plain[3]])
+        model.removeTag(auto, from: [plain[3]])
+        await awaitList(model)
+        XCTAssertEqual(model.selectedBooking?.id, plain[3])
+        model.selectAllBookings()
+        XCTAssertEqual(model.selectedBookingIDs, Set(model.bookings.map(\.id)))
+    }
+
+    func testTheTagFilterAboveTheListKeepsTheBookingInTheInspector() async throws {
+        let model = demo()
+        let auto = try tag("Auto", model), family = try tag("Familie", model)
+        model.sidebarSelection = .tag(auto)
+        await awaitList(model)
+        let booking = try XCTUnwrap(model.bookings.first { b in b.splitCount == 0 && !b.tags.contains { $0.id == family } }).id
+        model.addTag(family, to: [booking])
+        model.toggleTagFilter(family)
+        await awaitList(model)
+        model.selectedBookingID = booking
+        model.removeTag(family, from: [booking])
+        await awaitList(model)
+        XCTAssertFalse(model.bookings.contains { $0.id == booking })
+        XCTAssertEqual(model.selectedBooking?.id, booking)
+    }
+
     func testAMergedTagOpensTheOneItWentInto() async throws {
         let model = demo()
         let auto = try tag("Auto", model), family = try tag("Familie", model)
