@@ -641,6 +641,14 @@ fn builtin_roles(conn: &Connection) -> CoreResult<()> {
                 )?;
             }
         }
+        // Former starter child (#3735): a category of the catalog in the vaults that have it.
+        let (parent, _, (kid, symbol)) = crate::demo::FORMER_REFUND_CATEGORY;
+        conn.execute(
+            "UPDATE categories SET builtin_role=?1 WHERE name=?1
+                AND parent_id IN (SELECT id FROM categories WHERE builtin_role=?2)
+                AND sf_symbol=?3 AND color_hex='#2E9D6A' AND name_ms=0",
+            rusqlite::params![kid, parent, symbol],
+        )?;
         // Historical starter child removed from `STARTER_TREE` in #3247; keep stamping
         // its `builtin_role` so pre-v27 vaults still migrate cleanly through step 75.
         conn.execute(
@@ -2502,6 +2510,7 @@ pub(crate) mod tests {
     fn legacy_saveback_starter_vault_stays_untouched_across_step_75() {
         let mut conn = schema_at(72);
         crate::demo::seed_starter_on(&conn).unwrap();
+        crate::demo::add_former_refund_starter(&conn).unwrap();
         // no vault of that time has the rule for transfers (#3510)
         conn.execute("DELETE FROM rules WHERE match_kind = 'counter_booking'", [])
             .unwrap();
@@ -2538,6 +2547,23 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert!(!crate::demo::is_untouched_starter(&conn).unwrap());
+    }
+
+    /// A vault from before step 27 with the former category for refunds (#3735) gets its
+    /// `builtin_role`, and with it the translated name.
+    #[test]
+    fn pre_v27_refund_category_is_recognised_as_a_starter_category() {
+        let mut conn = schema_at(26);
+        conn.execute_batch(
+            "INSERT INTO categories(id, parent_id, name, sf_symbol, color_hex, sort_order) VALUES
+                (1, NULL, 'Einnahmen', 'arrow.down.circle.fill', '#2E9D6A', 0),
+                (2, 1, 'Erstattungen', 'arrow.uturn.backward.circle', '#2E9D6A', 2);",
+        )
+        .unwrap();
+        migrate_to_latest(&mut conn);
+        let sql = "SELECT builtin_role FROM categories WHERE id = 2";
+        let role: Option<String> = conn.query_row(sql, [], |r| r.get(0)).unwrap();
+        assert_eq!(role.as_deref(), Some("Erstattungen"));
     }
 
     /// Pre-v27 vault migrating through step 27 (`builtin_roles`) to latest still gets
