@@ -990,6 +990,13 @@ pub(crate) fn store_splits(
     if existing.is_empty() && !lines.is_empty() {
         crate::tags::hide_entries(conn, id, &[String::new()])?;
     }
+    if existing.is_empty() || lines.is_empty() {
+        // A local split or undo supersedes a union inherited from an earlier merge.
+        conn.execute(
+            "DELETE FROM hidden_part_tags WHERE transaction_id = ?1 AND part_uuid = ?2",
+            params![id, crate::tags::merge::FOLDED_SPLIT],
+        )?;
+    }
     for uuid in &dropped {
         conn.execute("DELETE FROM transaction_splits WHERE uuid=?1", [uuid])?;
         if old_loan_amounts.contains_key(uuid) {
@@ -1048,7 +1055,16 @@ pub(crate) fn store_splits(
         // The union (even an empty one) is not an edit of every part (#4343).
         // The actual edits of the parts and the whole stay in hidden_part_tags.
         conn.execute("UPDATE transactions SET tags_ms = 0 WHERE id = ?1", [id])?;
-    } else if normalized {
+    } else if normalized
+        || (existing.is_empty()
+            && conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM hidden_part_tags
+                            WHERE transaction_id = ?1 AND part_uuid = '' AND tag_uuids != '[]')",
+                [id],
+                |r| r.get::<_, bool>(0),
+            )?)
+    {
+        // Even a new split without tags must supersede the old whole tag set.
         crate::tags::stamp_tags(conn, id)?;
     } else if tags_changed > 0 {
         // the parts that stay kept their tags: only the new ones are an edit

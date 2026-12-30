@@ -198,6 +198,59 @@ fn an_untouched_copy_cannot_clear_the_union_of_an_undone_split() {
 }
 
 #[test]
+fn a_new_split_of_an_empty_union_does_not_revive_the_old_whole_tag() {
+    both_orders(
+        "",
+        |a, _| {
+            a.db()
+                .unwrap()
+                .execute(
+                    r#"INSERT INTO hidden_part_tags VALUES (70001, '', 50, '["trip"]')"#,
+                    [],
+                )
+                .unwrap();
+            for part in ["first", "second"] {
+                a.set_part_tags(BOOKING, part.into(), vec![]).unwrap();
+            }
+            resplit(a, 200, &[]);
+            resplit(a, 300, &[(None, -6000), (None, -4000)]);
+        },
+        |v| check(v, [vec![], vec![]], &[]),
+    );
+}
+
+#[test]
+fn a_folded_union_keeps_its_own_split_stamp_across_intermediate_merges() {
+    three_devices(
+        [""; 3],
+        |v| {
+            // A has the newest split but predates the whole edit B and C know.
+            // B adds work, C later keeps only trip. B must not borrow A's stamp.
+            for (i, prior, split) in [(0, 50, 500), (1, 100, 300), (2, 100, 400)] {
+                v[i].db()
+                    .unwrap()
+                    .execute(
+                        r#"INSERT INTO hidden_part_tags VALUES (70001, '', ?1, '["trip"]')"#,
+                        [prior],
+                    )
+                    .unwrap();
+                if i != 2 {
+                    v[i].set_part_tags(BOOKING, "first".into(), vec![WORK])
+                        .unwrap();
+                    pin(&v[i], "first", 150);
+                }
+                resplit(&v[i], split, &[]);
+            }
+        },
+        |v| {
+            let b = super::super::booking(v, BookingFilter::default(), BOOKING).unwrap();
+            assert!(b.parts.is_empty());
+            assert_eq!(super::super::names(&b.tags), ["Sync-Urlaub"]);
+        },
+    );
+}
+
+#[test]
 fn an_edit_of_the_whole_booking_reaches_the_parts_of_a_later_split() {
     three_devices(
         [""; 3],

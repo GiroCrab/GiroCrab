@@ -180,6 +180,11 @@ pub(crate) type PartStamps = BTreeMap<String, i64>;
 /// the stamp of its last edit.
 pub(crate) type EntryTags = BTreeMap<String, (i64, BTreeSet<String>)>;
 
+/// Reserved non-UUID in hidden_part_tags for the last undone split (#4343).
+/// Its union can be hidden by another split or displayed at a newer split stamp.
+/// Keep its original stamp in either case. It never counts as a tag edit.
+pub(crate) const FOLDED_SPLIT: &str = "@folded-split";
+
 /// The entries of a booking with the parts `parts`.
 pub(crate) fn entry_tags(
     parts: &[String],
@@ -228,6 +233,9 @@ pub(crate) fn merge_part_tags(
     };
     let edits = (0..2).filter(|&i| folded(i).is_none()).map(|i| shown[i]);
     for (e, state) in edits.chain(hidden).flatten() {
+        if e == FOLDED_SPLIT {
+            continue;
+        }
         let newest = known.entry(e.clone()).or_default();
         if state > newest {
             newest.clone_from(state);
@@ -252,16 +260,27 @@ pub(crate) fn merge_part_tags(
     let prior = whole
         .as_ref()
         .filter(|(ms, tags)| *ms != 0 || !tags.is_empty());
+    let candidate = |i: usize| {
+        let saved = hidden[i].get(FOLDED_SPLIT);
+        if let Some((_, tags)) = folded(i) {
+            let ms = saved.map_or(splits_ms[i], |s| s.0.min(splits_ms[i]));
+            Some((ms, tags))
+        } else if !shown[i].contains_key("") {
+            saved.map(|(ms, tags)| (*ms, tags))
+        } else {
+            None
+        }
+    };
     let union = (0..2)
-        .filter(|&i| parts.is_empty() && (prior.is_none() || hidden[i].get("") == prior))
-        .filter_map(|i| folded(i).map(|state| (splits_ms[i], state)))
-        .max()
-        .map(|(_, state)| state);
+        .filter(|&i| prior.is_none() || hidden[i].get("") == prior)
+        .filter_map(candidate)
+        .max();
+    let display = union.filter(|_| parts.is_empty() && shown.iter().any(|s| s.contains_key("")));
     let merged: EntryTags = entries
         .iter()
         .map(|e| {
-            let state = union
-                .cloned()
+            let state = display
+                .map(|(_, tags)| (0, tags.clone()))
                 .unwrap_or_else(|| known.remove(e).max(whole.clone()).unwrap_or_default());
             (e.clone(), state)
         })
@@ -286,6 +305,11 @@ pub(crate) fn merge_part_tags(
         .into_iter()
         .flat_map(|(e, (_, set))| set.into_iter().map(move |tag| (e.clone(), tag)))
         .collect();
+    if let Some((ms, tags)) = union
+        && (!parts.is_empty() || (display.is_some() && ms < splits_ms[0].max(splits_ms[1])))
+    {
+        known.insert(FOLDED_SPLIT.to_owned(), (ms, tags.clone()));
+    }
     (tags, tags_ms, stamps, known)
 }
 
