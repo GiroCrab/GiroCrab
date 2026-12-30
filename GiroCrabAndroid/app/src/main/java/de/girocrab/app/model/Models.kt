@@ -170,6 +170,8 @@ data class Account(
     val includeInTotal: Boolean = true,
     /** Das wirksame `inTotal` aus Kern: eigener Schalter, Gruppe und Archiv. */
     val effectiveInTotal: Boolean = true,
+    /** Das wirksame `inHistory` aus Kern: wie `inTotal`, aber archivierte Konten bleiben drin. */
+    val inHistory: Boolean = effectiveInTotal,
     /** False = die IBAN kommt von der Bank und laesst sich nicht aendern (`iban_editable`). */
     val ibanEditable: Boolean = true,
     /** Account holder (#587). */

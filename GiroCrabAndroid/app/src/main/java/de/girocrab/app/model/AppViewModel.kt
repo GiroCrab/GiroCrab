@@ -4029,19 +4029,24 @@ class AppViewModel(
             AccountKind.Giro, AccountKind.Savings, AccountKind.TimeDeposit,
             AccountKind.BuildingSavings, AccountKind.Wallet, AccountKind.Cash, AccountKind.Order,
         )
-        val visible = state.data.accounts.filterNot { it.hidden || !it.effectiveInTotal }
+        // History keeps archived accounts until their archive cutoff; inHistory encodes the
+        // user/group switch without inTotal's archived exclusion.
+        val historyEligible = state.data.accounts.filterNot { it.hidden || !it.inHistory }
         val currency = state.data.primaryCurrency()
-        val counted = visible.filter { it.currency.ifBlank { "EUR" } == currency }
+        val counted = historyEligible.filter { it.currency.ifBlank { "EUR" } == currency }
         val tangibleAccountIds = state.data.assets.map { it.accountId }.filter { it.isNotBlank() }.toSet()
         val plain = counted.filter { it.id !in tangibleAccountIds }
-        val countedIds = counted.map { it.id }.toSet()
+        val itemAccountIds = historyEligible
+            .filter { it.currency.ifBlank { "EUR" } == "EUR" }
+            .map { it.id }
+            .toSet()
         val cashIds = plain.filter { it.kind in cashKinds }.mapNotNull { it.id.toLongOrNull() }
         val depotIds = plain.filter { it.kind == AccountKind.Depot }.mapNotNull { it.id.toLongOrNull() }
         val liabilityIds = plain
             .filter { it.kind == AccountKind.CreditCard || it.kind == AccountKind.Loan }
             .mapNotNull { it.id.toLongOrNull() }
         val itemIds = state.data.assets
-            .filter { it.accountId.isBlank() || it.accountId in countedIds }
+            .filter { it.accountId.isBlank() || it.accountId in itemAccountIds }
             .mapNotNull { it.id.toLongOrNull() }
         _state.update { it.copy(wealthHistoryLoading = true, wealthHistoryError = null) }
         val owner = current ?: return
