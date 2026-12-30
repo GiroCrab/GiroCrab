@@ -52,6 +52,15 @@ final class SyncLogTests: XCTestCase {
         XCTAssertEqual(model.toast, entry.message)
     }
 
+    #if os(macOS)
+    /// A symbol name that does not exist would leave the row without its shape.
+    func testEveryOutcomeHasASymbol() {
+        for outcome in [SyncLogOutcome.ok, .partial, .error, .cancelled, .skipped] {
+            XCTAssertNotNil(NSImage(systemSymbolName: outcome.symbol, accessibilityDescription: nil), outcome.symbol)
+        }
+    }
+    #endif
+
     func testOnlyErrorsFilter() throws {
         let errors = try rows(SyncLogFilter(connectionId: nil, onlyErrors: true, search: nil, limit: 0))
         XCTAssertFalse(errors.isEmpty)

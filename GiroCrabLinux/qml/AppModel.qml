@@ -3029,7 +3029,7 @@ QtObject {
         // A scheduled sync never asks for a login: the bank wants a new
         // consent, so stop quietly – the connection view shows it.
         if (quietSyncConnectionID === connection.id && (step.NeedsChallenge || step.StillWaiting)) {
-            logSync(connection.id, "Cancelled", qsTr("Automatischer Abruf übersprungen: Die Bank verlangt eine neue Freigabe."), 0, "Automatic")
+            logSync(connection.id, "Skipped", qsTr("Automatischer Abruf übersprungen: Die Bank verlangt eine neue Freigabe."), 0, "Automatic")
             quietSyncConnectionID = null
             const s = activeSession
             activeSession = null
@@ -6262,7 +6262,7 @@ QtObject {
             syncLogVersion++
         } catch (e) { /* the log must never get in the way of a sync */ }
     }
-    readonly property var syncLogOutcomeTitles: ({ Ok: qsTr("Erfolgreich"), Partial: qsTr("Teilweise"), Error: qsTr("Fehler"), Cancelled: qsTr("Abgebrochen") })
+    readonly property var syncLogOutcomeTitles: ({ Ok: qsTr("Erfolgreich"), Partial: qsTr("Teilweise"), Error: qsTr("Fehler"), Cancelled: qsTr("Abgebrochen"), Skipped: qsTr("Übersprungen") })
     readonly property var syncLogSourceTitles: ({ Manual: qsTr("Manuell"), Automatic: qsTr("Automatisch"), Statements: qsTr("Kontoauszüge") })
     /// CSV of the rows the log window shows.
     function syncLogCSV(entries) {

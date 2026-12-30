@@ -643,7 +643,7 @@ extension AppModel {
         syncGeneration &+= 1
         let generation = syncGeneration
         closeSyncDialog(s, afterCancel: {
-            await self.logEndedSync(s, givenUp, message: Self.skippedByUser)
+            await self.logEndedSync(s, givenUp, outcome: .skipped, message: Self.skippedByUser)
         }) {
             // End the bank dialog first; syncingConnectionID stays set for this vault.
             // "Alle abbrechen", a lock or a new sync meanwhile own the state now:
@@ -1192,7 +1192,7 @@ extension AppModel {
         if quietSyncConnectionID == connection.id {
             switch step {
             case .needsChallenge, .stillWaiting:
-                logSync(connectionID: connection.id, source: .automatic, outcome: .cancelled,
+                logSync(connectionID: connection.id, source: .automatic, outcome: .skipped,
                         message: String(localized: "Automatischer Abruf übersprungen: Die Bank verlangt eine neue Freigabe."))
                 // The bank cannot be fetched without a fresh approval (#1997): back off.
                 // FinTS logins only: another connector's quiet challenge is no
@@ -1523,12 +1523,13 @@ extension AppModel {
 
     /// Report a sync after its dialog has closed: a fetch that was just being stored runs to its
     /// end (ADR 0002), so it is a finished one and its data shows (#4114).
-    private func logEndedSync(_ session: (any SyncSessionDriving)?, _ sync: GivenUpSync, message: String) async {
+    private func logEndedSync(_ session: (any SyncSessionDriving)?, _ sync: GivenUpSync,
+                              outcome: SyncLogOutcome = .cancelled, message: String) async {
         // A restore can keep the same Vault object. Never log into its replacement data.
         guard let session, let vault = sync.vault, self.vault === vault,
               vaultRevision == sync.revision, let connection = sync.connection else { return }
         guard let summary = session.stored() else {
-            logSync(connectionID: connection.id, source: sync.source, outcome: .cancelled, message: message)
+            logSync(connectionID: connection.id, source: sync.source, outcome: outcome, message: message)
             return
         }
         logFinishedSync(summary, connection: connection, source: sync.source)

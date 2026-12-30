@@ -48,7 +48,11 @@ pub enum SyncLogOutcome {
     /// message says which, e.g. bookings the bank wanted a TAN for.
     Partial,
     Error,
+    /// The user gave up a running sync.
     Cancelled,
+    /// Nobody cancelled anything, the sync was left out: an automatic one that would have
+    /// needed an approval, or a login skipped while fetching all (#4114).
+    Skipped,
 }
 
 impl SyncLogOutcome {
@@ -58,6 +62,7 @@ impl SyncLogOutcome {
             SyncLogOutcome::Partial => "partial",
             SyncLogOutcome::Error => "error",
             SyncLogOutcome::Cancelled => "cancelled",
+            SyncLogOutcome::Skipped => "skipped",
         }
     }
 
@@ -66,6 +71,7 @@ impl SyncLogOutcome {
             "ok" => SyncLogOutcome::Ok,
             "partial" => SyncLogOutcome::Partial,
             "cancelled" => SyncLogOutcome::Cancelled,
+            "skipped" => SyncLogOutcome::Skipped,
             _ => SyncLogOutcome::Error,
         }
     }
