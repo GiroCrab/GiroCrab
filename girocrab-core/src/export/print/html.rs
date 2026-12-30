@@ -270,15 +270,24 @@ impl<'a> Builder<'a> {
         parts.join(" · ")
     }
 
-    /// Only the direction can be in both the options and the notes. Any other note stays, also when it
-    /// repeats another one: the category "Auto" in "Auto & Verkehr", a recipient named like the account.
+    /// Only the direction can be in both the options and the notes, where it stands before any name. Every
+    /// other note stays, also when it repeats another one: the category "Auto" in "Auto & Verkehr", a
+    /// recipient named like the account, a category named like the direction.
     fn period_and_filters(&self) -> Vec<&str> {
         let direction = self.options.direction;
         let named = (direction != PrintReportDirection::All).then(|| direction.title());
-        let notes = self.report.filter_notes.iter().map(String::as_str);
+        let mut notes: Vec<&str> = self
+            .report
+            .filter_notes
+            .iter()
+            .map(String::as_str)
+            .collect();
+        if let Some(at) = notes.iter().position(|note| Some(*note) == named) {
+            notes.remove(at);
+        }
         std::iter::once(self.report.period_label.as_str())
             .chain(named)
-            .chain(notes.filter(|note| Some(*note) != named))
+            .chain(notes)
             .collect()
     }
 

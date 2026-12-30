@@ -230,7 +230,7 @@ pub struct PrintReportData {
     pub title: String,
     /// Period label, e.g. "Letzter Monat".
     pub period_label: String,
-    /// Active list filters to name in the header.
+    /// Active list filters to name in the header, the direction before any names.
     pub filter_notes: Vec<String>,
     /// Selected bookings in any order; the builder filters and sorts them.
     pub rows: Vec<PrintReportRow>,
@@ -262,7 +262,7 @@ pub struct BookingPrintRequest {
     pub title: String,
     /// Period label, e.g. "Letzter Monat"; the statement style uses the bookings' days.
     pub period_label: String,
-    /// Active list filters to name in the header.
+    /// Active list filters to name in the header, the direction before any names.
     pub filter_notes: Vec<String>,
     /// ISO day the report is made.
     pub generated_date: String,

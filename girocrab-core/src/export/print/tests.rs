@@ -529,6 +529,12 @@ fn header_names_the_direction_filter() {
         meta(&r, &o),
         "März 2025 · Nur Ausgaben · PayPal · PayPal · 2 Buchungen"
     );
+    // A category may be called like the direction.
+    r.filter_notes = ["Nur Ausgaben", "Nur Ausgaben"].map(String::from).into();
+    assert_eq!(
+        meta(&r, &o),
+        "März 2025 · Nur Ausgaben · Nur Ausgaben · 2 Buchungen"
+    );
     o.statement_style = true;
     r.filter_notes = ["Nur Ausgaben", "Auto & Verkehr", "Auto"]
         .map(String::from)
