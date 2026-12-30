@@ -169,6 +169,17 @@ final class ColumnChartTests: XCTestCase {
         XCTAssertEqual(chart.choices("b").map(\.lane), [1])
     }
 
+    #if os(macOS)
+    /// A click on a chart that opens nothing belongs to what is behind it.
+    @MainActor func testOnlyAChartThatOpensSomethingTakesClicks() {
+        for (tap, takes) in [({ _ in }, true), (nil, false)] as [(((PeriodColumns.Piece) -> Void)?, Bool)] {
+            let chart = PeriodColumns(periods: [.init(key: "a", title: "Jan")], pieces: [piece("a", 60, lane: 0)], currency: "EUR",
+                                      pointer: ColumnPointer(), tap: tap)
+            XCTAssertEqual(chart.takesClicks, takes)
+        }
+    }
+    #endif
+
     func testThePeriodUnderThePointer() {
         XCTAssertEqual(layout.period(at: CGPoint(x: 99, y: 5)), "a")
         XCTAssertEqual(layout.period(at: CGPoint(x: 101, y: 5)), "b")

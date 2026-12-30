@@ -123,16 +123,26 @@ final class AccountCurrencyInChartsTests: XCTestCase {
         XCTAssertEqual(pieces.map(\.color), [ChartColorPalette.girocrab.income, ChartColorPalette.girocrab.expense])
     }
 
-    /// Hidden amounts hide the columns: their height gives the amounts away.
+    @Observable final class Hiding { var redaction: ReportRedaction = [] }
+
+    private struct HidingCard: View {
+        let hiding: Hiding
+        var body: some View { CashflowCard().environment(\.reportRedaction, hiding.redaction) }
+    }
+
+    /// The running month says so, and hidden amounts hide the columns: their height gives the amounts away.
     func testHiddenAmountsHideTheCashflowColumns() async throws {
         defaults.set(false, forKey: ViewLayout.cashflowCollapsedKey)
         model.sidebarSelection = .account(usd)
-        let shown = show(CashflowCard(), height: 300), hidden = show(CashflowCard().environment(\.reportRedaction, .amounts), height: 300)
-        _ = try await text(of: shown, until: "bisheute")
+        let hiding = Hiding(), card = show(HidingCard(hiding: hiding), height: 300)
+        let shown = try await text(of: card, until: "bisheute")
+        XCTAssertTrue(shown.contains("bisheute"), shown)
         // the columns only, not the dots of the legend
         let columns = NSRect(x: 40, y: 100, width: 640, height: 50)
-        XCTAssertTrue(try drawsColor(in: picture(shown, columns), .vivid))
-        XCTAssertFalse(try drawsColor(in: picture(hidden, columns), .vivid))
+        XCTAssertTrue(try drawsColor(in: picture(card, columns), .vivid))
+        hiding.redaction = .amounts
+        for _ in 0..<100 where try drawsColor(in: picture(card, columns), .vivid) { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertFalse(try drawsColor(in: picture(card, columns), .vivid))
     }
 
     private func picture(_ view: NSView, _ part: NSRect) throws -> CGImage {

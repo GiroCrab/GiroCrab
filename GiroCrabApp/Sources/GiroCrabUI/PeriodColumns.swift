@@ -130,6 +130,8 @@ struct PeriodColumns: View {
             ForEach(periods, id: \.key) { period in
                 Text(verbatim: spokenName(period))
                     .accessibilityValue(spoken(period.key))
+                    // without it a double tap would open what lies in the middle of the element, maybe of another period
+                    .modifier(DefaultAction(action: tap.map { tap in { choices(period.key).first.map(tap) ?? () } }))
                     .accessibilityActions {
                         if let tap {
                             ForEach(choices(period.key), id: \.lane) { piece in Button(piece.name) { tap(piece) } }
@@ -154,11 +156,11 @@ struct PeriodColumns: View {
         return shown.isEmpty ? amount(0) : shown.formatted(.list(type: .and, width: .narrow))
     }
 
-    /// What VoiceOver offers to open: the columns side by side in a period.
+    /// What VoiceOver offers to open: the columns side by side in a period. A double tap opens the first.
     func choices(_ period: String) -> [Piece] { pieces.filter { $0.period == period && $0.cents != 0 } }
 
     /// On the Mac a click without `tap` belongs to what is behind the chart.
-    private var takesClicks: Bool {
+    var takesClicks: Bool {
         #if os(iOS)
         true
         #else
@@ -288,6 +290,14 @@ private struct YearLines: View {
         }
         .accessibilityHidden(true)
         .allowsHitTesting(false)
+    }
+}
+
+private struct DefaultAction: ViewModifier {
+    let action: (() -> Void)?
+
+    func body(content: Content) -> some View {
+        if let action { content.accessibilityAction(.default, action) } else { content }
     }
 }
 

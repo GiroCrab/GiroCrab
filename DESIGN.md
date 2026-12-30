@@ -274,7 +274,7 @@ abgeleitet von den [Ausschüttungen](docs/AUSSCHUETTUNGEN_UI.md):
 - **Legende** darüber, ab zwei Farben.
 - **Hervorheben:** Die übrigen Zeiträume verblassen auf 40 %, eine Karte am Zeiger nennt die Beträge (`.columnCard`), auf iPhone
   und iPad nach einem Tipp. Ein Zeitraum ohne Säule hat keine Karte. Öffnet ein Klick oder Tipp etwas (`tap`), verblasst auch die
-  andere Säule des Zeitraums, auf iPhone und iPad entfällt die Karte, und VoiceOver bietet jede Säule als Aktion an.
+  andere Säule des Zeitraums, auf iPhone und iPad kommt nach einem Tipp keine Karte, und VoiceOver bietet jede Säule als Aktion an.
 - **VoiceOver** liest jeden Zeitraum mit den Namen und Beträgen seiner Stücke.
 
 Swift Charts liefert nur Skala und Namen, die Säulen malt ein `Canvas` in einem Zug. Der Mauszeiger ändert nur Hervorhebung und

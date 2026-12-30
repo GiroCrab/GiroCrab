@@ -784,11 +784,10 @@ struct CashflowCard: View {
 
     /// The bookings behind one column.
     private func open(_ column: PeriodColumns.Piece) {
-        guard loadedContext == calculationContext, let row = rows.first(where: { $0.key == column.period }) else { return }
-        let isIncome = Self.isIncome(column)
-        selectedBar = CashflowBarSelection(granularity: granularity, key: row.key,
-                                           displayLabel: label(row.key), income: isIncome,
-                                           expectedCents: isIncome ? row.incomeCents : row.expenseCents,
+        guard loadedContext == calculationContext else { return }
+        selectedBar = CashflowBarSelection(granularity: granularity, key: column.period,
+                                           displayLabel: label(column.period), income: Self.isIncome(column),
+                                           expectedCents: column.cents,
                                            vaultRevision: model.vaultRevision,
                                            accountIds: accountIds,
                                            respectInTotal: model.sidebarSelection?.usesTotalsContext ?? true)
