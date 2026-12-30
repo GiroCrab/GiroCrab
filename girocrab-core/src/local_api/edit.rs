@@ -280,12 +280,11 @@ impl Vault {
         };
         let targets = targets(&db, scope, &ids)?;
         let tx = db.unchecked_transaction().map_err(CoreError::from)?;
-        let now = crate::dates::now_ms();
         let mut update = tx
             .prepare(
                 "UPDATE transactions SET category_id = ?1, rule_id = NULL,
                         category_source = CASE WHEN ?1 IS NULL THEN 'none' ELSE 'manual' END,
-                        category_ms = ?3
+                        category_ms = next_version_stamp(category_ms)
                   WHERE id = ?2",
             )
             .map_err(CoreError::from)?;
@@ -306,7 +305,7 @@ impl Vault {
                 "skipped_manual"
             } else {
                 update
-                    .execute(params![p.category_id, id, now])
+                    .execute(params![p.category_id, id])
                     .map_err(CoreError::from)?;
                 "changed"
             };
@@ -525,6 +524,13 @@ impl Vault {
                     CoreError::NotFound { what } => ApiError::invalid(format!("unknown {what}")),
                     other => ApiError::from(other),
                 })?;
+            // Every save gives a new `split_state`, also one that changes nothing: an unchanged
+            // state would confirm a guessed note that is not shared.
+            db.execute(
+                "UPDATE transactions SET splits_ms = next_version_stamp(splits_ms) WHERE id = ?1",
+                [transaction_id],
+            )
+            .map_err(CoreError::from)?;
         }
         let booking = self
             .booking_by_id_visible(&db, transaction_id, &shared)?

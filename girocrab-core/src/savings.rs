@@ -507,7 +507,7 @@ fn next_revision(conn: &Connection, account_id: i64) -> CoreResult<i64> {
             |r| r.get(0),
         )
         .optional()?;
-    Ok(crate::dates::now_ms().max(stored.map_or(0, |s| s.saturating_add(1))))
+    Ok(crate::dates::next_version_stamp(stored.unwrap_or(0)))
 }
 
 /// Posts all due credits of these accounts inside the caller's transaction,
@@ -668,6 +668,8 @@ struct MergeCredit {
     key: String,
     date: Date,
     amount_cents: i64,
+    /// corrected by the user (`amount_ms`)
+    corrected: bool,
     live: bool,
 }
 
@@ -709,15 +711,22 @@ fn load_merge_sides(
         }
     }
     let mut st = conn.prepare(&format!(
-        "SELECT account_id, external_id, booking_date, amount_cents, deleted_ms IS NULL
+        "SELECT account_id, external_id, booking_date, amount_cents, amount_ms > 0, deleted_ms IS NULL
            FROM {schema}.transactions WHERE external_id LIKE 'savings-interest-%'"
     ))?;
-    let rows: Vec<(i64, String, String, i64, bool)> = st
+    let rows: Vec<(i64, String, String, i64, bool, bool)> = st
         .query_map([], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
         })?
         .collect::<Result<_, _>>()?;
-    for (oid, key, date, amount_cents, live) in rows {
+    for (oid, key, date, amount_cents, corrected, live) in rows {
         let Some(id) = map_id(oid) else { continue };
         let Some(date) = parse_iso(&date) else {
             continue;
@@ -726,6 +735,7 @@ fn load_merge_sides(
             key,
             date,
             amount_cents,
+            corrected,
             live,
         });
     }
@@ -813,11 +823,12 @@ fn resolve_merged_credits(conn: &Connection, sides: &MergeSides) -> CoreResult<(
         };
         // One row per account and day: differing amounts converge on the
         // winning schedule's amount, or on the larger one without a winner.
+        // For one the user corrected, the booking merge has already decided.
         for l in local.credits.iter().filter(|c| c.live) {
             let Some(o) = other.credits.iter().find(|c| c.live && c.key == l.key) else {
                 continue;
             };
-            if l.amount_cents == o.amount_cents {
+            if l.amount_cents == o.amount_cents || l.corrected || o.corrected {
                 continue;
             }
             let amount = match winner_loser {
@@ -828,12 +839,19 @@ fn resolve_merged_credits(conn: &Connection, sides: &MergeSides) -> CoreResult<(
                     .map_or(l.amount_cents.max(o.amount_cents), |w| w.amount_cents),
                 None => l.amount_cents.max(o.amount_cents),
             };
-            conn.execute(
-                "UPDATE transactions SET amount_cents = ?3
-                  WHERE account_id = ?1 AND external_id = ?2 AND deleted_ms IS NULL
-                    AND amount_cents <> ?3",
-                params![acc, l.key, amount],
-            )?;
+            let changed: Option<i64> = conn
+                .query_row(
+                    "UPDATE transactions SET amount_cents = ?3
+                      WHERE account_id = ?1 AND external_id = ?2 AND deleted_ms IS NULL
+                        AND amount_cents <> ?3
+                      RETURNING id",
+                    params![acc, l.key, amount],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(id) = changed {
+                crate::planning::drop_unfit_parts(conn, id)?;
+            }
         }
         if let Some((winner, loser)) = winner_loser {
             let winner_live: Vec<(Date, Date)> = winner
@@ -850,12 +868,16 @@ fn resolve_merged_credits(conn: &Connection, sides: &MergeSides) -> CoreResult<(
                 if winner_live
                     .iter()
                     .any(|&(start, end)| periods_overlap(period, (start, end)))
+                    && let Some(id) = conn
+                        .query_row(
+                            "SELECT id FROM transactions
+                              WHERE account_id = ?1 AND external_id = ?2 AND deleted_ms IS NULL",
+                            params![acc, c.key],
+                            |r| r.get::<_, i64>(0),
+                        )
+                        .optional()?
                 {
-                    conn.execute(
-                        "UPDATE transactions SET deleted_ms = ?3
-                          WHERE account_id = ?1 AND external_id = ?2 AND deleted_ms IS NULL",
-                        params![acc, c.key, crate::dates::now_ms()],
-                    )?;
+                    crate::sync_merge::soft_delete_booking(conn, id)?;
                 }
             }
         }

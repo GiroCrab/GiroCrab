@@ -3452,6 +3452,72 @@ fn edited_text_syncs() {
     );
 }
 
+/// Saving the text or note a booking already has is no edit: the other device's stays.
+#[test]
+fn text_and_note_saved_unchanged_are_no_edit() {
+    each_order(
+        "bk-text-unchanged",
+        |a, b| {
+            let old = "SELECT counterparty || '/' || purpose || '/' || note FROM transactions WHERE id = 1";
+            let old = text(b, old);
+            let [counterparty, purpose, note]: [String; 3] = old
+                .splitn(3, '/')
+                .map(String::from)
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap();
+            a.update_transaction_text(1, "Alpha".into(), "neu".into())
+                .unwrap();
+            a.update_transaction_note(1, "Notiz".into()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            b.update_transaction_text(1, counterparty, purpose).unwrap();
+            b.update_transaction_note(1, note).unwrap();
+        },
+        |v| {
+            let sql = "SELECT counterparty || '/' || purpose || '/' || note FROM transactions WHERE id = 1";
+            assert_eq!(text(v, sql), "Alpha/neu/Notiz");
+        },
+    );
+}
+
+/// Saving the parts a booking already has is no edit: the other device's stay.
+#[test]
+fn parts_saved_unchanged_are_no_edit() {
+    each_order(
+        "bk-splits-unchanged",
+        |a, b| {
+            a.set_transaction_splits(1, vec![split(None, -200), split(None, -300)])
+                .unwrap();
+            merge(b, a);
+            let stored = |v: &Vault| -> Vec<_> {
+                v.list_transaction_splits(1)
+                    .unwrap()
+                    .into_iter()
+                    .map(|p| crate::models::TransactionSplitInput {
+                        uuid: Some(p.uuid),
+                        category_id: p.category_id,
+                        amount_cents: p.amount_cents,
+                        note: p.note,
+                    })
+                    .collect()
+            };
+            let mut parts = stored(a);
+            (parts[0].amount_cents, parts[1].amount_cents) = (-100, -400);
+            a.set_transaction_splits(1, parts).unwrap();
+            // booking 2 was never split; a form that saves "no parts" changes nothing
+            a.set_transaction_splits(2, vec![split(None, -100), split(None, -200)])
+                .unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            b.set_transaction_splits(1, stored(b)).unwrap();
+            b.set_transaction_splits(2, vec![]).unwrap();
+        },
+        |v| {
+            assert_eq!(splits_of(v, 1), ["-:-100", "-:-400"]);
+            assert_eq!(splits_of(v, 2), ["-:-100", "-:-200"]);
+        },
+    );
+}
+
 #[test]
 fn incoming_splits_must_match_the_kept_bank_booking_amount() {
     let dir = temp_dir("split-amount-sync");
@@ -5752,6 +5818,49 @@ fn an_edit_on_a_folded_twin_reaches_the_bank_account_after_a_kind_change() {
     );
 }
 
+/// As above, but the bank changed the kind: the folded twin follows here too.
+#[test]
+fn an_edit_on_a_folded_twin_reaches_the_bank_account_after_the_bank_changed_its_kind() {
+    let dir = temp_dir("twin-kind-bank");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    let ca = comdirect(&a);
+    let cb = comdirect(&b);
+    giro(&a, ca, MM_GIRO, &["mm-1", "mm-2"]);
+    let bank = giro(&a, ca, "API1", &["mm-1", "mm-2", "b1"]);
+    let twin = giro(&b, cb, MM_GIRO, &["mm-1", "mm-2"]);
+    for v in [&a, &b] {
+        exec(v, "UPDATE bank_connections SET created_ms = 1");
+        exec(v, "UPDATE accounts SET created_ms = 1, iban = ''");
+    }
+    drop(a);
+    let a = open(&dir, "a.db");
+    let data = crate::connectors::FetchResult {
+        accounts: vec![crate::connectors::RemoteAccount {
+            external_ref: "API1".into(),
+            name: "Girokonto".into(),
+            owner: String::new(),
+            iban: String::new(),
+            account_number: "102211000".into(),
+            currency: "EUR".into(),
+            kind: crate::models::AccountKind::Savings,
+            balance_cents: 0,
+            balance_date: "2026-01-02".into(),
+        }],
+        ..Default::default()
+    };
+    crate::connectors::store_fetch(&a, ConnectorKind::Comdirect, ca, data).unwrap();
+    let of_bank = |column: &str| {
+        text(
+            &a,
+            &format!("SELECT {column} FROM accounts WHERE id = {bank}"),
+        )
+    };
+    assert_eq!(of_bank("kind"), "savings");
+    b.set_account_owner(twin, "Anna".into()).unwrap();
+    merge(&a, &b);
+    assert_eq!(of_bank("owner"), "Anna");
+}
+
 /// #2164 review: a depot „Abrufweg umstellen“ marked matches its bank depot by
 /// the mark and the number with or without the sub-account `00`. After the
 /// kind changed away from a depot, a later edit of the folded depot from a
@@ -6389,6 +6498,10 @@ fn folded_twin_preserves_split_uuids() {
         .into_iter()
         .map(|p| p.uuid)
         .collect();
+    exec(
+        &v,
+        &format!("INSERT INTO hidden_part_tags VALUES ({id}, 'old', 5, '[]')"),
+    );
     drop(v);
     let v = open(&dir, "a.db");
     let id = n(
@@ -6404,6 +6517,16 @@ fn folded_twin_preserves_split_uuids() {
         expected
     );
     assert_eq!(n(&v, "SELECT COUNT(*) FROM transaction_splits"), 2);
+    assert_eq!(
+        n(
+            &v,
+            &format!(
+                "SELECT COUNT(*) FROM hidden_part_tags WHERE transaction_id={id} AND part_uuid='old'"
+            ),
+        ),
+        1,
+        "the tags of a part it had before come along (#3974)"
+    );
 }
 
 #[test]
@@ -7933,6 +8056,25 @@ fn deleting_a_login_hands_its_portal_store_to_the_app() {
             .unwrap()
             .as_deref(),
         Some(format!("{store_c}\n{store_other}").as_str())
+    );
+}
+
+/// What the app still has to remove belongs to this device: a restore neither drops the
+/// list nor brings in the one of the backup.
+#[test]
+fn a_restore_keeps_the_stores_this_device_still_has_to_remove() {
+    let dir = temp_dir("portalrestore");
+    let key = || "web.portal_store.removed".to_string();
+    let v = open(&dir, "a.db");
+    v.set_setting(key(), "store-of-the-backup".into()).unwrap();
+    let backup = dir.join("a.bak").to_string_lossy().to_string();
+    v.write_backup(backup.clone(), "password-123".into())
+        .unwrap();
+    v.set_setting(key(), "store-of-this-device".into()).unwrap();
+    v.restore_backup(backup, "password-123".into()).unwrap();
+    assert_eq!(
+        v.get_setting(key()).unwrap().as_deref(),
+        Some("store-of-this-device")
     );
 }
 

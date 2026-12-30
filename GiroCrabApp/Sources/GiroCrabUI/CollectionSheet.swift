@@ -30,7 +30,6 @@ struct CollectionSheet: View {
     private let largeText = false
     private let stacked = false
     #endif
-    @State private var due = Calendar.current.date(byAdding: .day, value: 5, to: Date()) ?? Date()
     @State private var exporting: DebitFile?
     @State private var b2bConfirmed = false
     @State private var pin = ""
@@ -48,8 +47,7 @@ struct CollectionSheet: View {
         }
     }
 
-    @ViewBuilder private var sheet: some View {
-        @Bindable var model = model
+    private var sheet: some View {
         VStack(spacing: 0) {
             if !largeText {
                 HStack { header }.padding(20)
@@ -58,11 +56,12 @@ struct CollectionSheet: View {
             if model.collectionFiles.isEmpty {
                 List {
                     if largeText { header }
-                    ForEach($model.collectionLines) { $line in
+                    ForEach(model.collectionLines) { line in
+                        let entry = binding(line)
                         let row = largeText ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
                             : AnyLayout(HStackLayout(alignment: stacked ? .top : .center, spacing: 10))
                         row {
-                            Toggle(redaction.masking(line.mandate.debtorName), isOn: $line.included).labelsHidden()
+                            Toggle(redaction.masking(line.mandate.debtorName), isOn: entry.included).labelsHidden()
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(line.mandate.debtorName).fontWeight(ViewLayout.rowTitleWeight).sensitive()
                                 Text("\(line.mandate.reference) · \(line.mandate.sequenceText)")
@@ -71,11 +70,11 @@ struct CollectionSheet: View {
                                     Text(hint)
                                         .appFont(.caption).foregroundStyle(Theme.warning)
                                 }
-                                if stacked { fields($line).padding(.top, 6) }
+                                if stacked { fields(entry).padding(.top, 6) }
                             }
                             if !stacked {
                                 Spacer()
-                                fields($line)
+                                fields(entry)
                             }
                         }
                         .fixedSize(horizontal: false, vertical: stacked)  // the list must not squeeze the hint
@@ -88,6 +87,7 @@ struct CollectionSheet: View {
             }
             if !largeText {
                 errorLabel.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.top, 8)
+                handedInLabel.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.top, 8)
             }
             if model.orderStartWaiting { OrderStartWaitingLine() }
             if !largeText {
@@ -101,6 +101,14 @@ struct CollectionSheet: View {
         .fileExporter(isPresented: Binding(get: { exporting != nil }, set: { if !$0 { exporting = nil } }),
                       document: XMLFileDocument(data: Data((exporting?.xml ?? "").utf8)), contentType: .xml,
                       defaultFilename: exporting?.fileName ?? "lastschrift.xml") { _ in exporting = nil }
+        // files dropped (a mandate changed, another date): nothing of them is saved or confirmed any more
+        .onChange(of: model.collectionFiles.isEmpty) { _, none in if none { exporting = nil; b2bConfirmed = false } }
+    }
+
+    /// By id, not by position: a reload can take a line out while someone types in it or in one below.
+    private func binding(_ line: CollectionLine) -> Binding<CollectionLine> {
+        Binding(get: { model.collectionLines.first { $0.id == line.id } ?? line },
+                set: { new in if let i = model.collectionLines.firstIndex(where: { $0.id == line.id }) { model.collectionLines[i] = new } })
     }
 
     /// With the largest text a row at both ends of the list: seen when the form opens again and after a tap on a button.
@@ -112,12 +120,21 @@ struct CollectionSheet: View {
         }
     }
 
+    @ViewBuilder private var handedInLabel: some View {
+        if model.droppedFilesMayBeHandedIn {
+            Label(AppModel.collectionFilesHandedIn, systemImage: "exclamationmark.triangle.fill")
+                .appFont(.callout).foregroundStyle(Theme.negative)
+                .fixedSize(horizontal: false, vertical: largeText)
+        }
+    }
+
     @ViewBuilder private var header: some View {
+        @Bindable var model = model
         Text("Einzug vorbereiten").appFont(.title2, weight: .semibold)
-        if largeText { errorLabel }
+        if largeText { errorLabel; handedInLabel }
         if !largeText { Spacer() }
-        DatePicker("Fälligkeit", selection: $due, in: Date()..., displayedComponents: .date)
-            .onChange(of: due) { _, _ in model.collectionFiles = [] }
+        DatePicker("Fälligkeit", selection: $model.collectionDue, in: Date()..., displayedComponents: .date)
+            .onChange(of: model.collectionDue) { _, _ in model.collectionFiles = [] }
     }
 
     @ViewBuilder private func fields(_ line: Binding<CollectionLine>) -> some View {
@@ -186,22 +203,22 @@ struct CollectionSheet: View {
     /// Rows of the list with the largest text (`Group`: one row per button), else a bar.
     private var footer: some View {
         Group {
-            if largeText { errorLabel.id("error") }
+            if largeText { errorLabel.id("error"); handedInLabel }
             if model.collectionFiles.isEmpty {
                 Text("\(included.count) Lastschriften · \(Money.format(totalCents))").appFont(.callout).foregroundStyle(Theme.secondary).sensitive(.amounts)
             }
             if !largeText { Spacer() }
             Button("Schließen", role: .cancel) { model.showCollectionSheet = false; dismiss() }.keyboardShortcut(.cancelAction)
             if model.collectionFiles.isEmpty {
-                Button("Dateien erzeugen") { model.buildCollection(dueDate: due) }
+                Button("Dateien erzeugen") { model.buildCollection(dueDate: model.collectionDue) }
                     .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
                     .disabled(included.isEmpty || invalid > 0)
             } else {
-                Button("Als eingezogen markieren") { model.markCollected(model.collectionFiles, dueDate: due) }
+                Button("Als eingezogen markieren") { model.markCollected(model.collectionFiles, dueDate: model.collectionDue) }
                     .disabled(model.transferBusy)  // not while a submit click waits: both would mark the same mandates
                 if model.canSubmitDebits {
                     Button("Bei der Bank einreichen") {
-                        model.submitCollection(dueDate: due, b2bConfirmed: b2bConfirmed, pin: pin)
+                        model.submitCollection(dueDate: model.collectionDue, b2bConfirmed: b2bConfirmed, pin: pin)
                         pin = ""
                     }
                     .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)

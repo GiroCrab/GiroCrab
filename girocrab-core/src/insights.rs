@@ -1171,6 +1171,12 @@ fn plans_from_security_transactions(
             let latest = v.iter().max_by_key(|t| t.booking_date.clone()).unwrap();
             let mut merchant = merchants.resolve(&latest.name, "Sparplan");
             merchant.key = format!("security:{key}");
+            // the table matches by name and knows one ISIN per entry (the accumulating share class, say):
+            // the plan names the security that was bought
+            if latest.isin.is_empty() || merchant.isin != latest.isin {
+                merchant.isin = latest.isin.clone();
+                merchant.wkn = latest.wkn.clone();
+            }
             let mut per_month: HashMap<String, i64> = HashMap::new();
             for t in &v {
                 *per_month.entry(month_key(&t.booking_date)).or_default() += t.value_cents.abs();
@@ -1406,6 +1412,43 @@ mod depot_plan_tests {
         assert_eq!(
             last_day_of_month("2026-12"),
             crate::dates::ymd(2026, 12, 31)
+        );
+    }
+    #[test]
+    fn a_plan_names_the_security_that_was_bought() {
+        let months = ["2026-11".to_string()];
+        let today = jiff::civil::date(2026, 11, 17);
+        let text = "Sparplan ausgeführt";
+        let ftse = "Vanguard FTSE All-World UCITS ETF";
+        let plans = |tx: &[SecurityTransaction]| -> Vec<(String, String)> {
+            plans_from_security_transactions(tx, &months, today, "EUR", MerchantRules::builtin())
+                .into_iter()
+                .map(|p| (p.merchant.isin, p.merchant.wkn))
+                .collect()
+        };
+        let strings = |isin: &str, wkn: &str| (isin.to_string(), wkn.to_string());
+        // the table knows the accumulating share class; the distributing one is another security
+        let got = plans(&[
+            buy("2026-11-02", "IE00BK5BQT80", ftse, 20000, text),
+            SecurityTransaction {
+                wkn: "A1JX52".into(),
+                ..buy("2026-11-02", "IE00B3RBWM25", ftse, 10000, text)
+            },
+            // a fund the table does not list
+            buy("2026-11-02", "IE0000000001", "Alpha", 5000, text),
+        ]);
+        assert_eq!(
+            got,
+            [
+                strings("IE00BK5BQT80", "A2PKXG"), // the WKN of the same security stays
+                strings("IE00B3RBWM25", "A1JX52"),
+                strings("IE0000000001", ""),
+            ]
+        );
+        // the bank names no ISIN: which share class it is stays open
+        assert_eq!(
+            plans(&[buy("2026-11-02", "", ftse, 20000, text)]),
+            [strings("", "")]
         );
     }
 }

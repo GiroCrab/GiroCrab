@@ -13,7 +13,8 @@ enum AdvanziaAuthenticationScripts {
     const inputs = Array.from(document.querySelectorAll('input')).filter(visible);
     const codes = inputs.filter(e => ['text','tel','number','password'].includes(e.type) &&
       (e.autocomplete === 'one-time-code' || /(^|[_-])(otp|sms|tan|code|verification)([_-]|$)/i.test((e.name || '') + '_' + (e.id || ''))));
-    const rejected = Array.from(document.querySelectorAll('[role="alert"],.alert-danger,.error-message'))
+    // The login form marks its error (wrong password, blocked, server error) only with this test id.
+    const rejected = Array.from(document.querySelectorAll('[role="alert"],.alert-danger,.error-message,[data-testid="loginerrormsg"]'))
       .some(e => visible(e) && (e.textContent || '').trim().length > 0);
     if (rejected) return 'rejected';
     if (codes.length === 1) return 'sms';

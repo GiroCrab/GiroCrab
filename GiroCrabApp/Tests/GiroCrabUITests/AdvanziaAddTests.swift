@@ -56,6 +56,47 @@ final class AdvanziaAddTests: XCTestCase {
         let connections = try await pin.run { try $0.listBankConnections() }
         XCTAssertEqual(connections.filter { $0.connector == .advanzia && $0.loginName == "demo" }.count, 1)
     }
+    /// The login is deleted (another device) while its settings are being saved: the
+    /// password written last must not stay behind.
+    func testPasswordOfALoginDeletedDuringTheSaveIsRemoved() async throws {
+        let added = await draft().save(pin: pin, model: model)
+        let connection = try XCTUnwrap(added)
+        let profile = try await pin.run { try $0.advanziaProfile(connectionId: connection.id) }
+        let vault = try XCTUnwrap(model.vault), id = connection.id
+        var client = fake.client
+        let update = client.update
+        client.update = { query, attributes in
+            try? vault.deleteBankConnection(connectionId: id)
+            return update(query, attributes)
+        }
+        let settings = AdvanziaConnectionSettingsState(keychain: client)
+        await settings.load(connectionID: id, model: model)
+        settings.password = "another-password"
+        let saved = await settings.save(connection: connection, name: "", login: "demo", model: model)
+        XCTAssertNil(saved)
+        await AppModel.heldPortalCleanupTask?.value
+        XCTAssertFalse(try AdvanziaLocalSecrets.hasPassword(profile.profileId, using: fake.client))
+        // the form says so and no longer claims a stored password
+        XCTAssertEqual(settings.error, AdvanziaConnectionSettingsState.loginDeleted)
+        XCTAssertFalse(settings.hasSavedPassword || settings.storePassword)
+        XCTAssertEqual(settings.password, "")
+    }
+    /// Closing the form cancels the save; the password of a login deleted meanwhile goes all the same.
+    func testACancelledSaveStillRemovesThePasswordOfADeletedLogin() async throws {
+        let added = await draft().save(pin: pin, model: model)
+        let connection = try XCTUnwrap(added)
+        let profile = try await pin.run { try $0.advanziaProfile(connectionId: connection.id) }
+        let vault = try XCTUnwrap(model.vault), model = try XCTUnwrap(model), pin = try XCTUnwrap(pin), client = fake.client
+        try vault.deleteBankConnection(connectionId: connection.id)
+        try AdvanziaLocalSecrets.save(password: "late-password", for: profile.profileId, using: client)
+        let check = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await model.keepsAdvanziaPassword(profile: profile.profileId, pin: pin, keychain: client)
+        }
+        let kept = try await check.value
+        XCTAssertFalse(kept)
+        XCTAssertFalse(try AdvanziaLocalSecrets.hasPassword(profile.profileId, using: client))
+    }
     func testTagesgeldPortalIsStoredBeforeTheFirstFetch() async throws {
         let state = draft(); state.portal = .tagesgeld
         let saved = await state.save(pin: pin, model: model)
@@ -70,6 +111,14 @@ final class AdvanziaAddTests: XCTestCase {
         let connection = try XCTUnwrap(saved)
         let profile = try await pin.run { try $0.advanziaProfile(connectionId: connection.id) }
         XCTAssertEqual(profile.portalKind, .gebuhrenfrei)
+        // The same user name at mein.advanzia.com is a login of its own.
+        let other = draft(); other.portal = .card
+        let otherSaved = await other.save(pin: pin, model: model)
+        let card = try XCTUnwrap(otherSaved)
+        XCTAssertNotEqual(card.id, connection.id)
+        let kept = try await pin.run { try $0.advanziaProfile(connectionId: connection.id) }
+        XCTAssertEqual(kept.portalKind, .gebuhrenfrei)
+        XCTAssertEqual(kept.profileId, profile.profileId)
     }
     func testIncompleteInputDoesNotAddAConnection() async throws {
         let state = AdvanziaAddState(keychain: fake.client)
