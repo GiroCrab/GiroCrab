@@ -371,8 +371,8 @@ fn merge(conn: &Connection, bank_id: i64, imported_id: i64, keep_bank: bool) -> 
         && mm.tags_ms == 0
         && !tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM hidden_part_tags
-                            WHERE transaction_id IN (?1, ?2) AND tags_ms > 0)",
-            params![bank_id, imported_id],
+                            WHERE transaction_id IN (?1, ?2) AND tags_ms > 0 AND part_uuid != ?3)",
+            params![bank_id, imported_id, crate::tags::merge::FOLDED_SPLIT],
             |r| r.get::<_, bool>(0),
         )?;
     // Every merged field gets the merge time as its stamp, also where the value
