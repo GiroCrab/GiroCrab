@@ -3752,6 +3752,38 @@ async fn a_full_fetch_says_from_when_on_the_bank_delivered_bookings() {
     }
 }
 
+/// An empty loan answer goes on with MT940, which this bank keeps for a shorter time: the hint names
+/// the start sent with that second request.
+#[tokio::test]
+async fn the_period_hint_names_the_start_that_was_sent() {
+    let label = |x: &syntax::Segment| match x.id() {
+        "HKKAZ" => x.get(3, 0).to_string(),
+        id => id.to_string(),
+    };
+    let (url, seen) = mock_bank_with(vec![ACCEPT, ACCEPT], label);
+    let state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {"HKCAZ": [1], "HKKAZ": [7]}, "tan_required": {}, "camt_formats": ["urn:iso:std:iso:20022:tech:xsd:camt.052.001.08"], "caz_storage_days": 300, "kaz_storage_days": 100});
+    let mut c = two_step_connector(&url, state);
+    let mut loan = upd_acc("0532013000", "01", IBAN_A, "Darlehen", &["HKCAZ", "HKKAZ"]);
+    loan.kind_code = 40;
+    c.upd = vec![loan];
+    let ctx = ConnectContext {
+        full_fetch: true,
+        ..from_days_ago(365)
+    };
+    let r = c.fetch(&ctx).await.unwrap();
+    let sent = days_ago(100);
+    let requests = seen.lock().unwrap().concat();
+    assert!(requests.contains(&sent.replace('-', "")), "{requests:?}");
+    let d = crate::dates::parse_iso(&sent).unwrap();
+    let german = format!("{:02}.{:02}.{}", d.day(), d.month(), d.year());
+    assert_eq!(r.hints.len(), 1, "{:?}", r.hints);
+    assert!(
+        r.hints[0].contains(&format!("ab dem {german} keine")),
+        "{:?}",
+        r.hints
+    );
+}
+
 /// The warning about the refused camt request says enough: MT940 answering without bookings
 /// must not add the hint about the period to it.
 #[tokio::test]
