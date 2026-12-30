@@ -103,11 +103,13 @@ final class KeychainBypassTests: XCTestCase {
         for _ in 0..<200 where model.toast == nil { try await Task.sleep(for: .milliseconds(50)) }
         XCTAssertTrue(model.toastIsNotice, "its key is public")
         // back from the demo to the vault that is still open
-        model.showDemo()
-        model.toast = nil
-        model.showOwnVault()
-        XCTAssertFalse(model.demoActive)
-        XCTAssertTrue(model.toast != nil && model.toastIsNotice, "said again")
+        for addsAccount in [false, true] {
+            model.showDemo()
+            model.toast = nil
+            if addsAccount { model.runInOwnVault {} } else { model.showOwnVault() }
+            XCTAssertFalse(model.demoActive)
+            XCTAssertTrue(model.toast != nil && model.toastIsNotice, "said again")
+        }
         XCTAssertEqual(model.allAccounts.map(\.name), ["Test"])
         XCTAssertEqual(AppDefaults.store.object(forKey: "girocrab.hasRealData") as? Bool, false)
         model.lock()

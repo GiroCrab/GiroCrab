@@ -1999,7 +1999,6 @@ public final class AppModel {
             _ = try v.seedStarterCategories()
             ownVault = v
             useVault(v, demo: false)
-            warnAboutDeveloperVault()
             if let bank = options.tryAddBank,
                let kind = bankCatalog().first(where: { $0.name.lowercased().contains(bank) })?.kind {
                 Task { @MainActor [weak self] in
@@ -2669,6 +2668,7 @@ public final class AppModel {
         reloadAll()
         selectedBookingID = bookings.first?.id
         if demo { stopAutoSync() } else { startAutoSync() }
+        if !demo { warnAboutDeveloperVault() }
         if !demo { reconcileEnableBankingKey() }
         if !demo { writeSuggestionEvalIfAsked() }
         // portal sessions of logins deleted while locked or not yet removed (#3001)
@@ -2697,7 +2697,6 @@ public final class AppModel {
     func showOwnVault() {
         if let ov = ownVault {
             useVault(ov, demo: false)
-            warnAboutDeveloperVault()
         } else if let refusal = Self.ownVaultRefusal {
             showToast(refusal, notice: true)
         } else {
