@@ -66,6 +66,9 @@ Fenster und Hinweise.
   Ergebnis, laufen sie wieder und ändern die Liste nicht. „Erneut versuchen“ und Zusatzaktionen
   warten, bis ein gerade laufender automatischer Abruf fertig und sein Bankdialog beendet ist.
   „Alle abbrechen“ beendet auch ihn.
+- „Abruf unterbrechen“ in einem Auftragsformular beendet den Lauf und nimmt das Fenster weg. Ist das
+  Formular zu und der Ausgang des Auftrags gelesen, kommt es wieder und holt nur die Zugänge, die noch
+  fehlen. Ein eigener Abruf oder das Sperren des Tresors verwirft diese Wiederholung.
 
 ## Was es ersetzt
 
