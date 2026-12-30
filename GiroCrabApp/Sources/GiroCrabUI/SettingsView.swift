@@ -1039,8 +1039,8 @@ struct SyncFolderSection: View {
         } header: { Text("Abgleich zwischen Geräten").appSectionHeader() }
         .onChange(of: sync.keyMismatch) { _, bad in if bad { showKeySheet = true } }
         .onChange(of: model.keyAdoption) { _, state in
-            guard state == .done else { return }
-            keySharing.refresh() // an error may no longer be true with the pasted key
+            // an error may no longer be true; the key can be stored although the sync with the folder failed
+            if state == .done || (state != .working && model.keySharingNotice != nil) { keySharing.refresh() }
         }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { r in
             if case .success(let url) = r {
