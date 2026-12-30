@@ -987,3 +987,44 @@ fn reservations_are_no_bank_twins() {
     row(&v, acc, "fints-9", "2026-10-15", -500, "Shop", "EREF: 9");
     assert!(v.possible_duplicates().unwrap().is_empty());
 }
+
+/// #3974: the tags of the merged booking are newer than those either row only remembers, also
+/// when a device whose clock is ahead set them.
+#[test]
+fn merged_tags_are_newer_than_the_hidden_ones_of_both_rows() {
+    let ahead = 1i64 << 50;
+    // `tagged`: false = nobody has touched the tags of either row, they stay open to the rules
+    for (hidden_on_bank, tagged) in [(true, true), (false, true), (true, false), (false, false)] {
+        let (_d, v) = vault();
+        let acc = account(&v);
+        let bank = row(&v, acc, "fints-1", "2026-01-12", -200, "UBER", "");
+        let mm = row(&v, acc, "mm-1", "2026-01-12", -200, "UBER", "");
+        if tagged {
+            let tag = v.create_tag("Fahrt".into(), String::new()).unwrap().id;
+            v.set_booking_tags(bank, vec![tag]).unwrap();
+        }
+        let hidden_on = if hidden_on_bank { bank } else { mm };
+        v.db()
+            .unwrap()
+            .execute(
+                "INSERT INTO hidden_part_tags VALUES (?1, 'old', ?2, '[]')",
+                [hidden_on, ahead],
+            )
+            .unwrap();
+        v.merge_possible_duplicate(bank, mm, true).unwrap();
+        let stamp: i64 = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT tags_ms FROM transactions WHERE id = ?1",
+                [mm],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            stamp,
+            ahead + 1,
+            "on the bank row: {hidden_on_bank}, {tagged}"
+        );
+    }
+}

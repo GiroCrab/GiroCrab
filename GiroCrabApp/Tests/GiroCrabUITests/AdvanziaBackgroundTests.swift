@@ -9,7 +9,7 @@ import SwiftUI
 @MainActor
 private final class FictionalAdvanziaSession: AdvanziaSessionDriving {
     let profile: AdvanziaProfile
-    var portal: PortalBrowser? { nil }
+    var portal: PortalBrowser?
     var accountID: String? = "00000000-0000-4000-8000-000000000001"
     var ready = false
     var error: String?
@@ -19,10 +19,16 @@ private final class FictionalAdvanziaSession: AdvanziaSessionDriving {
     var collected = 0
     var stopped = false
     var rejectCollection = false
+    var rejectSubmission = false
+    /// Runs once, inside the next tick: the user acts while the page is being read.
+    var duringTick: (() -> Void)?
     init(profile: AdvanziaProfile) { self.profile = profile }
-    func tick(loginName: String) async {}
+    func tick(loginName: String) async { let action = duringTick; duringTick = nil; action?() }
     func submitSMS(_ code: String) async throws { submitted += 1 }
-    func submitCredentials(loginName: String, password: String) async throws { credentialsSubmitted += 1 }
+    func submitCredentials(loginName: String, password: String) async throws {
+        if rejectSubmission { throw AdvanziaBrowserError(code: "AUTH") }
+        credentialsSubmitted += 1
+    }
     func stop() { stopped = true }
     func collect() async throws -> AdvanziaCapture {
         collected += 1
@@ -240,6 +246,179 @@ final class AdvanziaBackgroundTests: XCTestCase {
         XCTAssertEqual(fake.credentialsSubmitted, 1)
         XCTAssertEqual(job.phase, .signingIn); XCTAssertFalse(job.showBrowser)
     }
+    func testSlowPageDoesNotUseUpTheTimeOfTheSavedPassword() async throws {
+        fake.authentication = .loading
+        let job = try await started()
+        for _ in 0..<10 { await job.advance() }
+        fake.authentication = .credentials
+        await job.advance()
+        XCTAssertEqual(job.phase, .signingIn); XCTAssertFalse(job.showPrompt)
+        for _ in 0..<8 { await job.advance() }
+        XCTAssertEqual(job.phase, .credentials); XCTAssertTrue(job.showPrompt)
+    }
+    /// The field must not vanish for seconds while the user types.
+    func testOneUnreadableTickDoesNotTakeThePasswordFieldAway() async throws {
+        fake.authentication = .credentials
+        let job = try await started()
+        for _ in 0..<9 { await job.advance() }
+        XCTAssertEqual(job.phase, .credentials)
+        fake.authentication = .unknown
+        await job.advance()
+        XCTAssertEqual(job.phase, .credentials); XCTAssertTrue(job.showPrompt); XCTAssertFalse(job.canSubmitPassword)
+        fake.authentication = .credentials
+        await job.advance()
+        XCTAssertEqual(job.phase, .credentials); XCTAssertTrue(job.showPrompt)
+    }
+    func testPasswordPromptStaysUsableAfterAVerySlowPage() async throws {
+        fake.authentication = .loading
+        let job = try await started()
+        for _ in 0..<112 { await job.advance() }
+        fake.authentication = .credentials
+        for _ in 0..<60 { await job.advance() }
+        XCTAssertEqual(job.phase, .credentials, "The time the page took to load must not end the password prompt")
+        XCTAssertTrue(job.showPrompt); XCTAssertNil(job.error)
+    }
+    func testPageSwitchingBetweenLoadingAndFormStillTimesOut() async throws {
+        fake.authentication = .loading
+        let job = try await started()
+        for tick in 0..<130 {
+            fake.authentication = tick.isMultiple(of: 2) ? .credentials : .loading
+            await job.advance()
+        }
+        XCTAssertEqual(job.phase, .failed, "Only the first form renews the waiting time")
+    }
+    func testRejectedLoginKeepsItsReasonUntilThePageMovesOn() async throws {
+        fake.authentication = .rejected
+        let job = try await started()
+        for _ in 0..<130 { await job.advance() }
+        XCTAssertEqual(job.phase, .credentials, "Waiting for the user is not a timeout of the bank")
+        XCTAssertTrue(job.showPrompt); XCTAssertNotNil(job.error)
+        fake.authentication = .sms
+        await job.advance()
+        XCTAssertEqual(job.phase, .sms); XCTAssertNil(job.error)
+    }
+    /// A page that could not be read for a moment is no progress.
+    func testRejectionStaysWhileThePageCannotBeRead() async throws {
+        fake.authentication = .rejected
+        let job = try await started()
+        await job.advance()
+        let reason = try XCTUnwrap(job.error)
+        fake.authentication = .unknown
+        await job.advance()
+        XCTAssertEqual(job.error, reason); XCTAssertEqual(job.phase, .credentials, "The password field stays")
+        job.submitPassword("fictional-one-time-password")
+        XCTAssertFalse(job.submittingCode, "The session would refuse it, and the reason would be lost")
+        XCTAssertEqual(job.error, reason)
+        fake.authentication = .rejected
+        await job.advance()
+        job.submitPassword("fictional-one-time-password")
+        XCTAssertTrue(job.submittingCode)
+        for _ in 0..<200 where job.submittingCode { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(fake.credentialsSubmitted, 1)
+        fake.authentication = .sms
+        await job.advance()
+        XCTAssertEqual(job.phase, .sms); XCTAssertNil(job.error)
+    }
+    /// The bank takes its notice away and leaves the form: the reason stays until a new password is sent.
+    func testRejectionStaysWhileTheFormWaitsForANewPassword() async throws {
+        fake.authentication = .rejected
+        let job = try await started()
+        await job.advance()
+        let reason = try XCTUnwrap(job.error)
+        fake.authentication = .credentials
+        for _ in 0..<130 { await job.advance() }
+        XCTAssertEqual(job.error, reason); XCTAssertEqual(job.phase, .credentials); XCTAssertTrue(job.canSubmitPassword)
+        job.submitPassword("fictional-one-time-password")
+        XCTAssertNil(job.error)
+    }
+    /// Rejected, then unreadable for too long: once the form is back after "Bankseite öffnen", so is the password field.
+    func testPasswordFieldReturnsWhenARejectedLoginIsResumed() async throws {
+        fake.authentication = .rejected
+        let job = try await started()
+        await job.advance()
+        let reason = try XCTUnwrap(job.error)
+        fake.authentication = .unknown
+        for _ in 0..<21 { await job.advance() }
+        XCTAssertEqual(job.phase, .failed); XCTAssertNotEqual(job.error, reason)
+        job.resumeInBrowser()
+        fake.authentication = .credentials
+        await job.advance()
+        XCTAssertEqual(job.phase, .credentials); XCTAssertEqual(job.error, reason); XCTAssertTrue(job.canSubmitPassword)
+    }
+    /// The page was read just before the new password was sent: its old notice does not come back.
+    func testOldRejectionDoesNotReturnWhenThePasswordIsSentWhileThePageIsRead() async throws {
+        fake.authentication = .rejected
+        let job = try await started()
+        await job.advance()
+        fake.duringTick = { job.submitPassword("fictional-one-time-password") }
+        await job.advance()
+        XCTAssertNil(job.error)
+        for _ in 0..<200 where job.submittingCode { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(fake.credentialsSubmitted, 1)
+        fake.authentication = .credentials
+        await job.advance()
+        XCTAssertEqual(job.phase, .signingIn); XCTAssertNil(job.error)
+    }
+    /// The message offers another try, so the password field must be there.
+    func testPasswordFieldStaysWhenSendingFailsAfterARejection() async throws {
+        fake.authentication = .rejected
+        let job = try await started()
+        await job.advance()
+        fake.rejectSubmission = true
+        job.submitPassword("fictional-one-time-password")
+        for _ in 0..<200 where job.submittingCode { try await Task.sleep(for: .milliseconds(5)) }
+        let message = try XCTUnwrap(job.error)
+        fake.authentication = .credentials
+        await job.advance()
+        XCTAssertEqual(job.phase, .credentials); XCTAssertEqual(job.error, message)
+    }
+    func testRetryGivesTheFormItsTimeAgainAfterAVerySlowPage() async throws {
+        fake.authentication = .credentials
+        let job = try await started()
+        await job.advance()
+        fake.authentication = .loading
+        for _ in 0..<130 { await job.advance() }
+        XCTAssertEqual(job.phase, .failed)
+        job.resumeInBrowser()
+        for _ in 0..<115 { await job.advance() }
+        fake.authentication = .credentials
+        for _ in 0..<10 { await job.advance() }
+        XCTAssertEqual(job.phase, .credentials, "The retry tolerates the same slow page as the first attempt")
+    }
+    #if os(macOS)
+    /// The sheet and the hidden background share one web view: each must have it while it is the one shown.
+    func testOpenedBankPageIsInTheSheetAndReturnsToTheBackground() async throws {
+        _ = NSApplication.shared
+        let browser = PortalBrowser(url: URL(string: "about:blank")!, domains: PortalDomains([]),
+            captureTraffic: false, websiteDataStore: .nonPersistent())
+        defer { browser.teardown() }
+        fake.portal = browser; fake.authentication = .credentials
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: Color.clear.frame(width: 1000, height: 700)
+            .modifier(AdvanziaBackgroundModifier()).environment(model!))
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+        let job = try await started()
+        job.target = 0; job.showPrompt = true
+        func settles(_ condition: () -> Bool) async throws -> Bool {
+            for _ in 0..<250 where !condition() { try await Task.sleep(for: .milliseconds(20)) }
+            try await Task.sleep(for: .milliseconds(200)) // a late update of the old host must not undo it
+            return condition()
+        }
+        let prompted = try await settles { window.attachedSheet != nil && browser.webView.window === window }
+        XCTAssertTrue(prompted)
+        for round in 1...2 {
+            job.resumeInBrowser()
+            let shown = try await settles { browser.webView.window != nil && browser.webView.window === window.attachedSheet }
+            XCTAssertTrue(shown, "Bank page missing in the sheet, round \(round)")
+            job.showBrowser = false
+            let hidden = try await settles { browser.webView.window === window }
+            XCTAssertTrue(hidden, "Bank page lost its background host, round \(round)")
+        }
+    }
+    #endif
     func testUnknownPageShowsNativeErrorAndNeverOpensTheBrowserAutomatically() async throws {
         fake.authentication = .unknown
         let job = try await started()

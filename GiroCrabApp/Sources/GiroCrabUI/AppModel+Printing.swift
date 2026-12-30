@@ -157,8 +157,8 @@ extension AppModel {
     }
 
     /// Vault filter for an export: the list's filter with the sheet's accounts and period.
-    /// `ignoreListFilters` (CAMT.053) drops search, category, direction, tags, merchant and
-    /// review status, so the closing balance matches the bank's.
+    /// `ignoreListFilters` (CAMT.053) drops search, category, direction, tags, merchant,
+    /// amount and review status, so the closing balance matches the bank's.
     func exportFilter(accountIDs: [Int64]?, period: ExportPeriodPreset, options: ExportOptions?,
                       ignoreListFilters: Bool = false) -> BookingFilter {
         var filter = currentFilter
@@ -181,6 +181,8 @@ extension AppModel {
             filter.tagIds = []
             filter.untaggedOnly = false
             filter.categoryIds = []
+            filter.amountMinCents = nil
+            filter.amountMaxCents = nil
         }
         let salary = salaryCycle?.lastDate
         if let range = period.range(customFrom: options?.customFrom ?? "", customTo: options?.customTo ?? "",

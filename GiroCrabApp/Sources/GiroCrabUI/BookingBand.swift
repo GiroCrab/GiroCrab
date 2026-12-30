@@ -39,7 +39,7 @@ extension StreamHeaderCard {
             } else if let extra = figure?.extra {
                 Text(extra).sensitive(.amounts)
             } else if let overall = model.displayHeaderOverallTotal(showUsedCredit: usedCreditIDs) {
-                OverallTotalLine(cents: overall, currency: model.headerCurrency, stacked: false)
+                OverallTotalLine(cents: overall.cents, currency: overall.currency, stacked: false)
             }
         }
     }
@@ -107,9 +107,12 @@ extension StreamHeaderCard {
             VStack(alignment: .leading, spacing: 4) {
                 if let sync {
                     // Like the single account's fetch time: how recently accounts were fetched is personal.
-                    Text(sync.text)
-                        .sensitive()
-                        .help(redaction.masking(sync.help ?? ""))
+                    // Redrawn every minute, or the text would keep its age until something else changes (#4295).
+                    TimelineView(.everyMinute) { _ in
+                        Text(model.headerSyncText?.text ?? sync.text)
+                            .sensitive()
+                            .help(redaction.masking(sync.help ?? ""))
+                    }
                 }
                 if let cardIdentity { accountIdentityLine(cardIdentity) }
                 if let credit {

@@ -1168,17 +1168,6 @@ extension AppModel {
         return sumCurrency(forAccounts: shown.accountIds)
     }
 
-    /// Currency of `headerBalance`. Totals of accounts are read from the accounts as they are now (a sync may have added
-    /// one while the old list is still shown), so their currency is too; category sums came with the list.
-    var headerCurrency: String {
-        switch shownSelection {
-        case .account, .group, .bank, .userGroup: sumCurrency(forAccounts: accountIDs(for: shownSelection))
-        case .accounts: "EUR" // `headerBalanceUnsplit` adds up the euros only
-        case .allAccounts, .none: sumCurrency(forAccounts: shownAccountScope([]).0)
-        default: shownCurrency
-        }
-    }
-
     /// „Saldo anzeigen“ changed (also from the settings window): switching it on
     /// reloads a list that can show balances; switching it off only drops them.
     func runningBalanceSettingChanged(on: Bool) {
@@ -1959,13 +1948,31 @@ extension AppModel {
     /// – its sums come from the core, see `headerTotalSplit` – or not a total).
     /// Like the sum it shows: only effectively included accounts (#337).
     private var headerTotalAccounts: [Account]? {
+        if let chosen = filteredHeaderAccounts { return chosen }
         switch shownSelection {
         case .allAccounts, .none: return liquidAccounts
         case .group(let id): return groups.first { $0.id == id }?.accounts.filter(\.inTotal)
         case .bank(let key): return bankGroup(for: key)?.accounts.filter(\.inTotal)
-        case .accounts(let ids): return (categoryAccountIDs.isEmpty ? ids : categoryAccountIDs).compactMap { account(for: $0) }
+        case .accounts(let ids): return ids.compactMap { account(for: $0) }
         default: return nil
         }
+    }
+
+    /// The single accounts a group, a bank or „Alle Konten“ is filtered to (#357); nil without such a filter.
+    private var filteredHeaderAccounts: [Account]? {
+        guard !categoryAccountIDs.isEmpty else { return nil }
+        switch shownSelection {
+        case .group, .bank, .userGroup, .accounts, .allAccounts: return categoryAccountIDs.compactMap { account(for: $0) }
+        default: return nil
+        }
+    }
+
+    /// The sum of those accounts, for the band; nil without such a filter.
+    func filteredHeaderTotal(showUsedCredit: Set<Int64>) -> (cents: Int64, currency: String)? {
+        guard let accounts = filteredHeaderAccounts else { return nil }
+        if let split = displayHeaderTotalSplit(showUsedCredit: showUsedCredit) { return (split.cents, split.currency) }
+        let booked = accounts.reduce(Int64(0)) { $0 + $1.balanceCents }
+        return (UsedCreditDisplay.adjust(booked, currency: "EUR", accounts: accounts, enabled: showUsedCredit), "EUR")
     }
 
     /// The header total split into base currency + further currencies (#569). A user group takes
@@ -1973,7 +1980,7 @@ extension AppModel {
     /// (order accounts, an excluded group's own sum), so the split never shows another total.
     var headerTotalSplit: HeaderTotal.Split? {
         var items: [(currency: String, cents: Int64)]
-        if case .userGroup(let uuid) = shownSelection {
+        if case .userGroup(let uuid) = shownSelection, categoryAccountIDs.isEmpty {
             guard let group = userGroups.first(where: { $0.uuid == uuid }) else { return nil }
             items = group.balances.map { ($0.currency, $0.cents) }
         } else {
@@ -1983,7 +1990,20 @@ extension AppModel {
             if case .accounts = shownSelection, accounts.count > 1 { items.append(("EUR", 0)) }
         }
         let split = HeaderTotal.split(items)
-        return split.others.isEmpty ? nil : split
+        // accounts of one foreign currency only: the sums it replaces count euros (groups) or carry no currency
+        return split.others.isEmpty && split.currency == "EUR" ? nil : split
+    }
+
+    /// Currency of `headerBalance`, from the same accounts as its amount.
+    var headerCurrency: String {
+        if let split = headerTotalSplit { return split.currency }
+        switch shownSelection {
+        case .account(let id): return sumCurrency(forAccounts: [id])
+        case .category, .categories: return shownCurrency // their sums came with the list
+        // no `default`: a new kind of selection has to say whose currency its sum has
+        case .group, .bank, .userGroup, .accounts, .allAccounts, .none: return "EUR" // one other currency is a split above
+        case .uncategorized, .documents, .newBookings, .planned, .directDebits, .subscriptions, .wealth: return "EUR" // no sum
+        }
     }
 
     var headerBalance: (label: String, cents: Int64)? {
@@ -1999,21 +2019,12 @@ extension AppModel {
 
     /// „Alle Konten“ (#2560): „Verfügbar“ counts only everyday accounts, the sidebar row every account in the total
     /// (Festgeld, Bausparen, Depots, loans too). The header shows that second figure below „Verfügbar“ whenever it
-    /// differs, so both numbers can be told apart. Base currency only, like the header total (#569).
-    var headerOverallTotal: Int64? {
-        switch shownSelection {
-        case .allAccounts, .none: break
-        default: return nil
-        }
-        guard !isOrderSelection, let hb = headerBalance else { return nil }
-        let split = HeaderTotal.split(AllAccountsTotal.totals(of: allAccounts).map { ($0.currency, $0.cents) })
-        guard split.currency == headerCurrency, split.cents != hb.cents else { return nil }
-        return split.cents
-    }
+    /// differs, so both numbers can be told apart. One currency only, like the header total (#569).
+    var headerOverallTotal: Int64? { displayHeaderOverallTotal(showUsedCredit: [])?.cents }
 
     /// Display-only totals: the underlying headerBalance and Core sums stay booked.
     private var displayHeaderAccounts: [Account] {
-        if case .userGroup(let uuid) = shownSelection {
+        if case .userGroup(let uuid) = shownSelection, categoryAccountIDs.isEmpty {
             return userGroupBalanceAccounts(uuid)
         }
         return headerTotalAccounts ?? []
@@ -2036,15 +2047,15 @@ extension AppModel {
                                                  accounts: displayHeaderAccounts, enabled: showUsedCredit))
     }
 
-    func displayHeaderOverallTotal(showUsedCredit: Set<Int64>) -> Int64? {
+    func displayHeaderOverallTotal(showUsedCredit: Set<Int64>) -> (cents: Int64, currency: String)? {
         switch shownSelection {
         case .allAccounts, .none: break
         default: return nil
         }
         guard !isOrderSelection, let hb = displayHeaderBalance(showUsedCredit: showUsedCredit) else { return nil }
         let split = HeaderTotal.split(AllAccountsTotal.totals(of: allAccounts, showUsedCredit: showUsedCredit))
-        guard split.currency == headerCurrency, split.cents != hb.cents else { return nil }
-        return split.cents
+        guard split.currency != headerCurrency || split.cents != hb.cents else { return nil }
+        return (split.cents, split.currency)
     }
 
     /// Only today's point can reflect today's authorizations; never rewrite past history.
@@ -2171,7 +2182,10 @@ extension AppModel {
         return (absolute ? time : String(localized: "Abgerufen \(time)"), help)
     }
 
+    /// Under a minute "gerade eben", like Linux and Windows: the formatter says "in 0 Sekunden" there (#4295).
+    /// A clock up to a minute ahead counts too; a synced time further ahead stays visible as such.
     private static func relativeSyncText(_ unix: Int64, now: Date = Date()) -> String {
+        if abs(now.timeIntervalSince1970 - TimeInterval(unix)) < 60 { return String(localized: "gerade eben") }
         let f = RelativeDateTimeFormatter()
         f.locale = .autoupdatingCurrent
         f.unitsStyle = .full
