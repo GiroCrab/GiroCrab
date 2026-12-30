@@ -1,0 +1,104 @@
+{
+  "connector": "enablebanking",
+  "description": "Standardfall Erstattung (#3042, Anwendungsfall „Erstattung zu einer früheren Zahlung“). Eine Fahrt und ihre volle Erstattung tragen dieselbe Bankreferenz (#3705). Der zweite Abruf überlappt und bringt die Teilerstattung eines Kaufs mit eigener Referenz. Erwartet: Fahrt und Erstattung bleiben zwei Buchungen, auch nach dem zweiten Abruf; Die Teilerstattung bekommt über die Startregel die Kategorie „Einnahmen › Erstattungen“, die stornierte Fahrt nennt kein Wort der Regel und bleibt ohne Kategorie. Beide zählen deshalb als Einnahme (heutiges Verhalten, docs/KATEGORIEROLLEN.md). Keine echten Daten.",
+  "fetches": [
+    {
+      "accounts": [
+        {
+          "external_ref": "ACC",
+          "name": "Giro",
+          "currency": "EUR",
+          "kind": "checking",
+          "balance_cents": 118010,
+          "balance_date": "2026-11-12"
+        }
+      ],
+      "transactions": [
+        {
+          "account_ref": "ACC",
+          "external_id": "REF-A",
+          "booking_date": "2026-11-11",
+          "value_date": "2026-11-11",
+          "amount_cents": -897,
+          "currency": "EUR",
+          "counterparty": "Uber",
+          "purpose": "Fahrt 11.11."
+        },
+        {
+          "account_ref": "ACC",
+          "external_id": "REF-A",
+          "booking_date": "2026-11-11",
+          "value_date": "2026-11-11",
+          "amount_cents": 897,
+          "currency": "EUR",
+          "counterparty": "Uber",
+          "purpose": "Fahrt 11.11. storniert"
+        },
+        {
+          "account_ref": "ACC",
+          "external_id": "REF-B",
+          "booking_date": "2026-11-12",
+          "value_date": "2026-11-12",
+          "amount_cents": -6990,
+          "currency": "EUR",
+          "counterparty": "Zalando SE",
+          "purpose": "Bestellung 4711"
+        }
+      ]
+    },
+    {
+      "accounts": [
+        {
+          "external_ref": "ACC",
+          "name": "Giro",
+          "currency": "EUR",
+          "kind": "checking",
+          "balance_cents": 121005,
+          "balance_date": "2026-11-19"
+        }
+      ],
+      "transactions": [
+        {
+          "account_ref": "ACC",
+          "external_id": "REF-A",
+          "booking_date": "2026-11-11",
+          "value_date": "2026-11-11",
+          "amount_cents": -897,
+          "currency": "EUR",
+          "counterparty": "Uber",
+          "purpose": "Fahrt 11.11."
+        },
+        {
+          "account_ref": "ACC",
+          "external_id": "REF-A",
+          "booking_date": "2026-11-11",
+          "value_date": "2026-11-11",
+          "amount_cents": 897,
+          "currency": "EUR",
+          "counterparty": "Uber",
+          "purpose": "Fahrt 11.11. storniert"
+        },
+        {
+          "account_ref": "ACC",
+          "external_id": "REF-B",
+          "booking_date": "2026-11-12",
+          "value_date": "2026-11-12",
+          "amount_cents": -6990,
+          "currency": "EUR",
+          "counterparty": "Zalando SE",
+          "purpose": "Bestellung 4711"
+        },
+        {
+          "account_ref": "ACC",
+          "external_id": "REF-C",
+          "booking_date": "2026-11-19",
+          "value_date": "2026-11-19",
+          "amount_cents": 2995,
+          "currency": "EUR",
+          "counterparty": "Zalando SE",
+          "purpose": "Erstattung Bestellung 4711"
+        }
+      ]
+    }
+  ]
+}

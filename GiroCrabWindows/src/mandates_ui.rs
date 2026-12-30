@@ -74,6 +74,7 @@ fn model(lines: Vec<Line>) -> ModelRc<MdRow> {
                 amount: l.amount.into(),
                 checked: l.checked,
                 negative: l.negative,
+                hint: l.hint.into(),
             })
             .collect::<Vec<_>>(),
     ))
@@ -199,7 +200,7 @@ fn render_picks(win: &MainWindow) {
             u.mandates
                 .iter()
                 .zip(&u.picks)
-                .map(|(m, p)| view::pick_line(m, p, &eur))
+                .map(|(m, p)| view::pick_line(m, p, &eur, &german_date))
                 .collect::<Vec<_>>(),
             view::picks_summary(&u.picks, &eur),
         )
@@ -798,12 +799,7 @@ fn wire_collection(win: &MainWindow) {
     let weak = win.as_weak();
     gs.on_coll_all(move |on| {
         let Some(win) = weak.upgrade() else { return };
-        let mandates: Vec<bool> = with_ui(|u| u.mandates.iter().map(|m| m.active).collect());
-        with_ui(|u| {
-            for (p, active) in u.picks.iter_mut().zip(mandates) {
-                p.checked = on && active;
-            }
-        });
+        with_ui(|u| view::check_all(&mut u.picks, &u.mandates, on));
         render_picks(&win);
     });
 

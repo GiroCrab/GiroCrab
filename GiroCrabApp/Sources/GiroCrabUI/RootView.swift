@@ -296,7 +296,7 @@ struct AutoLockOnBackground: ViewModifier {
             case .background:
                 backgroundedAt = Date()
             case .active:
-                if let t = backgroundedAt, Date().timeIntervalSince(t) >= timeout, model.holdsRealData { model.lock() }
+                if let t = backgroundedAt, Date().timeIntervalSince(t) >= timeout { model.lock() }
                 backgroundedAt = nil
             default: break
             }
@@ -571,6 +571,7 @@ struct MainSplitView: View {
     @State private var splitterCursorPushed = false
     @Environment(\.openSettings) private var openSettings
     #else
+    @State private var returnsToAccounts = false
     @State private var showsAccounts = LaunchOptions.current.demoSheetName.map {
         $0 == "sidebar" || $0.hasPrefix("icon-color")
     } ?? false
@@ -828,7 +829,15 @@ struct MainSplitView: View {
         .onChange(of: model.vaultRevision) { _, _ in lastDestination.removeAll() }
         // Settings and other sheets belong to the root: the sidebar sheet gives way to them.
         .onChange(of: model.showSettings) { _, shown in
-            if shown { showsAccounts = false }
+            guard shown else { return }
+            returnsToAccounts = showsAccounts && !usesSplitSidebar && model.settingsCustomizePath == [.sidebar]
+            showsAccounts = false
+        }
+        // „Seitenleiste anpassen“ leads back to the sidebar it was opened in, unless a sync closed the page.
+        .onChange(of: model.settingsCustomizePath) { _, path in
+            guard path == nil, returnsToAccounts else { return }
+            returnsToAccounts = false
+            showsAccounts = !usesSplitSidebar && model.syncRun == nil
         }
         .onChange(of: model.showAddBank) { _, shown in if shown { showsAccounts = false } }
         .onChange(of: model.offlineStore.showNewAccount) { _, shown in if shown { showsAccounts = false } }
@@ -1256,8 +1265,17 @@ struct MainSplitView: View {
                 .environment(model)
         }
         #if os(iOS)
-        .capturableSheet(isPresented: $model.showSettings, onDismiss: { model.settingsDismissed() }) {
-            NavigationStack { SettingsView() }
+        .capturableSheet(isPresented: $model.showSettings, onDismiss: {
+            model.settingsCustomizePath = nil
+            model.settingsDismissed()
+        }) {
+            Group {
+                if let path = model.settingsCustomizePath {
+                    ViewCustomizeSheet(path: path)
+                } else {
+                    NavigationStack { SettingsView() }
+                }
+            }
                 .environment(model)
         }
         #endif
@@ -1450,6 +1468,16 @@ enum ToolbarSearch {
 /// Toolbar search of the booking list (macOS), a capsule in the style of `PillSearchField`:
 /// `.searchable(placement: .toolbar)` gets AppKit's square `NSSearchFieldCell` bezel drawn over
 /// any rounding. ⌘F focuses it (`ToolbarSearch`), Escape clears it and gives up the focus.
+/// Whether the toolbar's search field has the focus: each density of the toolbar builds its own field (#4159).
+@MainActor
+final class ToolbarSearchFocus {
+    var held = false
+}
+
+extension EnvironmentValues {
+    @Entry var toolbarSearchFocus: ToolbarSearchFocus?
+}
+
 struct ToolbarSearchField: View {
     @Binding var text: String
     let showsLiteralSearch: Bool
@@ -1459,6 +1487,8 @@ struct ToolbarSearchField: View {
     /// claim ⌘F, or the search over the list never opens.
     @State private var onScreen = false
     @Environment(\.textScale) private var textScale
+    @Environment(\.toolbarSearchFocus) private var keptFocus
+    @State private var host = SearchHostView()
 
     var body: some View {
         HStack(spacing: 6) {
@@ -1501,12 +1531,28 @@ struct ToolbarSearchField: View {
         .frame(minWidth: 130 * textScale, idealWidth: 208 * textScale, maxWidth: 208 * textScale)
         .background { SearchFieldBackdrop { focused = true }.accessibilityHidden(true) }
         .modifier(SearchCapsule())
-        .onAppear { onScreen = true }
+        .background(SearchHostReader(host: host))
+        .onAppear {
+            onScreen = true
+            if keptFocus?.held == true { takeOverFocus() }
+        }
         .onDisappear { onScreen = false }
+        // a field that leaves the screen loses the focus too: that one must not forget it
+        .onChange(of: focused) { _, now in if onScreen { keptFocus?.held = now } }
         .onReceive(NotificationCenter.default.publisher(for: ToolbarSearch.focusRequest)) { _ in
             guard onScreen else { return }
             ToolbarSearch.fieldHandled = true
             focused = true
+        }
+    }
+
+    /// Focusing selects the whole query; the cursor goes to its end so typing continues it.
+    private func takeOverFocus() {
+        DispatchQueue.main.async {
+            focused = true
+            DispatchQueue.main.async {
+                (host.view?.window?.firstResponder as? NSTextView)?.moveToEndOfDocument(nil)
+            }
         }
     }
 }

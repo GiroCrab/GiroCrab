@@ -169,15 +169,50 @@ pub(crate) fn retry_since(since: &str, full_fetch: bool, err: CoreError) -> Core
     }
 }
 
+/// `DD.MM.YYYY` of an ISO date, as the texts of a sync show it.
+fn shown_date(iso: &str) -> String {
+    match crate::dates::parse_iso(iso) {
+        Some(d) => format!("{:02}.{:02}.{}", d.day(), d.month(), d.year()),
+        None => iso.to_string(),
+    }
+}
+
+/// Days without a booking at the start of a fetched period that are nothing unusual.
+const QUIET_START_DAYS: i64 = 31;
+
+/// Hint of a full fetch the user asked for: the bank answered without an error, but its bookings
+/// begin well after `asked` (ISO), or there are none (#3707). Whether that is all there is cannot
+/// be told from the reply, a new or quiet account looks the same: so no warning, only the dates.
+pub(crate) fn late_start_hint(
+    account_ref: &str,
+    asked: &str,
+    oldest: Option<&str>,
+    today: jiff::civil::Date,
+) -> Option<String> {
+    let begins = oldest.map_or(Some(today), crate::dates::parse_iso)?;
+    let usual = crate::dates::parse_iso(asked)? + crate::dates::days(QUIET_START_DAYS);
+    if begins <= usual {
+        return None;
+    }
+    let asked = shown_date(asked);
+    Some(match oldest {
+        Some(day) => trf(
+            "{0}: Die Bank hat Umsätze erst ab dem {1} geliefert, angefragt war ab dem {2}.",
+            &[&account_ref, &shown_date(day), &asked],
+        ),
+        None => trf(
+            "{0}: Die Bank hat für den Zeitraum ab dem {1} keine Umsätze geliefert.",
+            &[&account_ref, &asked],
+        ),
+    })
+}
+
 /// Warning of a sync whose start date for `account_ref` the bank refused
 /// ([`retry_since`]): says from when on bookings were fetched, as older ones
 /// are missing (also a stretch between an account's newest stored booking and
 /// that date, which later syncs do not fetch).
 pub(crate) fn refused_warning(account_ref: &str, fetched_since: &str) -> String {
-    let date = match crate::dates::parse_iso(fetched_since) {
-        Some(d) => format!("{:02}.{:02}.{}", d.day(), d.month(), d.year()),
-        None => fetched_since.to_string(),
-    };
+    let date = shown_date(fetched_since);
     trf(
         "{0}: Die Bank hat den angeforderten Zeitraum abgelehnt. Abgerufen wurden nur die Umsätze ab dem {1}, ältere fehlen.",
         &[&account_ref, &date],

@@ -171,9 +171,12 @@ extension AppModel {
             selectedBookingIDs = [id]
             selectedBookingID = id
         }
+        // the click can end the stay of a row that no longer fits the list
+        if isMultiSelection { pruneMultiSelection() }
         #if os(macOS)
-        if fromListClick, autoReviewDelay == .onAccountSwitch, !isMultiSelection,
-           selectedBookingID == id, let booking = selectedBooking, !booking.checked {
+        // ⌘/⇧ builds a multiple selection: nothing is checked, also while only one booking is left in it
+        if fromListClick, !toggle, !extend, autoReviewDelay == .onAccountSwitch, selectedBookingID == id,
+           let booking = selectedBooking, !booking.checked {
             setChecked(true, for: booking)
         }
         #endif
@@ -365,6 +368,7 @@ extension AppModel {
         historyCreditSnapshot = nil
         categoryHistory = []
         categoryOtherCurrencies = []
+        dropCategoryShares()
     }
 
     /// Everything a selection change needs, loaded off the main thread and
@@ -486,17 +490,18 @@ extension AppModel {
                 // The set depends on the scope only, not on period or accounts: a plain selection
                 // change (other amounts, same categories) skips the full scan; only a changed set of
                 // categories reloads it. Edits reload it themselves.
-                let categoriesChanged = self.categories.map(\.id) != loaded.categories.map(\.id)
-                self.categories = loaded.categories
+                let categoriesChanged = self.categories.map(\.id) != loaded.categories.rows.map(\.id)
+                self.publish(loaded.categories)
                 // archived accounts hidden or shown meanwhile: `reloadUncategorizedCount` counts by the new query (#2431)
                 if self.uncategorizedCountFilter(self.categorySumsRequest) == uncategorizedQuery {
                     self.uncategorizedFilteredCount = loaded.uncategorized
                 }
                 if self.uncategorizedPillFilter == pillQuery { self.uncategorizedPillCounted = loaded.pill }
-                self.categoryTree = Self.buildTree(loaded.categories)
+                self.categoryTree = Self.buildTree(loaded.categories.rows)
                 if self.scopeCategoriesAwaitRefresh || categoriesChanged { self.loadScopeCategories() }
                 self.publishHistory(loaded.history, accounts: chart.ids, from: from, to: to, credit: credit)
                 self.categoryHistory = loaded.categoryHistory
+                self.categoryHistoryCurrency = self.sumCurrency(forAccounts: categoryChart?.accounts ?? [])
                 self.categoryOtherCurrencies = loaded.otherCurrencies
                 Perf.signposter.endInterval("publishSelection", publish)
                 // Same selection, changed data (sync, merge): the selected booking's
