@@ -953,8 +953,20 @@ extension AppModel {
         do {
             try vault.moveAccountToGroup(accountId: accountID, groupUuid: target, index: index.map { UInt32(max(0, $0)) })
             afterGroupChange()
+            confirmUnseenMove(of: accountID, to: target)
         } catch {
             errorMessage = describe(error)
+        }
+    }
+
+    /// „Nach Bank“ and „Nach Kontoart“ show no groups: without a message the move looks as if nothing happened (#4278).
+    /// „Nach Gruppe“ and the group editor show the move themselves.
+    private func confirmUnseenMove(of accountID: Int64, to uuid: String?) {
+        guard accountView != .byGroup, !showGroupManager, let name = account(for: accountID)?.name else { return }
+        if let group = userGroups.first(where: { $0.uuid == uuid })?.name {
+            showToast(String(localized: "„\(name)“ liegt jetzt in der Gruppe „\(group)“"), hiding: [name, group])
+        } else {
+            showToast(String(localized: "„\(name)“ liegt jetzt in keiner Gruppe"), hiding: [name])
         }
     }
 

@@ -50361,6 +50361,28 @@
         }
       }
     },
+    "„%@“ liegt jetzt in der Gruppe „%@“" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%1$@” is now in the group “%2$@”"
+          }
+        }
+      }
+    },
+    "„%@“ liegt jetzt in keiner Gruppe" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@” is no longer in a group"
+          }
+        }
+      }
+    },
     "„%@“ löschen" : {
       "extractionState" : "manual",
       "localizations" : {
