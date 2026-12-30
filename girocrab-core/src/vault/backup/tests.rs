@@ -1316,7 +1316,13 @@ fn counter_only_destination_state_does_not_mix_in_a_legacy_key() {
             .unwrap();
     }
 
-    dst.restore_backup(path(&backup), PASSWORD.into()).unwrap();
+    let notice = dst
+        .restore_backup_with_legacy_rah10_confirmation(path(&backup), PASSWORD.into(), true)
+        .unwrap();
+    assert!(
+        !notice.is_empty(),
+        "partial destination state must still return the re-setup notice"
+    );
     let get = |k: String| dst.get_setting(k).unwrap();
     assert_eq!(
         get(format!("fints.rah10.counter.{there}")).as_deref(),

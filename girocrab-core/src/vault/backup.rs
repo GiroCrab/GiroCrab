@@ -57,7 +57,7 @@ const LEGACY_RAH10_CONFIRM_PROMPT: &str = "Diese ältere Sicherung enthält ger�
 /// Notice when legacy RAH-10 keys were not adopted, so the user knows that the
 /// remaining data was restored but a bank connection may need to be set up again.
 /// Single-line literal: the i18n scanner breaks on CRLF continuations.
-const RESTORE_RAH10_RESETUP_NOTICE: &str = "Die gerätegebundenen RAH-10-Schlüssel aus dieser älteren Sicherung wurden nicht übernommen. Die übrigen Daten sind wiederhergestellt; für betroffene Bankverbindungen kann eine erneute Einrichtung erforderlich sein.";
+const RESTORE_RAH10_RESETUP_NOTICE: &str = "Einige oder alle gerätegebundenen RAH-10-Schlüssel aus dieser älteren Sicherung wurden nicht übernommen. Die übrigen Daten sind wiederhergestellt; für betroffene Bankverbindungen kann eine erneute Einrichtung erforderlich sein.";
 
 /// Test-only hook invoked while `restore_via` holds the vault connection, right
 /// after reading this device's settings (interleaving tests).
@@ -404,9 +404,11 @@ fn legacy_rah10_skipped_without_local_key(
 ) -> bool {
     let own_rah10_keys: HashSet<String> = device
         .iter()
-        .filter(|(k, v, _)| !v.is_empty() && rah10_key(k).is_some())
+        // Only a real private-key row means this device owns a key; a counter or
+        // bank-key override without a key file must still produce the notice.
+        .filter(|(k, v, _)| !v.is_empty() && rah10_id(k).is_some())
         .filter_map(|(k, _, _)| {
-            let (id, _) = rah10_key(k)?;
+            let id = rah10_id(k)?;
             login_key_of(id, here).map(str::to_string)
         })
         .collect();

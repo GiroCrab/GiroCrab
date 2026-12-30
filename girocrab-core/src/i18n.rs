@@ -252,13 +252,13 @@ fn english(de: &str) -> Option<&'static str> {
         "Tresor nicht geöffnet ({0})" => "Vault not opened ({0})",
         "Sicherung nicht wiederhergestellt ({0})" => "Backup not restored ({0})",
         "Die Sicherung kann nicht wiederhergestellt werden: zwei Bankzugänge dieses Tresors treffen auf denselben Zugang der Sicherung." => {
-            "This backup cannot be restored: two bank accounts in this vault map to the same account in the backup."
+            "This backup cannot be restored: two bank connections in this vault map to the same connection in the backup."
         }
         "Diese ältere Sicherung enthält gerätegebundene RAH-10-Schlüssel. Nur für eindeutig passende Bankverbindungen ohne eigenen Schlüssel übernehmen? Vorhandene Schlüssel bleiben unverändert." => {
             "This older backup contains device-bound RAH-10 keys. Adopt them only for unambiguously matching bank connections without a key of their own? Existing keys remain unchanged."
         }
-        "Die gerätegebundenen RAH-10-Schlüssel aus dieser älteren Sicherung wurden nicht übernommen. Die übrigen Daten sind wiederhergestellt; für betroffene Bankverbindungen kann eine erneute Einrichtung erforderlich sein." => {
-            "The device-bound RAH-10 keys from this older backup were not adopted. The remaining data has been restored; affected bank connections may need to be set up again."
+        "Einige oder alle gerätegebundenen RAH-10-Schlüssel aus dieser älteren Sicherung wurden nicht übernommen. Die übrigen Daten sind wiederhergestellt; für betroffene Bankverbindungen kann eine erneute Einrichtung erforderlich sein." => {
+            "Some or all of the device-bound RAH-10 keys from this older backup were not adopted. The remaining data has been restored; affected bank connections may need to be set up again."
         }
         "Gerätegebundene RAH-10-Schlüssel übernehmen?" => "Adopt device-bound RAH-10 keys?",
         "Enable-Banking-Schlüssel nicht abgeglichen ({0})" => {
