@@ -396,6 +396,7 @@ final class OrderStartTests: XCTestCase {
             XCTAssertNotNil(model.mandateError, end)
             let left = ["unclear", "not started"].contains(end) ? [] : Array(files.dropFirst())
             XCTAssertEqual(model.collectionFiles.map(\.fileName), left.map(\.fileName), end)
+            XCTAssertEqual(model.droppedFilesMayBeHandedIn, left.isEmpty, "\(end): the third file, never sent")
             let ticked = Set(model.collectionLines.filter(\.included).map(\.mandate.id))
             XCTAssertEqual(ticked, Set(files.dropFirst(["unclear", "not started"].contains(end) ? 2 : 1).flatMap(\.mandateIds)), end)
             if end != "not started" {
@@ -432,9 +433,9 @@ final class OrderStartTests: XCTestCase {
             XCTAssertNil(model.debitRun)
             XCTAssertTrue(model.showCollectionSheet)
             XCTAssertTrue(model.collectionFiles.isEmpty, "they contain the mandate")
-            // files the form still offered can be at the bank already
+            // files the form had offered can be at the bank already
             XCTAssertEqual(model.mandateError, AppModel.collectionStatusChanged)
-            XCTAssertEqual(model.droppedFilesMayBeHandedIn, seen)
+            XCTAssertTrue(model.droppedFilesMayBeHandedIn, "seen: \(seen)")
             XCTAssertEqual(Set(model.collectionLines.filter(\.included).map(\.id)), before.subtracting([id]))
             XCTAssertEqual(model.collectionLines[i].amountText, "7,00")
             XCTAssertNotNil(model.collectionLines[i].mandate.openCollectionHint)
@@ -469,6 +470,7 @@ final class OrderStartTests: XCTestCase {
         XCTAssertTrue(model.showCollectionSheet)
         XCTAssertTrue(model.collectionFiles.isEmpty, "they have the old IBAN")
         XCTAssertEqual(model.mandateError, AppModel.collectionFilesOutdated)
+        XCTAssertTrue(model.droppedFilesMayBeHandedIn)
         XCTAssertEqual(model.collectionLines.first { $0.id == old.id }?.mandate.debtorIban, draft.iban, "the form shows the new one")
 
         // built again it goes out

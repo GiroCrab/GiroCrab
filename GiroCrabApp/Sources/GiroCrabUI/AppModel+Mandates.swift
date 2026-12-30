@@ -76,9 +76,8 @@ extension AppModel {
         // files still being built have the old selection, also when the form is closed and the tick is set again
         if unticked { collectionBuild &+= 1 }
         guard showCollectionSheet, debitRun == nil else { return }
-        let dropped = dropOutdatedFiles()
+        dropOutdatedFiles()
         if unticked { tell(Self.collectionStatusChanged) }
-        if dropped { droppedFilesMayBeHandedIn = true }
     }
 
     /// Next to what the form already says, e.g. that the order was cancelled.
@@ -100,12 +99,18 @@ extension AppModel {
         return same ? nil : Self.collectionFilesOutdated
     }
 
-    @discardableResult
-    private func dropOutdatedFiles() -> Bool {
-        guard let change = whatChanged(since: collectionFiles) else { return false }
-        collectionFiles = []
+    private func dropOutdatedFiles() {
+        guard let change = whatChanged(since: collectionFiles) else { return }
+        dropOfferedFiles()
         tell(change)
-        return true
+    }
+
+    /// Files the app takes back without the user having changed anything. Every such place goes through here: the form
+    /// had offered them for saving, so they may be at the bank.
+    func dropOfferedFiles() {
+        guard !collectionFiles.isEmpty else { return }
+        collectionFiles = []
+        droppedFilesMayBeHandedIn = true
     }
 
     /// Open returns of one mandate, newest first.
@@ -297,7 +302,7 @@ extension AppModel {
     func reopenCollection() {
         if DateText.iso(collectionDue) < DateText.iso(Date()) {
             collectionDue = Date()
-            collectionFiles = []
+            dropOfferedFiles()
         }
         dropOutdatedFiles()
         showCollectionSheet = true
@@ -325,12 +330,16 @@ extension AppModel {
                 guard let files = try await vaultOffMain({ try $0.buildCollectionFiles(accountId: acc, items: items, collectionDate: due) }),
                       build == collectionBuild, items == collectionItems else { return }
                 collectionFileMandates = mandates
-                collectionFiles = files
                 mandateError = nil
-                dropOutdatedFiles()  // a mandate changed while they were being built
+                if let change = whatChanged(since: files) {  // a mandate changed while they were being built
+                    dropOfferedFiles()
+                    tell(change)
+                } else {
+                    collectionFiles = files
+                }
             } catch {
                 guard build == collectionBuild, items == collectionItems else { return }
-                collectionFiles = []
+                dropOfferedFiles()
                 mandateError = describe(error)
             }
         }

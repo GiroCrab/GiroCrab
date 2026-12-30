@@ -63,7 +63,7 @@ extension AppModel {
             activeTransfer = session
             sendOrder(session, connection: connection)
         } catch {
-            collectionFiles = []
+            dropOfferedFiles()
             failDebitRun(error)
         }
     }
@@ -101,7 +101,7 @@ extension AppModel {
 
     func failDebitRun(_ error: Error) {
         // Refused by the core (a mandate changed meanwhile): the files must not be saved or marked either.
-        if case CoreError.BankingBlocked = error { collectionFiles = [] }
+        if case CoreError.BankingBlocked = error { dropOfferedFiles() }
         failDebitRun(message: describe(error))
     }
 
@@ -121,7 +121,8 @@ extension AppModel {
         activeTransferIsDebit = false
         if let file = debitRun?.remaining.first { untick(file) }
         debitRun = nil
-        collectionFiles = []
+        collectionFiles = Array(collectionFiles.dropFirst())  // the message below is about this one
+        dropOfferedFiles()
         mandateError = String(localized: "Ob die Bank den Einzug angenommen hat, ist unklar. Bitte erst im Online-Banking prüfen und die Einzüge nicht erneut einreichen, bevor das geklärt ist.") + " " + reason
         reopenCollection()
     }

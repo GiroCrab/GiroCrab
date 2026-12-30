@@ -201,7 +201,7 @@ final class DirectDebitTests: XCTestCase {
                 XCTAssertEqual(!model.collectionFiles.isEmpty, kept, "\(name), \(moment)")
                 // only files the form had offered can be at the bank already
                 XCTAssertEqual(model.mandateError, kept ? nil : AppModel.collectionFilesOutdated, "\(name), \(moment)")
-                XCTAssertEqual(model.droppedFilesMayBeHandedIn, !kept && moment == "built", "\(name), \(moment)")
+                XCTAssertEqual(model.droppedFilesMayBeHandedIn, !kept && moment != "being built", "\(name), \(moment)")
                 XCTAssertTrue(model.collectionLines[0].included, "\(name): the tick stays")
             }
         }
@@ -268,6 +268,22 @@ final class DirectDebitTests: XCTestCase {
             model.failDebitRun(error)
             XCTAssertTrue(model.showCollectionSheet)
             XCTAssertEqual(!model.collectionFiles.isEmpty, kept, "\(error)")
+            XCTAssertEqual(model.droppedFilesMayBeHandedIn, !kept, "\(error)")
+        }
+    }
+
+    /// The day passed while the form was away: its files go, and the user may have uploaded them.
+    func testFilesForAPastDayAreDroppedWithTheHint() async throws {
+        await model.reloadMandates()
+        for (offset, dropped) in [(5, false), (-1, true)] {
+            model.openCollection()
+            model.buildCollection(dueDate: Calendar.current.date(byAdding: .day, value: 5, to: Date())!)
+            await settle()
+            XCTAssertFalse(model.collectionFiles.isEmpty, "control")
+            model.collectionDue = Calendar.current.date(byAdding: .day, value: offset, to: Date())!
+            model.reopenCollection()
+            XCTAssertEqual(model.collectionFiles.isEmpty, dropped)
+            XCTAssertEqual(model.droppedFilesMayBeHandedIn, dropped)
         }
     }
 
