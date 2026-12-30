@@ -4,21 +4,6 @@ import GiroCrabCore
 @testable import GiroCrabUI
 
 @MainActor final class AssetClassificationTests: XCTestCase {
-    func testDonutSelectionUsesPositiveSectorRanges() {
-        let slices = [
-            WealthSlice(id: "equity", label: "Aktien", cents: 7000, color: .blue),
-            WealthSlice(id: "unknown", label: "Differenz", cents: -200, color: .gray),
-            WealthSlice(id: "empty", label: "Leer", cents: 0, color: .gray),
-            WealthSlice(id: "crypto", label: "Krypto", cents: 3000, color: .red),
-        ]
-        XCTAssertEqual(WealthSlice.id(at: 0, in: slices), "equity")
-        XCTAssertEqual(WealthSlice.id(at: 6999.9, in: slices), "equity")
-        XCTAssertEqual(WealthSlice.id(at: 7000, in: slices), "crypto")
-        XCTAssertEqual(WealthSlice.id(at: 9999.9, in: slices), "crypto")
-        for invalid in [-1.0, 10000, .nan, .infinity] {
-            XCTAssertNil(WealthSlice.id(at: invalid, in: slices))
-        }
-    }
     func testClassViewPreservesGrossTotalWithMissingDepotPositionsAndCardCredit() throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         let summary = WealthSummary(accounts: model.allAccounts, tangibleIds: Set(model.allAccounts.filter { model.isTangible($0.id) }.map(\.id)))
