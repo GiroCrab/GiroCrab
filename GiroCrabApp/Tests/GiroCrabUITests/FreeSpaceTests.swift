@@ -103,14 +103,16 @@ final class FreeSpaceTests: XCTestCase {
         end.finish()
         await waiting.value
         XCTAssertGreaterThanOrEqual(try size(), before, "broken off")
+        try await waitUntilReleased { model.freeingVault }
         try await reopen(model)
         XCTAssertGreaterThan(try XCTUnwrap(model.ownVault).accountCount(), 0)
     }
 
     /// A read that queued up behind the work still has the vault when that is done: unlocking waits for it.
+    /// The model never showed this vault, so none of its own loads, which take longer on a busy Mac, has it as well.
     func testUnlockingWaitsForReadsBehindTheWork() async throws {
-        let model = try await openModel(unusedMegabytes: 10)
-        model.lock(freeingSpace: true)
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        model.freeUnusedSpace(of: try AppModel.openSeededDemoVault(at: url, key: key))
         var read = model.freeingVault
         XCTAssertNotNil(read)
         let work = model.startBackupWork {}
