@@ -51,6 +51,7 @@ jobs:
       issues: read
     outputs:
       mac-runner: ${{ steps.mac.outputs.label }}
+      swift-tested: ${{ steps.tested.outputs.swift }}
       # Own Linux server per job, empty = GitHub's runner. The jobs also check the attempt: re-running
       # single jobs reuses these outputs, and a second attempt belongs to GitHub.
       own-audit: ${{ steps.linux.outputs.audit }}
@@ -168,6 +169,13 @@ jobs:
             # a manifest or the policy files can change the result; main keeps checking every push
             flag deps "full_run || touched '(^|/)Cargo\.(toml|lock)$|^(deny\.toml|\.cargo/audit\.toml)$|$ci'"
           } >> "$GITHUB_OUTPUT"
+      - name: Swift job already passed in the merge queue?
+        id: tested
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+        run: echo "swift=$(scripts/ci-mac-runner/swift-tested.sh)" >> "$GITHUB_OUTPUT"
       # Where the Swift job runs (scripts/ci-mac-runner/README.md)
       - name: Pick the macOS runner
         id: mac
@@ -479,7 +487,7 @@ jobs:
 
   swift:
     needs: changes
-    if: github.event_name != 'schedule' && needs.changes.outputs.swift == 'true'
+    if: github.event_name != 'schedule' && needs.changes.outputs.swift == 'true' && needs.changes.outputs.swift-tested != 'true'
     runs-on: ${{ needs.changes.outputs.mac-runner || 'macos-latest' }}
     timeout-minutes: 45
     env:
