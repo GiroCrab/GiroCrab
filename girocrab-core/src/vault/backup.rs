@@ -28,9 +28,11 @@ pub(crate) const MIN_BACKUP_PASSWORD_CHARS: usize = 8;
 /// drops what an older backup still holds, so a backup file can
 /// never repoint a bank endpoint that later receives a PIN, nor bring back a local
 /// API key that was revoked or replaced after the backup was written.
+// Also the browser data of deleted logins the app still has to remove on this device.
 const DEVICE_SETTINGS_WHERE: &str = "key LIKE 'fints.url.%' OR key LIKE 'fints.tan_medium.%' \
      OR key LIKE 'fints.customer_id.%' \
-     OR key LIKE 'pin.%' OR key = 'sync.psd2_auto_hours' OR key = 'local_api.scope'";
+     OR key LIKE 'pin.%' OR key = 'sync.psd2_auto_hours' OR key = 'local_api.scope' \
+     OR key IN ('web.portal_store.removed', 'web.portal_store.removed_orders')";
 
 #[cfg(test)]
 #[test]
@@ -203,7 +205,7 @@ fn login_id_there(id: i64, here: &[(i64, String)], there: &[(i64, String)]) -> O
 /// What SQLite may keep next to a database file.
 const SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
 
-fn remove_with_sidecars(path: &str) {
+pub(super) fn remove_with_sidecars(path: &str) {
     for suffix in ["", SIDECARS[0], SIDECARS[1], SIDECARS[2]] {
         let _ = std::fs::remove_file(format!("{path}{suffix}"));
     }
@@ -215,6 +217,7 @@ impl Vault {
     /// encrypted with `password` instead of the device key.
     pub fn write_backup(&self, dest_path: String, password: String) -> CoreResult<()> {
         let password = Zeroizing::new(password);
+        super::free_space::refuse_reserved_name(&dest_path)?;
         if password.is_empty() {
             return Err(CoreError::invalid(tr(
                 "Bitte ein Passwort für die Sicherung angeben.",
@@ -233,7 +236,8 @@ impl Vault {
         let _one_at_a_time = WRITING.lock().unwrap_or_else(|e| e.into_inner());
         let staging = format!("{}.backup", self.path);
         let res = self
-            .export_to(&staging, &password)
+            .db()
+            .and_then(|conn| Self::export_to(&conn, &staging, &password))
             .and_then(|()| drop_device_settings(&staging, &password))
             .and_then(|()| copy_private(&staging, &dest_path));
         remove_with_sidecars(&staging);
@@ -446,6 +450,7 @@ impl Vault {
         // Everything that can fail happens before the vault is touched (#4049).
         Self::migrate(&mut tmp)?;
         Self::restored_life_wins(&tmp)?;
+        Self::keep_stores_in_use(&tmp)?;
 
         // with the connection held: a price load of the old state writes nothing into the restored one
         self.cancel_price_load();

@@ -949,7 +949,7 @@ data class SyncLogEntry(
 
 enum class SyncLogSource { MANUAL, AUTOMATIC, STATEMENTS }
 
-enum class SyncLogOutcome { OK, PARTIAL, ERROR, CANCELLED }
+enum class SyncLogOutcome { OK, PARTIAL, ERROR, CANCELLED, SKIPPED }
 /** What a category suggestion from the core (`SuggestionBasis`, #664) is based on. */
 enum class CategorySuggestionBasis { Iban, Merchant, Similar }
 

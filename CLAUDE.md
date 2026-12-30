@@ -2,9 +2,8 @@
 
 Rust core (`girocrab-core`, UniFFI + serde) + native apps: `GiroCrabApp/` (macOS & iOS, SwiftUI), `GiroCrabLinux/` (Linux, Rust + Qt 6.6/QML), `GiroCrabWindows/` (Windows, Rust + Slint), `GiroCrabAndroid/` (Android, Kotlin + Jetpack Compose). Project skills live in `.claude/skills/`.
 
-## File map (go here first; don't `find`/`grep` to locate code)
-- `girocrab-core/src/lib.rs` – crate root, UniFFI exports
-- `girocrab-core/src/models.rs` – domain types
+## File map (go here first; if a module is not listed, `grep -rn` in `girocrab-core/src/`)
+Lists only what a file name does not tell: entry points, responsibilities spread over several files, pitfalls.
 - `girocrab-core/src/vault.rs` – encrypted storage: open/key/migrate/snapshot only
 - `girocrab-core/src/vault/` – `impl Vault` per feature: `accounts.rs`, `bookings.rs` (list_transactions/paging), `categories.rs`, `connections.rs` (bank logins, stored PIN), `rules.rs`, `settings.rs`, `merge.rs`, `print.rs` (print/PDF report from filter + selection, #3066)
 - `girocrab-core/src/schema.rs` – versioned schema migrations (see `docs/ARCHITECTURE.md`)
@@ -14,18 +13,13 @@ Rust core (`girocrab-core`, UniFFI + serde) + native apps: `GiroCrabApp/` (macOS
   `begin_sync`/`begin_transfer`), `history.rs` (how far back a sync reaches: `sync.days_back`, full fetch of a login, #1043),
   `html.rs` (helpers for connectors that read web pages), tests in `connectors/tests/`; connector impls alongside: `fints/`, `comdirect.rs`,
   `trade_republic.rs`, `enable_banking.rs` (`needs_lean_request` 90d cap for Revolut/Spuerkeess/N26), `paypal.rs`
-- `girocrab-core/src/importers/` – one-off file/web-capture importers: `moneymoney_db.rs` (encrypted SQLCipher database import),
-  `moneymoney_import.rs` (CSV/XML/CAMT/MT940 exports), `portal_import.rs` (Amex/Amazon Visa web + CSV/PDF import),
-  `amazon_orders.rs`
-- `girocrab-core/src/tags.rs` – booking tags (#228): schema step, `impl Vault` API, booking tag loading; `tags/merge.rs` (iCloud merge of tags and tag sets), `tags/tests.rs`
+- `girocrab-core/src/importers/` – one-off file/web-capture importers; `moneymoney_import.rs` also reads CAMT/MT940 exports,
+  `portal_import.rs` is Amex/Amazon Visa (web, CSV, PDF)
 - `girocrab-core/src/merchants.rs` – merchant matching (`MerchantRules`: the bundled table with the user's changes, per vault);
   `merchants/custom.rs` – the user's merchant settings (#1373): master switch, switched-off bundled merchants, own merchants, iCloud merge
 - `girocrab-core/src/institutions.rs` – website domain of the institution behind a connection or account (for logos; docs: `docs/LOGOS_UI.md`): connector, BIC code, local Sparkasse/Volksbank → group brand
-- `girocrab-core/src/security_prices.rs` – daily prices per ISIN or coin (schema step, precedence, merge); `security_prices/csv.rs` (import: preview/commit, CSV), `chart_json.rs` (saved chart answer), `edit.rs` (a price typed in or deleted by the user), `coins.rs` (key `crypto:BTC`, which positions are that coin), `load.rs` (missing prices of a coin on request), `series.rs` (what the price chart shows: stored + bank prices, trade marks); decision: ADR 0015
-- `girocrab-core/src/recipients.rs` – known recipients of the transfer form (one per IBAN, cached), hidden IBANs + merge (#978)
-- `girocrab-core/src/documents.rs` – booking documents / PDF text extraction
-- `girocrab-core/src/document_links.rs` – linked receipts (#590): references to documents kept outside the vault (schema step, `impl Vault` API, iCloud merge by uuid), listed together with the stored files of `documents.rs`; `document_links/tests.rs`
-- `girocrab-core/src/text.rs` – text helpers (mojibake repair etc.)
+- `girocrab-core/src/security_prices.rs` – daily prices per ISIN or coin (coins under the key `crypto:BTC`); `security_prices/series.rs` decides what the price chart shows (stored + bank prices, trade marks); decision: ADR 0015
+- `girocrab-core/src/document_links.rs` – linked receipts (#590): references to documents kept outside the vault, listed together with the stored files of `documents.rs`
 - `girocrab-core/src/local_api.rs` + `local_api/server.rs` – local interface for external analysis (#136), read-only unless the user allows edits to categories/tags, splits or rules: queries, scope/token, Unix socket or Windows pipe server (`docs/local-api.md`)
 - `girocrab-mcp/` – MCP stdio adapter for that socket (own crate, no core dependency outside tests; architecture, bundling, local testing: `docs/local-api-entwicklung.md`)
 - [`docs/adr/`](docs/adr/README.md) – architecture decisions. Read the relevant ADR before changing architecture.
@@ -42,9 +36,6 @@ Rust core (`girocrab-core`, UniFFI + serde) + native apps: `GiroCrabApp/` (macOS
   `Recurring`, `Logos`, `Printing`; helper types in `AppModelTypes.swift`.
   An `AppModel+*.swift` file holds only `extension AppModel` blocks. Members the feature files share are internal
   but not for views: `scripts/lint-appmodel-internals.sh` (CI) lists them; add one there when you widen a `private`.
-- `GiroCrabApp/Sources/GiroCrabUI/RootView.swift` – top-level UI
-- `GiroCrabApp/Sources/GiroCrabUI/BookingListView.swift` – booking list
-- `GiroCrabApp/Sources/GiroCrabUI/ConnectionsUI.swift` – bank connections UI
 - `GiroCrabLinux/` – Linux desktop app (Rust + `cxx-qt` + QML); UI strings require English entries in `en-linux.json` (`python3 -I GiroCrabLinux/scripts/i18n-report.py`)
 - `GiroCrabWindows/` – Windows desktop app (Rust + Slint in `src/` and `ui/`); must compile on macOS/Linux/Windows (`cargo clippy --manifest-path GiroCrabWindows/Cargo.toml --all-targets -- -D warnings`)
 - `GiroCrabAndroid/` – Android app (`app/src/main/java/de/girocrab/app/`, Jetpack Compose + JNI bridge)
@@ -108,7 +99,8 @@ Internal code identifiers (module, function, test and file names) are exempt; `s
   a launch route, light and dark, to `build/ui-shots/<platform>/` with a `manifest.json`; exit 1 if an image is missing. macOS needs `swift build -q`;
   iPhone/iPad build the app (xcframework with the simulator slice) under a separate bundle id with announcements off and a fixed status bar.
   Overview page with buttons to (re)generate: double-click `scripts/ui-shots.command` (or `ui-shots.py serve --open`); `ui-shots.py index|compare` build the HTML page without a server; `ui-shots.py pdf` (button "Review-PDF" on the page, macOS only) writes `review.pdf` (high-res) and `review-klein.pdf` (under 25 MB) with one landscape page per screen.
-- **iOS/iPadOS navigation & simulator** (XCUITests in `GiroCrabApp/Xcode/UITests/`, not part of `swift test` and not in CI):
+- **iOS/iPadOS navigation & simulator** (XCUITests in `GiroCrabApp/Xcode/UITests/`, not part of `swift test`; CI runs them once a day on main
+  and before every release, `ios-release-check.yml`, not for PRs):
   - Run `scripts/ui-nav-check.sh [iphone|ipad|both] [NavigationTests/<test>]` after every change to the iOS/iPadOS root structure
     (`RootView.swift`: tab bar, split view, sidebar, detail sheet; `SidebarView.swift`; toolbar menus). It checks that the booking list, wealth, documents,
     planned, direct debits and subscriptions open (not every `--view` value), the sidebar opens, the settings menu is reachable and the booking list scrolls. iPhone ~7 min; needs the iOS
@@ -274,7 +266,7 @@ The PR card (`tools/export-ai-provenance.py`, `docs/ai-transparency.md`) reads o
   previous head, manual run: everything). Linux (`qt-minimum`, `debian`) runs for `GiroCrabLinux/**`, `girocrab-core/**` (not `*.md`) and
   `**/Localizable.xcstrings`; Flatpak for `GiroCrabLinux/**` and `girocrab-core/Cargo.toml`; `windows-core` for the core only; `windows-app` for
   `GiroCrabWindows/**` and the core, its release build + installer for `GiroCrabWindows/**`/`scripts/package-windows.ps1` only; `swift` for
-  `GiroCrabApp/**` and the core. The cheap lint steps of `rust` always run. In PRs Debian/Flatpak build only amd64/x86_64 (arm64/aarch64 on main).
+  `GiroCrabApp/**` and the core (not again on main when the merge queue already passed it on that commit). The cheap lint steps of `rust` always run. In PRs Debian/Flatpak build only amd64/x86_64 (arm64/aarch64 on main).
 - `rust` (fmt, lints, clippy, `cargo test --workspace`) runs on Ubuntu; the macOS-only branches of the local API are tested in `swift`.
   The macOS caches of `swift` (XCFramework, Rust dependencies) are written by `macos-rust-cache.yml` on main; its cache keys must match `ci.yml`.
   Only `main` writes the Rust cache (`save-if`), PRs restore it: the repository's 10 GB Actions cache is small, branch caches evicted main's.
@@ -310,6 +302,9 @@ whenever `README.md`, `docs/screenshots/**`, `docs/assets/**` or a release chang
 ## Release checklist (`scripts/notarize.sh --upload vX.Y.Z`)
 - Before running: update `../girocrab.de` + icon/buttons/screenshots in lockstep (see above); bump `version` in `Cargo.toml`, and in `README.md` rename `### ✨ Neu in v…` / `### ✨ What's new in v…` to the new version with updated highlights (DE + EN).
 - The script aborts if `Cargo.toml` differs from the tag (override: `ALLOW_VERSION_MISMATCH=1`) or if those README headings lack the tag version.
+- It also aborts unless `ios-release-check.yml` (iPhone + iPad in the simulator) passed on exactly the commit `HEAD` (`scripts/check-ios-release.sh`; stable and beta, not `--nightly`).
+  Merge the version bump first, then start the check on that commit: `gh workflow run ios-release-check.yml -R GiroCrab/GiroCrab --ref main` (about 1.5–2 h); any later commit needs a new one.
+  Emergency override: `ALLOW_UNCHECKED_IOS=1`, also for re-uploading a tag from before this check.
 - It sets `MARKETING_VERSION` in `project.pbxproj` and `Aktuelle Version: **v…**` / `Current version: **v…**` in `README.md` (stable tags only), then verifies both. Commit those changes afterwards.
 
 

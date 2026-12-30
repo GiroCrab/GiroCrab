@@ -8,7 +8,8 @@ import SwiftUI
 /// that was key last (kept while the app is in the background). On iOS/iPadOS
 /// scenes do not stack as modal utility windows, so every visible scene draws it.
 extension View {
-    func toastOverlay() -> some View { modifier(ToastOverlay()) }
+    /// `behindSheet` (iOS): a sheet with an overlay of its own covers this one, so only the sheet draws the notice.
+    func toastOverlay(behindSheet: Bool = false) -> some View { modifier(ToastOverlay(behindSheet: behindSheet)) }
 }
 
 /// The windows that can draw a notice, the one that was key last at the end.
@@ -56,6 +57,7 @@ extension AppModel {
 }
 
 private struct ToastOverlay: ViewModifier {
+    let behindSheet: Bool
     @Environment(AppModel.self) private var model
     @Environment(\.reportRedaction) private var redaction
     #if os(macOS)
@@ -63,7 +65,7 @@ private struct ToastOverlay: ViewModifier {
     @Environment(\.controlActiveState) private var activeState
     private var isHost: Bool { ToastHosts.shared.order.last == id }
     #else
-    private var isHost: Bool { true }
+    private var isHost: Bool { !behindSheet }
     #endif
 
     func body(content: Content) -> some View {

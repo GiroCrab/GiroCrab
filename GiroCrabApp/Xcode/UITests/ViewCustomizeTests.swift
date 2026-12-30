@@ -89,6 +89,7 @@ final class ViewCustomizeTests: XCTestCase {
             app.navigationBars["GiroCrab"].buttons["Mehr"].firstMatch.tap()
             XCTAssertTrue(app.buttons["Einstellungen"].firstMatch.waitForExistence(timeout: 5))
             XCTAssertEqual(app.buttons["Ausgeblendete Seite öffnen"].exists, !shown, "Ausgeblendete Seiten im ⋯-Menü")
+            XCTAssertFalse(app.keyboards.firstMatch.exists, "das ⋯-Menü blendet die Tastatur ein")
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.9)).tap()
             XCTAssertTrue(app.buttons["Einstellungen"].firstMatch.waitForNonExistence(timeout: 5), "⋯-Menü bleibt offen")
         }

@@ -371,16 +371,24 @@ fn merge(conn: &Connection, bank_id: i64, imported_id: i64, keep_bank: bool) -> 
     // Every merged field gets the merge time as its stamp, also where the value
     // stayed the imported one: sync keeps the newer stamp per field, and a
     // device still holding the bank row must not win back its own value.
+    // A category, note or check mark that neither row has and nobody cleared
+    // keeps its stamp: a time there would mean the user cleared it.
     tx.execute(
         "UPDATE transactions
             SET category_id = ?2, category_source = ?3, rule_id = ?4, note = ?5,
                 checked = MAX(checked, ?6),
                 (category_ms, note_ms, checked_ms, text_ms, tags_ms) =
-                    (SELECT next_version_stamp(MAX(b.category_ms, transactions.category_ms)),
-                            next_version_stamp(MAX(b.note_ms, transactions.note_ms)),
-                            next_version_stamp(MAX(b.checked_ms, transactions.checked_ms)),
+                    (SELECT CASE WHEN ?2 IS NULL AND MAX(b.category_ms, transactions.category_ms) <= 1000000000
+                                 THEN MAX(b.category_ms, transactions.category_ms)
+                                 ELSE next_version_stamp(MAX(b.category_ms, transactions.category_ms)) END,
+                            CASE WHEN ?5 = '' AND MAX(b.note_ms, transactions.note_ms) = 0 THEN 0
+                                 ELSE next_version_stamp(MAX(b.note_ms, transactions.note_ms)) END,
+                            CASE WHEN MAX(transactions.checked, ?6, b.checked_ms, transactions.checked_ms) = 0 THEN 0
+                                 ELSE next_version_stamp(MAX(b.checked_ms, transactions.checked_ms)) END,
                             next_version_stamp(MAX(b.text_ms, transactions.text_ms)),
-                            CASE WHEN ?7 THEN 0 ELSE next_version_stamp(MAX(b.tags_ms, transactions.tags_ms)) END
+                            CASE WHEN ?7 THEN 0 ELSE next_version_stamp(MAX(b.tags_ms, transactions.tags_ms,
+                                COALESCE((SELECT MAX(h.tags_ms) FROM hidden_part_tags h
+                                           WHERE h.transaction_id IN (?1, ?8)), 0))) END
                        FROM transactions b WHERE b.id = ?8)
           WHERE id = ?1",
         params![
@@ -405,10 +413,14 @@ fn merge(conn: &Connection, bank_id: i64, imported_id: i64, keep_bank: bool) -> 
     crate::sync_merge::soft_delete_booking(&tx, bank_id)?;
     // still without a category: the rules may know the kept text
     Vault::apply_rules_to(&tx, &std::collections::HashSet::from([imported_id]))?;
-    // the merge stamp for the tags too, unless the rules stamped them already
+    // the merge stamp for the tags too, unless the rules stamped them already; in any case later
+    // than what either booking only remembers (#3974)
     tx.execute(
-        "UPDATE transactions SET tags_ms = next_version_stamp(tags_ms) WHERE id = ?1 AND tags_ms = 0",
-        [imported_id],
+        "UPDATE transactions SET tags_ms = next_version_stamp(h.ms)
+           FROM (SELECT COALESCE(MAX(tags_ms), 0) AS ms FROM hidden_part_tags
+                  WHERE transaction_id IN (?1, ?2)) AS h
+          WHERE transactions.id = ?1 AND transactions.tags_ms <= h.ms",
+        [imported_id, bank_id],
     )?;
     tx.commit()?;
     Ok(())

@@ -34,6 +34,7 @@ pub(crate) mod connections;
 mod counter_rule;
 mod duplicates;
 pub(crate) mod enable_banking_apps;
+mod free_space;
 mod holdings;
 mod merge;
 pub(crate) mod paypal_logins;
@@ -233,6 +234,7 @@ pub struct Vault {
     data_generation: AtomicU64,
     /// Bumped to end a running load of daily prices (`security_prices::load`).
     pub(crate) price_loads: AtomicU64,
+    space_stopper: free_space::Stopper,
     /// Customer IDs that fetches of this run of the app sent, by connection: the log
     /// masks them even after the setting changed. Never stored.
     pub(crate) used_customer_ids: Mutex<Vec<(i64, Zeroizing<String>)>>,
@@ -324,6 +326,7 @@ fn quiesce_vaults_where(select: impl Fn(&Vault) -> bool, wait: Duration) {
         if !select(&vault) {
             continue;
         }
+        vault.stop_freeing_space();
         loop {
             match vault.conn.try_lock() {
                 Ok(conn) => std::mem::forget(conn),
@@ -536,7 +539,11 @@ impl Vault {
         // paths); used to happen as part of the per-open schema probes
         let _ = crate::sync_merge::fill_missing_uuids(conn);
         // merge duplicate bank logins left by older versions (keeps bookings)
+        // before the deduplication, which folds such a login with its re-added twin
+        let _ = crate::connectors::advanzia::rekey_gebuhrenfrei(conn);
         let _ = connections::deduplicate(conn);
+        // a restore that broke off before this left the logins it brought back listed for removal
+        let _ = Self::keep_stores_in_use(conn);
         // fold MoneyMoney accounts a merge added next to the bank account
         // that took them over (keeps bookings)
         let _ = crate::sync_merge::twins::fold_twins(conn);
@@ -601,10 +608,10 @@ impl Vault {
         tx.commit()
     }
 
-    /// Writes a consistent copy of this vault to `dest_path` (replacing it),
-    /// encrypted with `key` (`x'…'` raw key or a password). Runs under the
+    /// Writes a consistent copy of the vault behind `conn` to `dest_path` (replacing it),
+    /// encrypted with `key` (`x'…'` raw key or a password). The caller holds the
     /// connection lock, so concurrent writes never end up half in the copy.
-    fn export_to(&self, dest_path: &str, key: &str) -> Result<(), CoreError> {
+    fn export_to(conn: &Connection, dest_path: &str, key: &str) -> Result<(), CoreError> {
         for suffix in ["", "-wal", "-shm", "-journal"] {
             let p = format!("{dest_path}{suffix}");
             if std::path::Path::new(&p).exists() {
@@ -620,10 +627,9 @@ impl Vault {
                 message: format!("{dest_path}: {e}"),
             }
         })?;
-        let conn = self.db()?;
         conn.execute("ATTACH DATABASE ?1 AS snap KEY ?2", params![dest_path, key])?;
-        Self::skip_disk_sync_in_tests(&conn, "snap");
-        let res = Self::export_at_once(&conn, "SELECT sqlcipher_export('snap')").and_then(|()| {
+        Self::skip_disk_sync_in_tests(conn, "snap");
+        let res = Self::export_at_once(conn, "SELECT sqlcipher_export('snap')").and_then(|()| {
             conn.execute_batch(&format!("PRAGMA snap.user_version = {SCHEMA_VERSION}"))
         });
         let _ = conn.execute_batch("DETACH DATABASE snap");
@@ -829,7 +835,9 @@ impl Vault {
     #[uniffi::constructor]
     pub fn open(path: String, key: Vec<u8>) -> Result<Arc<Self>, CoreError> {
         let key = Zeroizing::new(key);
+        free_space::refuse_reserved_name(&path)?;
         let lock = Self::acquire_lock(&path)?;
+        free_space::remove_leftovers(&path);
         #[cfg(test)]
         crate::test_support::start_from_template(&path, &key);
         // Default (SQLCipher 4 settings) first; if the key check fails, retry with
@@ -919,6 +927,7 @@ impl Vault {
             merchant_rules: Mutex::new(crate::merchants::MerchantRules::builtin().clone()),
             data_generation: AtomicU64::new(rand::random()),
             price_loads: AtomicU64::new(0),
+            space_stopper: Default::default(),
             used_customer_ids: Default::default(),
             _open: OpenVault::new(),
             _lock: lock,
@@ -953,8 +962,9 @@ impl Vault {
     /// (replacing it), for the sync folder. Runs under the connection lock,
     /// so concurrent writes never end up half in the copy.
     pub fn write_snapshot(&self, dest_path: String) -> Result<(), CoreError> {
+        free_space::refuse_reserved_name(&dest_path)?;
         let raw_key = raw_key_sql("x'", &self.kept_key(), "'");
-        self.export_to(&dest_path, &raw_key)
+        Self::export_to(&*self.db()?, &dest_path, &raw_key)
     }
 
     /// Number of rows changed through this vault since it was opened; the

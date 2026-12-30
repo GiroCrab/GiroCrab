@@ -11,6 +11,7 @@ struct BookingRowText: View {
     let wraps: Bool
     let onSingleClick: (() -> Void)?
     @Environment(\.onSelectedBookingRow) private var onSelection
+    @Environment(\.onPendingRow) private var onPendingRow
     @Environment(\.listSelectionPalette) private var palette
 
     #if os(macOS)
@@ -30,7 +31,7 @@ struct BookingRowText: View {
     private var weight: Font.Weight? { prominent ? .semibold : nil }
     private var color: Color {
         if onSelection { return prominent ? palette.primary : palette.secondary }
-        return prominent ? Theme.text : Theme.secondary
+        return prominent || onPendingRow ? Theme.text : Theme.secondary
     }
 
     var body: some View {
@@ -67,7 +68,7 @@ struct BookingRowText: View {
     }
 }
 
-/// Text and symbols in a booking row follow the same selection as its background.
+/// Text and symbols in a booking row follow the same selection as its background, and the ink of a pending row.
 struct RowText: ShapeStyle {
     let spec: ThemeShade
     var prominent = false
@@ -78,7 +79,7 @@ struct RowText: ShapeStyle {
     static let tertiary = RowText(spec: Theme.tertiarySpec)
 
     func resolve(in environment: EnvironmentValues) -> Color {
-        guard environment.onSelectedBookingRow else { return spec.color }
+        guard environment.onSelectedBookingRow else { return environment.onPendingRow ? Theme.text : spec.color }
         let palette = environment.listSelectionPalette
         return prominent ? palette.primary : palette.secondary
     }

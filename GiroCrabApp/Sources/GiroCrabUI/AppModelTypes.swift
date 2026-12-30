@@ -623,6 +623,12 @@ protocol SyncSessionDriving: AnyObject {
     func submitCode(code: String) async throws -> SyncStep
     func skip() async throws -> SyncStep
     func cancel() async
+    /// What the sync stored, also when the user cancelled while it was being stored (#4114).
+    func stored() -> SyncSummary?
+}
+
+extension SyncSessionDriving {
+    func stored() -> SyncSummary? { nil }
 }
 
 extension SyncSession: SyncSessionDriving {}
@@ -657,6 +663,8 @@ struct ActiveChallenge: Identifiable {
     /// The TAN of a transfer order that was sent (not its login SCA, not a sync's challenge):
     /// only then does the sheet show the order comparison (#949).
     var orderApproval = false
+    /// Asked by the running order, not by a fetch: an answer, a cancel or the end of the other one leaves it alone.
+    var forOrder = false
 }
 
 /// Missing FinTS product ID / API keys for a bank: shown as a setup form.
@@ -785,7 +793,7 @@ struct UnconfirmedTransferCancel: Identifiable {
     }
 
     func text(reference shown: String?) -> String {
-        let unsent = unsentFiles ? String(localized: "Die übrigen Dateien dieses Einzugs wurden nicht gesendet. Bereiten Sie den Einzug für deren Mandate neu vor.") : nil
+        let unsent = unsentFiles ? String(localized: "Die übrigen Dateien dieses Einzugs wurden nicht gesendet. Haben Sie davon schon welche selbst bei der Bank eingereicht, erzeugen Sie nur diese neu und markieren Sie sie als eingezogen. Für die restlichen dieser Dateien bereiten Sie den Einzug neu vor.") : nil
         if debit, case .cancellationUnknown(let reason) = outcome {
             return [Self.debitUnclear, reason, unsent].compactMap { $0 }.joined(separator: "\n\n")
         }
@@ -1221,8 +1229,21 @@ struct SplitCategoryRequest {
     /// Split bookings of 0 € left out (they exist only through their parts); said after the answer,
     /// never as a second alert next to the question.
     var skippedZero = 0
-    var splitCount: Int { bookings.filter { $0.splitCount > 0 }.count }
-    var hasPartLoanLinks: Bool { bookings.contains { $0.parts.contains { $0.loanAccountId != nil } } }
+    /// What goes with the splits, and how they looked when this was asked: the core replaces
+    /// nothing else (#4049).
+    let replacement: CategoryReplacement
+    var splitCount: Int { Int(replacement.splitCount) }
+
+    /// What the parts carry besides their categories, for the question.
+    var alsoLost: [String] { (replacement.notes ? [String(localized: "Notizen")] : []) + replacement.lostLinks }
+}
+
+extension CategoryReplacement {
+    /// The links of the parts that go with a split.
+    var lostLinks: [String] {
+        (refunds ? [String(localized: "Erstattungszuordnungen")] : [])
+            + (loans ? [String(localized: "Darlehenszuordnungen")] : [])
+    }
 }
 
 extension Vault {
