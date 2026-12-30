@@ -176,7 +176,7 @@ impl Vault {
 
     /// Right before `d` leaves for the bank: refuses if a mandate is gone or has a collection, certain
     /// or unclear, that was not known when the order was started, or if it would no longer give the
-    /// collection that is about to leave (another debtor, another IBAN, not active any more).
+    /// collection that is about to leave (another debtor, IBAN or creditor ID, not active any more).
     pub(crate) fn ensure_collections_unchanged(&self, d: &DebitSubmission) -> CoreResult<()> {
         let now = self.collection_status(d.mandate_ids.iter().copied())?;
         let same = d.mandate_ids.iter().all(|id| {
@@ -201,8 +201,13 @@ impl Vault {
         }
         let mut still_right = d.mandate_ids.len() == d.job.collections.len();
         for (id, collection) in d.mandate_ids.iter().zip(&d.job.collections) {
-            let mandate = self.mandate(*id)?;
-            still_right &= mandate.is_some_and(|m| m.still_gives(collection, &d.job));
+            still_right &= match self.mandate(*id)? {
+                Some(m) => {
+                    m.still_gives(collection, &d.job)
+                        && self.creditor_id(m.account_id)? == d.job.creditor_id
+                }
+                None => false,
+            };
         }
         if !still_right {
             return changed(tr(

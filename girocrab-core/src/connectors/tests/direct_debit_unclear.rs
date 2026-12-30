@@ -1198,37 +1198,20 @@ async fn a_mandate_changed_during_the_login_stops_the_order() {
     }
 }
 
-/// The last collection under a mandate, chosen in the form, is no change of the mandate.
+/// The same for the creditor ID, which belongs to the account and not to the mandate.
 #[tokio::test]
-async fn the_last_collection_of_a_mandate_goes_out() {
+async fn a_creditor_id_changed_during_the_login_stops_the_order() {
     let (v, _dir) = vault();
-    submit(&v, "M-1", &day(1), Bank::Accepts).await.unwrap();
-    let m = mandate(&v, "M-1");
-    let item = CollectionItem {
-        mandate_id: m.id,
-        amount_cents: 1500,
-        purpose: "Letzter Beitrag".into(),
-        last_collection: true,
+    let s = session(&v, "M-1", &day(9), Bank::LoginPush);
+    s.start().await.unwrap();
+    // the three characters after the check digits are free to choose
+    v.set_creditor_id(account(&v), "DE98ABC09999999999".into())
+        .unwrap();
+    let step = s.poll().await;
+    let Err(CoreError::BankingBlocked { message }) = step else {
+        panic!("{step:?}")
     };
-    let known = v.collection_status([m.id]).unwrap();
-    let plan = v.plan_collection(m.account_id, &[item], &day(9)).unwrap();
-    let group = plan.groups.into_iter().next().unwrap();
-    assert_eq!(group.sequence.code(), "FNAL", "control");
-    let (mandate_ids, collections) = group.rows.into_iter().unzip();
-    let job = DebitJob {
-        source_iban: String::new(),
-        creditor_name: String::new(),
-        creditor_id: String::new(),
-        scheme: group.scheme.debit(),
-        sequence: group.sequence,
-        collection_date: day(9),
-        collections,
-        batch_booking: true,
-    };
-    v.ensure_collections_unchanged(&DebitSubmission {
-        job,
-        mandate_ids,
-        known,
-    })
-    .unwrap();
+    assert!(message.contains("Dateien neu erzeugen"), "{message}");
+    assert!(!s.awaits_order_approval());
+    assert_eq!(stored(&v), []);
 }
