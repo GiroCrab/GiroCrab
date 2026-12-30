@@ -13,11 +13,13 @@ use crate::connectors::fints::bank_keys::Rah10KeyfileInfo;
 use crate::connectors::fints_directory::FinTsBankInfo;
 use crate::connectors::fints_presets::FinTsPreset;
 use crate::export::{ExportCsvBalanceLine, ExportCsvColumns, ExportCsvRow, PrintReportAssets};
+use crate::grouping::BookingGroupKey;
 use crate::i18n::tr;
 use crate::loans::{LoanSchedule, LoanScheduleInput};
 use crate::mandates::MandateCsvImport;
 use crate::models::{
-    AccountKind, AccountKindSection, CategoryRole, CategoryRoleChoice, ConnectorKind, Holding,
+    AccountKind, AccountKindSection, BookingFilter, CategoryRole, CategoryRoleChoice,
+    ConnectorKind, FlowSide, Holding,
 };
 use crate::payment_input::{GiroCodeMatrix, PaymentDetails};
 use crate::planning::SplitDraft;
@@ -42,6 +44,15 @@ async fn lookup_security_symbol(
     currency: String,
 ) -> Result<SecuritySymbolHit, CoreError> {
     crate::security_symbols::lookup::lookup_security_symbol(isin, name, currency).await
+}
+
+#[uniffi::export]
+fn open_booking_group(
+    filter: BookingFilter,
+    side: FlowSide,
+    key: BookingGroupKey,
+) -> BookingFilter {
+    crate::grouping::open_booking_group(filter, side, key)
 }
 
 #[uniffi::export]

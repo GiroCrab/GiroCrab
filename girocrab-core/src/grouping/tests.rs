@@ -1,0 +1,521 @@
+use std::sync::Arc;
+
+use rusqlite::params;
+
+use super::*;
+use crate::models::{AccountKind, BookingDirection, BookingScope, CategoryRole};
+use crate::models::{BookingFilter, TransactionSplitInput};
+use crate::test_support::{TempDir, insert_account, open};
+
+const BY: [BookingGroupBy; 3] = [
+    BookingGroupBy::Counterparty,
+    BookingGroupBy::Category,
+    BookingGroupBy::Account,
+];
+const SIDES: [FlowSide; 2] = [FlowSide::Expenses, FlowSide::Income];
+
+fn book(
+    v: &Vault,
+    account: i64,
+    date: &str,
+    cents: i64,
+    party: &str,
+    category: Option<i64>,
+) -> i64 {
+    let db = v.db().unwrap();
+    let currency: String = db
+        .query_row(
+            "SELECT currency FROM accounts WHERE id = ?1",
+            [account],
+            |r| r.get(0),
+        )
+        .unwrap();
+    db.execute(
+        "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, currency, counterparty, category_id) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![account, uuid::Uuid::new_v4().to_string(), date, cents, currency, party, category],
+    )
+    .unwrap();
+    db.last_insert_rowid()
+}
+
+fn category(v: &Vault, name: &str, parent: Option<i64>, role: Option<CategoryRole>) -> i64 {
+    let id = v
+        .create_category(name.into(), parent, "tag".into(), "#808080".into())
+        .unwrap();
+    if role.is_some() {
+        v.set_category_role(id, role).unwrap();
+    }
+    id
+}
+
+fn part(category_id: i64, amount_cents: i64) -> TransactionSplitInput {
+    TransactionSplitInput {
+        uuid: None,
+        category_id: Some(category_id),
+        amount_cents,
+        note: String::new(),
+    }
+}
+
+struct Small {
+    v: Arc<Vault>,
+    _dir: TempDir,
+    giro: i64,
+    dollar: i64,
+    mobility: i64,
+    fuel: i64,
+    parking: i64,
+}
+
+/// Two accounts, "Mobilität" with two subcategories, a refund, a split booking, a transfer.
+fn small() -> Small {
+    let (dir, v) = open("grouping");
+    let giro = insert_account(&v, "Giro", AccountKind::Checking, "EUR", 0, "", None);
+    let dollar = insert_account(&v, "Dollar", AccountKind::Cash, "USD", 0, "", None);
+    let spending = Some(CategoryRole::Consumption);
+    let mobility = category(&v, "Fahren", None, spending);
+    let fuel = category(&v, "Tanken", Some(mobility), None);
+    let parking = category(&v, "Parken", Some(mobility), None);
+    let own = category(&v, "Umbuchung", None, Some(CategoryRole::Neutral));
+    let pay = category(&v, "Lohn", None, Some(CategoryRole::Income));
+    book(&v, giro, "2026-01-05", -50_00, "Tankhof Nord", Some(fuel));
+    book(&v, giro, "2026-02-05", -30_00, "Tankhof Nord", Some(fuel));
+    book(&v, giro, "2026-02-07", 10_00, "Tankhof Nord", Some(fuel)); // refund
+    book(
+        &v,
+        giro,
+        "2026-02-08",
+        -7_00,
+        "Garage Mitte",
+        Some(mobility),
+    );
+    book(&v, giro, "2026-03-01", -500_00, "Sparbuch", Some(own));
+    book(&v, giro, "2026-03-02", 2_000_00, "Arbeit AG", Some(pay));
+    book(&v, dollar, "2026-03-03", -99_00, "Diner", Some(fuel));
+    let both = book(&v, giro, "2026-03-04", -20_00, "Garage Mitte", None);
+    v.set_transaction_splits(both, vec![part(fuel, -12_00), part(parking, -8_00)])
+        .unwrap();
+    book(&v, giro, "2026-03-05", -3_00, "Kiosk", None);
+    Small {
+        v,
+        _dir: dir,
+        giro,
+        dollar,
+        mobility,
+        fuel,
+        parking,
+    }
+}
+
+fn under(category_id: i64) -> BookingFilter {
+    BookingFilter {
+        category_id: Some(category_id),
+        include_subcategories: true,
+        ..Default::default()
+    }
+}
+
+/// `(name, bookings, cents)` of every group, in order.
+fn rows(g: &BookingGroups) -> Vec<(&str, u32, i64)> {
+    g.groups
+        .iter()
+        .map(|g| (g.name.as_str(), g.booking_count, g.sum_cents))
+        .collect()
+}
+
+#[test]
+fn refunds_reduce_the_recipient_they_came_from() {
+    let s = small();
+    let g =
+        s.v.group_bookings(BookingFilter::default(), BY[0], SIDES[0])
+            .unwrap();
+    assert_eq!(
+        rows(&g),
+        [
+            ("Tankhof Nord", 3, 70_00),
+            ("Garage Mitte", 2, 27_00),
+            ("Kiosk", 1, 3_00)
+        ]
+    );
+    assert_eq!(g.total_cents, 100_00);
+    // the transfer and the dollars are named, not silently missing
+    assert_eq!((g.neutral_count, g.other_currency_count), (1, 1));
+    let income =
+        s.v.group_bookings(BookingFilter::default(), BY[0], SIDES[1])
+            .unwrap();
+    assert_eq!(rows(&income), [("Arbeit", 1, 2_000_00)]);
+}
+
+#[test]
+fn categories_group_one_level_and_split_bookings_by_part() {
+    let s = small();
+    let top =
+        s.v.group_bookings(BookingFilter::default(), BY[1], SIDES[0])
+            .unwrap();
+    // the split booking has two parts in "Fahren" and counts once
+    assert_eq!(rows(&top), [("Fahren", 5, 97_00), ("", 1, 3_00)]);
+    assert_eq!(top.groups[1].key, BookingGroupKey::Uncategorized);
+    let inside =
+        s.v.group_bookings(under(s.mobility), BY[1], SIDES[0])
+            .unwrap();
+    assert_eq!(
+        rows(&inside),
+        [
+            ("Tanken", 4, 82_00),
+            ("Parken", 1, 8_00),
+            ("Fahren", 1, 7_00)
+        ]
+    );
+    let key = |category_id, direct| BookingGroupKey::Category {
+        category_id,
+        direct,
+    };
+    let keys: Vec<_> = inside.groups.iter().map(|g| g.key.clone()).collect();
+    assert_eq!(
+        keys,
+        [
+            key(s.fuel, false),
+            key(s.parking, false),
+            key(s.mobility, true)
+        ]
+    );
+}
+
+#[test]
+fn a_single_account_counts_in_its_own_currency() {
+    let s = small();
+    let filter = BookingFilter {
+        account_ids: vec![s.dollar],
+        ..Default::default()
+    };
+    let g = s.v.group_bookings(filter, BY[2], SIDES[0]).unwrap();
+    assert_eq!(rows(&g), [("Dollar", 1, 99_00)]);
+    assert_eq!(g.other_currency_count, 0);
+}
+
+#[test]
+fn other_currencies_of_a_single_account_are_named_not_added() {
+    let s = small();
+    let euros = book(&s.v, s.dollar, "2026-03-06", -10_00, "Diner", Some(s.fuel));
+    let unnamed = book(&s.v, s.dollar, "2026-03-07", -1_00, "Diner", Some(s.fuel));
+    let set = |id: i64, currency: &str| {
+        let db = s.v.db().unwrap();
+        db.execute(
+            "UPDATE transactions SET currency = ?2 WHERE id = ?1",
+            params![id, currency],
+        )
+        .unwrap();
+    };
+    set(euros, "EUR");
+    set(unnamed, "");
+    // the same account twice is one account
+    for account_ids in [vec![s.dollar], vec![s.dollar, s.dollar]] {
+        let filter = BookingFilter {
+            account_ids,
+            ..Default::default()
+        };
+        let g = s.v.group_bookings(filter, BY[2], SIDES[0]).unwrap();
+        assert_eq!(rows(&g), [("Dollar", 2, 100_00)]);
+        assert_eq!((g.total_cents, g.other_currency_count), (100_00, 1));
+    }
+}
+
+#[test]
+fn a_refund_larger_than_the_expenses_stays_as_a_negative_group() {
+    let s = small();
+    book(&s.v, s.giro, "2026-04-01", 5_00, "Kiosk", Some(s.fuel));
+    let g =
+        s.v.group_bookings(BookingFilter::default(), BY[0], SIDES[0])
+            .unwrap();
+    assert_eq!(rows(&g).last(), Some(&("Kiosk", 2, -2_00)));
+    assert_eq!(g.total_cents, 95_00);
+}
+
+#[test]
+fn the_side_filter_keeps_refunds_and_drops_transfers() {
+    let s = small();
+    let amounts = |filter: BookingFilter| -> Vec<i64> {
+        let page = s.v.list_transactions(filter.clone()).unwrap();
+        assert_eq!(s.v.count_transactions(filter).unwrap(), page.total_count);
+        page.transactions.iter().map(|t| t.amount_cents).collect()
+    };
+    let party = |side| BookingFilter {
+        account_ids: vec![s.giro],
+        side,
+        ..Default::default()
+    };
+    let expenses = amounts(party(Some(FlowSide::Expenses)));
+    assert_eq!(
+        expenses,
+        [-3_00, -20_00, -7_00, 10_00, -30_00, -50_00],
+        "the refund is in, transfer and salary are out"
+    );
+    assert_eq!(amounts(party(Some(FlowSide::Income))), [2_000_00]);
+    assert_eq!(amounts(party(None)).len(), 8);
+    // marking what the list shows touches nothing else
+    let changed =
+        s.v.set_checked_for_filter(party(Some(FlowSide::Expenses)), true)
+            .unwrap();
+    assert_eq!(changed.len(), expenses.len());
+}
+
+#[test]
+fn an_opened_group_names_the_bookings_its_list_leaves_out() {
+    let (_dir, v) = open("grouping-neutral");
+    let account = insert_account(&v, "Giro", AccountKind::Checking, "EUR", 0, "", None);
+    let own = category(&v, "Umbuchung", None, Some(CategoryRole::Neutral));
+    let food = category(&v, "Essen", None, Some(CategoryRole::Consumption));
+    book(&v, account, "2026-01-05", -3_00, "Kiosk", Some(food));
+    // paid from another own account
+    book(&v, account, "2026-01-06", -5_00, "Kiosk", Some(own));
+    // one part counts, the other does not, in both orders
+    for (first, second) in [(food, own), (own, food)] {
+        let id = book(&v, account, "2026-01-07", -10_00, "Kiosk", None);
+        v.set_transaction_splits(id, vec![part(first, -4_00), part(second, -6_00)])
+            .unwrap();
+    }
+    let all = BookingFilter::default();
+    let top = v.group_bookings(all.clone(), BY[0], SIDES[0]).unwrap();
+    assert_eq!((top.groups.len(), top.neutral_count), (1, 1));
+    let opened = open_booking_group(all.clone(), SIDES[0], top.groups[0].key.clone());
+    let inside = v.group_bookings(opened.clone(), BY[0], SIDES[0]).unwrap();
+    assert_eq!((inside.total_cents, inside.neutral_count), (13_00, 1));
+    let listed = v.list_transactions(opened).unwrap().transactions.len();
+    let every = v.list_transactions(all).unwrap().transactions.len();
+    assert_eq!(listed + inside.neutral_count as usize, every);
+}
+
+/// What an opened group's list adds up to on `side`.
+fn listed(v: &Vault, filter: BookingFilter, side: FlowSide) -> i64 {
+    let page = v.list_transactions(filter).unwrap();
+    match side {
+        FlowSide::Expenses => -page.expense_cents,
+        FlowSide::Income => page.income_cents,
+    }
+}
+
+/// Every group of `filter` opens a list with its sum and its bookings.
+fn assert_groups_open_as_shown(v: &Vault, filter: &BookingFilter) {
+    for by in BY {
+        for side in SIDES {
+            for g in v.group_bookings(filter.clone(), by, side).unwrap().groups {
+                let opened = open_booking_group(filter.clone(), side, g.key.clone());
+                assert_eq!(listed(v, opened, side), g.sum_cents, "{g:?} of {filter:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_opened_account_nets_a_refund_paid_to_another_account() {
+    let s = small();
+    let other = insert_account(&s.v, "Karte", AccountKind::Checking, "EUR", 0, "", None);
+    let bought = book(&s.v, s.giro, "2026-04-01", -100_00, "Laden", Some(s.fuel));
+    let back = book(&s.v, other, "2026-04-03", 30_00, "Laden", Some(s.fuel));
+    s.v.link_refund(back, String::new(), bought, String::new())
+        .unwrap();
+    s.v.set_net_refunds_in_stats(true).unwrap();
+    let filter = BookingFilter {
+        date_from: Some("2026-04-01".into()),
+        ..Default::default()
+    };
+    let g = s.v.group_bookings(filter.clone(), BY[2], SIDES[0]).unwrap();
+    assert_eq!(rows(&g)[0], ("Giro", 1, 70_00), "{g:?}");
+    assert_groups_open_as_shown(&s.v, &filter);
+}
+
+#[test]
+fn an_opened_group_of_one_account_keeps_other_currencies_apart() {
+    let s = small();
+    let dollars = book(&s.v, s.giro, "2026-04-01", -20_00, "Diner", Some(s.fuel));
+    s.v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET currency = 'USD' WHERE id = ?1",
+            [dollars],
+        )
+        .unwrap();
+    for account_ids in [vec![], vec![s.giro], vec![s.giro, s.giro]] {
+        let filter = BookingFilter {
+            account_ids,
+            ..Default::default()
+        };
+        assert_groups_open_as_shown(&s.v, &filter);
+        let key = BookingGroupKey::Category {
+            category_id: s.fuel,
+            direct: false,
+        };
+        let opened = open_booking_group(filter, SIDES[0], key);
+        let other = s.v.flow_other_currencies(opened.clone()).unwrap();
+        assert_eq!(
+            (other.len(), other[0].currency.as_str()),
+            (1, "USD"),
+            "named beside the sum"
+        );
+        // the tag choice adds the same bookings up
+        let tags = s.v.tag_totals(opened.clone()).unwrap();
+        assert_eq!(
+            tags.iter().map(|t| t.sum_cents).sum::<i64>(),
+            -listed(&s.v, opened, SIDES[0])
+        );
+    }
+}
+
+#[test]
+fn an_account_opened_in_a_loan_lists_only_its_payments() {
+    let s = small();
+    let loan = insert_account(&s.v, "Darlehen", AccountKind::Loan, "EUR", 0, "", None);
+    s.v.db()
+        .unwrap()
+        .execute(
+            "UPDATE accounts SET account_number = '7700112233' WHERE id = ?1",
+            [loan],
+        )
+        .unwrap();
+    let rate = book(&s.v, s.giro, "2026-04-01", -900_00, "Bank", Some(s.fuel));
+    s.v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET purpose = 'Rate 7700112233' WHERE id = ?1",
+            [rate],
+        )
+        .unwrap();
+    let filter = BookingFilter {
+        account_ids: vec![loan],
+        ..Default::default()
+    };
+    let g = s.v.group_bookings(filter.clone(), BY[2], SIDES[0]).unwrap();
+    assert_eq!(rows(&g), [("Giro", 1, 900_00)]);
+    assert_groups_open_as_shown(&s.v, &filter);
+}
+
+#[test]
+fn an_opened_account_outside_the_chosen_ones_is_empty() {
+    let s = small();
+    let filter = BookingFilter {
+        account_ids: vec![s.dollar],
+        ..Default::default()
+    };
+    let key = BookingGroupKey::Account { account_id: s.giro };
+    let opened = open_booking_group(filter, SIDES[0], key);
+    assert_eq!(s.v.count_transactions(opened).unwrap(), 0);
+}
+
+#[test]
+fn groups_add_up_to_the_sums_of_the_booking_list() {
+    let (_dir, v) = open("grouping-demo");
+    v.seed_demo_data().unwrap();
+    let all = v.list_transactions(BookingFilter::default()).unwrap();
+    let cats = v.list_categories(None, None).unwrap();
+    let neutral = cats
+        .iter()
+        .find(|c| c.effective_role == CategoryRole::Neutral)
+        .unwrap()
+        .id;
+    // every 9th payment split between its category and a neutral one
+    let mut split = 0;
+    for b in all
+        .transactions
+        .iter()
+        .filter(|b| b.amount_cents < -200)
+        .step_by(9)
+    {
+        let (Some(c), half) = (b.category_id, b.amount_cents / 2) else {
+            continue;
+        };
+        split += v
+            .set_transaction_splits(
+                b.id,
+                vec![part(c, half), part(neutral, b.amount_cents - half)],
+            )
+            .is_ok() as u32;
+    }
+    assert!(split > 5, "{split}");
+    let parents: Vec<i64> = cats.iter().filter_map(|c| c.parent_id).collect();
+    let year = Some(crate::test_support::day_ago(200));
+    let filters = [
+        BookingFilter::default(),
+        BookingFilter {
+            date_from: year.clone(),
+            ..Default::default()
+        },
+        BookingFilter {
+            scope: BookingScope::Everyday,
+            ..Default::default()
+        },
+        BookingFilter {
+            scope: BookingScope::Investments,
+            ..Default::default()
+        },
+        BookingFilter {
+            direction: BookingDirection::Expense,
+            ..Default::default()
+        },
+        BookingFilter {
+            search: Some("rewe".into()),
+            ..Default::default()
+        },
+        BookingFilter {
+            respect_in_total: true,
+            date_from: year,
+            ..Default::default()
+        },
+        BookingFilter {
+            account_ids: vec![all.transactions[0].account_id],
+            ..Default::default()
+        },
+    ]
+    .into_iter()
+    .chain(parents.iter().map(|p| under(*p)));
+    let (mut groups, mut nonzero) = (0, 0);
+    for net_refunds in [false, true] {
+        v.set_net_refunds_in_stats(net_refunds).unwrap();
+        for filter in filters.clone() {
+            for by in BY {
+                for side in SIDES {
+                    let sum = |f: BookingFilter| {
+                        let page = v
+                            .list_transactions(BookingFilter { limit: 1, ..f })
+                            .unwrap();
+                        match side {
+                            FlowSide::Expenses => -page.expense_cents,
+                            FlowSide::Income => page.income_cents,
+                        }
+                    };
+                    let got = v.group_bookings(filter.clone(), by, side).unwrap();
+                    assert_eq!(
+                        got.total_cents,
+                        sum(filter.clone()),
+                        "{by:?} {side:?} {filter:?}"
+                    );
+                    // opening a group shows the amount that was clicked
+                    for g in &got.groups {
+                        let f = open_booking_group(filter.clone(), side, g.key.clone());
+                        let page = v
+                            .list_transactions(BookingFilter {
+                                limit: 1,
+                                ..f.clone()
+                            })
+                            .unwrap();
+                        assert_eq!(g.sum_cents, sum(f), "{:?} {side:?} {filter:?}", g.key);
+                        // with the totals set the list also shows accounts no sum counts
+                        if !filter.respect_in_total {
+                            assert_eq!(
+                                g.booking_count, page.total_count,
+                                "{:?} {side:?} {filter:?}",
+                                g.key
+                            );
+                        }
+                        groups += 1;
+                        nonzero += (g.sum_cents != 0) as u32;
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        groups > 300 && nonzero > 300,
+        "{groups} groups, {nonzero} with money"
+    );
+}

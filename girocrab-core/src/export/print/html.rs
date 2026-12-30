@@ -264,22 +264,22 @@ impl<'a> Builder<'a> {
 
     /// "Letzter Monat · Nur Ausgaben · 25 Buchungen": a filtered printout says what it leaves out.
     fn meta_line(&self, count: usize) -> String {
-        let mut parts: Vec<&str> = vec![&self.report.period_label];
-        let direction = self.options.direction;
-        let notes = self
-            .report
-            .filter_notes
-            .iter()
-            .map(String::as_str)
-            .chain((direction != PrintReportDirection::All).then(|| direction.title()));
-        for note in notes {
-            if !parts.contains(&note) {
-                parts.push(note);
-            }
-        }
+        let mut parts = self.period_and_filters();
         let count = trn(count as i64, "{0} Buchung", "{0} Buchungen");
         parts.push(&count);
         parts.join(" · ")
+    }
+
+    /// Only the direction can be in both the options and the notes. Any other note stays, also when it
+    /// repeats another one: the category "Auto" in "Auto & Verkehr", a recipient named like the account.
+    fn period_and_filters(&self) -> Vec<&str> {
+        let direction = self.options.direction;
+        let named = (direction != PrintReportDirection::All).then(|| direction.title());
+        let notes = self.report.filter_notes.iter().map(String::as_str);
+        std::iter::once(self.report.period_label.as_str())
+            .chain(named)
+            .chain(notes.filter(|note| Some(*note) != named))
+            .collect()
     }
 
     /// "Erstellt am 11.11.2026 um 21:45 Uhr"; the statement omits the time.
@@ -338,18 +338,10 @@ impl<'a> Builder<'a> {
                 h += &format!("<p class=\"iban-line\">{}</p>", esc(&iban_groups(&a.iban)));
             }
         }
-        let mut meta = report.period_label.clone();
-        if options.direction != PrintReportDirection::All {
-            meta += &format!(" · {}", options.direction.title());
-        }
-        for note in &report.filter_notes {
-            if !meta.contains(note.as_str()) {
-                meta += &format!(" · {note}");
-            }
-        }
-        meta += " · ";
-        meta += &trf("{0} Umsätze", &[&printed.len()]);
-        h += &format!("<p class=\"meta\">{}</p>", esc(&meta));
+        let mut meta = self.period_and_filters();
+        let count = trf("{0} Umsätze", &[&printed.len()]);
+        meta.push(&count);
+        h += &format!("<p class=\"meta\">{}</p>", esc(&meta.join(" · ")));
         if single.is_some() || (accounts.len() > 1 && !options.group_by_account) {
             h += &self.period_balances(printed);
         }

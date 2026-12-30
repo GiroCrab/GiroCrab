@@ -366,9 +366,8 @@ pub(crate) fn rows_span(rows: &[PrintReportRow]) -> (Vec<i64>, String, String) {
     (ids, first, last)
 }
 
-/// Title, period and filter notes of a statement (Swift `prepareStatement`): the one
-/// account's name (its name left out of the notes) or "Umsätze", and the bookings'
-/// first and last day.
+/// Title and period of a statement (Swift `prepareStatement`): the one account's name
+/// or "Umsätze", and the bookings' first and last day.
 fn prepare_statement(data: &mut PrintReportData) {
     let (ids, first, last) = rows_span(&data.rows);
     if !first.is_empty() {
@@ -389,9 +388,7 @@ fn prepare_statement(data: &mut PrintReportData) {
         .filter(|a| ids.contains(&a.id))
         .collect();
     if let [account] = used.as_slice() {
-        let name = account.name.clone();
-        data.filter_notes.retain(|n| !n.contains(&name));
-        data.title = name;
+        data.title = account.name.clone();
     } else {
         // "Umsätze" is also a lower-case word in sentences ("transactions")
         let mut title = crate::i18n::tr("Umsätze").chars();
