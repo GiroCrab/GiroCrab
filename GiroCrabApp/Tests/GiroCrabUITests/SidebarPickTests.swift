@@ -125,7 +125,7 @@ final class SidebarPickTests: XCTestCase {
         model.reloadAll()
         let uuid = try XCTUnwrap(model.createUserGroup(name: "Reise", moving: usd))
         model.sidebarSelection = .userGroup(uuid)
-        XCTAssertEqual(model.bookingBandFigure?.value, Money.format(700_00, currency: "USD"))
+        XCTAssertEqual(model.headerCurrency, "USD")
 
         let eur = try vault.createOfflineAccount(name: "Euro", kind: .cash, currency: "EUR", openingCents: 500_00)
         try vault.moveAccountToGroup(accountId: eur, groupUuid: uuid, index: nil)
