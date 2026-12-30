@@ -220,6 +220,70 @@ fn a_new_split_of_an_empty_union_does_not_revive_the_old_whole_tag() {
 }
 
 #[test]
+fn a_later_part_edit_survives_a_whole_edit_unknown_at_split_undo() {
+    let edit = |a: &Vault, b: &Vault, whole_ms: i64| {
+        // B never saw the split. Its whole edit supersedes the old trip tag.
+        b.db()
+            .unwrap()
+            .execute_batch(
+                "DELETE FROM transaction_tags WHERE transaction_id=70001;
+                 DELETE FROM transaction_splits WHERE transaction_id=70001;
+                 UPDATE transactions SET tags_ms=0, splits_ms=0 WHERE id=70001;
+                 INSERT INTO tags(id,uuid,name,updated_ms) VALUES (70003,'refund','Sync-Erstattung',100);",
+            )
+            .unwrap();
+        b.set_booking_tags(BOOKING, vec![70003]).unwrap();
+        b.db()
+            .unwrap()
+            .execute(
+                "UPDATE transactions SET tags_ms=?1 WHERE id=70001",
+                [whole_ms],
+            )
+            .unwrap();
+        a.set_part_tags(BOOKING, "first".into(), vec![WORK])
+            .unwrap();
+        pin(a, "first", 300);
+        resplit(a, 400, &[]);
+    };
+    let verify = |v: &Vault| {
+        let b = super::super::booking(v, BookingFilter::default(), BOOKING).unwrap();
+        assert!(b.parts.is_empty());
+        assert_eq!(
+            super::super::names(&b.tags),
+            ["Sync-Arbeit", "Sync-Erstattung"]
+        );
+    };
+    both_orders("", |a, b| edit(a, b, 200), verify);
+    three_devices([""; 3], |v| edit(&v[0], &v[1], 200), verify);
+    // A real undo that knew B's edit outranks the combined display, even
+    // if A and B have already merged at the higher split stamp of 400.
+    three_devices(
+        [""; 3],
+        |v| {
+            edit(&v[0], &v[1], 200);
+            v[2].db().unwrap().execute_batch(
+                r#"INSERT INTO tags(id,uuid,name,updated_ms) VALUES (70003,'refund','Sync-Erstattung',100);
+                   INSERT INTO hidden_part_tags VALUES (70001, '', 200, '["refund"]');"#,
+            ).unwrap();
+            resplit(&v[2], 350, &[]);
+        },
+        |v| {
+            let b = super::super::booking(v, BookingFilter::default(), BOOKING).unwrap();
+            assert_eq!(super::super::names(&b.tags), ["Sync-Urlaub"]);
+        },
+    );
+    // The undo itself is no edit. A newer whole edit still covers both parts.
+    both_orders(
+        "",
+        |a, b| edit(a, b, 350),
+        |v| {
+            let b = super::super::booking(v, BookingFilter::default(), BOOKING).unwrap();
+            assert_eq!(super::super::names(&b.tags), ["Sync-Erstattung"]);
+        },
+    );
+}
+
+#[test]
 fn a_folded_union_keeps_its_own_split_stamp_across_intermediate_merges() {
     three_devices(
         [""; 3],

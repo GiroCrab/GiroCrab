@@ -182,7 +182,8 @@ pub(crate) type EntryTags = BTreeMap<String, (i64, BTreeSet<String>)>;
 
 /// Reserved non-UUID in hidden_part_tags for the last undone split (#4343).
 /// Its union can be hidden by another split or displayed at a newer split stamp.
-/// Keep its original stamp in either case. It never counts as a tag edit.
+/// Keep its original stamp in either case. A union derived from a concurrent
+/// whole edit has no split stamp of its own (0). Neither counts as a tag edit.
 pub(crate) const FOLDED_SPLIT: &str = "@folded-split";
 
 /// The entries of a booking with the parts `parts`.
@@ -275,6 +276,28 @@ pub(crate) fn merge_part_tags(
         .filter(|&i| prior.is_none() || hidden[i].get("") == prior)
         .filter_map(candidate)
         .max();
+    // If no undo knew the winning whole edit, keep it and the tags
+    // still backed by later part edits, but only if the undo showed them.
+    // A replaced part or an old tag of a different part must not come back.
+    let mut combined = BTreeSet::new();
+    if union.is_none()
+        && let Some((ms, tags)) = prior
+    {
+        for i in 0..2 {
+            if let Some((_, visible)) = candidate(i) {
+                for (part, (stamp, set)) in &known {
+                    if !part.is_empty() && stamp > ms {
+                        combined.extend(set.intersection(visible).cloned());
+                    }
+                }
+            }
+        }
+        if !combined.is_empty() {
+            combined.extend(tags.iter().cloned());
+        }
+    }
+    // An actual undo based on that whole edit still wins on the next merge.
+    let union = union.or_else(|| (!combined.is_empty()).then_some((0, &combined)));
     let display = union.filter(|_| parts.is_empty() && shown.iter().any(|s| s.contains_key("")));
     let merged: EntryTags = entries
         .iter()
