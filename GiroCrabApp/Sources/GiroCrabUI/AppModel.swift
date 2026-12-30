@@ -2663,7 +2663,8 @@ public final class AppModel {
         openDemoVault()
     }
 
-    func lock() {
+    /// `freeingSpace: false`: the vault is likely to be unlocked again at once, so its file stays as it is.
+    func lock(freeingSpace: Bool = true) {
         guard holdsRealData else {
             // The file is just being opened: `openOwnVault` locks as soon as that is done.
             // While Touch ID still asks there is nothing to do: the vault stays closed without it.
@@ -2674,7 +2675,7 @@ public final class AppModel {
         if showTagManager { applyTagDraft() }
         demoDismissedLock = true
         let hadSchedule = hasScheduledBankSync
-        let idleVault = activeSession == nil && activeTransfer == nil ? ownVault : nil
+        let idleVault = freeingSpace && activeSession == nil && activeTransfer == nil ? ownVault : nil
         releaseVaultState()
         if let idleVault { freeUnusedSpace(of: idleVault) }
         scheduledBankSyncPaused = hadSchedule

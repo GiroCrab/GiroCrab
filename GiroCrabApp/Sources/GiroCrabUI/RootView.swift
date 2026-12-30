@@ -296,7 +296,8 @@ struct AutoLockOnBackground: ViewModifier {
             case .background:
                 backgroundedAt = Date()
             case .active:
-                if let t = backgroundedAt, Date().timeIntervalSince(t) >= timeout { model.lock() }
+                // someone is just coming back: making the file smaller would only hold up the unlock (#4113)
+                if let t = backgroundedAt, Date().timeIntervalSince(t) >= timeout { model.lock(freeingSpace: false) }
                 backgroundedAt = nil
             default: break
             }

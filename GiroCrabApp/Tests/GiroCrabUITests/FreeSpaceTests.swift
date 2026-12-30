@@ -53,6 +53,20 @@ final class FreeSpaceTests: XCTestCase {
         return model
     }
 
+    /// The loads of the open vault let go of it a moment after locking.
+    private func waitUntilReleased(_ vault: () -> Vault?) async throws {
+        for _ in 0..<1000 where vault() != nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertNil(vault())
+    }
+
+    /// Throws while the locked vault still holds the file.
+    private func reopen(_ model: AppModel) async throws {
+        model.vaultState = .unlocking
+        _ = try await model.openOwnVault(path: url.path, key: key)
+        model.stopAutoSync()
+        XCTAssertEqual(model.vaultState, .open)
+    }
+
     func testLockingMakesTheFileSmaller() async throws {
         let model = try await openModel(unusedMegabytes: 40)
         let before = try size()
@@ -69,15 +83,36 @@ final class FreeSpaceTests: XCTestCase {
         XCTAssertEqual(try again.getDocumentBytes(docId: id), kept)
     }
 
-    /// Unlocking right after locking breaks it off: the file opens at once, with everything in it.
-    func testUnlockingRightAfterLocking() async throws {
+    /// What `unlock()` does once its patience is over (it needs the Keychain itself): the work that
+    /// locking started is broken off, the file is as before and opens again.
+    func testRunningOutOfPatienceBreaksItOffAndTheVaultOpensAgain() async throws {
         let model = try await openModel(unusedMegabytes: 40)
         let before = try size()
         model.lock()
+        XCTAssertNotNil(model.freeingVault, "locking starts it")
         await model.waitForBackupWork(patience: .zero)
-        let again = try Vault.open(path: url.path, key: key)
-        XCTAssertGreaterThan(try again.accountCount(), 0)
+        XCTAssertGreaterThanOrEqual(try size(), before, "broken off")
+        try await waitUntilReleased { model.freeingVault }
+        try await reopen(model)
+        XCTAssertGreaterThan(try XCTUnwrap(model.ownVault).accountCount(), 0)
+    }
+
+    /// iPhone and iPad lock by themselves when someone comes back after a while (`AutoLockOnBackground`):
+    /// that leaves the file alone. The next lock by hand makes it smaller.
+    func testLockingOnReturnLeavesTheFileAlone() async throws {
+        let model = try await openModel(unusedMegabytes: 40)
+        let before = try size()
+        weak var locked = model.ownVault
+        model.lock(freeingSpace: false)
+        XCTAssertEqual(model.vaultState, .locked)
+        XCTAssertNil(model.freeingVault)
+        try await waitUntilReleased { locked }
         XCTAssertGreaterThanOrEqual(try size(), before)
+
+        try await reopen(model)
+        model.lock()
+        await model.waitForBackupWork(patience: .seconds(60))
+        XCTAssertLessThan(try size(), before - 30_000_000)
     }
 
     func testSmallAmountsStay() async throws {
