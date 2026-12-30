@@ -222,21 +222,21 @@ public final class VaultKeyManager: @unchecked Sendable {
     }
 
     /// Shares the key via iCloud Keychain, or takes the shared copy away again (on every device).
-    /// The own copy stays all the time, so no interruption can lose the key.
-    public func setICloudKeychainSync(_ enabled: Bool) async throws {
+    /// The own copy stays all the time, so no interruption can lose the key. Without `mayRemoveSharedKey`
+    /// (the user was asked) only the switch goes off: the vault can open between the question and this.
+    public func setICloudKeychainSync(_ enabled: Bool, mayRemoveSharedKey: Bool = false) async throws {
         guard !Self.keychainBypassed else { throw KeyError.throwAwayKey }
         guard canShare() else {
             // this build cannot reach iCloud Keychain: only the switch can go off
             if enabled { throw KeyError.iCloudSyncUnavailable }
-            syncViaICloudKeychain = false
-            sharingNote = .outOfReach
+            switchOffHere(.outOfReach)
             return
         }
-        guard vaultKey != nil else {
+        if !enabled, hasOtherOwnCopy { throw KeyError.otherOwnCopy }
+        guard vaultKey != nil, enabled || mayRemoveSharedKey else {
             // no stored key is proven yet: neither share one nor take one away
             if enabled { throw KeyError.vaultNotOpened }
-            syncViaICloudKeychain = false
-            sharingNote = .leftInICloud
+            switchOffHere(.leftInICloud)
             return
         }
         var key = try await unlock()
@@ -256,12 +256,18 @@ public final class VaultKeyManager: @unchecked Sendable {
         checkSharing(key)
     }
 
+    /// Only the switch goes off. That the vault's key is not stored here (`checkSharing`) is more important than `note`.
+    private func switchOffHere(_ note: SharingNote) {
+        syncViaICloudKeychain = false
+        if !needsOwnCopy { sharingNote = note }
+    }
+
     /// Fingerprints, never the keys: which key opened the vault, and which one the own copy holds.
     private var vaultKey: SHA256Digest?
     private var ownCopy: SHA256Digest?
 
-    /// Whether switching the sharing off takes the shared key away (`setICloudKeychainSync`).
-    var stoppingRemovesSharedKey: Bool { vaultKey != nil && canShare() }
+    /// Whether switching the sharing off can take the shared key away (`setICloudKeychainSync`); it is refused with `hasOtherOwnCopy`.
+    var stoppingRemovesSharedKey: Bool { vaultKey != nil && canShare() && !hasOtherOwnCopy }
 
     /// Whether the vault opens with `key`; false as long as it was not opened.
     func isVaultKey(_ key: Data) -> Bool { vaultKey == SHA256.hash(data: key) }
@@ -276,7 +282,7 @@ public final class VaultKeyManager: @unchecked Sendable {
     enum SharingNote {
         /// Another key was stored here, which iCloud Keychain does not hold.
         case ended
-        /// Switched off before the vault was opened (`setICloudKeychainSync`).
+        /// Switched off before the vault was opened, or while it was opening (`setICloudKeychainSync`).
         case leftInICloud
         /// Switched off in a build that cannot reach iCloud Keychain.
         case outOfReach

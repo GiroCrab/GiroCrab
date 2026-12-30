@@ -1,4 +1,5 @@
 import Security
+import SwiftUI
 import XCTest
 @testable import GiroCrabUI
 
@@ -7,14 +8,17 @@ import XCTest
 final class KeychainSharingSwitchTests: XCTestCase {
     private var stored = true
     private var calls: [Bool] = []
+    /// Whether each call may take the shared key away.
+    private var allowed: [Bool] = []
     private var failure: Error?
     private var removesKey = true
     /// Runs while the change waits for Touch ID.
     private var whileWaiting: (() async -> Void)?
 
     private func makeSwitch() -> KeychainSharingSwitch {
-        KeychainSharingSwitch(stored: { self.stored }, removesKey: { self.removesKey }, store: { on in
+        KeychainSharingSwitch(stored: { self.stored }, removesKey: { self.removesKey }, store: { on, mayRemove in
             self.calls.append(on)
+            self.allowed.append(mayRemove)
             if let whileWaiting = self.whileWaiting {
                 self.whileWaiting = nil
                 await whileWaiting()
@@ -70,13 +74,15 @@ final class KeychainSharingSwitchTests: XCTestCase {
         XCTAssertFalse(sharing.confirming)
         XCTAssertFalse(sharing.isOn)
         XCTAssertEqual(calls, [false])
+        XCTAssertEqual(allowed, [false], "nobody was asked")
     }
 
     func testConfirmedItStopsSharing() async {
         let sharing = makeSwitch()
-        await sharing.apply(false)
+        await sharing.apply(false, mayRemoveSharedKey: true)
         XCTAssertNil(sharing.error)
         XCTAssertEqual(calls, [false])
+        XCTAssertEqual(allowed, [true])
         XCTAssertFalse(sharing.isOn)
         XCTAssertFalse(sharing.isBusy)
     }
@@ -147,4 +153,29 @@ final class KeychainSharingSwitchTests: XCTestCase {
             XCTAssertFalse(sharing.isOn)
         }
     }
+
+    #if os(macOS)
+    /// On iOS locking the app takes the settings away while the question is open.
+    func testTheQuestionEndsWhenTheSettingsGoAway() async throws {
+        let sharing = makeSwitch()
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0 // nothing flashes up on the developer's screen
+        var appeared = false
+        let hosting = NSHostingView(rootView: AnyView(Color.clear.modifier(KeychainSharingQuestion(sharing: sharing))
+            .onAppear { appeared = true }.environment(model)))
+        window.contentView = hosting
+        window.orderFront(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+        for _ in 0..<200 where !appeared { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(appeared)
+        await sharing.request(false)
+        XCTAssertTrue(sharing.confirming)
+        hosting.rootView = AnyView(EmptyView())
+        for _ in 0..<100 where sharing.confirming { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(sharing.confirming)
+        XCTAssertEqual(calls, [])
+    }
+    #endif
 }

@@ -725,14 +725,7 @@ struct SecuritySettings: View {
             keySharing.refresh() // a recovery or reset can end the sharing
         }
         .onChange(of: model.keySharingNotice) { keySharing.refresh() } // pasting a key can end it as well
-        .onAppear { keySharing.refresh() }
-        .alert("Tresor-Schlüssel nicht mehr teilen?", isPresented: $keySharing.confirming) {
-            Button("Nicht mehr teilen", role: .destructive) { Task { await keySharing.apply(false); model.noteSharing() } }
-            Button("Abbrechen", role: .cancel) {}
-                .keyboardShortcut(.defaultAction)
-        } message: {
-            Text("Der Schlüssel dieses Geräts liegt danach nicht mehr im iCloud-Schlüsselbund, hier bleibt er gespeichert. Andere Geräte mit einer eigenen Kopie des Schlüssels öffnen ihren Tresor weiter. Ein Gerät, das ihn nur aus iCloud hat, braucht ihn wieder: Fügen Sie ihn dort mit „Schlüssel einfügen …“ ein, oder schalten Sie das Teilen hier wieder ein.")
-        }
+        .modifier(KeychainSharingQuestion(sharing: keySharing))
         .confirmationDialog("GiroCrab zurücksetzen?", isPresented: $confirmReset, titleVisibility: .visible) {
             Button("Alles löschen", role: .destructive) { Task { await model.resetApp() } }
             Button("Abbrechen", role: .cancel) {}
@@ -1312,15 +1305,15 @@ final class KeychainSharingSwitch {
     var confirming = false
     @ObservationIgnored private let stored: () -> Bool
     @ObservationIgnored private let removesKey: () -> Bool
-    @ObservationIgnored private let store: (Bool) async throws -> Void
+    @ObservationIgnored private let store: (_ on: Bool, _ mayRemoveSharedKey: Bool) async throws -> Void
 
     convenience init(_ keys: VaultKeyManager) {
         self.init(stored: { keys.syncViaICloudKeychain }, removesKey: { keys.stoppingRemovesSharedKey },
-                  store: { try await keys.setICloudKeychainSync($0) })
+                  store: { try await keys.setICloudKeychainSync($0, mayRemoveSharedKey: $1) })
     }
 
     /// `removesKey`: whether switching off takes the shared key away; otherwise there is nothing to ask.
-    init(stored: @escaping () -> Bool, removesKey: @escaping () -> Bool, store: @escaping (Bool) async throws -> Void) {
+    init(stored: @escaping () -> Bool, removesKey: @escaping () -> Bool, store: @escaping (Bool, Bool) async throws -> Void) {
         self.stored = stored
         self.removesKey = removesKey
         self.store = store
@@ -1336,15 +1329,16 @@ final class KeychainSharingSwitch {
         error = nil
     }
 
-    /// The user turned the switch. Off only asks (`confirming`) if the shared key goes; `apply(false)` follows the answer.
+    /// The user turned the switch. Off only asks (`confirming`) if the shared key goes.
     func request(_ on: Bool) async {
         guard !isBusy else { return }
         if !on, stored(), removesKey() { confirming = true } else { await apply(on) }
     }
 
     /// Shows the new state at once and, however the change ends, the stored one afterwards.
-    func apply(_ on: Bool) async {
-        await run(on) { _ in true }
+    /// `mayRemoveSharedKey`: the user said yes to the question; otherwise the shared key stays, whatever happened since.
+    func apply(_ on: Bool, mayRemoveSharedKey: Bool = false) async {
+        await run(on, mayRemoveSharedKey: mayRemoveSharedKey) { _ in true }
     }
 
     /// Switching on the sync shares the key as well. The sync works without that (e.g. not available
@@ -1358,7 +1352,7 @@ final class KeychainSharingSwitch {
         }
     }
 
-    private func run(_ on: Bool, reporting: (Error) -> Bool) async {
+    private func run(_ on: Bool, mayRemoveSharedKey: Bool = false, reporting: (Error) -> Bool) async {
         guard !isBusy else { return }
         isBusy = true
         defer {
@@ -1368,7 +1362,26 @@ final class KeychainSharingSwitch {
         error = nil
         isOn = on
         guard on != stored() else { return }
-        do { try await store(on) } catch { if reporting(error) { self.error = error.localizedDescription } }
+        do { try await store(on, mayRemoveSharedKey) } catch { if reporting(error) { self.error = error.localizedDescription } }
+    }
+}
+
+/// The question before the shared key goes, and its end with the settings.
+struct KeychainSharingQuestion: ViewModifier {
+    @Environment(AppModel.self) private var model
+    @Bindable var sharing: KeychainSharingSwitch
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { sharing.refresh() }
+            .onDisappear { sharing.refresh() } // on iOS locking takes the settings away: no question may wait for the next time
+            .alert("Tresor-Schlüssel nicht mehr teilen?", isPresented: $sharing.confirming) {
+                Button("Nicht mehr teilen", role: .destructive) { Task { await sharing.apply(false, mayRemoveSharedKey: true); model.noteSharing() } }
+                Button("Abbrechen", role: .cancel) {}
+                    .keyboardShortcut(.defaultAction)
+            } message: {
+                Text("Liegt der Schlüssel dieses Geräts im iCloud-Schlüsselbund, wird er dort für alle Geräte entfernt; hier bleibt er gespeichert. Ein anderer Schlüssel bleibt dort liegen. Andere Geräte mit einer eigenen Kopie öffnen ihren Tresor weiter. Ein Gerät, das ihn nur aus iCloud hat, braucht ihn wieder: Fügen Sie ihn dort mit „Schlüssel einfügen …“ ein, oder schalten Sie das Teilen hier wieder ein.")
+            }
     }
 }
 
