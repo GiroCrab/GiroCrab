@@ -2076,7 +2076,7 @@ public final class AppModel {
     /// source code, and be missing at the next normal start. Development builds may open one.
     static var ownVaultRefusal: String? {
         guard VaultKeyManager.isThrowAwayRun, !VaultKeyManager.allowsDeveloperVault else { return nil }
-        return String(localized: "Das ist ein Demo-Lauf. Um eigene Konten anzulegen, starten Sie GiroCrab ohne Startoptionen für Demo oder Entwicklung.")
+        return String(localized: "Das ist ein Demo-Lauf. Um eigene Konten anzulegen, starten Sie GiroCrab ohne Startoptionen oder Umgebungsvariablen für Demo oder Entwicklung.")
     }
 
     /// Development builds only: a release build refuses that vault. Never in a picture.
@@ -2697,6 +2697,7 @@ public final class AppModel {
     func showOwnVault() {
         if let ov = ownVault {
             useVault(ov, demo: false)
+            warnAboutDeveloperVault()
         } else if let refusal = Self.ownVaultRefusal {
             showToast(refusal, notice: true)
         } else {
