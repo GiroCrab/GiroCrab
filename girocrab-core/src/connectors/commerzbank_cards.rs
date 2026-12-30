@@ -382,6 +382,18 @@ fn snapshot(json: &str, stored: &Stored, switched_off: &[String]) -> CoreResult<
         }
     }
     for card in cards {
+        // A readable card whose new bookings wait because of a failed one (`owner`) is named, too.
+        let waits = |(paid_with, rows): &Row| {
+            let held = failed.contains("?") && !paid_with.is_empty()
+                || *paid_with == card.last4 && failed.contains(*paid_with);
+            held && !matches!(rows, Some(rows) if stored.contains_key(&rows[0].external_id))
+        };
+        if card.rows.iter().any(waits) {
+            result.warnings.push(trf(
+                "Commerzbank Firmenkartenportal: Umsätze der Karte {0} wurden zurückgestellt, weil eine andere Karte nicht gelesen werden konnte.",
+                &[&card.last4],
+            ));
+        }
         if card.shortened {
             result.warnings.push(trf(
                 "Commerzbank Firmenkartenportal: Das Portal hat für die Karte {0} nur einen kürzeren Zeitraum geliefert. Ältere Umsätze können fehlen.",
@@ -724,7 +736,17 @@ mod tests {
             .push(json!({"index": 2, "last4": null, "failed": true}));
         let r = read(&f.to_string()).unwrap();
         assert!(r.transactions.is_empty());
-        assert_eq!((r.accounts.len(), r.warnings.len()), (1, 1));
+        assert_eq!((r.accounts.len(), r.warnings.len()), (1, 2));
+        assert!(r.warnings[1].contains("0002"), "the readable card is named");
+        // nothing waits: no booking, or all of them stored already
+        let account = HashSet::from(["commerzbankcards:9900000000000002".to_owned()]);
+        let stored = (1..=3)
+            .map(|n| (format!("commerzbankcards:10000000000{n}"), account.clone()))
+            .collect();
+        let r = snapshot(&f.to_string(), &stored, &[]).unwrap();
+        assert_eq!(r.warnings.len(), 1);
+        f["cards"][1]["transactions"] = json!([]);
+        assert_eq!(read(&f.to_string()).unwrap().warnings.len(), 1);
     }
 
     #[test]
@@ -919,7 +941,7 @@ mod tests {
             fail(&mut f["cards"][0]);
             let r = read(&f.to_string()).unwrap();
             assert!(r.transactions.is_empty());
-            assert_eq!((r.accounts.len(), r.warnings.len()), (1, 1));
+            assert_eq!((r.accounts.len(), r.warnings.len()), (1, 2));
         }
     }
 

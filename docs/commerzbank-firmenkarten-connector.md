@@ -69,7 +69,7 @@ list (`cardId` 0, 1, …), which is not a stable id. The account key is the port
 - A card that cannot be read completely is left out and named in a warning; the other cards are
   imported. Bookings paid with it that another card's list delivers wait for its next fetch;
   so do all bookings paid with a card that ends the same way, or, if its digits are unknown, with
-  any card.
+  any card. A warning names each card whose new bookings wait.
   This includes a blocked card whose status could not be read.
 - A card that another login already imported waits for a choice in the account selection.
 
