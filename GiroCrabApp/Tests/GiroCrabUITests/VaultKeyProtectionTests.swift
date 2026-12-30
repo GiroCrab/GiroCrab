@@ -311,6 +311,21 @@ final class VaultKeyProtectionTests: XCTestCase {
         }
     }
 
+    /// A place that cannot be read does not hide a key already found; without one it is an error, not "no key".
+    func testAnUnreadableSecondPlaceDoesNotBlockTheOwnCopy() async throws {
+        for place in ["device", "icloud"] {
+            let keychain = FakeVaultKeychain(own: own, icloud: FakeICloud(other))
+            keychain.failures["copy \(place)"] = errSecInteractionNotAllowed
+            let keys = try await manager(keychain).unlockCandidates()
+            XCTAssertEqual(keys.first, own)
+            let empty = FakeVaultKeychain()
+            empty.failures = keychain.failures
+            let manager = await manager(empty)
+            await assertRefused(.keychain(errSecInteractionNotAllowed)) { _ = try await manager.unlockCandidates(allowCreate: true) }
+            XCTAssertEqual(empty.changes, [], "no new key")
+        }
+    }
+
     /// A Mac that can never share: no advice to open the vault or to switch it on again.
     func testSwitchingBeforeOpeningWhereSharingIsNotAvailable() async throws {
         let keychain = FakeVaultKeychain(own: own)

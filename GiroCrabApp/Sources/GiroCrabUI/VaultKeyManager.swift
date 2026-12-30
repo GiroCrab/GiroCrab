@@ -713,7 +713,8 @@ public final class VaultKeyManager: @unchecked Sendable {
     private func read(context: LAContext) throws -> [Data] {
         var keys: [Data] = []
         for (index, query) in ownQueries().enumerated() {
-            let key = try value(query, context: context)
+            let key: Data?
+            do { key = try value(query, context: context) } catch where !keys.isEmpty { continue } // one was found already
             if index == 0 { ownCopy = key.map { SHA256.hash(data: $0) } }
             if let key, !keys.contains(key) { keys.append(key) }
         }
