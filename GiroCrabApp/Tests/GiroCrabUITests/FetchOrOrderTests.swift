@@ -611,6 +611,7 @@ private final class FetchSession: SyncSession, @unchecked Sendable {
     override func start() async throws -> SyncStep { try await answer.passed().get() }
     override func submitCode(code: String) async throws -> SyncStep { await note(code: code); return try await answer.passed().get() }
     override func cancel() async { await noteCancel() }
+    override func stored() -> SyncSummary? { nil }
 }
 
 /// The demo vault, with scripted sessions for orders and fetches.
