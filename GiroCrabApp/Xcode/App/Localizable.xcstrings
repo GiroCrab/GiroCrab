@@ -16230,13 +16230,13 @@
         }
       }
     },
-    "Die übrigen Dateien dieses Einzugs wurden nicht gesendet. Haben Sie davon schon welche selbst bei der Bank eingereicht, erzeugen Sie nur diese neu und markieren Sie sie als eingezogen. Für die anderen Mandate bereiten Sie den Einzug neu vor." : {
+    "Die übrigen Dateien dieses Einzugs wurden nicht gesendet. Haben Sie davon schon welche selbst bei der Bank eingereicht, erzeugen Sie nur diese neu und markieren Sie sie als eingezogen. Für die restlichen dieser Dateien bereiten Sie den Einzug neu vor." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The other files of this collection were not sent. If you have already submitted any of them to the bank yourself, create only those again and mark them as collected. Prepare the collection again for the other mandates."
+            "value" : "The other files of this collection were not sent. If you have already submitted any of them to the bank yourself, create only those again and mark them as collected. For the rest of these files, prepare the collection again."
           }
         }
       }
