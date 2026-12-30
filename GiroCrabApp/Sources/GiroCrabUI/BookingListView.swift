@@ -4,6 +4,31 @@ import GiroCrabCore
 import AppKit
 #endif
 
+#if os(macOS)
+/// ⌘A and ⌘C of the booking list. They sit on the split view, not on the list: a list that comes back (from
+/// „Vermögen“, a depot) gets its keyboard focus on the window's hosting view. A command on the list
+/// itself is in the hosting view of the column, which the responder chain no longer reaches then.
+struct BookingListCommands: ViewModifier {
+    @Environment(AppModel.self) private var model
+    @Environment(\.reportRedaction) private var redaction
+
+    func body(content: Content) -> some View {
+        let shown = model.mainColumn == .bookings && model.presentation == .bookings
+        content
+            // Bearbeiten › Alles auswählen selects all listed bookings
+            .onCommand(#selector(NSResponder.selectAll(_:)), perform: shown ? { model.selectAllBookings() } : nil)
+            // Bearbeiten › Kopieren copies the selected booking, and is disabled without one. Not `onCopyCommand`:
+            // that empties the clipboard then. The sidebar passes ⌘C on, but it means no booking there.
+            .onCommand(#selector(NSText.copy(_:)), perform: shown && model.selectedBooking != nil ? {
+                // asked now, not when the view was drawn: privacy mode is a setting the view does not observe
+                guard !model.sidebarHasKeyboardFocus, model.exportAllowed, redaction.allowsWholeBookingCopy,
+                      let booking = model.selectedBooking else { return }
+                copyToPasteboard(booking.clipboardLine)
+            } : nil)
+    }
+}
+#endif
+
 /// Column 2: calm booking stream. Fills the space between sidebar and
 /// inspector, bookings grouped into flat day sections separated by
 /// full-width dividers instead of cards. Design page: `docs/BUCHUNGSLISTE_UI.md`.
@@ -217,7 +242,14 @@ struct BookingStreamView: View {
             #endif
             // another account, group, period or view: back to the newest day; for a sidebar
             // selection or a period once its data is in (`AppModel.requestStreamTop`)
-            .onChange(of: model.streamTopRequest) { _, _ in proxy.scrollTo(Self.topID, anchor: .top) }
+            .onChange(of: model.streamTopRequest) { old, new in
+                #if os(iOS)
+                // No anchor: a row on screen does not move, so ‹ › stay under the finger. One out of sight comes to
+                // the nearer edge; from below that is the bottom one, with the bookings still under it.
+                if new.selections == old.selections { return proxy.scrollTo(Self.filtersID) }
+                #endif
+                proxy.scrollTo(Self.topID, anchor: .top)
+            }
             .onChange(of: model.streamEndRequest) { _, _ in proxy.scrollTo(Self.endID, anchor: .bottom) }
             .onChange(of: model.scope) { _, _ in scrollToTop(proxy) }
             .onChange(of: model.scrollToDay) { _, jump in
@@ -287,18 +319,10 @@ struct BookingStreamView: View {
             if model.quickLookURL != nil { model.quickLookURL = nil } else { model.quickLook(d) }
             return .handled
         }
-        #if os(macOS)
-        // Bearbeiten › Alles auswählen (⌘A) selects all listed bookings
-        .onCommand(#selector(NSResponder.selectAll(_:))) { model.selectAllBookings() }
-        // ⌘C copies the selected booking (Edit ▸ Copy)
-        .onCopyCommand {
-            guard redaction.allowsWholeBookingCopy, let b = model.selectedBooking else { return [] }
-            return [NSItemProvider(object: b.clipboardLine as NSString)]
-        }
-        #endif
+        // ⌘A and ⌘C: `BookingListCommands` on the split view
         .onKeyPress(characters: CharacterSet(charactersIn: "cCrR")) { press in
             guard !Self.isTypingText() else { return .ignored }
-            // leave ⌘C to the copy command above
+            // leave ⌘C to the copy command (`BookingListCommands`)
             guard !press.modifiers.contains(.command) else { return .ignored }
             guard model.options.screenshotPath == nil, let b = model.selectedBooking else { return .ignored }
             if press.characters.lowercased() == "c" {
@@ -355,7 +379,7 @@ struct BookingStreamView: View {
             }
             if !emptyVault {
                 StreamHeaderCard(part: .diagram)
-                StreamHeaderCard(part: .filters)
+                StreamHeaderCard(part: .filters).id(Self.filtersID)
             }
         }
         .padding(.trailing, scrollerInset)
@@ -371,6 +395,7 @@ struct BookingStreamView: View {
     @State private var scrollPhase: ScrollPhase = .idle
 
     private static let topID = "stream-top"
+    private static let filtersID = "stream-filters"
     private static let endID = "stream-end"
 
 
@@ -736,7 +761,42 @@ struct DayCardRow: View {
     @State private var compactDetailsCollapsed = false
     @Environment(\.inspectorReplacesRowDetails) private var inspectorReplacesDetails
     #if os(macOS)
+    /// Closing waits for the double-click interval, so a double-click never resizes the row.
+    @State private var pendingCollapse: Task<Void, Never>?
     @Environment(\.bookingVisibilityObserver) private var visibilityObserver
+    @Environment(\.showsInspectorColumn) private var showsInspector
+    @Environment(\.showsDetailOnSelection) private var showsDetailOnSelection
+    #endif
+
+    private var rowDensity: BookingDensity {
+        #if os(macOS)
+        density.rowDensity(isActive: model.singleSelectedBookingID == booking.id && !compactDetailsCollapsed,
+                           inspectorShown: showsInspector, detailOnSelection: showsDetailOnSelection)
+        #else
+        // without the column, a tap opens the detail sheet
+        density
+        #endif
+    }
+
+    #if os(macOS)
+    /// A click opens and closes the details of this Standard row.
+    private var showsDetailOnClick: Bool {
+        density == .standard && showsDetailOnSelection && !showsInspector
+    }
+
+    private func toggleDetailOnClick() {
+        // the second click of a double-click leaves the row as it is
+        guard ClickModifiers.clickCount <= 1 else { return }
+        if compactDetailsCollapsed {
+            compactDetailsCollapsed = false
+        } else {
+            let sequence = ClickModifiers.sequenceID
+            pendingCollapse = Task {
+                try? await Task.sleep(for: .seconds(NSEvent.doubleClickInterval))
+                if !Task.isCancelled && !ClickModifiers.isSecondClick(of: sequence) { compactDetailsCollapsed = true }
+            }
+        }
+    }
     #endif
 
     var body: some View {
@@ -760,6 +820,7 @@ struct DayCardRow: View {
                            hasRunningBalanceColumn: hasRunningBalanceColumn) {
                     selectRow(togglesDetails: false)
                 }
+                    .environment(\.bookingDensity, rowDensity)
                     .dropDestination(for: URL.self) { urls, _ in
                         guard model.attach(urls, to: b) else { return false }
                         model.selectedBookingID = b.id
@@ -769,7 +830,10 @@ struct DayCardRow: View {
                     .modifier(BookingRowClicks(selectRow: { flags in
                         // Finder-style: ⌘-click adds/removes, ⇧-click selects a range.
                         selectRow(toggle: flags.contains(.command), extend: flags.contains(.shift))
-                    }, openNote: { model.editNote(for: b) }))
+                    }, openNote: {
+                        pendingCollapse?.cancel()
+                        model.editNote(for: b)
+                    }, opensNoteOnLabels: showsDetailOnClick))
                     #else
                     .contentShape(Rectangle())
                     .onTapGesture { selectRow() }
@@ -792,15 +856,42 @@ struct DayCardRow: View {
         }
         .modifier(DayCardSegment())
         .onChange(of: model.singleSelectedBookingID) { _, id in
-            if id != booking.id { compactDetailsCollapsed = false }
+            if id != booking.id {
+                #if os(macOS)
+                pendingCollapse?.cancel()
+                #endif
+                compactDetailsCollapsed = false
+            }
         }
+        #if os(macOS)
+        // a click while the details could not show (inspector open, setting off) must not leave the row closed
+        .onChange(of: showsDetailOnClick) {
+            pendingCollapse?.cancel()
+            compactDetailsCollapsed = false
+        }
+        #endif
         // the row is reused for another booking (positional identity, `StreamItem`)
-        .onChange(of: booking.id) { compactDetailsCollapsed = false }
+        .onChange(of: booking.id) {
+            #if os(macOS)
+            pendingCollapse?.cancel()
+            #endif
+            compactDetailsCollapsed = false
+        }
     }
 
     private func selectRow(toggle: Bool = false, extend: Bool = false, togglesDetails: Bool = true) {
+        #if os(macOS)
+        pendingCollapse?.cancel()
+        #endif
         if density != .spacious, model.singleSelectedBookingID == booking.id, !toggle, !extend {
-            if togglesDetails, !inspectorReplacesDetails { compactDetailsCollapsed.toggle() }
+            // a click on the text never closes a row, but reopens a closed Standard row
+            if !inspectorReplacesDetails, togglesDetails || (density == .standard && compactDetailsCollapsed) {
+                #if os(macOS)
+                if showsDetailOnClick { toggleDetailOnClick() } else { compactDetailsCollapsed.toggle() }
+                #else
+                compactDetailsCollapsed.toggle()
+                #endif
+            }
         } else {
             compactDetailsCollapsed = false
         }
@@ -3348,6 +3439,22 @@ private struct LockToolbarButton: View {
     }
 }
 
+/// Repeated clicks at the same place share one sequence; a click elsewhere starts a new one.
+struct ClickSequence: Equatable {
+    private(set) var id = 0
+    private(set) var count = 1
+
+    mutating func record(clickCount: Int) {
+        if clickCount <= 1 { id &+= 1 }
+        count = clickCount
+    }
+
+    /// Whether a later click repeats the sequence that started with `id`.
+    func isSecondClick(after id: Int) -> Bool {
+        self.id == id && count > 1
+    }
+}
+
 /// Modifier keys held at the last mouse-down in the app. SwiftUI runs a tap
 /// gesture after the event has passed, so `NSApp.currentEvent` no longer
 /// carries them; a local monitor records them as the click arrives.
@@ -3356,7 +3463,15 @@ enum ClickModifiers {
     private(set) static var atLastMouseDown: NSEvent.ModifierFlags = []
     private(set) static var bookingTextHandledMouseDown = false
     private(set) static var bookingTextInClickSequence = false
+    private static var sequence = ClickSequence()
     private static var monitor: Any?
+
+    static var clickCount: Int { sequence.count }
+    static var sequenceID: Int { sequence.id }
+
+    static func isSecondClick(of sequenceID: Int) -> Bool {
+        sequence.isSecondClick(after: sequenceID)
+    }
 
     static func handledBookingTextMouseDown() {
         bookingTextHandledMouseDown = true
@@ -3368,6 +3483,7 @@ enum ClickModifiers {
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown]) { event in
             bookingTextHandledMouseDown = false
             if event.clickCount <= 1 { bookingTextInClickSequence = false }
+            sequence.record(clickCount: event.clickCount)
             atLastMouseDown = event.modifierFlags.intersection([.command, .shift, .option, .control])
             return event
         }

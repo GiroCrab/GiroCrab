@@ -249,14 +249,17 @@ private struct BookingRowClickRects: PreferenceKey {
 struct BookingRowClicks: ViewModifier {
     let selectRow: (NSEvent.ModifierFlags) -> Void
     let openNote: () -> Void
+    /// Expanded details cover most of the row: the note shortcut then works on labels too.
+    var opensNoteOnLabels = false
     @State private var regions: [BookingRowClickRect] = []
 
     static func selectsRow(at point: CGPoint, regions: [BookingRowClickRect], textClick: Bool) -> Bool {
         !textClick && !regions.contains { $0.region == .control && $0.bounds.contains(point) }
     }
 
-    static func opensNote(at point: CGPoint, regions: [BookingRowClickRect], textClick: Bool) -> Bool {
-        !textClick && !regions.contains { $0.bounds.contains(point) }
+    static func opensNote(at point: CGPoint, regions: [BookingRowClickRect], textClick: Bool,
+                          onLabels: Bool = false) -> Bool {
+        !textClick && !regions.contains { (!onLabels || $0.region == .control) && $0.bounds.contains(point) }
     }
 
     func body(content: Content) -> some View {
@@ -277,7 +280,8 @@ struct BookingRowClicks: ViewModifier {
                 }
             })
             .simultaneousGesture(SpatialTapGesture(count: 2).onEnded { tap in
-                if Self.opensNote(at: tap.location, regions: regions, textClick: ClickModifiers.bookingTextInClickSequence) {
+                if Self.opensNote(at: tap.location, regions: regions, textClick: ClickModifiers.bookingTextInClickSequence,
+                                  onLabels: opensNoteOnLabels) {
                     openNote()
                 }
             })

@@ -372,12 +372,14 @@ public final class AppModel {
     var untrackedSidebarSelection: SidebarItem? { _sidebarSelection }
     /// Bumped when the booking stream should scroll back to its top for a new selection
     /// (`requestStreamTop`).
-    var streamTopRequest = 0
+    var streamTopRequest = StreamTopRequest()
     /// Bumped when the booking stream should scroll to its end: the rest of the list arrived
     /// after a jump to the end (`loadRestOfStream`, #2372).
     var streamEndRequest = 0
     /// A background selection load still has to bring the stream to the top when it publishes.
     @ObservationIgnored var streamTopPending = false
+    /// Whether the waiting request is for a new period only (`StreamTopRequest.selections`).
+    @ObservationIgnored var streamTopKeepsFilters = false
     /// Set while a vault is adopted: `reloadAll()` follows at once, so the selection's own
     /// reload (the same queries again, on the main thread) is skipped.
     @ObservationIgnored var resetsSelectionBeforeReloadAll = false
@@ -426,7 +428,7 @@ public final class AppModel {
     }
     var period: Period = .all {
         didSet {
-            if oldValue != period { requestStreamTop(); dropMultiSelection() }
+            if oldValue != period { requestStreamTop(keepsFilters: true); dropMultiSelection() }
             guard !suspendsPeriodReload else { return }
             persistCategorySet()
             periodDidChange()
@@ -1115,16 +1117,19 @@ public final class AppModel {
     var toastHiding: [String]?
     /// The toast says that something was left unchanged: no success checkmark.
     var toastIsNotice = false
-    /// Text of the error alert. Clearing it also clears title and retry.
+    /// Text of the error alert. Setting it is a new error, so title, retry and alternatives come after it.
     var errorMessage: String? {
         didSet {
-            guard errorMessage == nil else { return }
-            let onClose = errorOnClose
             errorTitle = nil; errorRetry = nil; errorAlternatives = []
-            errorCloseTitle = nil; errorOnClose = nil
+            errorCloseTitle = nil
+            guard errorMessage == nil else { errorNumber += 1; return }
+            let onClose = errorOnClose
+            errorOnClose = nil
             onClose?()
         }
     }
+    /// Tells two errors with the same text apart (`ModelErrorAlert`).
+    private(set) var errorNumber = 0
     /// Title of the closing button (nil = "OK").
     var errorCloseTitle: String?
     /// Runs when the alert is closed with that button (not with retry or an alternative):
@@ -2820,6 +2825,8 @@ public final class AppModel {
         vault = nil
         resetSubscriptionState()
         resetNavigationHistory()
+        // may name an account or a merchant; its own timer ends with the main view
+        toast = nil
         accountsLoaded = false
         groups = []; userGroups = []; accountsByID = [:]; accountMarkers = [:]; bookings = []; publish(CategorySums()); categoryTree = []; rules = []; tags = []; suspendsFilterReloads = true; tagFilter = BookingTagFilter(); suspendsFilterReloads = false; showTagFilter = false; showTagManager = false; tagDraft = TagDraft(); connections = []; settings = []
         stickyBookingID = nil; heldBookings = [:]

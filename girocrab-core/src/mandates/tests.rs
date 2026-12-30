@@ -232,6 +232,73 @@ fn collection_files_are_grouped_by_scheme_and_sequence() {
     );
 }
 
+/// A vault with a run of four files (`FNAL`, `RCUR`, `FRST`, `OOFF`), all due on 2026-12-01.
+fn run_of_four() -> (std::sync::Arc<Vault>, TempDir, Vec<DebitFile>) {
+    let (v, dir) = vault();
+    let acc = v.list_accounts().unwrap()[0].id;
+    v.set_creditor_id(acc, "DE98ZZZ09999999999".into()).unwrap();
+    let mut items = Vec::new();
+    for reference in ["M-FNAL", "M-RCUR", "M-FRST", "M-OOFF"] {
+        let mut m = input(acc, reference);
+        m.one_off = reference == "M-OOFF";
+        let mandate_id = v.save_mandate(None, m).unwrap().id;
+        if matches!(reference, "M-FNAL" | "M-RCUR") {
+            v.mark_collected(vec![mandate_id], "2026-11-01".into())
+                .unwrap();
+        }
+        items.push(CollectionItem {
+            mandate_id,
+            amount_cents: 1500,
+            purpose: String::new(),
+            last_collection: reference != "M-RCUR",
+        });
+    }
+    let files = v
+        .build_collection_files(acc, items, "2026-12-01".into())
+        .unwrap();
+    (v, dir, files)
+}
+
+/// (reference, active, last collection) of every mandate.
+fn states(v: &Vault) -> Vec<(String, bool, Option<String>)> {
+    let mut all = v.list_mandates(None).unwrap();
+    all.sort_by(|a, b| a.reference.cmp(&b.reference));
+    let state = |m: Mandate| (m.reference, m.active, m.last_collected);
+    all.into_iter().map(state).collect()
+}
+
+#[test]
+fn marking_files_switches_off_only_the_mandate_of_the_last_collection() {
+    let (v, _dir, files) = run_of_four();
+    let due = Some("2026-12-01".to_string());
+    let marked = ["M-FNAL", "M-FRST", "M-OOFF", "M-RCUR"]
+        .map(|r| (r.to_string(), r != "M-FNAL", due.clone()));
+    // a second click, or a mandate switched off by hand before, changes nothing
+    for _ in 0..2 {
+        v.mark_files_collected(files.clone(), "2026-12-01".into())
+            .unwrap();
+        assert_eq!(states(&v), marked);
+    }
+}
+
+#[test]
+fn marking_files_stores_all_or_nothing() {
+    let (v, _dir, files) = run_of_four();
+    let before = states(&v);
+    // the switch-off fails after the dates were written
+    v.db()
+        .unwrap()
+        .execute_batch(
+            "CREATE TEMP TRIGGER full BEFORE UPDATE OF active ON mandates
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+        )
+        .unwrap();
+    for order in [files.iter().rev().cloned().collect(), files] {
+        assert!(v.mark_files_collected(order, "2026-12-01".into()).is_err());
+        assert_eq!(states(&v), before);
+    }
+}
+
 #[test]
 fn a_pain008_file_is_imported_as_mandates_with_their_sequence() {
     let (v, _dir) = vault();

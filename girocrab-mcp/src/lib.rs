@@ -174,8 +174,9 @@ const TOOLS: &[Tool] = &[
             splits in GiroCrab (allows_split_edits). Part amounts must be non-zero and add up \
             to the booking's amount_cents (at least two parts when non-empty). Pass a part's \
             uuid from list_transactions to keep its identity (and part tags/links); omit \
-            category_id on a part to inherit the booking's category before splitting, or pass \
-            null for uncategorized; omit note on a retained part to preserve its existing note, \
+            category_id on a retained part to keep its category, or when first splitting a \
+            booking to inherit the booking's category (a new part of an already split booking \
+            gets none), or pass null for uncategorized; omit note on a retained part to preserve its existing note, \
             or pass null to clear it. Bookings with a manually set category require \
             overwrite_manual: true. A booking that is already split needs expected_split_state: \
             its split_state from list_transactions. On a conflict error nothing was changed: \
@@ -344,7 +345,7 @@ fn set_splits_schema() -> Value {
                         },
                         "category_id": {
                             "type": ["integer", "null"],
-                            "description": "Category from list_categories; omit to inherit the booking's category before splitting, null for uncategorized"
+                            "description": "Category from list_categories; omit on a retained uuid to keep its category, or when first splitting to inherit the booking's category; null for uncategorized"
                         },
                         "tags": {
                             "type": "array", "items": {"type": "string"},

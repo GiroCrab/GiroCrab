@@ -89,6 +89,7 @@ struct ViewOption: Identifiable {
               simple: BookingDensity.compact.rawValue),
         .init(ViewLayout.roomyRowsKey, .list, .bookings, String(localized: "Mehr Abstand zwischen den Zeilen"), false, simple: true),
         .init(ViewLayout.categoryChipsKey, .list, .bookings, String(localized: "Kategorie in Buchungen anzeigen"), true),
+        .init(ViewLayout.detailOnSelectionKey, .list, .bookings, String(localized: "Detailansicht bei Buchungsauswahl"), false),
         .init(ViewLayout.runningBalanceKey, .list, .bookings, String(localized: "Saldo anzeigen"), false),
         // these store „expanded“; without a value „Zusammensetzung“ is open
         section(ViewLayout.depotCompositionKey, .list, simple: false),

@@ -1,8 +1,10 @@
 //! Preparing a collection run: the chosen mandates become `pain.008` files,
 //! one per scheme and sequence type (a message carries exactly one of each).
 
+use rusqlite::{Connection, params};
 use std::collections::BTreeMap;
 
+use crate::connectors::DebitJob;
 use crate::connectors::fints::pain008::{
     Collection, DebitVersion, Pain008, SequenceType, build_pain008,
 };
@@ -12,6 +14,7 @@ use crate::i18n::{tr, trf};
 use crate::vault::Vault;
 
 use super::MandateScheme;
+use super::unclear::{CollectionStatus, settle};
 
 /// One debtor to collect from in this run.
 #[derive(Debug, Clone, uniffi::Record)]
@@ -80,6 +83,39 @@ pub(crate) struct CollectionPlan {
     pub groups: Vec<CollectionGroup>,
 }
 
+impl super::Mandate {
+    /// What the bank gets for this mandate, due on `due` (`YYYY-MM-DD`).
+    fn collection(&self, amount_cents: i64, purpose: String, due: &str) -> Collection {
+        Collection {
+            debtor_name: self.debtor_name.clone(),
+            debtor_iban: self.debtor_iban.clone(),
+            debtor_bic: Some(self.debtor_bic.clone()).filter(|b| !b.is_empty()),
+            amount_cents,
+            purpose,
+            end_to_end_id: format!(
+                "{}-{}",
+                self.reference.chars().take(26).collect::<String>(),
+                due.replace('-', "")
+            ),
+            mandate_id: self.reference.clone(),
+            mandate_date: self.signed_date.clone(),
+        }
+    }
+
+    /// Whether `c` of `job` is what the mandate as it is now would give: it is active, and no debtor data,
+    /// reference, date, scheme or sequence type changed. Amount and purpose are the user's.
+    pub(super) fn still_gives(&self, c: &Collection, job: &DebitJob) -> bool {
+        let sequence = SequenceType::from_code(&self.next_sequence);
+        // the last collection under a mandate is the user's choice
+        let is_last =
+            job.sequence == SequenceType::Final && sequence == Some(SequenceType::Recurring);
+        self.active
+            && self.scheme.debit() == job.scheme
+            && (sequence == Some(job.sequence) || is_last)
+            && self.collection(c.amount_cents, c.purpose.clone(), &job.collection_date) == *c
+    }
+}
+
 impl Vault {
     /// Groups `items` by scheme and sequence type (stable order: scheme code,
     /// then sequence code) after checking creditor ID, mandates and date.
@@ -112,7 +148,6 @@ impl Vault {
             account.owner.clone()
         };
         let mut groups: BTreeMap<(String, String), CollectionGroup> = BTreeMap::new();
-        let due_compact = collection_date.replace('-', "");
         // one query instead of one per line: runs can have thousands of lines
         let by_id: std::collections::HashMap<i64, super::Mandate> = self
             .list_mandates(Some(account_id))?
@@ -151,20 +186,7 @@ impl Vault {
             } else {
                 item.purpose.clone()
             };
-            let c = Collection {
-                debtor_name: m.debtor_name.clone(),
-                debtor_iban: m.debtor_iban.clone(),
-                debtor_bic: Some(m.debtor_bic.clone()).filter(|b| !b.is_empty()),
-                amount_cents: item.amount_cents,
-                purpose,
-                end_to_end_id: format!(
-                    "{}-{}",
-                    m.reference.chars().take(26).collect::<String>(),
-                    due_compact
-                ),
-                mandate_id: m.reference.clone(),
-                mandate_date: m.signed_date.clone(),
-            };
+            let c = m.collection(item.amount_cents, purpose, collection_date);
             groups
                 .entry((m.scheme.debit().code().to_string(), seq.code().to_string()))
                 .or_insert_with(|| CollectionGroup {
@@ -233,21 +255,63 @@ impl Vault {
         Ok(files)
     }
 
-    /// Records that these mandates were collected with the due date `due_date`
-    /// (their next collection is then `RCUR`, a one-off mandate stays `OOFF`).
+    /// After the user handed `files` to the bank by hand: records that their mandates were collected with
+    /// the due date `due_date` and switches off those whose last collection this was (`FNAL`). All or nothing.
+    pub fn mark_files_collected(
+        &self,
+        files: Vec<DebitFile>,
+        due_date: String,
+    ) -> Result<(), CoreError> {
+        let collected = files.iter().flat_map(|f| {
+            let last = f.sequence == SequenceType::Final.code();
+            f.mandate_ids.iter().map(move |id| (*id, last))
+        });
+        self.mark(collected, &due_date)
+    }
+
+    /// Like `mark_files_collected`, but leaves the mandates active: only for front ends that do not call that yet.
     pub fn mark_collected(&self, mandate_ids: Vec<i64>, due_date: String) -> Result<(), CoreError> {
-        check_date(&due_date)?;
+        self.mark(mandate_ids.into_iter().map(|id| (id, false)), &due_date)
+    }
+}
+
+impl Vault {
+    /// Refuses if a mandate is gone: it may live on under another reference, still to be collected.
+    fn mark(&self, collected: impl Iterator<Item = (i64, bool)>, due: &str) -> CoreResult<()> {
+        check_date(due)?;
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
-        for id in mandate_ids {
-            tx.execute(
-                "UPDATE mandates SET last_collected = ?2 WHERE id = ?1
-                   AND (last_collected IS NULL OR last_collected < ?2)",
-                rusqlite::params![id, due_date],
-            )?;
-            super::unclear::settle(&tx, id, &due_date, None)?;
+        for (id, last) in collected {
+            if !advance(&tx, id, due, last, None)? {
+                return Err(CoreError::invalid(tr("Das Mandat gibt es nicht mehr.")));
+            }
         }
         tx.commit()?;
         Ok(())
     }
+}
+
+/// The mandate was collected for certain with the due date `due`: the next collection is `RCUR`, a one-off
+/// mandate is used up, and after the `last` one (`FNAL`) it is switched off. Call it in a transaction.
+/// `known`: see `settle`. Returns whether the mandate exists.
+pub(crate) fn advance(
+    db: &Connection,
+    mandate_id: i64,
+    due: &str,
+    last: bool,
+    known: Option<&CollectionStatus>,
+) -> CoreResult<bool> {
+    let found = db.execute(
+        "UPDATE mandates SET last_collected = max(COALESCE(last_collected, ''), ?2) WHERE id = ?1",
+        params![mandate_id, due],
+    )?;
+    settle(db, mandate_id, due, known)?;
+    if last {
+        // the switch-off is an edit: the stamp lets a vault merge carry it over
+        db.execute(
+            "UPDATE mandates SET active = 0, updated_ms = next_version_stamp(updated_ms) WHERE id = ?1",
+            [mandate_id],
+        )?;
+    }
+    Ok(found > 0)
 }
