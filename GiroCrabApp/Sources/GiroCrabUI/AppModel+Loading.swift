@@ -1068,7 +1068,7 @@ extension AppModel {
         loadCategorySuggestion(keepShown: true)
     }
 
-    /// After a reload or a click: the multiple selection keeps only bookings the list still shows. Any other would be
+    /// After a reload, an edit or a click: the multiple selection keeps only bookings the list still shows. Any other would be
     /// deleted or exported with them, unseen. The inspector's own booking, which may be sticky, stays only alone.
     func pruneMultiSelection() {
         guard !selectedBookingIDs.isEmpty else { return }
@@ -1122,15 +1122,12 @@ extension AppModel {
         listBalances = balances
         bookings = keepingLingeringRow(p.transactions)
         if let id = selectedBookingID, booking(withID: id) == nil, stickyBookingID != id {
-            if viewSwitchPending || isTagSelected {
-                // a switch keeps what the new list still shows and otherwise selects nothing: a booking
-                // chosen unasked would start the auto review (#1808). So does the list of a tag, which bookings
-                // leave with their tag.
-                selectedBookingID = bookings.first { selectedBookingIDs.contains($0.id) }?.id
-            } else {
-                // „Neue Umsätze“: no booking selected unasked, auto review would check it
-                selectedBookingID = sidebarSelection == .newBookings ? nil : p.transactions.first?.id
-            }
+            // what the new list still shows of a multiple selection stays selected; otherwise a switch, „Neue Umsätze“
+            // and the list of a tag, which bookings leave with their tag, select nothing: a booking chosen unasked
+            // would start the auto review (#1808)
+            let kept = bookings.first { selectedBookingIDs.contains($0.id) }?.id
+            let selectsNothing = viewSwitchPending || isTagSelected || sidebarSelection == .newBookings
+            selectedBookingID = kept ?? (selectsNothing ? nil : p.transactions.first?.id)
         }
         viewSwitchPending = false
         pruneMultiSelection()

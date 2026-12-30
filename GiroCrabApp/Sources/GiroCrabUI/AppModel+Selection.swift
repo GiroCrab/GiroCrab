@@ -186,8 +186,9 @@ extension AppModel {
         // the click can end the stay of a row that no longer fits the list
         if isMultiSelection { pruneMultiSelection() }
         #if os(macOS)
-        if fromListClick, autoReviewDelay == .onAccountSwitch, !isMultiSelection,
-           selectedBookingID == id, let booking = selectedBooking, !booking.checked {
+        // ⌘/⇧ builds a multiple selection: nothing is checked, also while only one booking is left in it
+        if fromListClick, !toggle, !extend, autoReviewDelay == .onAccountSwitch, selectedBookingID == id,
+           let booking = selectedBooking, !booking.checked {
             setChecked(true, for: booking)
         }
         #endif
