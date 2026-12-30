@@ -1880,23 +1880,27 @@ impl Vault {
         })
     }
 
-    /// The KPI tiles of the currencies other than EUR (#1049) for the same filter: what the page
-    /// sums leave out. Empty for a single account without a `side`; no scan when no booking has another currency.
+    /// The KPI tiles of the other currencies (#1049) for the same filter: what the page sums leave
+    /// out. Those are in EUR, for one `side` of a single account in its own currency.
+    /// Empty for a single account without a `side`; no scan when no booking has another currency.
     /// In a totals context (#337) only the effective total set contributes.
     pub fn flow_other_currencies(
         &self,
         filter: BookingFilter,
     ) -> Result<Vec<CurrencyFlow>, CoreError> {
-        if filter.account_ids.len() == 1 && filter.side.is_none() {
-            return Ok(Vec::new());
-        }
         // one guard for both reads, so eligibility and bookings stay consistent
         let db = self.db()?;
-        if !crate::planning::has_other_currencies(&db)? {
+        // the same effective set as the page sums (#337); what they leave out is added here
+        let scope = totals_set(&db, &filter)?;
+        let any = match &scope.currency {
+            // in the whole vault: a loan lists instalments booked on other accounts
+            Some(only) => crate::planning::has_currencies_besides(&db, only)?,
+            None if filter.account_ids.len() == 1 => false,
+            None => crate::planning::has_other_currencies(&db)?,
+        };
+        if !any {
             return Ok(Vec::new());
         }
-        // the same effective set as the EUR page sums (#337); what they leave out is added here
-        let scope = totals_set(&db, &filter)?;
         let mut per: std::collections::BTreeMap<String, SelectionFlow> = Default::default();
         self.visit_bookings(&db, &filter, |parts, t| {
             if scope.has(t.account_id) && !scope.counts_currency(&t.currency) {

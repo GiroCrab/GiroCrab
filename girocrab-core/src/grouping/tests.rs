@@ -362,6 +362,48 @@ fn an_opened_group_of_one_account_keeps_other_currencies_apart() {
     }
 }
 
+/// No booking of the vault is in dollars, so nothing but the account names the currency of the sums.
+#[test]
+fn euros_of_a_dollar_account_are_named_beside_its_sums() {
+    let (_dir, v) = open("grouping-euros");
+    let dollar = insert_account(&v, "Dollar", AccountKind::Cash, "USD", 0, "", None);
+    let giro = insert_account(&v, "Giro", AccountKind::Checking, "EUR", 0, "", None);
+    let food = category(&v, "Essen", None, Some(CategoryRole::Consumption));
+    let euros = book(&v, dollar, "2026-01-05", -40_00, "Diner", Some(food));
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET currency = 'EUR' WHERE id = ?1",
+            [euros],
+        )
+        .unwrap();
+    let expenses = |account: i64| BookingFilter {
+        account_ids: vec![account],
+        side: Some(FlowSide::Expenses),
+        ..Default::default()
+    };
+    let named = || -> Vec<(String, i64)> {
+        v.flow_other_currencies(expenses(dollar))
+            .unwrap()
+            .into_iter()
+            .map(|f| (f.currency, f.consumption_cents))
+            .collect()
+    };
+    let page = v.list_transactions(expenses(dollar)).unwrap();
+    assert_eq!((page.total_count, page.expense_cents), (1, 0));
+    assert_eq!(named(), [("EUR".to_string(), 40_00)]);
+    // the dollars are the sum itself, and another account's bookings change nothing
+    book(&v, dollar, "2026-01-06", -7_00, "Diner", Some(food));
+    book(&v, giro, "2026-01-07", -3_00, "Kiosk", Some(food));
+    assert_eq!(named(), [("EUR".to_string(), 40_00)]);
+    assert!(v.flow_other_currencies(expenses(giro)).unwrap().is_empty());
+    let whole = BookingFilter {
+        side: None,
+        ..expenses(dollar)
+    };
+    assert!(v.flow_other_currencies(whole).unwrap().is_empty());
+}
+
 /// `group_bookings` ignores the page of its filter, so the opened group must not start in the middle.
 #[test]
 fn an_opened_group_starts_at_its_first_booking() {
