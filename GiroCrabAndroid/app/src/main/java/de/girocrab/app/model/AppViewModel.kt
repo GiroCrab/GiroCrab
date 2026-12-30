@@ -4032,19 +4032,19 @@ class AppViewModel(
         // History keeps archived accounts until their archive cutoff; inHistory encodes the
         // user/group switch without inTotal's archived exclusion.
         val historyEligible = state.data.accounts.filterNot { it.hidden || !it.inHistory }
-        val currency = state.data.primaryCurrency()
-        val counted = historyEligible.filter { it.currency.ifBlank { "EUR" } == currency }
+        // The core filters both series by currency; pass every eligible account so USD (or other)
+        // accounts survive in wealthHistoryOtherCurrencies and EUR accounts when EUR is primary.
         val tangibleAccountIds = state.data.assets.map { it.accountId }.filter { it.isNotBlank() }.toSet()
-        val plain = counted.filter { it.id !in tangibleAccountIds }
-        val itemAccountIds = historyEligible
-            .filter { it.currency.ifBlank { "EUR" } == "EUR" }
-            .map { it.id }
-            .toSet()
+        val plain = historyEligible.filter { it.id !in tangibleAccountIds }
         val cashIds = plain.filter { it.kind in cashKinds }.mapNotNull { it.id.toLongOrNull() }
         val depotIds = plain.filter { it.kind == AccountKind.Depot }.mapNotNull { it.id.toLongOrNull() }
         val liabilityIds = plain
             .filter { it.kind == AccountKind.CreditCard || it.kind == AccountKind.Loan }
             .mapNotNull { it.id.toLongOrNull() }
+        val itemAccountIds = historyEligible
+            .filter { it.currency.ifBlank { "EUR" } == "EUR" }
+            .map { it.id }
+            .toSet()
         val itemIds = state.data.assets
             .filter { it.accountId.isBlank() || it.accountId in itemAccountIds }
             .mapNotNull { it.id.toLongOrNull() }

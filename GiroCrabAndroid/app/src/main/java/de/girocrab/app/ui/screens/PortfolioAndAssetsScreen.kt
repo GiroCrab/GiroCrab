@@ -279,20 +279,19 @@ private fun WealthHistoryCard(
 ) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Gesamtverlauf", style = MaterialTheme.typography.titleMedium)
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Gesamtverlauf", style = MaterialTheme.typography.titleMedium)
-                Row {
-                    DepotRanges.forEachIndexed { index, (label, _) ->
-                        TextButton(onClick = { onRange(index) }) {
-                            Text(
-                                label,
-                                fontWeight = if (index == range) FontWeight.Bold else FontWeight.Normal,
-                            )
-                        }
+                DepotRanges.forEachIndexed { index, (label, _) ->
+                    TextButton(onClick = { onRange(index) }) {
+                        Text(
+                            label,
+                            fontWeight = if (index == range) FontWeight.Bold else FontWeight.Normal,
+                            maxLines = 1,
+                        )
                     }
                 }
             }
