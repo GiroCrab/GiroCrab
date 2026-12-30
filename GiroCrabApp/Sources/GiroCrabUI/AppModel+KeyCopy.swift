@@ -44,10 +44,16 @@ extension AppModel {
         }
     }
 
+    /// `unlock()` has the key. Without a vault file a new, empty vault follows, which has no backup.
+    func vaultKeyRead(created: Bool, vaultExists: Bool) {
+        if created || !vaultExists { vaultKeyChanged() }
+    }
+
     /// This device has another key now (created, taken over, reset): remind again to back up.
     func vaultKeyChanged() {
         vaultKeyGeneration += 1
         vaultKeyCopiedUntil = nil
+        VaultKeyManager.clearCopiedKey()
         AppDefaults.store.removeObject(forKey: Self.vaultBackedUpKey)
     }
 }

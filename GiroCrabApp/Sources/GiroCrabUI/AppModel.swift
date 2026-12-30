@@ -2070,7 +2070,7 @@ public final class AppModel {
                 defer { key.resetBytes(in: 0..<key.count) }
                 let fileSize = (try? FileManager.default.attributesOfItem(atPath: Self.vaultURL.path)[.size] as? Int) ?? -1
                 Self.debugLog("unlock: vault=\(Self.vaultURL.lastPathComponent) size=\(fileSize) key_created_new=\(VaultKeyManager.shared.lastUnlockCreatedKey)")
-                if VaultKeyManager.shared.lastUnlockCreatedKey { self.vaultKeyChanged() }
+                self.vaultKeyRead(created: VaultKeyManager.shared.lastUnlockCreatedKey, vaultExists: existingSize > 0)
                 // Opening (key derivation, migrations) and the emptiness check run off the
                 // main thread: the lock screen's crab keeps moving meanwhile.
                 let path = Self.vaultURL.path

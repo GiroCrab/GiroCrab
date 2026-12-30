@@ -1,4 +1,7 @@
 import XCTest
+#if os(macOS)
+import AppKit
+#endif
 import GiroCrabCore
 @testable import GiroCrabUI
 
@@ -176,6 +179,36 @@ final class VaultKeyCopyReminderTests: XCTestCase {
         XCTAssertNotNil(model.vaultKeyCopiedUntil)
         model.vaultKeyChanged()
         XCTAssertNil(model.vaultKeyCopiedUntil)
+    }
+
+    #if os(macOS)
+    /// The earlier key opens nothing any more: it must not be pasted on another device.
+    func testAnotherKeyTakesTheCopyOffTheClipboard() async {
+        let pb = NSPasteboard(name: NSPasteboard.Name("de.girocrab.test.\(UUID().uuidString)"))
+        defer { pb.releaseGlobally() }
+        let model = makeModel()
+        model.putVaultKeyOnClipboard = { VaultKeyManager.copyKeyToPasteboard($0, pasteboard: pb) }
+        _ = await model.copyVaultKey()
+        model.vaultKeyChanged()
+        XCTAssertNil(VaultKeyManager.keyFromPasteboard(pb))
+
+        _ = await model.copyVaultKey()
+        pb.clearContents()
+        pb.setString("Einkaufsliste", forType: .string)
+        model.vaultKeyChanged()
+        XCTAssertEqual(pb.string(forType: .string), "Einkaufsliste", "what was copied since stays")
+    }
+    #endif
+
+    /// A new vault file has no backup, even if the key of an earlier vault was still there.
+    func testANewVaultUnderTheOldKeyIsNotBackedUp() {
+        defer { AppDefaults.store.removeObject(forKey: AppModel.vaultBackedUpKey) }
+        let model = makeModel()
+        AppDefaults.store.set(true, forKey: AppModel.vaultBackedUpKey)
+        model.vaultKeyRead(created: false, vaultExists: true)
+        XCTAssertTrue(AppDefaults.store.bool(forKey: AppModel.vaultBackedUpKey))
+        model.vaultKeyRead(created: false, vaultExists: false)
+        XCTAssertFalse(AppDefaults.store.bool(forKey: AppModel.vaultBackedUpKey))
     }
 
     func testCancelledTaskDropsTheCopy() async {
