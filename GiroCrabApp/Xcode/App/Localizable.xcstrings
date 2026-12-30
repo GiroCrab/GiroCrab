@@ -14454,6 +14454,16 @@
         }
       }
     },
+    "Der Tresor-Schlüssel ließ sich auf diesem Gerät nicht speichern. Bis das klappt, schalten Sie das Teilen auf Ihren anderen Geräten nicht aus. GiroCrab versucht es beim nächsten Öffnen des Tresors erneut." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The vault key could not be saved on this device. Until that works, do not turn off sharing on your other devices. GiroCrab tries again the next time you open the vault."
+          }
+        }
+      }
+    },
     "Der Tresor-Schlüssel wird weiterhin über den iCloud-Schlüsselbund geteilt." : {
       "extractionState" : "manual",
       "localizations" : {

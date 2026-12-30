@@ -266,6 +266,46 @@ final class VaultKeyProtectionTests: XCTestCase {
         }
     }
 
+    /// The key came only from iCloud Keychain and cannot be stored here: said, and tried again at the next opening.
+    func testAnOwnCopyThatCannotBeStoredIsSaid() async throws {
+        for phone in [false, true] {
+            let keychain = FakeVaultKeychain(icloud: FakeICloud(own), phone: phone)
+            keychain.failures["add \(keychain.ownSlot.rawValue)"] = errSecInteractionNotAllowed
+            let manager = manager(keychain, sharing: true, opened: own)
+            XCTAssertEqual(manager.sharingNote, .notStored)
+            keychain.failures = [:]
+            manager.vaultOpened(with: own)
+            XCTAssertNil(manager.sharingNote)
+            XCTAssertEqual(keychain.own, own)
+        }
+    }
+
+    /// The vault's own key, pasted to replace an old copy: that works while the sync folder is out of reach.
+    func testTheVaultsOwnKeyIsStoredWithoutTheSyncFolder() async throws {
+        let cloud = CloudSyncManager.shared
+        let file = folder.appendingPathComponent("no folder")
+        try Data().write(to: file)
+        cloud.setFolderForTesting(file.appendingPathComponent("sub"))
+        defer { cloud.setFolderForTesting(nil); cloud.stopAutoSync() }
+        for old in [other, nil] as [Data?] {
+            let path = try makeVault("reach \(old == nil)", key: own)
+            let keychain = FakeVaultKeychain(own: old, icloud: FakeICloud(own))
+            keychain.failures["add login"] = errSecInteractionNotAllowed // `nil`: storing it at the opening failed
+            let model = AppModel(options: LaunchOptions(arguments: [], environment: [:]))
+            model.keyManager = manager(keychain, sharing: true)
+            model.vaultState = .unlocking
+            let keys = try await model.keyManager.unlockCandidates()
+            _ = try await model.openOwnVault(path: path, key: keys[0], others: Array(keys.dropFirst()))
+            XCTAssertEqual(keychain.own, old)
+            keychain.failures = [:]
+            await paste(own, into: model)
+            XCTAssertEqual(keychain.own, own)
+            XCTAssertFalse(model.keyManager.needsOwnCopy)
+            guard case .failed = model.keyAdoption else { XCTFail("the folder is out of reach: \(model.keyAdoption)"); continue }
+            model.lock()
+        }
+    }
+
     /// A Mac that can never share: no advice to open the vault or to switch it on again.
     func testSwitchingBeforeOpeningWhereSharingIsNotAvailable() async throws {
         let keychain = FakeVaultKeychain(own: own)
@@ -305,6 +345,24 @@ final class VaultKeyProtectionTests: XCTestCase {
             XCTAssertEqual(keychain.own, own)
             XCTAssertTrue(manager.syncViaICloudKeychain)
         }
+    }
+
+    /// The keychain fails halfway: the vault stays on a key that somebody still has.
+    func testAFailureAfterTheFittingCopyIsGoneKeepsThePastedKey() async {
+        let status = errSecInteractionNotAllowed
+        // the copy that fits was in the other keychain of the Mac, which is emptied first
+        let lost = FakeVaultKeychain(own: other, stranded: own)
+        lost.failures["delete login"] = status
+        let onPasted = manager(lost, opened: own)
+        await assertRefused(.keyNotRestored(status)) { try onPasted.importKey(pasted, replacing: own) }
+        XCTAssertTrue(onPasted.isVaultKey(pasted))
+        // it is still there
+        let kept = FakeVaultKeychain(own: own, stranded: other)
+        kept.failures["delete login"] = status
+        let onPrevious = manager(kept, opened: own)
+        await assertRefused(.keychain(status)) { try onPrevious.importKey(pasted, replacing: own) }
+        XCTAssertTrue(onPrevious.isVaultKey(own))
+        XCTAssertEqual(kept.own, own)
     }
 
     /// Neither the pasted nor the previous key could be stored: the vault stays on the pasted one, which

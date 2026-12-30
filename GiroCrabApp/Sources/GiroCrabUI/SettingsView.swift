@@ -1042,6 +1042,9 @@ struct SyncFolderSection: View {
                 .appFont(.caption).foregroundStyle(.secondary)
         } header: { Text("Abgleich zwischen Geräten").appSectionHeader() }
         .onChange(of: sync.keyMismatch) { _, bad in if bad { showKeySheet = true } }
+        .onChange(of: model.isUnlocked) { _, open in
+            if open, keySharingError == VaultKeyManager.KeyError.vaultNotOpened.localizedDescription { keySharingError = nil }
+        }
         .onChange(of: model.keyAdoption) { _, state in
             guard state == .done else { return }
             keySharingError = nil // may no longer be true with the pasted key

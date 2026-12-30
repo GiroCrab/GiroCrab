@@ -2249,6 +2249,11 @@ public final class AppModel {
                 // Nil: an earlier try could not store the key of the open vault (`keyNotRestored`).
                 let current: Data?
                 do { current = try await readCurrentKey() } catch VaultKeyManager.KeyError.keyMissing { current = nil }
+                // Already the vault's key, only this device's copy of it is missing or old: that needs no other device.
+                if keyManager.isVaultKey(pasted), keyManager.needsOwnCopy {
+                    try keyManager.importKey(pasted, replacing: current)
+                    noteSharing()
+                }
                 let cloud = CloudSyncManager.shared
                 // A sync already running would make this one return at once and leave
                 // the previous run's result behind (#1503): wait for it first.
@@ -2263,21 +2268,19 @@ public final class AppModel {
                     self.keyAdoption = .notFound(KeyAdoptionState.notFoundMessage(location: cloud.location), searched: cloud.folderName)
                     return
                 }
-                if pasted != current || keyManager.hasOtherOwnCopy {
+                if pasted != current, !keyManager.isVaultKey(pasted) {
                     // `--fresh-vault`: `current` belongs to the user's real vault, not to this one.
                     if options.freshVault { throw VaultKeyManager.KeyError.throwAwayKey }
-                    // Not a change: the vault's own key is only stored again (an old own copy, a repeated try).
-                    let changes = pasted != current && !keyManager.isVaultKey(pasted)
                     // First, so that quitting halfway never hides the reminder.
                     let backedUp = AppDefaults.store.bool(forKey: Self.vaultBackedUpKey)
-                    if changes { self.vaultKeyChanged() }
+                    self.vaultKeyChanged()
                     try v.rekey(newKey: pasted)
                     do {
                         // On failure importKey writes `current` back into the keychain.
                         try keyManager.importKey(pasted, replacing: current)
                     } catch VaultKeyManager.KeyError.keyNotRestored(let status) {
                         // `current` may be stored nowhere any more; the user still has the pasted key
-                        if changes { self.vaultRekeyed() }
+                        self.vaultRekeyed()
                         throw VaultKeyManager.KeyError.keyNotRestored(status)
                     } catch {
                         // keep vault and keychain consistent: both on `current` again
@@ -2286,7 +2289,7 @@ public final class AppModel {
                         }
                         throw error
                     }
-                    if changes { self.vaultRekeyed() }
+                    self.vaultRekeyed()
                     noteSharing()
                 }
                 await cloud.sync(vault: v)
