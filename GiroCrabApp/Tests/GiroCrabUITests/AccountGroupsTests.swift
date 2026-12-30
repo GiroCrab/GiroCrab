@@ -580,7 +580,7 @@ final class AccountGroupsTests: XCTestCase {
         let second = try XCTUnwrap(model.allAccounts.first { $0.id == ids[1] })
         model.moveAccount(second.id, to: uuid)
         XCTAssertEqual(model.bookingBandFigure?.value, Money.format(750_00, currency: "USD"))
-        let header = try DrawnContent(StreamHeaderCard(part: .diagram).environment(try XCTUnwrap(model)).frame(width: 900))
+        let header = try DrawnContent(StreamHeaderCard(part: .notes).environment(try XCTUnwrap(model)).frame(width: 900))
         XCTAssertFalse(header.contains("Zusätzlich"), header.text)
 
         // a euro account beside them: the euros, and the dollars next to them
@@ -589,7 +589,7 @@ final class AccountGroupsTests: XCTestCase {
         model.moveAccount(eur, to: uuid)
         XCTAssertEqual(model.bookingBandFigure?.value, Money.format(5_00, currency: "EUR"))
         XCTAssertEqual(model.headerTotalSplit?.others.map(\.cents), [750_00])
-        let mixed = try DrawnContent(StreamHeaderCard(part: .diagram).environment(try XCTUnwrap(model)).frame(width: 900))
+        let mixed = try DrawnContent(StreamHeaderCard(part: .notes).environment(try XCTUnwrap(model)).frame(width: 900))
         XCTAssertTrue(mixed.contains(Money.format(750_00, currency: "USD")), mixed.text)
 
         // filtered to some of its accounts: only those count, in the band and next to it

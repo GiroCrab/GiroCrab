@@ -1363,6 +1363,9 @@ private struct AccountColumn: View {
             if let account = model.selectedTangibleAccount { TangibleAccountDetailView(account: account).id(account.id) }
         case .bookings:
             BookingStreamView()
+                #if os(macOS)
+                .task(id: model.groupingRequest) { await model.loadGroupedPage() }
+                #endif
         }
     }
 }

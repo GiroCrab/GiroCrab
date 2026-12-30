@@ -16,6 +16,8 @@ struct HeaderChartControls<Unit: View>: View {
     /// The types offered here: a folder of only depots and the value histories in Vermögen have no
     /// pie. A stored type that is not offered shows as the line; the setting itself stays for the other views.
     var styles: [BalanceChartStyle] = BalanceChartStyle.allCases
+    /// In a row that starts with something else (`BookingChartRow`) the types stand at its end.
+    var typesLast = false
     @ViewBuilder var unitMenu: Unit
     @AppStorage(BalanceChartStyle.defaultsKey) private var style: BalanceChartStyle = .line
     #if os(iOS)
@@ -37,14 +39,25 @@ struct HeaderChartControls<Unit: View>: View {
     }
 
     var body: some View {
-        ChartControlsRow(wraps: wraps) {
-            types
-        } menus: {
-            if shownStyle == .pie { PieValueModeMenu() }
-            unitMenu
+        Group {
+            if typesLast {
+                HStack(spacing: 12) {
+                    // too narrow for everything: the menus scroll, the types stay
+                    ScrollView(.horizontal, showsIndicators: false) { HStack(spacing: 8) { menus } }
+                        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                    types
+                }
+            } else {
+                ChartControlsRow(wraps: wraps) { types } menus: { menus }
+            }
         }
         .appFont(.caption)
         .foregroundStyle(BandText.secondary)
+    }
+
+    @ViewBuilder private var menus: some View {
+        if shownStyle == .pie { PieValueModeMenu() }
+        unitMenu
     }
 
     @ViewBuilder private var types: some View {

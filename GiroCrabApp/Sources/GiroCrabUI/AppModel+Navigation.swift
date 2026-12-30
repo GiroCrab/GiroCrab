@@ -10,6 +10,7 @@ extension AppModel {
             location.wealthScope = wealthScope
             location.wealthDistributions = wealthScope == .securities && wealthShowsDistributions
         }
+        location.grouping = grouping.place
         return location
     }
 
@@ -23,6 +24,8 @@ extension AppModel {
 
     /// Another vault (unlock, lock, demo): nothing visited before belongs to it.
     func resetNavigationHistory() {
+        grouping = BookingGrouping()
+        groupedPage = nil
         navigationHistory = NavigationHistory(current: viewLocation)
         arrival = nil
     }
@@ -63,7 +66,18 @@ extension AppModel {
             wealthScope = scope
             wealthShowsDistributions = target.wealthDistributions
         }
-        guard sidebarSelection != target.item else { return }
+        let before = grouping.place
+        grouping.restore(target.grouping)
+        if !includeSubcategories, case .category = target.item {
+            // „Unterkategorien“ was switched off since
+            grouping.leaveCategories(in: groupingScope(of: target.item))
+            navigationHistory.note(grouping.place)
+        }
+        let regroups = grouping.path != before.path || !grouping.path.isEmpty && grouping.place.side != before.side
+        guard sidebarSelection != target.item else {
+            if regroups { reloadGroupedList() }
+            return
+        }
         #if os(macOS)
         selectFromSidebar(target.item)
         #else
@@ -72,8 +86,8 @@ extension AppModel {
     }
 
     /// The view shows a chart or diagram that „Diagramm ausblenden“ can hide (`docs/KOPFBAND_UI.md`).
-    /// Without one the switch is greyed out: new and uncategorized bookings, search results, order accounts,
-    /// a depot's activities, the distributions and the lists (documents, planned, debits, subscriptions).
+    /// Without one the switch is greyed out: new bookings, order accounts, on iPhone and iPad also uncategorized
+    /// bookings and search results (the Mac can group them), a depot's activities, the distributions and the lists (documents, planned, debits, subscriptions).
     var hasDiagram: Bool {
         guard isUnlocked else { return false }
         switch mainColumn {
@@ -84,10 +98,14 @@ extension AppModel {
             switch presentation {
             case .securities: return depotTab != .activities && depotTab != .distributions
             case .tangible: return true
-            case .bookings:
-                return (demoActive || !allAccounts.isEmpty) && shownSelection != .newBookings
-                    && shownSelection != .uncategorized && !isOrderSelection && searchText.isEmpty
+            case .bookings: return hasBalanceChart || canGroupBookings
             }
         }
+    }
+
+    /// The history above the booking list belongs to what the list shows.
+    var hasBalanceChart: Bool {
+        (demoActive || !allAccounts.isEmpty) && shownSelection != .newBookings
+            && shownSelection != .uncategorized && !isOrderSelection && searchText.isEmpty
     }
 }

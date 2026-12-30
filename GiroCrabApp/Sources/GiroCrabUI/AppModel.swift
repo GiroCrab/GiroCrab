@@ -274,6 +274,7 @@ public final class AppModel {
             // Without a background load the column follows at once; otherwise when the load publishes.
             defer { if selectionLoadTask == nil { showSelection() } }
             if oldValue != sidebarSelection {
+                if !isNavigatingHistory { grouping.enter(groupingScope) }
                 noteNavigation()
                 refreshSelectedAccountEligibility()
                 for row in oldValue?.rows ?? [] { sidebarRowSelections[row]?.isSelected = false }
@@ -388,6 +389,10 @@ public final class AppModel {
     /// only the period still applies. Set by `focusMerchant(of:)`, ended by
     /// `leaveMerchantFocus()` or any sidebar selection.
     var merchantFocus: MerchantFocus?
+    /// Grouping of the booking list and the opened groups (`AppModel+Grouping`).
+    var grouping = BookingGrouping()
+    /// The figures of the shown level; the previous ones until they are loaded.
+    var groupedPage: GroupedPage?
     /// Sidebar selection and list filters to return to when the merchant list is left.
     @ObservationIgnored var merchantFocusReturn: MerchantFocusReturn?
     /// The selection the „Ohne Kategorie“ pill of the stream header returns to (#1866).
@@ -526,6 +531,10 @@ public final class AppModel {
         didSet {
             guard includeSubcategories != oldValue, !suspendsFilterReloads,
                   case .category? = sidebarSelection else { return }
+            if !includeSubcategories {
+                grouping.leaveCategories(in: groupingScope)
+                navigationHistory.note(grouping.place)
+            }
             listLimit = Self.defaultListLimit
             reloadAfterFilterChange()
         }
@@ -1539,6 +1548,7 @@ public final class AppModel {
             }
             // the start view of the launch arguments is where the history begins
             resetNavigationHistory()
+            if let groups = options.demoGroups { showDemoGroups(opening: groups) }
         }
     }
 

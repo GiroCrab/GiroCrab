@@ -76,7 +76,8 @@ extension AppModel {
     }
 
     /// Accounts of the sidebar selection (empty = all) – which accounts the export sheet ticks.
-    var exportScopeAccountIDs: [Int64] { selectionAccountIDs }
+    /// Of an opened account group only that account.
+    var exportScopeAccountIDs: [Int64] { currentFilter.openedAccount.map { [$0] } ?? selectionAccountIDs }
 
     /// Everything the list shows (account, period, search, scope, status) without the list
     /// limit, off the main thread (the list pass enriches every row); rows and their KPI shares
@@ -114,7 +115,7 @@ extension AppModel {
             filter: filter, bookingIDs: bookingIDs.map { Array($0).sorted() }, options: options.asPrintOptions,
             paper: .a4, format: PrintReportBuilder.format(), title: exportTitle(accountIDs: accountIDs),
             periodLabel: exportPeriodLabel(period, bookingIDs: bookingIDs, options: options),
-            filterNotes: listFilterNotes, logoURL: nil, generatedAt: generatedAt)
+            filterNotes: listFilterNotes(account: false), logoURL: nil, generatedAt: generatedAt)
     }
 
     /// The list's bookings without the limit, with their KPI shares, from `vault`.
@@ -154,8 +155,10 @@ extension AppModel {
         var filter = currentFilter
         filter.limit = 0
         filter.offset = 0
-        if let accountIDs, !accountIDs.isEmpty {
+        // An opened account group alone is what the list shows; other accounts chosen in the sheet replace it.
+        if let accountIDs, !accountIDs.isEmpty, ignoreListFilters || accountIDs != filter.openedAccount.map({ [$0] }) {
             filter.accountIds = accountIDs
+            filter.openedAccount = nil
             // Directly chosen accounts are included. Keep hidden owners out of indirect loan matches (#3485).
             if sidebarSelection == .allAccounts { filter.excludeArchivedAccounts = !showArchivedAccounts }
         }
@@ -170,6 +173,8 @@ extension AppModel {
             filter.checked = nil
             filter.tagIds = []
             filter.untaggedOnly = false
+            filter.side = nil // of an opened group
+            filter.openedAccount = nil
             filter.amountMinCents = nil
             filter.amountMaxCents = nil
         }
@@ -216,7 +221,7 @@ extension AppModel {
                       bookingIDs: Set<Int64>?, options: ExportOptions?, kpi: [Int64: BookingKpiShare] = [:]) -> PrintReport {
         PrintReport(title: exportTitle(accountIDs: accountIDs),
                     periodLabel: exportPeriodLabel(period, bookingIDs: bookingIDs, options: options),
-                    rows: bookings.map { PrintRow($0, kpi: kpi[$0.id]) }, filterNotes: listFilterNotes)
+                    rows: bookings.map { PrintRow($0, kpi: kpi[$0.id]) }, filterNotes: listFilterNotes(account: accountIDs == nil))
     }
 
     /// The one exported account's name, else the sidebar selection's title.
@@ -227,13 +232,19 @@ extension AppModel {
         return title
     }
 
-    /// The list's own income/expense filter and the tag filter (#228), named in the report header.
-    private var listFilterNotes: [String] {
+    /// The list's own income/expense filter, the opened groups and the tag filter (#228), named in the report header.
+    /// `account`: also an opened account; without it the title names the account, or the sheet chose others.
+    private func listFilterNotes(account: Bool) -> [String] {
         var notes: [String] = []
         switch directionFilter {
         case .all: break
         case .income: notes = [PrintDirection.income.title]
         case .expense: notes = [PrintDirection.expenses.title]
+        }
+        if listsOpenedGroup {
+            let side = (grouping.place.side == .income ? PrintDirection.income : .expenses).title
+            if !notes.contains(side) { notes.append(side) }
+            notes += grouping.path.filter { account || $0.dimension != .account }.map(\.name)
         }
         if let note = tagFilterNote { notes.append(note) }
         return notes

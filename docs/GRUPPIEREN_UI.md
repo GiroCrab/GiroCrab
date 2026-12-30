@@ -1,0 +1,25 @@
+# Buchungen gruppieren (Mac)
+
+Über der Buchungsliste zeigt das Diagramm „Gruppen“, wohin das Geld geht: nach Kategorie, Empfänger oder Konto (`GroupChart.swift`). Ein Klick auf eine Gruppe öffnet sie, und die Liste darunter zeigt genau ihre Buchungen. iPhone und iPad folgen später.
+
+## Aufbau
+
+- **Reihenfolge:** Kopfband, Angaben zur Auswahl, Filter, Diagramm, Liste. Zeitraum und Filter ändern das Diagramm, deshalb stehen sie darüber.
+- **Diagrammwahl (`BookingChartRow`):** „Kontostand“ (bei Kategorien „Verlauf“), „Gruppen“ und „Aus“. Listen ohne eigenen Saldo (Suche, „Ohne Kategorie“) haben nur „Gruppen“ und „Aus“. „Aus“ ist dieselbe Einstellung wie „Diagramm“ in der Symbolleiste. Was zum gewählten Diagramm gehört, steht in derselben Zeile: links, wonach es teilt (Gruppierung, Balkenbreite), rechts die Darstellung.
+- **Gruppieren nach:** Kategorie, Empfänger (bei Einnahmen Auftraggeber) oder Konto. Das Menü bietet nur an, was die Buchungen noch teilt.
+- **Darstellung:** Kacheln, Balken oder Kreis, gezeichnet wie die Zusammensetzung eines Depots (`CompositionDrawing`). Die Balken zeigen alle Gruppen, Kacheln und Kreis fassen die kleinsten zusammen.
+- **Zeile über der Grafik:** Summe der Ausgaben oder Einnahmen (das Wort wechselt die Richtung), der Pfad zur geöffneten Gruppe und ein ⓘ, wenn etwas nicht mitzählt.
+
+## Regeln
+
+- Die Summe einer Gruppe ist die der Buchungen, die sich beim Klick zeigen. Beides rechnet der Kern mit derselben Regel (`grouping.rs`, `kpi_side`). Erstattungen mindern die Ausgaben ihres Empfängers.
+- Kategorien führen zu ihren Unterkategorien, danach zu den Empfängern. Dort bleibt das Diagramm stehen und hebt die gewählte Gruppe hervor. Ein zweiter Klick lässt sie los, ein Klick daneben wechselt.
+- Eine andere Gruppierung gilt für alle Gruppen derselben Art: in jeder Kategorie mit Unterkategorien, in jeder ohne, unter jedem Empfänger.
+- Hat eine Auswahl nur Einnahmen, zeigt sie diese. Die nächste Auswahl zeigt wieder die gewünschte Richtung.
+- ‹ › gehen auch durch geöffnete Gruppen. Ein anderer Eintrag der Seitenleiste beginnt wieder oben.
+- „Kontostand“ zeigt die ganze Liste. „Aus“ blendet nur das Diagramm aus: Eine geöffnete Gruppe engt die Liste weiter ein, und ihr Pfad bleibt sichtbar.
+- Die Kennzahlen über der Liste zählen wie bei einer Kategorie die geöffnete Gruppe.
+- Ein geöffnetes Konto zeigt in Liste und Export seinen eigenen laufenden Saldo, nicht den der ganzen Auswahl. Kategorien und Empfänger ändern den Saldo nicht, wie jeder andere Filter.
+- Beträge verschiedener Währungen werden nicht summiert (#569). Umbuchungen und andere neutrale Buchungen zählen auf keiner Seite, das ⓘ nennt ihre Zahl.
+- Die Farbe einer Gruppe kommt aus ihr selbst (`DepotColors`), nicht aus ihrem Rang.
+- Empfänger und Konten sind `.personal`, Kategorien `.labels`, Beträge `.amounts`.

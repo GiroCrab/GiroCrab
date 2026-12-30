@@ -487,12 +487,13 @@ extension AppModel {
     }
 
     /// The tiles of a category view („Ohne Kategorie“, a category) count what the list shows: the
-    /// category and every list filter (accounts, status, type, amount, search) narrow them. Elsewhere
-    /// they keep summing the whole selection and period.
+    /// category and every list filter (accounts, status, type, amount, search) narrow them. So do those below an
+    /// opened group. Elsewhere they keep summing the whole selection and period.
     var kpiFollowsList: Bool {
+        if listsOpenedGroup { return true }
         switch sidebarSelection {
-        case .category, .uncategorized: true
-        default: false
+        case .category, .uncategorized: return true
+        default: return false
         }
     }
 
@@ -877,7 +878,18 @@ extension AppModel {
             : String(localized: "Konten: \(chosen) von \(accountFilterCandidates.count)")
     }
 
+    /// A merchant's list, the new bookings and the investments (they have their own chart) know no groups.
+    var listsOpenedGroup: Bool {
+        !grouping.path.isEmpty && merchantFocus == nil && sidebarSelection != .newBookings && scope != .investments
+    }
+
     var currentFilter: BookingFilter {
+        guard listsOpenedGroup else { return selectionFilter }
+        return Self.open(grouping.path, in: selectionFilter, side: grouping.place.side)
+    }
+
+    /// The sidebar selection with the list filters, without the opened groups.
+    var selectionFilter: BookingFilter {
         let (from, to) = periodRange
         var accountIDs: [Int64] = []
         var category: Int64?
@@ -1087,7 +1099,8 @@ extension AppModel {
             if lingeringBookingID == sticky.id { lingeringBookingID = nil }
             stickyBookingID = nil
         }
-        var balances = ListBalances(currency: balanceCurrency)
+        // an opened account shows its own balance
+        var balances = ListBalances(currency: filter.openedAccount.map { sumCurrency(forAccounts: [$0]) } ?? balanceCurrency)
         balances.merge(p)
         listBalances = balances
         bookings = keepingLingeringRow(p.transactions)
@@ -1245,12 +1258,14 @@ extension AppModel {
         let (from, to) = periodRange
         let filter = currentFilter
         let followsList = filter.listHasFlow || kpiFollowsList
+        // one merchant's bookings or an opened group are not the whole selection
+        let isWhole = filter.listHasFlow && filter.merchantKey == nil && filter.side == nil
         let sumsRequest = categorySumsRequest
         otherCurrenciesTask = Task { [weak self] in
             guard let self else { return }
             do {
                 let loaded = try await self.vaultOffMain { vault -> ([CurrencyFlow], [CategoryCurrencyAmount]) in
-                    let flows = followsList && !filter.listHasFlow
+                    let flows = followsList && !isWhole
                         ? try vault.flowOtherCurrencies(filter: filter)
                         : try vault.selectionFlowOtherCurrencies(accountIds: filter.accountIds, dateFrom: from, dateTo: to, respectInTotal: filter.respectInTotal)
                     let totals = try vault.categoryOtherSums(sumsRequest)
