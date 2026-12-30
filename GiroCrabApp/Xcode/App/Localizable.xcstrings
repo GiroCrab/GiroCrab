@@ -50378,7 +50378,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "“%@” is no longer in a group"
+            "value" : "“%@” is now ungrouped"
           }
         }
       }

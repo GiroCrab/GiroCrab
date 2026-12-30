@@ -288,6 +288,20 @@ final class AccountGroupsTests: XCTestCase {
         XCTAssertEqual(try account(.creditCard).userGroupUuid, visa.userGroupUuid)
     }
 
+    /// The message names the account: nothing may be left for an open Settings window or the next unlock.
+    func testLockingDropsTheMessage() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--fresh-vault"], environment: [:]))
+        let id = try XCTUnwrap(model.vault).createOfflineAccount(name: "Haushalt", kind: .cash, currency: "EUR", openingCents: 0)
+        model.reloadAll()
+        model.accountView = .byBank
+        model.moveAccount(id, to: nil)
+        XCTAssertEqual(model.toast?.contains("Haushalt"), true)
+
+        model.lock()
+        XCTAssertFalse(model.isUnlocked)
+        XCTAssertNil(model.toast)
+    }
+
     func testDropOnAccountRowInsertsAtThatPosition() throws {
         // drag & drop: dropping on row i calls moveAccount(_, to: group, at: i)
         let g = try XCTUnwrap(groups.first { $0.accounts.count >= 2 })
