@@ -255,6 +255,7 @@ impl FinTsConnector {
         // This account's own start, not the login's earliest: a dormant savings account must
         // not pull a current account's request beyond the 90 days banks serve without a TAN.
         let since = stored_since(start, &today(), self.st.caz_storage_days);
+        self.asked_since.clone_from(&since);
         let (from, to) = request_period(&since);
         let mut touchdown: Option<String> = None;
         let mut txs = Vec::new();
@@ -444,6 +445,7 @@ impl FinTsConnector {
             Self::ktv(acc)
         };
         let since = stored_since(start, &today(), self.st.kaz_storage_days);
+        self.asked_since.clone_from(&since);
         let (from, to) = request_period(&since);
         let mut touchdown: Option<String> = None;
         let mut data = Vec::<u8>::new();

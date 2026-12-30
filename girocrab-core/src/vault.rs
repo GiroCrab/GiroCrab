@@ -542,6 +542,8 @@ impl Vault {
         // before the deduplication, which folds such a login with its re-added twin
         let _ = crate::connectors::advanzia::rekey_gebuhrenfrei(conn);
         let _ = connections::deduplicate(conn);
+        // a restore that broke off before this left the logins it brought back listed for removal
+        let _ = Self::keep_stores_in_use(conn);
         // fold MoneyMoney accounts a merge added next to the bank account
         // that took them over (keeps bookings)
         let _ = crate::sync_merge::twins::fold_twins(conn);
@@ -608,13 +610,8 @@ impl Vault {
 
     /// Writes a consistent copy of the vault behind `conn` to `dest_path` (replacing it),
     /// encrypted with `key` (`x'…'` raw key or a password). The caller holds the
-    /// connection lock, so concurrent writes never end up half in the copy. `stopper` can end it.
-    fn export_to(
-        conn: &Connection,
-        dest_path: &str,
-        key: &str,
-        stopper: Option<&free_space::Stopper>,
-    ) -> Result<(), CoreError> {
+    /// connection lock, so concurrent writes never end up half in the copy.
+    fn export_to(conn: &Connection, dest_path: &str, key: &str) -> Result<(), CoreError> {
         for suffix in ["", "-wal", "-shm", "-journal"] {
             let p = format!("{dest_path}{suffix}");
             if std::path::Path::new(&p).exists() {
@@ -632,16 +629,12 @@ impl Vault {
         })?;
         conn.execute("ATTACH DATABASE ?1 AS snap KEY ?2", params![dest_path, key])?;
         Self::skip_disk_sync_in_tests(conn, "snap");
-        let export = || Self::export_at_once(conn, "SELECT sqlcipher_export('snap')");
-        let res = match stopper {
-            Some(stopper) => stopper.interruptible(conn, export),
-            None => export().map_err(CoreError::from),
-        }
-        .and_then(|()| {
-            Ok(conn.execute_batch(&format!("PRAGMA snap.user_version = {SCHEMA_VERSION}"))?)
+        let res = Self::export_at_once(conn, "SELECT sqlcipher_export('snap')").and_then(|()| {
+            conn.execute_batch(&format!("PRAGMA snap.user_version = {SCHEMA_VERSION}"))
         });
         let _ = conn.execute_batch("DETACH DATABASE snap");
-        res
+        res?;
+        Ok(())
     }
 
     pub fn path(&self) -> &str {
@@ -969,7 +962,7 @@ impl Vault {
     /// so concurrent writes never end up half in the copy.
     pub fn write_snapshot(&self, dest_path: String) -> Result<(), CoreError> {
         let raw_key = raw_key_sql("x'", &self.kept_key(), "'");
-        Self::export_to(&*self.db()?, &dest_path, &raw_key, None)
+        Self::export_to(&*self.db()?, &dest_path, &raw_key)
     }
 
     /// Number of rows changed through this vault since it was opened; the

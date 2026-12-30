@@ -28,6 +28,13 @@ fn open(path: &Path) -> Arc<Vault> {
     Vault::open(path.to_str().unwrap().into(), KEY.to_vec()).unwrap()
 }
 
+/// A connection that knows nothing of the app's file lock.
+fn open_as_other_program(path: &Path) -> Connection {
+    let other = Connection::open(path).unwrap();
+    Vault::apply_key(&other, &KEY).unwrap();
+    other
+}
+
 /// Demo data and 1 MB receipts, of which `deleted` were deleted again.
 fn vault_with_deleted(dir: &TempDir, deleted: i64) -> (Arc<Vault>, std::path::PathBuf) {
     let path = dir.join("v.girocrab");
@@ -139,6 +146,14 @@ fn the_file_shrinks_and_nothing_else_changes() {
         std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&path).unwrap()),
         file
     );
+    let settings = |conn: &Connection| -> (String, i64) {
+        let one = "SELECT * FROM pragma_journal_mode, pragma_busy_timeout";
+        conn.query_row(one, [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+    };
+    let as_opened = ("wal".to_owned(), 5000);
+    assert_eq!(settings(&v.db().unwrap()), as_opened);
+    assert_eq!(settings(&open_as_other_program(&path)), as_opened);
     assert!(
         !v.free_unused_space(PLENTY).unwrap(),
         "nothing left to free"
@@ -178,7 +193,16 @@ fn a_crash_at_any_point_loses_nothing() {
     let crashes = Arc::new(TempDir::new("free-space-crashes"));
     let (images, source) = (crashes.clone(), path.clone());
     let mut stages = 0;
+    let mut half_exported = false;
+    let staging = dir.join("v.girocrab.compact");
     on_stage(move |stage| {
+        if stage == "running" {
+            // once, with the first pages in the copy
+            if half_exported || size(&staging) == 0 {
+                return;
+            }
+            half_exported = true;
+        }
         stages += 1;
         let image = images.join(&format!("{stages}-{stage}"));
         std::fs::create_dir(&image).unwrap();
@@ -223,10 +247,10 @@ fn a_crash_at_any_point_loses_nothing() {
                 .to_owned(),
         );
         let staging = image.join("v.girocrab.compact");
-        assert!(staging.exists());
+        assert_eq!(staging.exists(), !image.ends_with("1-exporting"));
         assert!(
             !std::fs::read(&staging)
-                .unwrap()
+                .unwrap_or_default()
                 .starts_with(b"SQLite format 3")
         );
         let v = open(&image.join("v.girocrab"));
@@ -234,8 +258,14 @@ fn a_crash_at_any_point_loses_nothing() {
         assert_intact(&v, &expected);
     }
     assert!(
-        seen.iter()
-            .eq(["copied", "copying", "exported", "exporting", "flushing"]),
+        seen.iter().eq([
+            "copied",
+            "copying",
+            "exported",
+            "exporting",
+            "flushing",
+            "running"
+        ]),
         "{seen:?}"
     );
 }
@@ -249,7 +279,7 @@ fn stopping_ends_it_and_the_vault_opens_again() {
         let expected = contents(&v);
         let running = Arc::downgrade(&v);
         on_stage(move |stage| {
-            assert!(at != "exporting" || stage == at, "stop forgotten: {stage}");
+            assert!(at != "exporting" || stage != "exported", "stop forgotten");
             if stage == at {
                 running.upgrade().unwrap().stop_freeing_space();
             }
@@ -266,27 +296,22 @@ fn stopping_ends_it_and_the_vault_opens_again() {
     }
 }
 
-/// Stopped from another thread in the middle of a statement of the export.
+/// Stopped in the middle of a statement of the export.
 #[test]
 fn stopping_interrupts_the_export() {
     let dir = TempDir::new("free-space-interrupt");
     let (v, _path) = vault_with_deleted(&dir, 25);
     let expected = contents(&v);
-    on_stage(|stage| assert_eq!(stage, "exporting", "export was not interrupted"));
-    let staging = dir.join("v.girocrab.compact");
-    let other = v.clone();
-    let stopper = std::thread::spawn(move || {
-        let running = || other.space_stopper.running.lock().unwrap().is_some();
-        // the first pages are in the copy: the statement of the export is under way
-        while std::fs::metadata(&staging).map_or(0, |copy| copy.len()) == 0 {
-            std::thread::yield_now();
-        }
-        while running() {
-            other.stop_freeing_space();
+    let (staging, running) = (dir.join("v.girocrab.compact"), Arc::downgrade(&v));
+    on_stage(move |stage| {
+        assert_ne!(stage, "exported", "export was not interrupted");
+        // the first pages are in the copy
+        if stage == "running" && size(&staging) > 0 {
+            running.upgrade().unwrap().stop_freeing_space();
         }
     });
     assert!(v.free_unused_space(PLENTY).is_err());
-    stopper.join().unwrap();
+    HOOK.set(None);
     assert_intact(&v, &expected);
 }
 
@@ -332,9 +357,7 @@ fn a_failure_keeps_the_vault_usable() {
 
     on_stage(move |stage| {
         if stage == "exported" {
-            let other = Connection::open(&path).unwrap();
-            Vault::apply_key(&other, &KEY).unwrap();
-            other
+            open_as_other_program(&path)
                 .execute("INSERT INTO settings(key, value) VALUES ('other', '1')", [])
                 .unwrap();
         }
@@ -343,4 +366,95 @@ fn a_failure_keeps_the_vault_usable() {
     assert_eq!(v.get_setting("other".into()).unwrap().as_deref(), Some("1"));
     HOOK.set(None);
     v.set_setting("after".into(), "1".into()).unwrap();
+}
+
+/// Another program with the key is in the middle of saving when the copy is to be taken over:
+/// what it saves stays.
+#[test]
+fn what_another_program_saves_meanwhile_stays() {
+    let dir = TempDir::new("free-space-other");
+    let (v, path) = vault_with_deleted(&dir, 25);
+    let (sender, saving) = std::sync::mpsc::channel();
+    on_stage(move |stage| {
+        if stage == "exported" {
+            let other = open_as_other_program(&path);
+            other
+                .execute_batch(
+                    "BEGIN IMMEDIATE; INSERT INTO settings(key, value) VALUES ('other', '1')",
+                )
+                .unwrap();
+            let save = move || {
+                std::thread::sleep(Duration::from_millis(300));
+                other.execute_batch("COMMIT").unwrap();
+            };
+            sender.send(std::thread::spawn(save)).unwrap();
+        }
+    });
+    let res = v.free_unused_space(PLENTY);
+    HOOK.set(None);
+    saving.recv().unwrap().join().unwrap();
+    assert_eq!(v.get_setting("other".into()).unwrap().as_deref(), Some("1"));
+    assert!(res.is_err());
+    let expected = contents(&v);
+    assert!(v.free_unused_space(PLENTY).unwrap(), "the next time");
+    assert_intact(&v, &expected);
+}
+
+/// Another program still reads when the log is to be moved into the file: that waits until the
+/// vault is closed, and nothing is lost.
+#[test]
+fn a_reader_in_another_program_only_delays_it() {
+    let dir = TempDir::new("free-space-reader");
+    let (v, path) = vault_with_deleted(&dir, 25);
+    let (expected, before) = (contents(&v), size(&path));
+    let reader = open_as_other_program(&path);
+    let accounts = || -> i64 {
+        reader
+            .query_row("SELECT count(*) FROM accounts", [], |r| r.get(0))
+            .unwrap()
+    };
+    reader.execute_batch("BEGIN").unwrap();
+    let read = accounts();
+    assert!(v.free_unused_space(PLENTY).is_err());
+    assert_intact(&v, &expected);
+    assert_eq!(accounts(), read);
+    drop(reader);
+    v.set_setting("after".into(), "1".into()).unwrap();
+    let expected = contents(&v);
+    drop(v);
+    assert!(leftovers(&path).is_empty());
+    assert!(size(&path) + 24_000_000 < before);
+    assert_intact(&open(&path), &expected);
+}
+
+/// A vault from SQLCipher 3 has small pages, which a backup cannot change: no work for nothing.
+#[test]
+fn a_vault_with_other_pages_is_left_alone() {
+    let dir = TempDir::new("free-space-pages");
+    let path = dir.join("v.girocrab");
+    {
+        let old = Connection::open(&path).unwrap();
+        Vault::apply_key(&old, &KEY).unwrap();
+        old.query_row("PRAGMA cipher_compatibility = 3", [], |_| Ok(()))
+            .ok();
+        old.execute_batch("CREATE TABLE alt(x); DROP TABLE alt")
+            .unwrap();
+    }
+    let v = open(&path);
+    v.db()
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE big(x); INSERT INTO big VALUES (randomblob(25000000)); DROP TABLE big",
+        )
+        .unwrap();
+    on_stage(|stage| panic!("started: {stage}"));
+    assert!(!v.free_unused_space(PLENTY).unwrap());
+    let state = "SELECT page_size + 0, freelist_count FROM pragma_page_size, pragma_freelist_count";
+    let (page_size, unused): (i64, i64) = v
+        .db()
+        .unwrap()
+        .query_row(state, [], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap();
+    assert_eq!(page_size, 1024);
+    assert!(unused * page_size > MIN_UNUSED_BYTES);
 }

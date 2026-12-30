@@ -84,10 +84,16 @@ final class KeyAdoptionTests: XCTestCase {
 
         var storedKey: Data?
         model.recoveryVaultURLOverride = url
-        model.storeRecoveredKeyHandler = { storedKey = $0 }
+        AppDefaults.store.set(true, forKey: AppModel.vaultBackedUpKey) // backed up once
+        defer { AppDefaults.store.removeObject(forKey: AppModel.vaultBackedUpKey) }
+        model.storeRecoveredKeyHandler = {
+            XCTAssertFalse(AppDefaults.store.bool(forKey: AppModel.vaultBackedUpKey), "forgotten before the new key is usable (#3032)")
+            storedKey = $0
+        }
         model.vaultState = .failed(VaultKeyManager.KeyError.keyMissing.localizedDescription)
         XCTAssertTrue(model.isMissingKeyRecoveryAllowed)
 
+        AppDefaults.store.set(true, forKey: AppModel.vaultBackedUpKey)
         model.adoptSyncKey(key.base64EncodedString())
         for _ in 0..<50 where model.keyAdoption == .working {
             try await Task.sleep(for: .milliseconds(50))
@@ -95,6 +101,7 @@ final class KeyAdoptionTests: XCTestCase {
 
         XCTAssertEqual(model.keyAdoption, .done)
         XCTAssertEqual(storedKey, key)
+        XCTAssertFalse(AppDefaults.store.bool(forKey: AppModel.vaultBackedUpKey), "reminds again (#3032)")
         XCTAssertEqual(model.vaultState, .open)
         XCTAssertTrue(model.hasOwnVault)
         model.stopAutoSync()
@@ -148,6 +155,8 @@ final class KeyAdoptionTests: XCTestCase {
         model.storeRecoveredKeyHandler = { storedKey = $0 }
         model.vaultState = .failed(VaultKeyManager.KeyError.keyMissing.localizedDescription)
 
+        AppDefaults.store.set(true, forKey: AppModel.vaultBackedUpKey)
+        defer { AppDefaults.store.removeObject(forKey: AppModel.vaultBackedUpKey) }
         model.adoptSyncKey(Data(repeating: 0x22, count: 32).base64EncodedString())
         for _ in 0..<50 where model.keyAdoption == .working {
             try await Task.sleep(for: .milliseconds(50))
@@ -155,6 +164,7 @@ final class KeyAdoptionTests: XCTestCase {
 
         guard case .failed = model.keyAdoption else { return XCTFail("expected .failed, got \(model.keyAdoption)") }
         XCTAssertNil(storedKey)
+        XCTAssertTrue(AppDefaults.store.bool(forKey: AppModel.vaultBackedUpKey), "the key did not change")
         XCTAssertFalse(model.hasOwnVault)
     }
 }

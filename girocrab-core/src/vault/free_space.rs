@@ -6,15 +6,19 @@
 //! API, like a restore: one transaction in the write-ahead log. Until it is committed the
 //! file holds the old state, afterwards the new one, whenever the app or the power goes.
 
-use std::sync::PoisonError;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
+use rusqlite::Connection;
 use rusqlite::backup::{Backup, StepResult};
-use rusqlite::{Connection, InterruptHandle};
 
 use super::backup::remove_with_sidecars;
-use super::{CoreError, CoreResult, Mutex, Vault, raw_key_sql};
+use super::{CoreError, CoreResult, Vault, raw_key_sql};
 
+/// SQLCipher 4 writes the working copy with this page size. A backup cannot change the page size of
+/// a vault, so one from SQLCipher 3 stays as it is.
+const PAGE_SIZE: i64 = 4096;
 /// Less than this is not worth rewriting the vault (decision in #4113).
 const MIN_UNUSED_BYTES: i64 = 20_000_000;
 /// Stays free on the disk beside the two copies the work needs for a moment.
@@ -22,34 +26,11 @@ const DISK_RESERVE_BYTES: i64 = 100_000_000;
 
 /// Ends a running `free_unused_space` from another thread.
 #[derive(Default)]
-pub(super) struct Stopper {
-    stopped: AtomicBool,
-    /// Set only during the export, so that stopping never breaks off any other call.
-    running: Mutex<Option<InterruptHandle>>,
-}
+pub(super) struct Stopper(Arc<AtomicBool>);
 
 impl Stopper {
-    fn set_running(&self, handle: Option<InterruptHandle>) {
-        *self.running.lock().unwrap_or_else(PoisonError::into_inner) = handle;
-    }
-
-    /// Runs `export`, which a stop interrupts. Nothing else may run in it: SQLite forbids other
-    /// calls on the target of a running `Backup`, and a checkpoint cut short takes longer in the end.
-    pub(super) fn interruptible(
-        &self,
-        conn: &Connection,
-        export: impl FnOnce() -> rusqlite::Result<()>,
-    ) -> CoreResult<()> {
-        self.set_running(Some(conn.get_interrupt_handle()));
-        at_stage("exporting");
-        // SQLite forgets an interrupt that comes before the statement
-        let res = self.check().and_then(|()| Ok(export()?));
-        self.set_running(None);
-        res
-    }
-
     fn check(&self) -> CoreResult<()> {
-        if self.stopped.load(Ordering::SeqCst) {
+        if self.0.load(Ordering::SeqCst) {
             return Err(broken_off("stopped"));
         }
         Ok(())
@@ -86,16 +67,18 @@ impl Vault {
         let Some(staging) = staging_path(&self.path) else {
             return Ok(false);
         };
+        self.space_stopper.check()?;
         let mut main = self.db()?;
-        let (unused, used): (i64, i64) = main.query_row(
-            "SELECT freelist_count * page_size, (page_count - freelist_count) * page_size
+        let (unused, used, page_size): (i64, i64, i64) = main.query_row(
+            // SQLCipher answers with the page size as text
+            "SELECT freelist_count * page_size, (page_count - freelist_count) * page_size, page_size + 0
              FROM pragma_freelist_count, pragma_page_count, pragma_page_size",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
         // the working copy and the write-ahead log hold what is in use once each
         let needed = (2 * used + DISK_RESERVE_BYTES).unsigned_abs();
-        if unused < MIN_UNUSED_BYTES || free_disk_bytes < needed {
+        if page_size != PAGE_SIZE || unused < MIN_UNUSED_BYTES || free_disk_bytes < needed {
             return Ok(false);
         }
         let res = self.rewrite_via(&staging, &mut main);
@@ -106,46 +89,68 @@ impl Vault {
     /// Ends a running `free_unused_space` soon and lets no other start on this open vault: it is
     /// to be opened again, or the app is about to quit.
     pub fn stop_freeing_space(&self) {
-        self.space_stopper.stopped.store(true, Ordering::SeqCst);
-        let running = &self.space_stopper.running;
-        if let Some(handle) = &*running.lock().unwrap_or_else(PoisonError::into_inner) {
-            handle.interrupt();
-        }
+        self.space_stopper.0.store(true, Ordering::SeqCst);
     }
 }
 
 impl Vault {
     fn rewrite_via(&self, staging: &str, main: &mut Connection) -> CoreResult<()> {
-        self.space_stopper.check()?;
-        let before = self.data_stamp(main);
-        let key = raw_key_sql("x'", &self.kept_key(), "'");
-        Self::export_to(main, staging, &key, Some(&self.space_stopper))?;
+        // The file lock keeps other instances of the app out, not a database tool. A connection of
+        // its own sees what such a tool saves, also while `main` is the target of the backup and
+        // must not be used.
+        let guard = Connection::open(&self.path)?;
+        Self::apply_key(&guard, &self.kept_key())?;
+        let before = data_version(&guard)?;
+        at_stage("exporting");
+        // Asked every few steps of a statement, so a stop counts whenever it comes. Not for the
+        // rest of the work: a checkpoint cut short only leaves it to the next opening.
+        let stopped = self.space_stopper.0.clone();
+        let stop = move || {
+            at_stage("running");
+            stopped.load(Ordering::SeqCst)
+        };
+        main.progress_handler(20, Some(stop))?;
+        let exported = Self::export_to(main, staging, &raw_key_sql("x'", &self.kept_key(), "'"));
+        main.progress_handler(0, None::<fn() -> bool>)?;
+        exported?;
         let copy = Connection::open(staging)?;
         Self::apply_key(&copy, &self.kept_key())?;
         // The whole file is written anew: on Apple systems only this waits until the drive has it.
         main.execute_batch("PRAGMA fullfsync = ON; PRAGMA checkpoint_fullfsync = ON;")?;
+        // whoever else uses the file goes first: no waiting, which a stop could not end
+        main.busy_timeout(Duration::ZERO)?;
         at_stage("exported");
-        // the file lock keeps other instances of the app out, not a database tool
-        let copied = if self.data_stamp(main) == before {
-            self.copy_back(&copy, main)
-        } else {
-            Err(broken_off("changed meanwhile"))
-        };
+        let copied = self.copy_back(&copy, main, || Ok(data_version(&guard)? == before));
         // committed: moving the log into the file is what makes it smaller. A stop waits for it.
-        // After a crash the log is still valid and the next opening goes on with it.
+        // After a crash or with a reader in another program the log stays valid; closing or the
+        // next opening goes on with it.
         let flushed = copied.and_then(|()| {
             match main.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))? {
                 0 => Ok(()),
                 _busy => Err(broken_off("in use")),
             }
         });
+        main.busy_timeout(Duration::from_secs(5))?; // what rusqlite sets on opening
         main.execute_batch("PRAGMA fullfsync = OFF; PRAGMA checkpoint_fullfsync = OFF;")?;
         flushed
     }
 
     /// Dropping an unfinished `Backup` rolls the vault back.
-    fn copy_back(&self, copy: &Connection, main: &mut Connection) -> CoreResult<()> {
+    fn copy_back(
+        &self,
+        copy: &Connection,
+        main: &mut Connection,
+        unchanged: impl FnOnce() -> CoreResult<bool>,
+    ) -> CoreResult<()> {
         let backup = Backup::new(copy, main)?;
+        // The first step takes the write lock, here without copying a page. Only from then on
+        // nobody else can save, so only then it is certain that the copy is up to date.
+        if !matches!(backup.step(0)?, StepResult::More) {
+            return Err(broken_off("in use"));
+        }
+        if !unchanged()? {
+            return Err(broken_off("changed meanwhile"));
+        }
         loop {
             self.space_stopper.check()?;
             match backup.step(256)? {
@@ -158,6 +163,11 @@ impl Vault {
         at_stage("copied");
         Ok(())
     }
+}
+
+/// Moves whenever another connection than `conn` saved something.
+fn data_version(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.pragma_query_value(None, "data_version", |r| r.get(0))
 }
 
 #[cfg(not(test))]

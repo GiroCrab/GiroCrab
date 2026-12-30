@@ -28,9 +28,11 @@ pub(crate) const MIN_BACKUP_PASSWORD_CHARS: usize = 8;
 /// drops what an older backup still holds, so a backup file can
 /// never repoint a bank endpoint that later receives a PIN, nor bring back a local
 /// API key that was revoked or replaced after the backup was written.
+// Also the browser data of deleted logins the app still has to remove on this device.
 const DEVICE_SETTINGS_WHERE: &str = "key LIKE 'fints.url.%' OR key LIKE 'fints.tan_medium.%' \
      OR key LIKE 'fints.customer_id.%' \
-     OR key LIKE 'pin.%' OR key = 'sync.psd2_auto_hours' OR key = 'local_api.scope'";
+     OR key LIKE 'pin.%' OR key = 'sync.psd2_auto_hours' OR key = 'local_api.scope' \
+     OR key IN ('web.portal_store.removed', 'web.portal_store.removed_orders')";
 
 #[cfg(test)]
 #[test]
@@ -234,7 +236,7 @@ impl Vault {
         let staging = format!("{}.backup", self.path);
         let res = self
             .db()
-            .and_then(|conn| Self::export_to(&conn, &staging, &password, None))
+            .and_then(|conn| Self::export_to(&conn, &staging, &password))
             .and_then(|()| drop_device_settings(&staging, &password))
             .and_then(|()| copy_private(&staging, &dest_path));
         remove_with_sidecars(&staging);
@@ -447,6 +449,7 @@ impl Vault {
         // Everything that can fail happens before the vault is touched (#4049).
         Self::migrate(&mut tmp)?;
         Self::restored_life_wins(&tmp)?;
+        Self::keep_stores_in_use(&tmp)?;
 
         // with the connection held: a price load of the old state writes nothing into the restored one
         self.cancel_price_load();
