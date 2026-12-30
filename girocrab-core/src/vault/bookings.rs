@@ -2788,8 +2788,9 @@ impl Vault {
 /// chosen, else EUR.
 fn net_currency(db: &rusqlite::Connection, filter: &BookingFilter) -> Result<String, CoreError> {
     use rusqlite::OptionalExtension;
-    let currency: Option<String> = match filter.account_ids[..] {
-        [id] => db
+    let currency: Option<String> = match filter.account_ids.split_first() {
+        // the same id twice is one account (`sum_account_count`)
+        Some((id, rest)) if rest.iter().all(|other| other == id) => db
             .query_row("SELECT currency FROM accounts WHERE id = ?1", [id], |r| {
                 r.get(0)
             })

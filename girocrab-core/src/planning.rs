@@ -1791,6 +1791,7 @@ mod tests {
         assert_eq!(net(vec![food, trip], vec![], false), (-5_00, usd(-40_00)));
         // one account: its own currency is the sum
         assert_eq!(net(vec![food], vec![dollars], false), (-38_00, vec![]));
+        assert_eq!(net(vec![food], vec![dollars; 2], false), (-38_00, vec![]));
         // also with a booking in another one; without a currency it is in the account's
         tx(&v, "euro", "2025-03-02", -7_00, Some(food));
         let set = |sql: &str| v.db().unwrap().execute(sql, []).unwrap();
