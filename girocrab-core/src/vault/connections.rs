@@ -325,9 +325,12 @@ fn keep_live_copy(conn: &Connection, keep: i64, dup: i64) -> CoreResult<()> {
             // a third copy may still be in use: then the bookings deleted together with either
             // of these two come back, and the account counts as created after both deletions
             let newer = keep_ms.max(dup_ms);
-            // a booking deleted on its own at that very moment in the other copy stays deleted
+            // a booking deleted on its own at that very moment in the other copy stays deleted,
+            // one the bank withdrew (`withdraw_booking`) can still come back
             conn.execute(
-                "UPDATE transactions SET deleted_ms = ?1 + 1 WHERE deleted_ms = ?1
+                "UPDATE transactions SET deleted_ms = ?1 + 1,
+                        advanzia_hold_ms = advanzia_hold_ms - (advanzia_hold_ms = -deleted_ms)
+                  WHERE deleted_ms = ?1
                     AND ((account_id = ?2 AND ?1 != ?3) OR (account_id = ?4 AND ?1 != ?5))",
                 params![newer, keep, keep_ms, dup, dup_ms],
             )?;
@@ -2101,6 +2104,7 @@ mod tests {
                  VALUES ({id}, 'with-{id}', '2026-11-01', -100, {deleted}),
                         ({id}, 'alone-{id}', '2026-11-02', -200, 40),
                         ({id}, 'late-{id}', '2026-11-03', -300, {ahead});
+                 UPDATE transactions SET advanzia_hold_ms = -deleted_ms WHERE external_id = 'late-{id}';
                  UPDATE accounts SET archived_unix = 1, archived_ms = deleted_ms + 5000
                   WHERE id = {id} AND deleted_ms = {ahead};
                  DELETE FROM transactions WHERE external_id = 'late-{id}'
@@ -2141,6 +2145,11 @@ mod tests {
             add(&peer, second, Some(ahead));
             assert_eq!(v.deduplicate_bank_connections().unwrap(), 2);
             assert_eq!(shown(&v), all, "live {live}");
+            // the ones withdrawn by the bank can still come back
+            let fixed = "SELECT count(*) FROM transactions
+                          WHERE advanzia_hold_ms < 0 AND deleted_ms != -advanzia_hold_ms";
+            let fixed: i64 = v.db().unwrap().query_row(fixed, [], |r| r.get(0)).unwrap();
+            assert_eq!(fixed, 0, "live {live}");
             // no later than needed: another device may have created it again right after
             let created = "SELECT created_ms FROM accounts WHERE deleted_ms IS NULL";
             let created: i64 = v
