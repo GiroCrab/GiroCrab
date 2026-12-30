@@ -418,8 +418,9 @@ public final class AppModel {
             loadScopeCategories()
             listLimit = Self.defaultListLimit
             if scope == .investments, dashboardStale { loadDashboard() }
-            // A selection still loading in the background has to pick up the new scope.
-            reloadListInBackground()
+            // A selection still loading in the background has to pick up the new scope. The investments know
+            // no opened group: the tiles change with it between the group and the whole selection.
+            reloadListInBackground(withTiles: !grouping.path.isEmpty && (scope == .investments || oldValue == .investments))
         }
     }
     var period: Period = .all {

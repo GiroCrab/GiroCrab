@@ -540,13 +540,20 @@ final class BookingGroupingModelTests: XCTestCase {
     /// The investments have their own chart: without the path nothing would say why the list is short.
     func testAnotherScopeWithoutGroupsShowsTheWholeList() async throws {
         let model = demo(), group = try await openLargest(.category, model)
+        func tiles() -> [Int64] { model.selectionFlow.map { [$0.0, $0.1, $0.2] } ?? [] }
+        let groupTiles = tiles()
         model.scope = .investments
         await settle(model)
         XCTAssertFalse(model.showsGroups)
         XCTAssertNil(model.currentFilter.side)
         XCTAssertNil(model.currentFilter.categoryId)
+        let shown = tiles()
+        model.reloadSelectionKPIs()
+        XCTAssertEqual(shown, tiles(), "the whole selection")
+        XCTAssertNotEqual(shown, groupTiles)
         model.scope = .all
         await settle(model)
+        XCTAssertEqual(tiles(), groupTiles)
         XCTAssertEqual(model.grouping.path.map(\.key), [group.key], "back where it was")
         XCTAssertEqual(model.page?.totalCount, UInt32(model.bookings.count))
         XCTAssertNotNil(model.currentFilter.side)

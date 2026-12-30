@@ -1199,10 +1199,11 @@ extension AppModel {
 
     /// The search text only narrows the list, and the KPIs where they count it (`kpiFollowsList`): the
     /// history and merchant data do not depend on it, so just the page reloads, in the background.
-    func reloadListInBackground() {
+    /// `withTiles`: they follow the list only before or only after the change, so everything reloads.
+    func reloadListInBackground(withTiles: Bool = false) {
         // another search: same rule as a status change (#1696)
         dropMultiSelection(keepingPendingSelectAll: true)
-        if selectionLoadTask != nil { startSelectionLoad() } else { reloadScopeBookings() }
+        if withTiles || selectionLoadTask != nil { startSelectionLoad() } else { reloadScopeBookings() }
     }
 
     /// Let the segmented control finish updating immediately. Database work
