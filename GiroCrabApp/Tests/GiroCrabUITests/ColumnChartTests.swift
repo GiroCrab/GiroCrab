@@ -139,6 +139,36 @@ final class ColumnChartTests: XCTestCase {
         XCTAssertNil(meant(150, "c"))
     }
 
+    /// What lights up is the column a click opens; without a click the whole period.
+    @MainActor func testThePointerLightsTheColumnAClickOpens() throws {
+        let pieces = [PeriodColumns.Piece(period: "a", lane: 0, name: "in", cents: 60_00, color: .red),
+                      .init(period: "a", lane: 1, name: "out", cents: 40_00, color: .blue)]
+        let layout = PeriodColumns.Layout(plot: layout.plot, zero: 100, unit: 1, periods: ["a", "b"], lanes: 2)
+        let placed = PeriodColumns.Column.columns(pieces).compactMap(layout.place)
+        for (tap, lanes) in [({ _ in }, [0, 1]), (nil, [nil, nil])] as [(((PeriodColumns.Piece) -> Void)?, [Int?])] {
+            let pointer = ColumnPointer()
+            let chart = PeriodColumns(periods: [.init(key: "a", title: "Jan"), .init(key: "b", title: "Feb")], pieces: pieces, lanes: 2,
+                                      currency: "EUR", pointer: pointer, tap: tap)
+            for (column, lane) in zip(placed, lanes) {
+                chart.follow(CGPoint(x: column.frame.midX, y: 5), layout, placed, card: .zero)
+                XCTAssertEqual(pointer.period, "a")
+                XCTAssertEqual(pointer.lane, lane)
+                XCTAssertEqual(placed.map(pointer.isFaded), lane.map { lane in [0, 1].map { $0 != lane } } ?? [false, false])
+            }
+            chart.follow(CGPoint(x: 150, y: 5), layout, placed, card: .zero)
+            XCTAssertNil(pointer.period, "nothing to show or to open")
+        }
+    }
+
+    /// VoiceOver has no place to click at: it is offered every column that is there.
+    @MainActor func testVoiceOverCanChooseTheColumn() {
+        let chart = PeriodColumns(periods: [.init(key: "a", title: "Jan"), .init(key: "b", title: "Feb")],
+                                  pieces: [piece("a", 60, lane: 0), piece("a", 40, lane: 1), piece("b", 0, lane: 0), piece("b", 5, lane: 1)],
+                                  lanes: 2, currency: "EUR", pointer: ColumnPointer(), tap: { _ in })
+        XCTAssertEqual(chart.choices("a").map(\.lane), [0, 1])
+        XCTAssertEqual(chart.choices("b").map(\.lane), [1])
+    }
+
     func testThePeriodUnderThePointer() {
         XCTAssertEqual(layout.period(at: CGPoint(x: 99, y: 5)), "a")
         XCTAssertEqual(layout.period(at: CGPoint(x: 101, y: 5)), "b")

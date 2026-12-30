@@ -135,20 +135,22 @@ struct ColumnLegendItem<Name: View>: View {
 /// The height of a column chart without its legend. On the iPhone and iPad it grows with the text, so that the names below do
 /// not take the place of the columns; on the Mac the window decides (`ChartArea`).
 private struct ColumnChartHeight: ViewModifier {
+    let least: CGFloat
     @Environment(\.chartAreaHeight) private var chartAreaHeight
     @ScaledMetric(relativeTo: .caption2) private var textScale = 1.0
 
     func body(content: Content) -> some View {
         #if os(iOS)
-        content.frame(height: max(chartAreaHeight, ColumnChart.leastHeight(textScale)))
+        content.frame(height: max(chartAreaHeight, least, ColumnChart.leastHeight(textScale)))
         #else
-        content.frame(height: chartAreaHeight)
+        content.frame(height: max(chartAreaHeight, least))
         #endif
     }
 }
 
 extension View {
-    func columnChartHeight() -> some View { modifier(ColumnChartHeight()) }
+    /// `least`: for a chart that scrolls with the list and does not have to leave it room.
+    func columnChartHeight(least: CGFloat = 0) -> some View { modifier(ColumnChartHeight(least: least)) }
 
     /// The look of a card at the pointer.
     func hoverCard() -> some View {

@@ -785,13 +785,31 @@ struct CashflowCard: View {
     /// The bookings behind one column.
     private func open(_ column: PeriodColumns.Piece) {
         guard loadedContext == calculationContext, let row = rows.first(where: { $0.key == column.period }) else { return }
-        let isIncome = column.lane == 0
+        let isIncome = Self.isIncome(column)
         selectedBar = CashflowBarSelection(granularity: granularity, key: row.key,
                                            displayLabel: label(row.key), income: isIncome,
                                            expectedCents: isIncome ? row.incomeCents : row.expenseCents,
                                            vaultRevision: model.vaultRevision,
                                            accountIds: accountIds,
                                            respectInTotal: model.sidebarSelection?.usesTotalsContext ?? true)
+    }
+
+    /// Income left, expenses right.
+    static func pieces(_ row: PeriodCashflow, palette: ChartColorPalette) -> [PeriodColumns.Piece] {
+        [.init(period: row.key, lane: 0, name: String(localized: "Einnahmen"), cents: row.incomeCents, color: palette.income),
+         .init(period: row.key, lane: 1, name: String(localized: "Ausgaben"), cents: row.expenseCents, color: palette.expense)]
+    }
+
+    static func isIncome(_ column: PeriodColumns.Piece) -> Bool { column.lane == 0 }
+
+    /// The key of the period a day is in, as in `PeriodCashflow.key`.
+    static func key(of day: String, _ granularity: PeriodGranularity) -> String {
+        let year = String(day.prefix(4)), month = Int(day.dropFirst(5).prefix(2)) ?? 1
+        return switch granularity {
+        case .month: String(day.prefix(7))
+        case .quarter: "\(year)-Q\((month + 2) / 3)"
+        case .year: year
+        }
     }
 
     /// Income, expenses and the balance of one period, at the pointer.
@@ -808,6 +826,7 @@ struct CashflowCard: View {
         let palette = ChartColorPalette(rawValue: paletteRaw) ?? .girocrab
         let income = String(localized: "Einnahmen")
         let expense = String(localized: "Ausgaben")
+        let running = Self.key(of: DateText.iso(Date()), loadedGranularity ?? granularity)
         VStack(alignment: .leading, spacing: ViewLayout.sectionSpacing) {
             CardHeader(title: "Cashflow", collapsed: $collapsed) {
                 if collapsed {
@@ -850,14 +869,11 @@ struct CashflowCard: View {
             .foregroundStyle(BandText.secondary)
             .accessibilityHidden(true)   // the chart descriptor names both series
             PeriodColumns(
-                periods: rows.map { .init(key: $0.key, title: label($0.key), isRunning: $0.key == rows.last?.key) },
-                pieces: rows.flatMap { row -> [PeriodColumns.Piece] in
-                    [.init(period: row.key, lane: 0, name: income, cents: row.incomeCents, color: palette.income),
-                     .init(period: row.key, lane: 1, name: expense, cents: row.expenseCents, color: palette.expense)]
-                },
+                periods: rows.map { .init(key: $0.key, title: label($0.key), isRunning: $0.key == running) },
+                pieces: rows.flatMap { Self.pieces($0, palette: palette) },
                 lanes: 2, currency: currency, pointer: pointer, tap: open
             )
-            .columnChartHeight()
+            .columnChartHeight(least: 124)
             .accessibilityLabel("Cashflow")
             .accessibilityChartDescriptor(BarChartDescriptor(
                 title: String(localized: "Cashflow"),
@@ -871,6 +887,8 @@ struct CashflowCard: View {
                     .init(name: expense, values: rows.map { Double($0.expenseCents) / 100 }),
                 ]
             ))
+            // the height of the columns gives the amounts away; hidden, VoiceOver does not read them either
+            .sensitive(.amounts)
             }
         }
         .columnCard(pointer) { period in

@@ -19,6 +19,12 @@ final class ColumnPointer {
         if period != nil, self.point != point { self.point = point }
     }
 
+    /// Which columns step back. Asked before drawing: a `Canvas` does not notice that the pointer moved.
+    var isFaded: (PeriodColumns.Placed) -> Bool {
+        let period = period, lane = lane
+        return { column in period != nil && (column.period != period || lane != nil && column.lane != lane) }
+    }
+
     /// A tap: a second one on the same period puts the card away.
     func toggle(_ period: String?, at point: CGPoint) { move(to: self.period == period && !isHovering ? nil : period, at: point) }
 }
@@ -106,19 +112,16 @@ struct PeriodColumns: View {
                     let layout = Layout(plot: plot, zero: plot.minY + zero, unit: zero - one, periods: periods.map(\.key), lanes: lanes)
                     YearLines(years: years.compactMap { year in layout.start(of: year.key).map { ($0, year.isNamed ? String(year.key.prefix(4)) : "") } }, plot: plot, textScale: textScale)
                     let placed = columns.compactMap { layout.place($0) }
-                    let meant = { (point: CGPoint) in tap == nil ? nil : layout.period(at: point).flatMap { Placed.nearest(to: point.x, in: $0, of: placed) } }
                     PlacedColumns(columns: placed, sums: showsSums ? currency : nil, pointer: pointer)
                     Color.clear.contentShape(Rectangle())
-                        .onTapGesture { point in
-                            if let tap { return meant(point).map(tap) ?? () }
-                            #if os(iOS)
-                            pointer.toggle(period(at: point, layout, in: columns), at: cardPoint(point, geo))
-                            #endif
-                        }
+                        .gesture(SpatialTapGesture().onEnded { click in
+                            if let tap { return meant(click.location, layout, in: placed).map(tap) ?? () }
+                            pointer.toggle(period(at: click.location, layout, in: placed), at: cardPoint(click.location, geo))
+                        }, isEnabled: takesClicks)
                         .onContinuousHover { phase in
                             guard case .active(let point) = phase else { pointer.isHovering = false; return pointer.move(to: nil) }
                             pointer.isHovering = true
-                            pointer.move(to: period(at: point, layout, in: columns), lane: meant(point)?.lane, at: cardPoint(point, geo))
+                            follow(point, layout, placed, card: cardPoint(point, geo))
                         }
                 }
             }
@@ -127,6 +130,11 @@ struct PeriodColumns: View {
             ForEach(periods, id: \.key) { period in
                 Text(verbatim: spokenName(period))
                     .accessibilityValue(spoken(period.key))
+                    .accessibilityActions {
+                        if let tap {
+                            ForEach(choices(period.key), id: \.lane) { piece in Button(piece.name) { tap(piece) } }
+                        }
+                    }
             }
         }
         // the card stands where the pointer was: not over another size, other data or a chart that comes back
@@ -146,8 +154,29 @@ struct PeriodColumns: View {
         return shown.isEmpty ? amount(0) : shown.formatted(.list(type: .and, width: .narrow))
     }
 
+    /// What VoiceOver offers to open: the columns side by side in a period.
+    func choices(_ period: String) -> [Piece] { pieces.filter { $0.period == period && $0.cents != 0 } }
+
+    /// On the Mac a click without `tap` belongs to what is behind the chart.
+    private var takesClicks: Bool {
+        #if os(iOS)
+        true
+        #else
+        tap != nil
+        #endif
+    }
+
+    /// The pointer is at `point`: the card shows its period, and the column a click opens stands out.
+    func follow(_ point: CGPoint, _ layout: Layout, _ columns: [Placed], card: CGPoint) {
+        pointer.move(to: period(at: point, layout, in: columns), lane: meant(point, layout, in: columns)?.lane, at: card)
+    }
+
+    private func meant(_ point: CGPoint, _ layout: Layout, in columns: [Placed]) -> Piece? {
+        tap == nil ? nil : layout.period(at: point).flatMap { Placed.nearest(to: point.x, in: $0, of: columns) }
+    }
+
     /// The period under a point; one without a column has nothing to show.
-    private func period(at point: CGPoint, _ layout: Layout, in columns: [Column]) -> String? {
+    private func period(at point: CGPoint, _ layout: Layout, in columns: [Placed]) -> String? {
         layout.period(at: point).flatMap { period in columns.contains { $0.period == period } ? period : nil }
     }
 
@@ -270,8 +299,7 @@ private struct PlacedColumns: View {
     let pointer: ColumnPointer
 
     var body: some View {
-        let period = pointer.period, lane = pointer.lane
-        let isFaded = { (column: PeriodColumns.Placed) in period != nil && (column.period != period || lane != nil && column.lane != lane) }
+        let isFaded = pointer.isFaded
         ZStack(alignment: .topLeading) {
             Canvas { context, _ in
                 for column in columns {

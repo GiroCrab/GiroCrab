@@ -270,10 +270,11 @@ abgeleitet von den [Ausschüttungen](docs/AUSSCHUETTUNGEN_UI.md):
 - **Zeitraum** darunter, der laufende mit „bis heute“. Reicht die Breite nicht, steht nur jeder zweite, dritte … Name. Beginnen
   dabei mindestens zwei Jahre, stehen stattdessen die Jahre rechts einer gestrichelten Linie am Jahresanfang. Reicht die Höhe
   nicht, entfallen „bis heute“ und die Beträge.
-- **Höhe:** `.columnChartHeight()`, ohne die Legende. Auf iPhone und iPad wächst sie mit der Schriftgröße.
+- **Höhe:** `.columnChartHeight()`, ohne die Legende, mit `least:` nie niedriger (Cashflow, der mit der Liste scrollt). Auf iPhone und iPad wächst sie mit der Schriftgröße.
 - **Legende** darüber, ab zwei Farben.
 - **Hervorheben:** Die übrigen Zeiträume verblassen auf 40 %, eine Karte am Zeiger nennt die Beträge (`.columnCard`), auf iPhone
-  und iPad nach einem Tipp. Ein Zeitraum ohne Säule hat keine Karte.
+  und iPad nach einem Tipp. Ein Zeitraum ohne Säule hat keine Karte. Öffnet ein Klick oder Tipp etwas (`tap`), verblasst auch die
+  andere Säule des Zeitraums, auf iPhone und iPad entfällt die Karte, und VoiceOver bietet jede Säule als Aktion an.
 - **VoiceOver** liest jeden Zeitraum mit den Namen und Beträgen seiner Stücke.
 
 Swift Charts liefert nur Skala und Namen, die Säulen malt ein `Canvas` in einem Zug. Der Mauszeiger ändert nur Hervorhebung und
