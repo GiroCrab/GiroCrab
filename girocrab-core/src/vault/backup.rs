@@ -236,7 +236,7 @@ impl Vault {
         let staging = format!("{}.backup", self.path);
         let res = self
             .db()
-            .and_then(|conn| Self::export_to(&conn, &staging, &password, None))
+            .and_then(|conn| Self::export_to(&conn, &staging, &password))
             .and_then(|()| drop_device_settings(&staging, &password))
             .and_then(|()| copy_private(&staging, &dest_path));
         remove_with_sidecars(&staging);
