@@ -1157,4 +1157,29 @@ fn tag_totals_keeps_count_and_skips_other_currencies_in_sum() {
         beside.map(|c| (c.currency, c.cents)).collect::<Vec<_>>(),
         euros
     );
+
+    // a booking without a currency is in its account's
+    let set = |sql: &str| v.db().unwrap().execute(sql, [usd]).unwrap();
+    set("UPDATE transactions SET currency = '' WHERE account_id = ?1");
+    assert_eq!(others(vec![]), usd_sums);
+    assert_eq!(others(vec![usd]), [vec![], vec![]]);
+    // an account outside the total: in no net sum, as in the list, but still counted
+    set("UPDATE accounts SET include_in_total = 0 WHERE id = ?1");
+    let filter = BookingFilter {
+        respect_in_total: true,
+        ..Default::default()
+    };
+    let rows = v.tag_totals(filter.clone()).unwrap();
+    for (row, count, net) in [(&rows[0], 4, -510_00), (&rows[1], 1, 0)] {
+        assert_eq!((row.booking_count, row.net_cents), (count, net));
+        assert!(row.net_other_currencies.is_empty());
+        let page = v
+            .list_transactions(BookingFilter {
+                tag_ids: vec![row.tag_id.unwrap()],
+                ..filter.clone()
+            })
+            .unwrap();
+        assert_eq!((page.total_count, page.net_cents), (count, net));
+        assert!(page.net_other_currencies.is_empty());
+    }
 }

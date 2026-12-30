@@ -12,7 +12,7 @@ use rusqlite::params_from_iter;
 use crate::error::CoreError;
 use crate::models::{BookingFilter, CurrencyAmount};
 use crate::vault::Vault;
-use crate::vault::bookings::{SumsScope, net_currency, sum_account_count};
+use crate::vault::bookings::{KeptEntry, NetCurrencies, SumsScope, sum_account_count, totals_set};
 
 /// Bookings and their sum for one tag (or for the untagged bookings).
 #[derive(Debug, Clone, uniffi::Record)]
@@ -75,7 +75,13 @@ impl Vault {
         // with a category filter only that category's), each under its own tags (#2773).
         let kept = self.kept_entries(&db, &filter)?;
         let scope = SumsScope::every_booking(sum_account_count(&filter.account_ids));
-        totals_of(&db, kept, &scope, &net_currency(&db, &filter)?)
+        totals_of(
+            &db,
+            kept,
+            &scope,
+            &totals_set(&db, &filter)?,
+            &NetCurrencies::read(&db, &filter)?,
+        )
     }
 
     /// The live bookings of tag `tag_id` per account, most bookings first; these
@@ -142,13 +148,15 @@ impl Vault {
     }
 }
 
-/// Bookings and sum per tag of the `(booking id, part uuid, share, other currency)` entries `kept` (those of
-/// one booking next to each other), plus the untagged row; one pass over the live tags' links.
+/// Bookings and sum per tag of the entries `kept` (those of one booking next to each other), plus
+/// the untagged row; one pass over the live tags' links. `scope` is for `sum_cents`, `net_scope`
+/// and `currencies` are for the net sums.
 fn totals_of(
     db: &rusqlite::Connection,
-    kept: Vec<(i64, String, i64, String)>,
+    kept: Vec<KeptEntry>,
     scope: &SumsScope,
-    net_currency: &str,
+    net_scope: &SumsScope,
+    currencies: &NetCurrencies,
 ) -> Result<Vec<TagTotal>, CoreError> {
     // booking -> (part uuid, tag) of its live tags
     let mut links: HashMap<i64, Vec<(String, i64)>> = HashMap::new();
@@ -171,7 +179,8 @@ fn totals_of(
     // this booking's sum per tag (`None` = its entries without a tag), reused
     let mut sums: Vec<(Option<i64>, i64)> = Vec::new();
     let mut entries = kept.into_iter().peekable();
-    while let Some((id, part, share, currency)) = entries.next() {
+    while let Some(e) = entries.next() {
+        let id = e.booking_id;
         let tags = links.get(&id).map(Vec::as_slice).unwrap_or_default();
         let mut add = |part: &str, share: i64| {
             let mut tagged = false;
@@ -183,23 +192,26 @@ fn totals_of(
                 add_to(&mut sums, None, share);
             }
         };
-        add(&part, share);
-        while let Some((_, part, share, _)) = entries.next_if(|e| e.0 == id) {
-            add(&part, share);
+        add(&e.part_uuid, e.share);
+        while let Some(more) = entries.next_if(|more| more.booking_id == id) {
+            add(&more.part_uuid, more.share);
         }
         // a booking has one currency, also for its parts
-        let counts = scope.counts_currency(&currency);
-        let is_net = currency.is_empty() || currency.eq_ignore_ascii_case(net_currency);
+        let counts = scope.counts_currency(&e.currency);
+        let in_net = net_scope.has(e.account_id);
+        let other = currencies.other(e.account_id, &e.currency);
         for (tag, sum) in sums.drain(..) {
             let tally = per_tag.entry(tag).or_default();
             tally.count += 1;
             if counts {
                 tally.sum = tally.sum.saturating_add(sum);
             }
-            let net = if is_net {
-                &mut tally.net
-            } else {
-                tally.others.entry(currency.to_uppercase()).or_default()
+            if !in_net {
+                continue;
+            }
+            let net = match &other {
+                None => &mut tally.net,
+                Some(currency) => tally.others.entry(currency.clone()).or_default(),
             };
             *net = net.saturating_add(sum);
         }

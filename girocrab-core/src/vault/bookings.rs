@@ -1919,8 +1919,8 @@ impl Vault {
 }
 
 impl Vault {
-    /// `(booking id, part uuid, KPI share, currency)` of every entry `filter` keeps, for aggregates over
-    /// a filter (tag totals, #228): an unsplit booking once with part `""`, a split booking
+    /// Every entry `filter` keeps, for aggregates over a filter (tag totals, #228): an unsplit
+    /// booking once with part `""`, a split booking
     /// with each part the filter's category and tags match (#1662, #2773). Where the filter
     /// `filters_by_class` or names a loan, the parts SQL can't apply (`keeps`) come from
     /// `booking_classes` per entry. Entries of one booking follow each other. Bookings of
@@ -1929,7 +1929,7 @@ impl Vault {
         &self,
         db: &rusqlite::Connection,
         filter: &BookingFilter,
-    ) -> Result<Vec<(i64, String, i64, String)>, CoreError> {
+    ) -> Result<Vec<KeptEntry>, CoreError> {
         let classes = if filters_by_class(filter) || has_loan_account(db, &filter.account_ids)? {
             Some(self.booking_classes(db)?)
         } else {
@@ -1937,7 +1937,7 @@ impl Vault {
         };
         let f = self.filter_sql(db, filter)?;
         let sql = format!(
-            "{}SELECT t.id, {}, t.currency {BOOKING_FROM_SQL} WHERE {}",
+            "{}SELECT t.id, {}, t.currency, t.account_id {BOOKING_FROM_SQL} WHERE {}",
             f.cte, f.share_sql, f.where_sql
         );
         // split bookings once (few), not an EXISTS per booking
@@ -1952,6 +1952,7 @@ impl Vault {
                 r.get::<_, i64>(0)?,
                 r.get::<_, i64>(1)?,
                 r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
             ))
         })?;
         let mut out = Vec::new();
@@ -1976,21 +1977,44 @@ impl Vault {
             flow.is_some_and(|flow| keeps(filter, flow, &c.merchant))
         };
         for row in rows {
-            let (id, share, currency) = row?;
+            let (id, share, currency, account_id) = row?;
             if !split_ids.contains(&id) {
                 if kept(id, None) {
-                    out.push((id, String::new(), share, currency));
+                    out.push(KeptEntry {
+                        booking_id: id,
+                        account_id,
+                        part_uuid: String::new(),
+                        share,
+                        currency,
+                    });
                 }
                 continue;
             }
             for p in split.get(&id).map(Vec::as_slice).unwrap_or_default() {
                 if kept(id, Some(&p.uuid)) {
-                    out.push((id, p.uuid.clone(), p.share, currency.clone()));
+                    out.push(KeptEntry {
+                        booking_id: id,
+                        account_id,
+                        part_uuid: p.uuid.clone(),
+                        share: p.share,
+                        currency: currency.clone(),
+                    });
                 }
             }
         }
         Ok(out)
     }
+}
+
+/// An entry `Vault::kept_entries` returns.
+pub(crate) struct KeptEntry {
+    pub(crate) booking_id: i64,
+    pub(crate) account_id: i64,
+    /// Empty: the whole booking.
+    pub(crate) part_uuid: String,
+    /// Its KPI share.
+    pub(crate) share: i64,
+    pub(crate) currency: String,
 }
 
 /// One entry of a booking as a visit hands it to a sum: the whole booking (`part_uuid`
@@ -2180,10 +2204,7 @@ struct PageSums {
     expense: i64,
     consumption: i64,
     investment: i64,
-    /// The currency of `net` (`net_currency`).
-    net_currency: String,
-    /// Currency per account, for bookings without one.
-    account_currencies: HashMap<i64, String>,
+    net_currencies: NetCurrencies,
     net: i64,
     /// Net sum per other currency (#569).
     net_others: std::collections::BTreeMap<String, i64>,
@@ -2211,15 +2232,9 @@ impl PageSums {
     /// take whatever is booked on a single account (`planning::counts_in_sums`). A booking
     /// without a currency is in its account's, also over several accounts.
     fn add_net(&mut self, account_id: i64, currency: &str, share: i64) {
-        let currency = match (currency, self.account_currencies.get(&account_id)) {
-            ("", Some(own)) if !own.is_empty() => own,
-            ("", _) => "EUR",
-            _ => currency,
-        };
-        if currency.eq_ignore_ascii_case(&self.net_currency) {
-            self.net += share;
-        } else {
-            *self.net_others.entry(currency.to_uppercase()).or_default() += share;
+        match self.net_currencies.other(account_id, currency) {
+            None => self.net += share,
+            Some(other) => *self.net_others.entry(other).or_default() += share,
         }
     }
 
@@ -2653,8 +2668,7 @@ impl Vault {
             Self::split_parts(db, &f)?
         };
         let mut sums = PageSums {
-            net_currency: net_currency(db, filter)?,
-            account_currencies: account_currencies(db)?,
+            net_currencies: NetCurrencies::read(db, filter)?,
             ..Default::default()
         };
         let mut kept: Vec<(i64, String)> = Vec::new();
@@ -2764,8 +2778,7 @@ impl Vault {
             limit => start.saturating_add(limit as usize),
         };
         let mut sums = PageSums {
-            net_currency: net_currency(db, filter)?,
-            account_currencies: account_currencies(db)?,
+            net_currencies: NetCurrencies::read(db, filter)?,
             ..Default::default()
         };
         let mut txs: Vec<Booking> = Vec::new();
@@ -2809,10 +2822,7 @@ impl Vault {
 
 /// The currency `BookingPage::net_cents` and `TagTotal::net_cents` are in: the one of the account if exactly one is
 /// chosen, else EUR.
-pub(crate) fn net_currency(
-    db: &rusqlite::Connection,
-    filter: &BookingFilter,
-) -> Result<String, CoreError> {
+fn net_currency(db: &rusqlite::Connection, filter: &BookingFilter) -> Result<String, CoreError> {
     use rusqlite::OptionalExtension;
     let currency: Option<String> = match filter.account_ids.split_first() {
         // the same id twice is one account (`sum_account_count`)
@@ -2828,17 +2838,47 @@ pub(crate) fn net_currency(
         .unwrap_or_else(|| "EUR".into()))
 }
 
-fn account_currencies(db: &rusqlite::Connection) -> Result<HashMap<i64, String>, CoreError> {
-    let mut stmt = db.prepare_cached("SELECT id, currency FROM accounts")?;
-    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
-    Ok(rows.collect::<Result<_, _>>()?)
+/// Which of the net sums (`BookingPage::net_cents`, `TagTotal::net_cents`) a booking belongs to.
+#[derive(Default)]
+pub(crate) struct NetCurrencies {
+    /// The currency of `net_cents` (`net_currency`).
+    net: String,
+    /// Per account, for bookings without a currency.
+    accounts: HashMap<i64, String>,
+}
+
+impl NetCurrencies {
+    pub(crate) fn read(
+        db: &rusqlite::Connection,
+        filter: &BookingFilter,
+    ) -> Result<Self, CoreError> {
+        let mut stmt = db.prepare_cached("SELECT id, currency FROM accounts")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(Self {
+            net: net_currency(db, filter)?,
+            accounts: rows.collect::<Result<_, _>>()?,
+        })
+    }
+
+    /// `None`: the booking counts in `net_cents`, else its currency in upper case.
+    pub(crate) fn other(&self, account_id: i64, currency: &str) -> Option<String> {
+        let currency = match (currency, self.accounts.get(&account_id)) {
+            ("", Some(own)) if !own.is_empty() => own,
+            ("", _) => "EUR",
+            _ => currency,
+        };
+        (!currency.eq_ignore_ascii_case(&self.net)).then(|| currency.to_uppercase())
+    }
 }
 
 /// The accounts whose bookings enter the sums (#337). Behind `BookingFilter.respect_in_total`:
 /// every account for a proof context (the default). An explicit `account_ids`
 /// selection narrows the set — an empty result means "none" (zero sums),
 /// never "all accounts".
-fn totals_set(db: &rusqlite::Connection, filter: &BookingFilter) -> Result<SumsScope, CoreError> {
+pub(crate) fn totals_set(
+    db: &rusqlite::Connection,
+    filter: &BookingFilter,
+) -> Result<SumsScope, CoreError> {
     if !filter.respect_in_total {
         return Ok(SumsScope::every_booking(filter.account_ids.len()));
     }
