@@ -839,10 +839,15 @@ public final class CloudSyncManager {
 final class BackgroundTask {
     private var id = UIBackgroundTaskIdentifier.invalid
 
-    init(name: String, onExpiration: @escaping @MainActor () -> Void = {}) {
+    /// `onExpiration` cuts the work short. The work then ends the task itself and has a second for that.
+    init(name: String, onExpiration: (@MainActor () -> Void)? = nil) {
         id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            guard let onExpiration else { self?.end(); return }
             onExpiration()
-            self?.end()
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(1))
+                self?.end()
+            }
         }
     }
 

@@ -72,9 +72,10 @@ final class FreeSpaceTests: XCTestCase {
         let before = try size()
         let kept = Data("bleibt".utf8)
         let id = try storeDocument(kept, in: XCTUnwrap(model.vault))
-        model.lock()
+        model.lock(freeingSpace: true)
         XCTAssertEqual(model.vaultState, .locked)
         await model.waitForBackupWork(patience: .seconds(60))
+        try await waitUntilReleased { model.freeingVault }
 
         XCTAssertLessThan(try size(), before - 30_000_000)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), ["tresor.girocrab"])
@@ -88,29 +89,60 @@ final class FreeSpaceTests: XCTestCase {
     func testRunningOutOfPatienceBreaksItOffAndTheVaultOpensAgain() async throws {
         let model = try await openModel(unusedMegabytes: 40)
         let before = try size()
-        model.lock()
-        XCTAssertNotNil(model.freeingVault, "locking starts it")
-        await model.waitForBackupWork(patience: .zero)
+        let (backup, end) = AsyncStream.makeStream(of: Void.self)
+        model.startBackupWork { for await _ in backup {} } // keeps the work from starting
+        model.lock(freeingSpace: true)
+        let waiting = Task { await model.waitForBackupWork(patience: .zero) }
+        do {
+            let locked = try XCTUnwrap(model.freeingVault, "locking starts it")
+            // fails once it was told to stop; without free disk space it does nothing else
+            for _ in 0..<2000 where (try? locked.freeUnusedSpace(freeDiskBytes: 0)) != nil {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        end.finish()
+        await waiting.value
         XCTAssertGreaterThanOrEqual(try size(), before, "broken off")
-        try await waitUntilReleased { model.freeingVault }
         try await reopen(model)
         XCTAssertGreaterThan(try XCTUnwrap(model.ownVault).accountCount(), 0)
     }
 
-    /// iPhone and iPad lock by themselves when someone comes back after a while (`AutoLockOnBackground`):
-    /// that leaves the file alone. The next lock by hand makes it smaller.
+    /// A read that queued up behind the work still has the vault when that is done: unlocking waits for it.
+    func testUnlockingWaitsForReadsBehindTheWork() async throws {
+        let model = try await openModel(unusedMegabytes: 10)
+        model.lock(freeingSpace: true)
+        var read = model.freeingVault
+        XCTAssertNotNil(read)
+        let work = model.startBackupWork {}
+        let reading = Task {
+            _ = await work.value
+            try? await Task.sleep(for: .milliseconds(200))
+            read = nil
+        }
+        await model.waitForBackupWork(patience: .seconds(60))
+        try await reopen(model)
+        await reading.value
+        XCTAssertNil(read)
+    }
+
+    /// iPhone and iPad lock by themselves when someone comes back after a while: that leaves the
+    /// file alone. The next lock by hand makes it smaller.
     func testLockingOnReturnLeavesTheFileAlone() async throws {
         let model = try await openModel(unusedMegabytes: 40)
         let before = try size()
+        let left = Date()
+        AutoLockOnBackground.cameBack(to: model, backgroundedAt: nil, now: left)
+        AutoLockOnBackground.cameBack(to: model, backgroundedAt: left, now: left + 59)
+        XCTAssertEqual(model.vaultState, .open)
         weak var locked = model.ownVault
-        model.lock(freeingSpace: false)
+        AutoLockOnBackground.cameBack(to: model, backgroundedAt: left, now: left + 60)
         XCTAssertEqual(model.vaultState, .locked)
         XCTAssertNil(model.freeingVault)
         try await waitUntilReleased { locked }
         XCTAssertGreaterThanOrEqual(try size(), before)
 
         try await reopen(model)
-        model.lock()
+        model.lock(freeingSpace: true)
         await model.waitForBackupWork(patience: .seconds(60))
         XCTAssertLessThan(try size(), before - 30_000_000)
     }
@@ -118,7 +150,7 @@ final class FreeSpaceTests: XCTestCase {
     func testSmallAmountsStay() async throws {
         let model = try await openModel(unusedMegabytes: 10)
         let before = try size()
-        model.lock()
+        model.lock(freeingSpace: true)
         await model.waitForBackupWork(patience: .seconds(60))
         XCTAssertEqual(try size(), before)
     }

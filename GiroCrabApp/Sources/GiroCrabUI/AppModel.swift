@@ -2069,6 +2069,8 @@ public final class AppModel {
         }
         while let work = pendingBackupTask { await work.value }
         impatient.cancel()
+        // reads that queued up behind it let go of the vault, and with it the file, a moment later
+        for _ in 0..<300 where freeingVault != nil { try? await Task.sleep(for: .milliseconds(10)) }
     }
 
     func unlock() {
@@ -2676,8 +2678,9 @@ public final class AppModel {
         openDemoVault()
     }
 
-    /// `freeingSpace: false`: the vault is likely to be unlocked again at once, so its file stays as it is.
-    func lock(freeingSpace: Bool = true) {
+    /// `freeingSpace`: makes the file smaller afterwards (`freeUnusedSpace`). Not where someone is
+    /// likely to unlock again at once: that would have to wait.
+    func lock(freeingSpace: Bool = false) {
         guard holdsRealData else {
             // The file is just being opened: `openOwnVault` locks as soon as that is done.
             // While Touch ID still asks there is nothing to do: the vault stays closed without it.

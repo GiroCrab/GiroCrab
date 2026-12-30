@@ -699,7 +699,7 @@ struct SecuritySettings: View {
             } header: { Text("Datenschutz").appSectionHeader() }
             if model.hasOwnVault && !model.isDemo {
                 Section {
-                    Button("Jetzt sperren", systemImage: "lock.fill") { model.lock() }
+                    Button("Jetzt sperren", systemImage: "lock.fill") { model.lock(freeingSpace: true) }
                 }
             }
             Section {
