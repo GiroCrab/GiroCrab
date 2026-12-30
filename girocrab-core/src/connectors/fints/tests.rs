@@ -5602,10 +5602,10 @@ impl crate::connectors::sparkasse_postfach::Portal for StubPortal {
         Ok(crate::connectors::sparkasse_postfach::ScaStatus::Approved)
     }
 }
-/// A message naming no account lands on the account of an explicit statements fetch, on both
-/// ways into the e-Postfach; a file naming a foreign account stays unassigned.
+/// #4110 rule 6: with several Girokontos a message naming no account stays without one, also in
+/// an explicit statements fetch, on both ways into the e-Postfach.
 #[tokio::test]
-async fn sparkasse_messages_without_account_go_to_the_fetching_account() {
+async fn sparkasse_messages_without_account_stay_unassigned() {
     use crate::connectors::sparkasse_postfach::{Binary, Page, PostfachState};
     let iban = "DE93290501010012345678";
     let other = "DE64290501010087654321";
@@ -5665,8 +5665,6 @@ async fn sparkasse_messages_without_account_go_to_the_fetching_account() {
         c.postfach_portal = Some(portal);
         if direct {
             c.postfach_only = true;
-            // even a sole Girokonto of the login yields to the fetching account
-            c.st.default_postfach_account = Some(other.into());
             c.st.postfach_accounts = [(iban, "12345678"), (other, "87654321")]
                 .map(|(i, n)| {
                     crate::connectors::sparkasse_postfach::LoginAccount::new(i.to_string(), i, n)
@@ -5687,8 +5685,8 @@ async fn sparkasse_messages_without_account_go_to_the_fetching_account() {
         assert_eq!(
             got,
             [
-                ("Beiblatt.pdf", iban),
-                ("DMSSB.pdf", iban),
+                ("Beiblatt.pdf", ""),
+                ("DMSSB.pdf", ""),
                 ("Konto_0099999999-Auszug.pdf", ""),
             ],
             "direct={direct} {:?}",

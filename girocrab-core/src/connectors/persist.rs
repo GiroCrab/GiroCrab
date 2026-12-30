@@ -2873,6 +2873,17 @@ fn store_fetch_inner(
         let mut same_file = 0u32;
         // e-Postfach documents: received, stored, stored without an account, failed
         let mut postfach = [0u32; 4];
+        let mut documents_elsewhere = 0u32;
+        let asked_account: Option<i64> = match &data.statements_account {
+            Some(asked) => tx
+                .query_row(
+                    "SELECT id FROM accounts WHERE connection_id = ?1 AND external_ref = ?2",
+                    params![connection_id, asked],
+                    |r| r.get(0),
+                )
+                .optional()?,
+            None => None,
+        };
         // switched off at a bank that delivers documents: the log says so
         let documents_off = !documents_enabled && kind_delivers_documents(kind);
         let documents_incomplete = data.documents_incomplete;
@@ -2983,6 +2994,8 @@ fn store_fetch_inner(
             }
             if let Ok(Some(id)) = &added {
                 documents_stored += 1;
+                documents_elsewhere +=
+                    u32::from(data.statements_account.is_some() && acc_id != asked_account);
                 if match_rules.is_some() && booking_id.is_none() && acc_id.is_some() {
                     changed_document_ids.insert(*id);
                 }
@@ -3271,6 +3284,7 @@ fn store_fetch_inner(
             history_total: data.history_total,
             documents_off,
             approval_skipped: data.approval_skipped,
+            documents_elsewhere,
         })
     }
 }

@@ -2099,6 +2099,11 @@ async fn chip_tan_is_left_out_when_skipped_or_in_a_quiet_sync() {
 /// Trusted login straight into a one-page inbox with `n` statements, and the
 /// Sammeldownload answers for the batches they are split into.
 fn many_statements_portal(n: usize) -> MockPortal {
+    many_statements_portal_without(n, &[])
+}
+
+/// Like [`many_statements_portal`], but the archives lack the PDFs of the rows in `absent`.
+fn many_statements_portal_without(n: usize, absent: &[usize]) -> MockPortal {
     let rows: String = (1..=n)
         .map(|i| {
             format!(
@@ -2134,6 +2139,7 @@ fn many_statements_portal(n: usize) -> MockPortal {
             .push_back(page(SAMMEL_SEND.into()));
         let names: Vec<String> = chunk
             .iter()
+            .filter(|i| !absent.contains(i))
             .map(|i| format!("Konto_00{TEST_ACCT}-Auszug_2026_{i:04}.pdf"))
             .collect();
         let files: Vec<_> = names
@@ -2204,6 +2210,28 @@ async fn downloads_report_document_x_of_y_and_can_be_skipped() {
         assert_eq!(res.documents.len(), loaded, "{:?}", res.warnings);
         assert_eq!(res.incomplete, skip_at.is_some());
     }
+}
+
+#[tokio::test]
+async fn progress_counts_only_the_rows_a_pdf_came_for() {
+    let portal = many_statements_portal_without(23, &[3, 4]);
+    let (prompt, mut rx) = FetchPrompt::channel();
+    let responder = tokio::spawn(async move {
+        let mut seen = Vec::new();
+        while let Some((Phase::Pending(c), reply)) = rx.recv().await {
+            seen.push(c.message);
+            let _ = reply.send(PromptAnswer::Poll);
+        }
+        seen
+    });
+    let res = fetch_statements(&portal, Some(prompt)).await.unwrap();
+    let seen = responder.await.unwrap();
+    assert_eq!(seen.len(), 4, "{seen:?}");
+    for (message, count) in seen[1..].iter().zip(["0 von 23", "8 von 23", "18 von 23"]) {
+        assert!(message.starts_with(count), "{seen:?}");
+    }
+    assert_eq!(res.documents.len(), 21, "{:?}", res.warnings);
+    assert!(res.incomplete);
 }
 
 #[tokio::test]

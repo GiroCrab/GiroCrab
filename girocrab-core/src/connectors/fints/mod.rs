@@ -966,14 +966,14 @@ impl BankConnector for FinTsConnector {
                     num,
                 )]
             };
-            // Messages naming no account go to the account the user fetches from.
+            let default_acc = self.st.default_postfach_account.clone();
             let spk = self
                 .run_sparkasse_postfach(
                     ctx,
                     host,
                     &login_accounts,
                     &[wanted.as_str()],
-                    Some(wanted.as_str()),
+                    default_acc.as_deref(),
                 )
                 .await?;
             return Ok(FetchResult {
@@ -1059,13 +1059,14 @@ impl BankConnector for FinTsConnector {
             if let Some(host) = spk_host {
                 self.note_fints_statements_denied(wanted);
                 let login_accounts = to_login_accounts(&accounts);
+                let default_acc = self.st.default_postfach_account.clone();
                 let spk = self
                     .run_sparkasse_postfach(
                         ctx,
                         host,
                         &login_accounts,
                         &[wanted.as_str()],
-                        Some(wanted.as_str()),
+                        default_acc.as_deref(),
                     )
                     .await?;
                 result.documents = spk.documents;

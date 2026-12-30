@@ -479,10 +479,9 @@ pub(crate) struct PostfachFetchResult {
 /// Fetches statements/documents from the Sparkasse myif e-Postfach for the
 /// FinTS accounts listed in `wanted_refs` (each an `external_ref` of `accounts`)
 /// over an abstract [`Portal`] (`HttpPortal` in production, mock in unit tests).
-/// `default_account` receives general mailbox documents that name no account: the
-/// account of an explicit statements fetch, else the login's sole Girokonto (if
-/// unambiguous, mirroring `comdirect_postbox` / `norisbank_postbox`); `None`
-/// leaves them unassigned.
+/// `default_account` is the login's sole Girokonto (if unambiguous, mirroring
+/// `comdirect_postbox` / `norisbank_postbox`) and receives general mailbox
+/// documents that name no account; `None` leaves them unassigned.
 ///
 /// Updates `state` immediately after login (so trust cookies survive a later
 /// download error) and after each downloaded page.
@@ -576,8 +575,8 @@ struct Runner<'a> {
     portal: &'a dyn Portal,
     accounts: &'a [LoginAccount],
     wanted_refs: HashSet<&'a str>,
-    /// General mailbox documents without "zu Konto …" land here (see
-    /// [`fetch_with_portal`]), otherwise unassigned (`""`).
+    /// Login's sole Girokonto (if unambiguous); general mailbox documents without
+    /// "zu Konto …" land here, otherwise unassigned (`""`).
     default_account: Option<&'a str>,
     state: &'a mut PostfachState,
     logout_page: Option<String>,
@@ -1109,11 +1108,11 @@ impl<'a> Runner<'a> {
                     Ok((docs, covered)) => {
                         // Keep uncovered rows unknown so the next sync retries them.
                         uncovered |= chunk.iter().any(|r| !covered.contains_key(&r.id));
+                        done += chunk.iter().filter(|r| covered.contains_key(&r.id)).count();
                         for (id, sources) in covered {
                             self.state.insert_doc(id, sources);
                         }
                         out.documents.extend(docs);
-                        done += chunk.len();
                     }
                     Err(e) => {
                         out.incomplete = true;
@@ -1353,8 +1352,8 @@ impl<'a> Runner<'a> {
 
     /// Classifies which account a mailbox row belongs to:
     /// - `RowAccount::Assigned(r)`: resolved to an account of this login, or a
-    ///   general notice without `"zu Konto …"` mapped to `default_account`.
-    /// - `RowAccount::General`: no account named and no `default_account` (stays unassigned).
+    ///   general notice without `"zu Konto …"` mapped to the login's sole Girokonto.
+    /// - `RowAccount::General`: no account named and no sole Girokonto (stays unassigned).
     /// - `RowAccount::UnresolvedNamed`: row explicitly names an account that does not
     ///   belong to this login (never assigned to `default_account` and not fetched).
     fn classify_row(&self, row: &InboxRow) -> RowAccount {

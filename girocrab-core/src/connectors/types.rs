@@ -103,6 +103,11 @@ pub struct SyncSummary {
     #[uniffi(default = false)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub approval_skipped: bool,
+    /// New documents of a statements fetch that did not go to the account asked for (no
+    /// account, or another one); 0 for every other sync.
+    #[uniffi(default = 0)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub documents_elsewhere: u32,
 }
 
 #[derive(Debug, Clone, uniffi::Enum)]
@@ -665,6 +670,8 @@ pub struct FetchResult {
     pub state: Option<SecretJson>,
     /// The fetch started with a TAN device name the user entered; `state` holds it (#3714).
     pub tan_medium_entered: bool,
+    /// External ref of the account whose statements were asked for; set by the sync session.
+    pub statements_account: Option<String>,
     /// Keep stored balances and add newly imported bookings to them
     /// (for sources that don't report a balance).
     pub adjust_balances: bool,

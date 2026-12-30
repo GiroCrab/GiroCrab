@@ -984,7 +984,7 @@ extension AppModel {
                     documentsVersion += 1
                     let n = max(0, accountDocuments(accountID).count - before)
                     var note = Self.statementsNote(name, added: n, hints: hints, finTS: finTS)
-                    let elsewhere = finTS ? Int(s.documentsImported) - n : 0
+                    let elsewhere = finTS ? Int(s.documentsElsewhere) : 0
                     if elsewhere == 1 { note += " · " + String(localized: "1 weiteres Dokument liegt unter „Belege & Postbox“.") }
                     if elsewhere > 1 { note += " · " + String(localized: "\(elsewhere) weitere Dokumente liegen unter „Belege & Postbox“.") }
                     // a partial download or a failed placement must not look like a finished fetch

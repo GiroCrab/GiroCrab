@@ -2620,7 +2620,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%lld more documents are in “Receipts & Postbox”."
+            "value" : "%lld more documents are in “Documents & Postbox”."
           }
         }
       }
@@ -3729,7 +3729,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "1 more document is in “Receipts & Postbox”."
+            "value" : "1 more document is in “Documents & Postbox”."
           }
         }
       }
