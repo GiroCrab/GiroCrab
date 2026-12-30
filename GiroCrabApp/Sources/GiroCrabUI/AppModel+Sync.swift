@@ -1348,10 +1348,11 @@ extension AppModel {
     }
 
     /// No order is on screen, on its way or has an outcome nobody has read: a prompt of the fetch would cover it.
+    /// Nor is any other sheet open, which would cover that prompt.
     private var mayRepeatFetch: Bool {
         !fetchUsesBankDialog && !orderUsesBankDialog && !showsOrderSheet && !transferKindSwitching && !transferBusy
             && transferCancelNotice == nil && transferUnknown == nil && standingUnknown == nil
-            && errorMessage == nil && toast == nil && !showSettings
+            && errorMessage == nil && toast == nil && !showSettings && OpenSheets.shared.ids.isEmpty
     }
 
     /// Asks for the stopped fetch again as soon as `mayRepeatFetch`, whatever makes it true.

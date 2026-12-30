@@ -1,4 +1,5 @@
 import CryptoKit
+import SwiftUI
 import XCTest
 import GiroCrabCore
 @testable import GiroCrabUI
@@ -536,6 +537,41 @@ final class FetchOrOrderTests: XCTestCase {
         try await waitUntil("the repeat") { fetches.count == 2 }
         XCTAssertTrue(orders.isEmpty)
     }
+
+    #if os(macOS)
+    /// „Bank hinzufügen“, a rule, a split …: a PIN or TAN prompt would wait unseen behind it.
+    func testTheRepeatWaitsForAnyOtherSheet() async throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: SheetHost(model: model).frame(width: 400, height: 300))
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+        let sheets: [ReferenceWritableKeyPath<AppModel, Bool>] = [\.showAddBank, \.showRecurringSheet]
+        for sheet in sheets {
+            let before = fetches.count
+            _ = try await runFetch()
+            try await refuseAndPause()
+            model[keyPath: sheet] = true
+            try await waitUntil("the sheet") { window.attachedSheet != nil }
+            closeForm()
+            try await noRepeat("behind \(sheet)", fetches: before + 1)
+            model[keyPath: sheet] = false
+            try await waitUntil("the repeat") { fetches.count == before + 2 }
+            XCTAssertNil(window.attachedSheet)
+            try await end(fetches[before + 1], .finished)
+            model.toast = nil
+        }
+    }
+    private struct SheetHost: View {
+        @Bindable var model: AppModel
+        var body: some View {
+            Color.clear
+                .capturableSheet(isPresented: $model.showAddBank) { Color.clear.frame(width: 100, height: 100) }
+                .capturableSheet(isPresented: $model.showRecurringSheet) { Color.clear.frame(width: 100, height: 100) }
+        }
+    }
+    #endif
 
     func testTheRepeatKeepsToTheAccount() async throws {
         let account = try XCTUnwrap(model.allAccounts.first { $0.connectionId == (try? login.id) && !$0.isArchived })

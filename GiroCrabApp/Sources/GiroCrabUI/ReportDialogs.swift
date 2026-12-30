@@ -59,7 +59,7 @@ private struct SchemedSheet<Sheet: View>: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        content.sheet(isPresented: isPresented, onDismiss: onDismiss) { sheet().following(outsideBand ?? scheme) }
+        content.sheet(isPresented: isPresented, onDismiss: onDismiss) { sheet().following(outsideBand ?? scheme).countedAsOpen() }
     }
 }
 
@@ -77,8 +77,28 @@ private struct SchemedItemSheet<Item: Identifiable, Sheet: View>: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        content.sheet(item: item, onDismiss: onDismiss) { sheet($0).following(outsideBand ?? scheme) }
+        content.sheet(item: item, onDismiss: onDismiss) { sheet($0).following(outsideBand ?? scheme).countedAsOpen() }
     }
+}
+
+/// The sheets on screen, whoever presents them: nothing the main view asks for can show over one.
+@MainActor @Observable
+final class OpenSheets {
+    static let shared = OpenSheets()
+    fileprivate(set) var ids: Set<UUID> = []
+}
+
+private struct OpenSheet: ViewModifier {
+    @State private var id = UUID()
+
+    func body(content: Content) -> some View {
+        content.onAppear { OpenSheets.shared.ids.insert(id) }.onDisappear { OpenSheets.shared.ids.remove(id) }
+    }
+}
+
+extension View {
+    /// For the content of a sheet; `capturableSheet` does it by itself.
+    func countedAsOpen() -> some View { modifier(OpenSheet()) }
 }
 
 private extension View {
