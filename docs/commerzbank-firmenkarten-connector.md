@@ -28,6 +28,7 @@ User name and password can be stored in the vault (**Anmeldedaten im Tresor spei
 login's settings, off until they are entered). GiroCrab then types them into the sign-in form;
 the user still submits it and enters the code of the second factor. Nothing is typed while the
 page shows the code fields; the script that types checks this again.
+On Linux the portal has no login page yet and is listed as unsupported.
 Cards are kept in euros; a card charged in another currency is left out with a warning. In privacy mode the portal
 page is hidden like other personal data, so it has to be off for the sign-in.
 
@@ -101,7 +102,8 @@ interface does not serve card accounts. The portal can change without notice.
 
 ## Open points (to verify with more real accounts)
 
-- How far back the portal answers (the live run went back about three months).
+- How far back the portal answers: two live runs with one card brought about 90 days, not the 400
+  asked for first.
 - Sign of refunds and the status letters of rows that are not booked. Incoming amounts were
   imported in the live run; whether refunds were among them was not checked.
 - Whether the used limit includes amounts that are billed but not yet settled.
