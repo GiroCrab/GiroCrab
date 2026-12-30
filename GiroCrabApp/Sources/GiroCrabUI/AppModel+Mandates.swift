@@ -176,17 +176,29 @@ extension AppModel {
         var d = MandateDraft(m)
         d.active = active
         let input = d.input
+        let pin = pinVault()
         Task { @MainActor in
             do {
-                _ = try await requireVaultOffMain { try $0.saveMandate(id: m.id, input: input) }
+                _ = try await run(in: pin) { try $0.saveMandate(id: m.id, input: input) }
+                guard isShown(pin) else { return }
                 mandateError = nil
             } catch {
+                guard isShown(pin) else { return }
                 showBookingSheet = false  // iPhone: the details would cover the message on the page
                 mandateError = describe(error)
             }
             mandatesVersion += 1
         }
     }
+
+    /// Runs in the vault the user acted in, also when another one is shown by now.
+    private func run<T: Sendable>(in pin: VaultPin?, _ work: @escaping @Sendable (Vault) throws -> T) async throws -> T {
+        guard let pin else { throw CoreError.Database(message: "vault locked") }
+        return try await pin.run(work)
+    }
+
+    /// Whether the outcome may be shown: not in another vault than the one it belongs to.
+    private func isShown(_ pin: VaultPin?) -> Bool { pin.map(isCurrent) ?? true }
 
     func deleteMandate(_ m: Mandate) {
         Task { @MainActor in
@@ -356,15 +368,18 @@ extension AppModel {
     /// after the final one (`FNAL`) the mandate is done. The core stores all of it or nothing.
     func markCollected(_ files: [DebitFile], dueDate: Date) {
         let due = DateText.iso(dueDate)
+        let pin = pinVault()
         Task { @MainActor in
             defer { mandatesVersion += 1 }  // also after an error: a mandate may be gone
             do {
-                try await requireVaultOffMain { try $0.markFilesCollected(files: files, dueDate: due) }
+                try await run(in: pin) { try $0.markFilesCollected(files: files, dueDate: due) }
             } catch {
+                guard isShown(pin) else { return }
                 // nothing was marked: the form stays open, else the mandates are ticked again next time
                 mandateError = describe(error)
                 return
             }
+            guard isShown(pin) else { return }
             mandateError = nil
             showCollectionSheet = false
             collectionFiles = []

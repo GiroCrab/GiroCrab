@@ -367,6 +367,14 @@ final class DirectDebitTests: XCTestCase {
         await settle()
         XCTAssertNotNil(model.mandateError)
         XCTAssertFalse(model.showBookingSheet, "the details would cover it on the iPhone")
+
+        // the answer comes after the vault was left: not told in the next one
+        model.mandateError = nil
+        model.setMandateActive(mia, false)
+        model.markCollected([], dueDate: Date())
+        model.releaseVaultState()
+        await settle()
+        XCTAssertNil(model.mandateError)
     }
 
     /// Nothing was stored, so the form must not close as if it had been.

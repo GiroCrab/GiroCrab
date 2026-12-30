@@ -31,7 +31,7 @@ function world(mandates) {
         qsTr: t => ({ toString: () => t, arg: v => t.replace("%1", v) }), Payments: { plannedVersion: 0 },
         Fmt: { iso, medium: s => s, plain: c => String(c / 100), parseCents: t => { const n = Number(t); return t === "" || isNaN(n) ? null : Math.round(n * 100); } },
         AppModel: {
-            isDemo: false, accountsByID: { 1: { connection_id: 9 } }, connections: [{ id: 9 }], bankingGateForAccount: () => null,
+            isDemo: false, vaultGeneration: 0, accountsByID: { 1: { connection_id: 9 } }, connections: [{ id: 9 }], bankingGateForAccount: () => null,
             withFreshBankingPolicy: then => then(), startOrder: (_, action) => action(), parseCoreError: m => ({ message: m }), reloadAll() {},
             core: (_, a) => { if (w.refuse) throw new Error(w.refuse); w.begun.push(a.request); return w.begun.length; },
             coreAsync: (method, a, done, failed) => w.calls.push({ method, a, done, failed }), runPaymentSession() {}
@@ -156,6 +156,20 @@ test("switching a mandate off that failed is told", () => {
     assert.equal(w.calls[0].a.input.active, false);
     w.calls[0].failed("Tresor voll");
     assert.equal(w.error, "Tresor voll");
+});
+
+test("an answer that comes after the vault was left is dropped", () => {
+    for (const start of [w => w.setActive(w.mandates[0], false), w => w.markCollected([file(1)], new Date())])
+        for (const answer of [c => c.failed("Tresor voll"), c => c.done()]) {
+            const w = world([mandate(1)]);
+            w.openCollection();
+            start(w);
+            w.AppModel.vaultGeneration++;
+            w.error = "neu";
+            answer(w.calls[0]);
+            assert.equal(w.error, "neu");
+            assert.equal(w.showCollectionSheet, true);
+        }
 });
 
 test("no second form while a collection runs, and no silent end without its login", () => {
