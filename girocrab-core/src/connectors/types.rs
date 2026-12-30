@@ -73,6 +73,12 @@ pub struct SyncSummary {
     #[uniffi(default = 0)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub documents_imported: u32,
+    /// Documents whose content the vault already had under another name of the bank or from
+    /// another way in (#4111): not stored again. One delivered again under its own name is not
+    /// counted.
+    #[uniffi(default = 0)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub documents_duplicate: u32,
     /// Securities transactions (depot activities) the bank delivered.
     #[uniffi(default = 0)]
     #[cfg_attr(feature = "serde", serde(default))]

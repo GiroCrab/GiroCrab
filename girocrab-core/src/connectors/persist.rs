@@ -2902,6 +2902,7 @@ fn store_fetch_inner(
                 .optional()?,
             None => None,
         };
+        let mut duplicates = 0u32;
         // switched off at a bank that delivers documents: the log says so
         let documents_off = !documents_enabled && kind_delivers_documents(kind);
         let documents_incomplete = data.documents_incomplete;
@@ -2975,6 +2976,12 @@ fn store_fetch_inner(
                 None => false,
             };
             same_file += u32::from(stored_already);
+            // the log's count: content already stored, but not under this name (#4111)
+            if stored_already
+                && (d.source_url.is_empty() || !crate::documents::source_known(&tx, &d.source_url)?)
+            {
+                duplicates += 1;
+            }
             // without bytes (download failed) only a stored copy gets its account
             let added = if d.bytes.is_empty() || stored_already {
                 Ok(None)
@@ -3316,6 +3323,7 @@ fn store_fetch_inner(
             warnings,
             hints,
             documents_imported: documents_stored,
+            documents_duplicate: duplicates,
             security_transactions: data.security_transactions.len() as u32,
             holdings: data.holdings.len() as u32,
             history_incomplete: data.history_incomplete,

@@ -4669,6 +4669,7 @@ mod direct_debit;
 pub(super) mod direct_debit_unclear;
 mod distribution_credits;
 mod document_matching;
+mod duplicate_count;
 mod easybank_listing;
 mod fetch_prompt;
 mod history;

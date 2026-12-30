@@ -2748,6 +2748,7 @@ private fun CoreSyncSummary.toApp(): SyncSummary = SyncSummary(
     transactionsCategorized = transactionsCategorized.toInt(),
     transactionsSkippedArchived = transactionsSkippedArchived.toInt(),
     documentsImported = documentsImported.toInt(),
+    documentsDuplicate = documentsDuplicate.toInt(),
     securityTransactions = securityTransactions.toInt(),
     holdings = holdings.toInt(),
     newAccounts = newAccounts,

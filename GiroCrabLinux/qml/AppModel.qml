@@ -3143,6 +3143,8 @@ QtObject {
     function syncLogMessage(s) {
         const parts = [s.transactions_imported === 0 ? qsTr("Keine neuen Buchungen") : qsTr("%1 neue Buchungen").arg(s.transactions_imported)]
         if (s.documents_imported > 0) parts.push(qsTr("%1 neue Dokumente").arg(s.documents_imported))
+        // content the vault already had under another name: not stored again (#4111)
+        if (s.documents_duplicate > 0) parts.push(qsTr("%1 Dubletten übersprungen").arg(s.documents_duplicate))
         if (s.security_transactions > 0) parts.push(qsTr("%1 Wertpapiergeschäfte").arg(s.security_transactions))
         if (s.holdings > 0) parts.push(qsTr("%1 Positionen").arg(s.holdings))
         // the log must show why no document came: the retrieval is switched off for this login

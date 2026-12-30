@@ -1447,6 +1447,17 @@
         }
       }
     },
+    "%lld Dubletten übersprungen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld duplicates skipped"
+          }
+        }
+      }
+    },
     "%lld Jahre" : {
       "extractionState" : "manual",
       "localizations" : {

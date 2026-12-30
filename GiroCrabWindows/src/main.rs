@@ -1688,12 +1688,7 @@ fn run_sync(vault: Arc<Vault>, demo: bool, ui: &DialogBridge) -> Result<String, 
                     } else {
                         SyncLogOutcome::Partial
                     },
-                    s.warnings
-                        .iter()
-                        .chain(&s.hints)
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .join(" / "),
+                    sync_log_text(&s),
                     s.transactions_imported,
                 );
             }
@@ -1712,6 +1707,18 @@ fn run_sync(vault: Arc<Vault>, demo: bool, ui: &DialogBridge) -> Result<String, 
     }
     ui.hide();
     Ok(sync_summary::text(done, imported, partial, &problems))
+}
+
+/// Text of a sync's log row: the documents not stored again because the vault had their content
+/// (#4111), then what the bank would not give.
+fn sync_log_text(s: &girocrab_core::connectors::SyncSummary) -> String {
+    let duplicates = (s.documents_duplicate > 0)
+        .then(|| format!("{} Dubletten übersprungen", s.documents_duplicate));
+    duplicates
+        .into_iter()
+        .chain(s.warnings.iter().chain(&s.hints).cloned())
+        .collect::<Vec<_>>()
+        .join(" / ")
 }
 
 /// Closing note of a manual sync (#2215).
@@ -4239,6 +4246,33 @@ fn wire_export_statements(win: &MainWindow, vault: Arc<Mutex<Option<Arc<Vault>>>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_log_names_skipped_duplicates_before_the_warnings() {
+        let mut s = girocrab_core::connectors::SyncSummary {
+            accounts_updated: 1,
+            transactions_imported: 0,
+            transactions_categorized: 0,
+            transactions_skipped_archived: 0,
+            new_accounts: vec![],
+            revoked_accounts: vec![],
+            postbox_documents: None,
+            warnings: vec!["W".into()],
+            hints: vec![],
+            documents_imported: 0,
+            documents_duplicate: 0,
+            security_transactions: 0,
+            holdings: 0,
+            history_incomplete: false,
+            history_remaining: 0,
+            history_total: 0,
+            documents_off: false,
+            approval_skipped: false,
+        };
+        assert_eq!(sync_log_text(&s), "W");
+        s.documents_duplicate = 2;
+        assert_eq!(sync_log_text(&s), "2 Dubletten übersprungen / W");
+    }
 
     #[test]
     fn partial_reload_and_target_changes_have_recovery_paths() {
