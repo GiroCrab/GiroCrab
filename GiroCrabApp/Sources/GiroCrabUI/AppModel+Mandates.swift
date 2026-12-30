@@ -325,7 +325,8 @@ extension AppModel {
                       build == collectionBuild, items == collectionItems else { return }
                 collectionFileMandates = mandates
                 collectionFiles = files
-                mandateError = nil
+                // stays next to the new files: that is where the user would submit them a second time
+                mandateError = mandateError?.contains(Self.collectionFilesHandedIn) == true ? Self.collectionFilesHandedIn : nil
                 dropOutdatedFiles()  // a mandate changed while they were being built
             } catch {
                 guard build == collectionBuild, items == collectionItems else { return }

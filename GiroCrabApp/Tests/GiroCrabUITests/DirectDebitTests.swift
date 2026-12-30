@@ -226,6 +226,8 @@ final class DirectDebitTests: XCTestCase {
         model.buildCollection(dueDate: Calendar.current.date(byAdding: .day, value: 5, to: Date())!)
         await settle()
         XCTAssertFalse(model.collectionFiles.isEmpty, "the others can go out")
+        XCTAssertEqual(model.mandateError, AppModel.collectionFilesHandedIn, "still said next to the new files")
+        model.openCollection()
         XCTAssertNil(model.mandateError)
     }
 

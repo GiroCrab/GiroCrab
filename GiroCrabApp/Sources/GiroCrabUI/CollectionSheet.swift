@@ -39,7 +39,7 @@ struct CollectionSheet: View {
             if model.collectionFiles.isEmpty {
                 List {
                     ForEach(model.collectionLines) { line in
-                        let entry = entry(line)
+                        let entry = binding(line)
                         HStack(spacing: 10) {
                             Toggle("", isOn: entry.included).labelsHidden()
                             VStack(alignment: .leading, spacing: 2) {
@@ -92,7 +92,7 @@ struct CollectionSheet: View {
     }
 
     /// By id, not by position: a reload can take a line out while someone types in it or in one below.
-    private func entry(_ line: CollectionLine) -> Binding<CollectionLine> {
+    private func binding(_ line: CollectionLine) -> Binding<CollectionLine> {
         Binding(get: { model.collectionLines.first { $0.id == line.id } ?? line },
                 set: { new in if let i = model.collectionLines.firstIndex(where: { $0.id == line.id }) { model.collectionLines[i] = new } })
     }
