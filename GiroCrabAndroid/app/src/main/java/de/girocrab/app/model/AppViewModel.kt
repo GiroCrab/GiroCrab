@@ -1027,6 +1027,7 @@ class AppViewModel(
             // Eine laufende Händler-Historie gehört zur vorherigen Buchung/Tresor.
             ++merchantHistoryGen
             ++depotHistoryGen
+            ++assetHistoryGen
             // 4.8b: dasselbe für das Händler-Logo.
             invalidateMerchantLogoLocked()
             // Ein anderer Tresor heißt: der alte Abruf gehört niemandem mehr (#2660 review). Ohne
@@ -1105,6 +1106,11 @@ class AppViewModel(
                     depotHistoryDays = null,
                     depotHistoryScopeKey = null,
                     depotHistoryCurrency = "EUR",
+                    assetHistoryItemId = null,
+                    assetHistoryName = "",
+                    assetHistoryPoints = emptyList(),
+                    assetHistoryLoading = false,
+                    assetHistoryError = null,
                     merchantLogo = null,
                     splitShownCents = null,
                     categorySuggestions = emptyMap(),
@@ -1455,6 +1461,7 @@ class AppViewModel(
                 ++streamTotalsGen
                 ++merchantHistoryGen
                 ++depotHistoryGen
+                ++assetHistoryGen
                 ++documentsGen
                 clearPreviewFilesLocked()
                 ++splitShownGen
@@ -1517,6 +1524,11 @@ class AppViewModel(
                     merchantHistory = null,
                     merchantLogo = null,
                     depotHistory = emptyList(),
+                    assetHistoryItemId = null,
+                    assetHistoryName = "",
+                    assetHistoryPoints = emptyList(),
+                    assetHistoryLoading = false,
+                    assetHistoryError = null,
                     splitShownCents = null,
                     categorySuggestions = demoSuggestions,
                     scope = Scope.All, filter = BookingFilter(), search = "", error = null,
