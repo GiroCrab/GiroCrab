@@ -91,7 +91,8 @@ final class BookingDeletionTests: XCTestCase {
         model.askDeleteSelectedBookings()
         await model.deleteBookings(model.bookingsToDelete)
         XCTAssertNil(model.errorMessage)
-        let left = try Set(list.flatMap { try bookings(of: $0.accountId) }.map(\.id))
+        // not through the filter of the view, which leaves checked bookings out
+        let left = try Set(XCTUnwrap(model.vault).listBookingsByIds(ids: list.map(\.id)).map(\.id))
         XCTAssertEqual(list.map { left.contains($0.id) }, [true, false, false])
     }
 
