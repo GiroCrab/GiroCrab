@@ -1279,3 +1279,36 @@ fn delete_bookings_removes_several_and_keeps_the_balance_right() {
     assert_eq!(v.delete_bookings(vec![a]).unwrap(), 1);
     assert_eq!(balance(&v, acc), 100_00);
 }
+
+#[test]
+fn delete_manual_booking_removes_its_loan_links() {
+    let v = vault("delete-manual-loan-link");
+    let checking = v
+        .create_offline_account("Giro".into(), AccountKind::Checking, "EUR".into(), 1000_00)
+        .unwrap();
+    let loan = v
+        .create_offline_loan("Kredit".into(), "EUR".into(), 5000_00, 4000_00)
+        .unwrap();
+    let booking = v
+        .save_manual_booking(checking, None, setup("2026-11-01", -250_00, "Rate"))
+        .unwrap();
+    v.set_booking_loan(booking, Some(loan)).unwrap();
+    let links = |id: i64| -> i64 {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM loan_links WHERE transaction_id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(links(booking), 1);
+
+    v.delete_manual_booking(booking).unwrap();
+    assert_eq!(
+        links(booking),
+        0,
+        "soft-deleting a manual booking must not leave orphan loan_links"
+    );
+}

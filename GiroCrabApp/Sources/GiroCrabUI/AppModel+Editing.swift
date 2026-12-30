@@ -47,9 +47,22 @@ extension AppModel {
             let zero = Set(bookings.filter { $0.splitCount > 0 && $0.amountCents == 0 }.map(\.id))
             skippedZero = zero.count
             bookings.removeAll { zero.contains($0.id) }
-            if bookings.contains(where: { $0.splitCount > 0 }) {
-                splitCategoryRequest = SplitCategoryRequest(bookings: bookings, categoryID: categoryID,
-                                                            skippedZero: skippedZero)
+            // asked of the vault: the list may not show yet that a sync split one of them (#4049)
+            if let vault, !bookings.isEmpty {
+                let showsSplit = bookings.contains { $0.splitCount > 0 }
+                do {
+                    let replacement = try vault.categoryReplacement(transactionIds: bookings.map(\.id))
+                    // no split (any more): nothing to ask, but still to check
+                    if replacement.splitCount == 0 {
+                        if skippedZero > 0 { errorMessage = Self.zeroSplitNote }
+                        setCategory(categoryID, forBookingIDs: bookings.map(\.id), replacing: replacement, rowsChange: showsSplit)
+                        return
+                    }
+                    splitCategoryRequest = SplitCategoryRequest(bookings: bookings, categoryID: categoryID,
+                                                                skippedZero: skippedZero, replacement: replacement)
+                } catch {
+                    errorMessage = describe(error)
+                }
                 return
             }
         }
@@ -59,11 +72,11 @@ extension AppModel {
     }
 
     /// The answer to `splitCategoryRequest`: the split bookings lose their parts and get the category.
+    /// If a split changed since the question, no booking is changed (#4049).
     func confirmSplitCategory(_ request: SplitCategoryRequest) {
         splitCategoryRequest = nil
-        let split = Set(request.bookings.filter { $0.splitCount > 0 }.map(\.id))
         if request.skippedZero > 0 { errorMessage = Self.zeroSplitNote }
-        setCategory(request.categoryID, forBookingIDs: request.bookings.map(\.id), replacingSplitsOf: split)
+        setCategory(request.categoryID, forBookingIDs: request.bookings.map(\.id), replacing: request.replacement)
     }
 
     private static var zeroSplitNote: String {
@@ -71,26 +84,24 @@ extension AppModel {
     }
 
     private func setCategory(_ categoryID: Int64?, forBookingIDs bookingIDs: [Booking.ID],
-                             replacingSplitsOf split: Set<Booking.ID> = []) {
+                             replacing replacement: CategoryReplacement? = nil, rowsChange: Bool = true) {
         guard let vault, !bookingIDs.isEmpty else { return }
         do {
             try rereadingHeld {
-                for id in bookingIDs {
-                    if split.contains(id) {
-                        try vault.replaceSplitWithCategory(transactionId: id, categoryId: categoryID)
-                    } else {
-                        try vault.setTransactionCategory(transactionId: id, categoryId: categoryID)
-                    }
+                if let replacement {
+                    try vault.replaceSplitsWithCategory(targets: replacement.targets, categoryId: categoryID)
+                } else {
+                    for id in bookingIDs { try vault.setTransactionCategory(transactionId: id, categoryId: categoryID) }
                 }
             }
         } catch {
             // Partly written: show the database state as before (synchronous).
             errorMessage = describe(error)
             reloadAfterCategoryChange()
-            if !split.isEmpty { reloadLoans() }
+            if replacement != nil { reloadLoans() }
             return
         }
-        if split.isEmpty {
+        if replacement == nil || !rowsChange {
             showCategory(categoryID, on: Set(bookingIDs))
         } else {
             // the parts are gone: the rows need the real data, and any part loan links went too (#2345)
