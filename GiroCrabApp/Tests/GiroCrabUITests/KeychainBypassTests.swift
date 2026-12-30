@@ -74,7 +74,10 @@ final class KeychainBypassTests: XCTestCase {
             ]
             for (name, add) in ways {
                 model.toast = nil
+                let refusals = model.ownVaultRefusals
                 add()
+                add()
+                XCTAssertEqual(model.ownVaultRefusals, refusals + 2, "\(name): the accounts sheet closes each time")
                 XCTAssertEqual(model.toast, refusal, name)
                 XCTAssertTrue(model.toastIsNotice, "no success checkmark")
             }
@@ -106,7 +109,7 @@ final class KeychainBypassTests: XCTestCase {
         for addsAccount in [false, true] {
             model.showDemo()
             model.toast = nil
-            if addsAccount { model.runInOwnVault {} } else { model.showOwnVault() }
+            if addsAccount { model.runInOwnVault { model.toast = "hinzugefügt" } } else { model.showOwnVault() }
             XCTAssertFalse(model.demoActive)
             XCTAssertTrue(model.toast != nil && model.toastIsNotice, "said again")
         }

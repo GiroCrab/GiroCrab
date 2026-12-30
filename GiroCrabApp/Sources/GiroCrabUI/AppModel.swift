@@ -1438,7 +1438,7 @@ public final class AppModel {
         }
         if options.freshVault {
             // refused: the demo, never on to the normal start with the user's own vault
-            if let refusal = Self.ownVaultRefusal { openDemoVault(); showToast(refusal, notice: true) } else { openFreshVault() }
+            if let refusal = Self.ownVaultRefusal { openDemoVault(); showOwnVaultRefusal(refusal) } else { openFreshVault() }
             return
         }
         if !options.demoSeed {
@@ -2078,6 +2078,13 @@ public final class AppModel {
         return String(localized: "Das ist ein Demo-Lauf. Um eigene Konten anzulegen, starten Sie GiroCrab ohne Startoptionen oder Umgebungsvariablen für Demo oder Entwicklung.")
     }
 
+    func showOwnVaultRefusal(_ text: String) {
+        showToast(text, notice: true)
+        ownVaultRefusals += 1
+    }
+    /// Counts them: a second refusal has the same text and changes `toast` no more.
+    private(set) var ownVaultRefusals = 0
+
     /// Development builds only: a release build refuses that vault. Never in a picture.
     private func warnAboutDeveloperVault() {
         guard VaultKeyManager.keychainBypassed, !demoActive, options.screenshotPath == nil else { return }
@@ -2208,7 +2215,7 @@ public final class AppModel {
             }
         } else {
             await useOwnVaultAfterUnlock(v, hop: hop)
-            if vault === v, !demoActive { pending?() }
+            if vault === v, !demoActive, let pending { pending(); warnAboutDeveloperVault() }
         }
     }
 
@@ -2230,10 +2237,11 @@ public final class AppModel {
         if let ov = ownVault {
             useVault(ov, demo: false)
             action()
+            warnAboutDeveloperVault()  // again: `action` may have shown a notice of its own
         } else if allowDemo {
             action()
         } else if let refusal = Self.ownVaultRefusal {
-            showToast(refusal, notice: true)
+            showOwnVaultRefusal(refusal)
             return false
         } else {
             pendingOwnVaultAction = action
@@ -2698,7 +2706,7 @@ public final class AppModel {
         if let ov = ownVault {
             useVault(ov, demo: false)
         } else if let refusal = Self.ownVaultRefusal {
-            showToast(refusal, notice: true)
+            showOwnVaultRefusal(refusal)
         } else {
             leaveMainView(to: .locked)
             unlock()
