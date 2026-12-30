@@ -2196,11 +2196,17 @@ impl StatementFiles {
         })
     }
 
-    /// Counts the file of a listed document that is not imported as listed, without reading it:
-    /// only at its place, else by name directly in the folder.
+    /// Counts the file of a listed document that is not imported as listed. A file at its place or
+    /// by name directly in the folder is not read; a moved or renamed one is looked for like
+    /// [`Self::find`] does (by checksum, reading files below the folder).
     fn mark_listed(&mut self, d: &SrcDoc) {
-        if let Some(h) = component(&d.filename).and_then(|name| self.at_place(d, name)) {
-            self.used.insert(h);
+        match component(&d.filename).and_then(|name| self.at_place(d, name)) {
+            Some(h) => {
+                self.used.insert(h);
+            }
+            None => {
+                let _ = self.find(d);
+            }
         }
     }
 

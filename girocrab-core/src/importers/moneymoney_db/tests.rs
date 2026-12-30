@@ -4729,6 +4729,50 @@ fn a_statement_already_fetched_from_the_bank_is_not_imported_again() {
 }
 
 #[test]
+fn a_moved_statement_already_in_the_vault_is_not_unlisted() {
+    // #4111: as above, but the user moved and renamed PDF A: it is found by its checksum
+    let folder = temp("mm-folder-fetched-moved");
+    let bank = folder.join("Statements").join("Musterbank");
+    let other = folder.join("Statements").join("Ablage");
+    std::fs::create_dir_all(&bank).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::create_dir_all(folder.join("Database")).unwrap();
+    std::fs::rename(
+        statements_db(),
+        folder.join("Database").join("MoneyMoney.sqlite"),
+    )
+    .unwrap();
+    std::fs::write(other.join("Auszug_Januar.pdf"), pdf("A")).unwrap();
+    std::fs::write(bank.join("Vertragsinformationen.pdf"), pdf("D")).unwrap();
+    let path = folder.to_string_lossy().to_string();
+
+    let v = vault();
+    crate::documents::insert_doc(
+        &v.db().unwrap(),
+        None,
+        None,
+        "Kontoauszug",
+        "kontoauszug",
+        "application/pdf",
+        "auszug.pdf",
+        &pdf("A"),
+        "bank:postbox:1",
+        "2026-01-01",
+    )
+    .unwrap()
+    .unwrap();
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
+    let r = v
+        .import_moneymoney_database(path, PW.into(), options_from(&p, false))
+        .unwrap();
+    assert_eq!((r.documents_imported, r.documents_existing), (1, 1));
+    assert_eq!(r.documents_unlisted, 0, "the moved file is listed");
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
 fn statements_of_a_backup_come_from_a_separately_saved_folder() {
     // a single database file somewhere: documents are listed, but no files
     let path = statements_db();
