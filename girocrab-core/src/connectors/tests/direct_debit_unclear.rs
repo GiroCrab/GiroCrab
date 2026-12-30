@@ -38,8 +38,8 @@ enum Bank {
     HangsWhilePreparing,
     /// The connection drops before the order left.
     DropsBeforeOrder,
-    /// Refuses, may have the order all the same, and never answers the end of the dialog.
-    RefusesButMayHaveIt,
+    /// Its answer leaves the result open, and it never answers the end of the dialog.
+    AnswersUnclearAndHangs,
 }
 
 fn challenge(kind: ChallengeKind) -> Phase {
@@ -92,7 +92,7 @@ impl BankConnector for Bank {
             Bank::Drops | Bank::DropsBeforeOrder => Err(CoreError::Network {
                 message: "connection lost".into(),
             }),
-            Bank::Refuses | Bank::RefusesButMayHaveIt => Err(CoreError::Bank {
+            Bank::Refuses => Err(CoreError::Bank {
                 code: "9010".into(),
                 message: "refused".into(),
             }),
@@ -105,13 +105,15 @@ impl BankConnector for Bank {
         }
     }
     async fn finish(&mut self, _: &ConnectContext) {
-        if matches!(self, Bank::HangsAtTheEnd | Bank::RefusesButMayHaveIt) {
+        if matches!(self, Bank::HangsAtTheEnd | Bank::AnswersUnclearAndHangs) {
             std::future::pending().await
         }
     }
     fn transfer_result(&self) -> TransferResult {
         match self {
-            Bank::AnswersUnclear => TransferResult::Unknown { reason: "x".into() },
+            Bank::AnswersUnclear | Bank::AnswersUnclearAndHangs => {
+                TransferResult::Unknown { reason: "x".into() }
+            }
             _ => TransferResult::default(),
         }
     }
@@ -122,11 +124,7 @@ impl BankConnector for Bank {
                 | Bank::DropsBeforeOrder
                 | Bank::HangsBeforeOrder
                 | Bank::HangsWhilePreparing
-                | Bank::RefusesButMayHaveIt
         )
-    }
-    fn refused_debit_may_be_open(&self) -> bool {
-        *self == Bank::RefusesButMayHaveIt
     }
 }
 
@@ -615,14 +613,16 @@ async fn a_cancel_after_a_tan_without_an_answer_is_unclear() {
 
 /// The end of the dialog waits for the network, and the caller may give up meanwhile.
 #[tokio::test(start_paused = true)]
-async fn a_refusal_that_may_be_open_is_unclear_before_the_dialog_ends() {
+async fn an_unclear_answer_is_remembered_before_the_dialog_ends() {
     for cancelled in [false, true] {
         let (v, _dir) = vault();
-        let s = session(&v, "M-1", &day(5), Bank::RefusesButMayHaveIt);
+        let s = session(&v, "M-1", &day(5), Bank::AnswersUnclearAndHangs);
         cut(s.start()).await;
         assert_eq!(unclear(&after_a_kill(&v).0, "M-1"), Some(day(5)));
         if cancelled {
-            unclear_cancel(s.cancel().await);
+            let limit = std::time::Duration::from_secs(1);
+            let outcome = tokio::time::timeout(limit, s.cancel()).await;
+            unclear_cancel(outcome.expect("answers without the bank"));
         }
         drop(s);
         assert_eq!(unclear(&v, "M-1"), Some(day(5)), "cancelled: {cancelled}");

@@ -3,9 +3,7 @@
 //! end as "executed", and an unclear one is never sent again.
 
 use super::tests::{mock_bank, order_for, reply, test_ctx};
-use super::transfer::{
-    OrderReply, classify_approval_reply, classify_approval_reply_for, classify_submit_reply,
-};
+use super::transfer::{OrderReply, classify_approval_reply, classify_submit_reply};
 use super::{FinTsConnector, Phase, sepa};
 use crate::connectors::tests::direct_debit_unclear::unclear;
 use crate::connectors::{
@@ -38,8 +36,6 @@ enum Status {
     /// The approval is still open.
     Waiting,
     Refused,
-    /// A refused direct debit that the bank may have taken all the same: the mandate remembers it.
-    MaybeTaken,
     Unclear,
 }
 use Status::*;
@@ -232,9 +228,6 @@ async fn status(order: Order, answers: &[&str]) -> Status {
             assert!(!reason.is_empty(), "{case}");
             Unclear
         }
-        Err(CoreError::Bank { message, .. }) if message.contains("trotzdem angenommen") => {
-            MaybeTaken
-        }
         Ok(TransferStep::InstantDeclined { .. }) | Err(CoreError::Bank { .. }) => Refused,
         other => panic!("{other:?}"),
     };
@@ -244,13 +237,11 @@ async fn status(order: Order, answers: &[&str]) -> Status {
         Accepted => assert!(new.0 >= 1 && new.1 == 0, "{case}: {new:?}"),
         Unclear if matches!(order, Standing | Debit) => assert_eq!(new, (0, 0), "{case}"),
         Unclear => assert_eq!(new, (1, 1), "{case}"),
-        Waiting | Refused | MaybeTaken => assert_eq!(new, (0, 0), "{case}"),
+        Waiting | Refused => assert_eq!(new, (0, 0), "{case}"),
     }
-    if matches!(status, Refused | MaybeTaken) {
-        let mandate = v.list_mandates(None).unwrap().remove(0).reference;
-        let marked = unclear(&v, &mandate).is_some();
-        assert_eq!(marked, status == MaybeTaken, "{case}");
-    }
+    let mandate = v.list_mandates(None).unwrap().remove(0).reference;
+    let marked = unclear(&v, &mandate).is_some();
+    assert_eq!(marked, status == Unclear && order == Debit, "{case}");
     if status == Unclear {
         // the session is over: no further step reaches the bank, no cancel claims to have worked
         assert!(matches!(
@@ -405,10 +396,8 @@ async fn a_refusal_after_the_approval_leaves_the_order_unclear() {
     for before in [&[ASK_TAN][..], &[ASK_APP], &[ASK_APP, passed_on]] {
         for answer in [REFUSED, not_found] {
             for order in ALL {
-                // the run of a direct debit keeps its files
-                let want = if order == Debit { MaybeTaken } else { Unclear };
                 let got = status(order, &[before, &[answer]].concat()).await;
-                assert_eq!(got, want, "{order:?} {before:?} {answer}");
+                assert_eq!(got, Unclear, "{order:?} {before:?} {answer}");
             }
         }
     }
@@ -418,14 +407,12 @@ async fn a_refusal_after_the_approval_leaves_the_order_unclear() {
     }
 }
 
-/// The bank already has the order: no order may be offered or sent again. Direct debits stay refused,
-/// because the run keeps its files, but the refusal warns that the bank may have the collection.
+/// The bank already has the order: no order may be offered or sent again.
 #[tokio::test]
 async fn a_duplicate_is_unclear_and_never_a_plain_refusal() {
-    for order in [Transfer, Instant, Batch, Standing] {
+    for order in ALL {
         assert_eq!(status(order, &[DUPLICATE]).await, Unclear, "{order:?}");
     }
-    assert_eq!(status(Debit, &[DUPLICATE]).await, MaybeTaken);
     // next to a refused TAN as well
     for instant in [false, true] {
         let answer =
@@ -933,10 +920,10 @@ fn an_approval_executed_and_refused_at_once_is_unclear() {
             let warns = why.contains("schon ausgeführt") && !why.contains("wurde abgelehnt");
             assert_eq!(warns, refusal.starts_with("9210"), "{why}");
         }
-        // control: the refusal alone
+        // control: the refusal alone; 9210 may also mean that the bank no longer finds the order
         bank.codes.retain(|c| c.0 != "0020");
-        let got = classify_approval_reply_for(&bank, false, true);
-        assert_eq!(got, OrderReply::Rejected, "{refusal}");
+        let refused = classify_approval_reply(&bank, false) == OrderReply::Rejected;
+        assert_eq!(refused, refusal.starts_with("9941"), "{refusal}");
     }
 }
 
