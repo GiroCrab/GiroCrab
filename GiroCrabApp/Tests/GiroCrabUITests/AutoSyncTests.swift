@@ -312,6 +312,9 @@ final class ConnectionAutoSyncTests: XCTestCase {
         model.quietSyncConnectionID = id
         model.handle(.needsChallenge(challenge: challenge), connection: connection)
         XCTAssertFalse(AutoSync.scaBackOffActive(connectionID: id, defaults: AppDefaults.store, now: now))
+        // nobody cancelled it (#4114)
+        let filter = SyncLogFilter(connectionId: id, onlyErrors: false, search: nil, limit: 0)
+        XCTAssertEqual(try vault.listSyncLog(filter: filter).map(\.outcome), [.skipped])
 
         // A manual sync that went through ends the back-off: the bank allowed
         // the fetch again, the user saw and answered what the bank wanted.

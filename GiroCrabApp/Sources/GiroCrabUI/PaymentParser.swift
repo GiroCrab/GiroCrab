@@ -195,6 +195,10 @@ enum PaymentParser {
         await withCheckedContinuation { cont in
             let req = VNDetectBarcodesRequest()
             req.symbologies = [.qr]
+            #if targetEnvironment(simulator)
+            // The simulator finds nothing with the current revision, and reports no error (seen on iOS 27.3).
+            req.revision = VNDetectBarcodesRequestRevision1
+            #endif
             do {
                 try VNImageRequestHandler(cgImage: cg).perform([req])
                 cont.resume(returning: (req.results ?? []).compactMap { $0.payloadStringValue })

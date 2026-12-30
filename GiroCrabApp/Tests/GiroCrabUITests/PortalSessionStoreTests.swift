@@ -46,8 +46,10 @@ final class PortalSessionStoreTests: XCTestCase {
 
     /// Waits for the store cleanup a deletion, an unlock or a merge starts in the background:
     /// true once `id` is off the vault's list and gone from WebKit.
+    /// Gives up after 30 s: on a busy machine WebKit takes far longer than the usual few ms.
     static func storeRemoved(_ id: UUID, from v: Vault) async throws -> Bool {
-        for _ in 0..<200 {
+        let deadline = ContinuousClock.now + .seconds(30)
+        while ContinuousClock.now < deadline {
             let listed = try v.getSetting(key: AppModel.removedPortalStoresKey) ?? ""
             let stores = await WKWebsiteDataStore.allDataStoreIdentifiers
             if !listed.contains(id.uuidString), !stores.contains(id) { return true }

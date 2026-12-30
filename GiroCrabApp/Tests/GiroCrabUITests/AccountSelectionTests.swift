@@ -3,6 +3,12 @@ import GiroCrabCore
 @testable import GiroCrabUI
 
 final class AccountSelectionTests: XCTestCase {
+    /// A save that switches an account off hides the archived ones; later tests in this process expect them shown.
+    override func tearDown() {
+        AppDefaults.store.removeObject(forKey: "sidebar.showArchived")
+        super.tearDown()
+    }
+
     private func choice(_ ref: String, enabled: Bool, pending: Bool = false) -> ConnectionAccountChoice {
         ConnectionAccountChoice(accountRef: ref, name: ref, number: "", owner: "", enabled: enabled, pending: pending, existingConnection: "")
     }
