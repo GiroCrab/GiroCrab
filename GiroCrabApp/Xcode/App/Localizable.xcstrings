@@ -13068,13 +13068,13 @@
         }
       }
     },
-    "Das Teilen ist hier aus. Der iCloud-Schlüsselbund blieb unverändert, weil der Tresor noch nicht geöffnet war. Um einen Schlüssel dort zu entfernen, öffnen Sie den Tresor und schalten Sie das Teilen ein und wieder aus." : {
+    "Das Teilen ist hier aus. Der iCloud-Schlüsselbund blieb unverändert, weil der Tresor noch nicht geöffnet war. Um den Schlüssel dieses Geräts dort zu entfernen, öffnen Sie den Tresor und schalten Sie das Teilen ein und wieder aus." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Sharing is off here. iCloud Keychain was left unchanged, because the vault had not been opened yet. To remove a key there, open the vault and switch sharing on and off again."
+            "value" : "Sharing is off here. iCloud Keychain was left unchanged, because the vault had not been opened yet. To remove this device’s key there, open the vault and switch sharing on and off again."
           }
         }
       }

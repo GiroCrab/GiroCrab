@@ -272,7 +272,7 @@ public final class VaultKeyManager: @unchecked Sendable {
         var text: String {
             switch self {
             case .ended: String(localized: "Das Teilen über den iCloud-Schlüsselbund ist auf diesem Gerät jetzt aus. Liegt dort ein anderer Schlüssel, bleibt er für Ihre anderen Geräte erhalten.")
-            case .leftInICloud: String(localized: "Das Teilen ist hier aus. Der iCloud-Schlüsselbund blieb unverändert, weil der Tresor noch nicht geöffnet war. Um einen Schlüssel dort zu entfernen, öffnen Sie den Tresor und schalten Sie das Teilen ein und wieder aus.")
+            case .leftInICloud: String(localized: "Das Teilen ist hier aus. Der iCloud-Schlüsselbund blieb unverändert, weil der Tresor noch nicht geöffnet war. Um den Schlüssel dieses Geräts dort zu entfernen, öffnen Sie den Tresor und schalten Sie das Teilen ein und wieder aus.")
             case .missing: String(localized: "Im iCloud-Schlüsselbund liegt zurzeit kein Tresor-Schlüssel, etwa weil ein anderes Gerät das Teilen ausgeschaltet hat. Um ihn wieder zu teilen, schalten Sie das Teilen hier aus und wieder ein.")
             case .otherKey: String(localized: "Im iCloud-Schlüsselbund liegt ein anderer Tresor-Schlüssel als auf diesem Gerät, der hiesige wird also nicht geteilt. Sollen beide Geräte denselben nutzen, wählen Sie auf dem anderen „Tresor-Schlüssel kopieren“ und hier „Schlüssel einfügen …“. Sonst schalten Sie das Teilen hier aus.")
             case .otherOwnCopy: KeyError.otherOwnCopy.localizedDescription
