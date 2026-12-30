@@ -765,9 +765,10 @@ struct DayCardRow: View {
         if compactDetailsCollapsed {
             compactDetailsCollapsed = false
         } else {
+            let sequence = ClickModifiers.sequenceID
             pendingCollapse = Task {
                 try? await Task.sleep(for: .seconds(NSEvent.doubleClickInterval))
-                if !Task.isCancelled && ClickModifiers.clickCount <= 1 { compactDetailsCollapsed = true }
+                if !Task.isCancelled && !ClickModifiers.isSecondClick(of: sequence) { compactDetailsCollapsed = true }
             }
         }
     }
@@ -3413,6 +3414,22 @@ private struct LockToolbarButton: View {
     }
 }
 
+/// Repeated clicks at the same place share one sequence; a click elsewhere starts a new one.
+struct ClickSequence: Equatable {
+    private(set) var id = 0
+    private(set) var count = 1
+
+    mutating func record(clickCount: Int) {
+        if clickCount <= 1 { id &+= 1 }
+        count = clickCount
+    }
+
+    /// Whether a later click repeats the sequence that started with `id`.
+    func isSecondClick(after id: Int) -> Bool {
+        self.id == id && count > 1
+    }
+}
+
 /// Modifier keys held at the last mouse-down in the app. SwiftUI runs a tap
 /// gesture after the event has passed, so `NSApp.currentEvent` no longer
 /// carries them; a local monitor records them as the click arrives.
@@ -3421,8 +3438,15 @@ enum ClickModifiers {
     private(set) static var atLastMouseDown: NSEvent.ModifierFlags = []
     private(set) static var bookingTextHandledMouseDown = false
     private(set) static var bookingTextInClickSequence = false
-    private(set) static var clickCount = 1
+    private static var sequence = ClickSequence()
     private static var monitor: Any?
+
+    static var clickCount: Int { sequence.count }
+    static var sequenceID: Int { sequence.id }
+
+    static func isSecondClick(of sequenceID: Int) -> Bool {
+        sequence.isSecondClick(after: sequenceID)
+    }
 
     static func handledBookingTextMouseDown() {
         bookingTextHandledMouseDown = true
@@ -3434,7 +3458,7 @@ enum ClickModifiers {
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown]) { event in
             bookingTextHandledMouseDown = false
             if event.clickCount <= 1 { bookingTextInClickSequence = false }
-            clickCount = event.clickCount
+            sequence.record(clickCount: event.clickCount)
             atLastMouseDown = event.modifierFlags.intersection([.command, .shift, .option, .control])
             return event
         }

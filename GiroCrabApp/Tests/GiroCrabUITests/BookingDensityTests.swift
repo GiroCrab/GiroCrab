@@ -438,6 +438,25 @@ final class BookingDensityTests: XCTestCase {
         XCTAssertFalse(opens(20, textClick: true))
     }
 
+    func testUnrelatedDoubleClickDoesNotRepeatRowClickSequence() {
+        var sequence = ClickSequence()
+        sequence.record(clickCount: 1)
+        let rowClick = sequence.id
+        XCTAssertFalse(sequence.isSecondClick(after: rowClick))
+
+        // A double-click elsewhere starts its own sequence; it does not block the row's collapse.
+        sequence.record(clickCount: 1)
+        sequence.record(clickCount: 2)
+        XCTAssertFalse(sequence.isSecondClick(after: rowClick))
+
+        // Two clicks in the same place repeat the row's own sequence and keep it open.
+        sequence.record(clickCount: 1)
+        let ownClick = sequence.id
+        sequence.record(clickCount: 2)
+        XCTAssertTrue(sequence.isSecondClick(after: ownClick))
+        XCTAssertFalse(sequence.isSecondClick(after: rowClick))
+    }
+
     func testRowControlsHandleTheirClicksWithoutInvokingRowGestures() {
         let category = BookingRowClickRect(bounds: CGRect(x: 30, y: 4, width: 60, height: 18), region: .control)
         let orderItems = BookingRowClickRect(bounds: CGRect(x: 130, y: 4, width: 16, height: 18), region: .control)
