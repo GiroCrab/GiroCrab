@@ -296,7 +296,7 @@ struct AutoLockOnBackground: ViewModifier {
             case .background:
                 backgroundedAt = Date()
             case .active:
-                if let t = backgroundedAt, Date().timeIntervalSince(t) >= timeout, model.holdsRealData { model.lock() }
+                if let t = backgroundedAt, Date().timeIntervalSince(t) >= timeout { model.lock() }
                 backgroundedAt = nil
             default: break
             }

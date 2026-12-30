@@ -43,7 +43,16 @@ final class AdvanziaConnectionSettingsState {
         }
     }
 
+    static var loginDeleted: String {
+        String(localized: "Der Advanzia-Zugang wurde inzwischen gelöscht. Ein gespeichertes Passwort wird entfernt.")
+    }
+
     func save(connection: BankConnection, name: String, login: String, model: AppModel) async -> BankConnection? {
+        await model.holdingPortalCleanup {
+            await persist(connection: connection, name: name, login: login, model: model)
+        }
+    }
+    private func persist(connection: BankConnection, name: String, login: String, model: AppModel) async -> BankConnection? {
         guard loaded, !busy, let pin, let oldProfile = profile, model.isCurrent(pin) else { return nil }
         let login = login.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !login.isEmpty else { error = String(localized: "Bitte den Advanzia-Benutzernamen eintragen."); return nil }
@@ -58,7 +67,13 @@ final class AdvanziaConnectionSettingsState {
         do {
             let id = connection.id, method = authMethod.rawValue
             let updated = try await pin.run { v -> AdvanziaProfile in
-                let duplicate = try v.listBankConnections().contains { $0.id != id && $0.connector == .advanzia && $0.loginName == login }
+                // same rule as the core, which puts logins with the same key and user name together:
+                // mein.gebuhrenfrei.com has its own key, card and savings portal share one
+                let key = try v.connectionKey(connectionId: id)
+                let duplicate = try v.listBankConnections().contains {
+                    try $0.id != id && $0.connector == .advanzia && $0.loginName.lowercased() == login.lowercased()
+                        && v.connectionKey(connectionId: $0.id) == key
+                }
                 if duplicate { throw AdvanziaBrowserError(code: "DUPLICATE_LOGIN") }
                 try v.updateBankConnection(connectionId: id, displayName: name, loginName: login)
                 try v.setAdvanziaAuthMethod(connectionId: id, method: method)
@@ -73,6 +88,12 @@ final class AdvanziaConnectionSettingsState {
                 if !store || oldID != profileID { try AdvanziaLocalSecrets.delete(oldID, using: keychain) }
                 if !store, oldID != profileID { try AdvanziaLocalSecrets.delete(profileID, using: keychain) }
             }.value
+            if store, !(try await model.keepsAdvanziaPassword(profile: profileID, pin: pin, keychain: keychain)) {
+                password = ""; hasSavedPassword = false; storePassword = false
+                error = Self.loginDeleted
+                await model.advanziaSettingsDidSave(pin: pin)
+                return nil
+            }
             password = ""
             hasSavedPassword = store
             await model.advanziaSettingsDidSave(pin: pin)
