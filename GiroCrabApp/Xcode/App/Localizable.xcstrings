@@ -14728,6 +14728,17 @@
         }
       }
     },
+    "Detailansicht bei Buchungsauswahl" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Details on transaction selection"
+          }
+        }
+      }
+    },
     "Details" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -25477,6 +25488,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "When the API signature is set, GiroCrab fetches with API username, API password and signature; client ID and secret are then not needed."
+          }
+        }
+      }
+    },
+    "Ist die Infospalte ausgeblendet, zeigt bei der Buchungsdichte „Standard“ die ausgewählte Buchung ihre Details in der Liste." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "When the info column is hidden, the selected transaction shows its details in the list at “Standard” density."
           }
         }
       }

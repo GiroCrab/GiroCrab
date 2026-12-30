@@ -4,6 +4,11 @@ Diese Seite beschreibt die Buchungsliste im Hauptfenster (`BookingStreamView`, `
 `GiroCrabApp/Sources/GiroCrabUI/BookingListView.swift`). Auf macOS stehen **Standard**, **Großzügig** und **Kompakt**
 unter Darstellung › Ansicht anpassen … › Buchungsliste zur Wahl. Standard bleibt zweizeilig und zeigt die Details im Inspektor. Großzügig zeigt die Details
 unter jeder Buchung. Kompakt klappt die Details für die ausgewählte Buchung auf.
+Ist auf dem Mac Ansicht anpassen › Buchungsliste › „Detailansicht bei Buchungsauswahl“ an (Standard: aus) und in Standard der
+Inspektor ausgeblendet, zeigt die ausgewählte Buchung die Zeile wie in Großzügig.
+Ein weiterer Klick auf die Zeile klappt sie wieder zu (nicht auf den markierbaren Text).
+Das Zuklappen wartet das Doppelklick-Intervall ab; ein Doppelklick (außer auf markierbaren Text und Bedienelemente)
+öffnet die Notiz im Inspektor.
 
 ## Grundprinzip
 

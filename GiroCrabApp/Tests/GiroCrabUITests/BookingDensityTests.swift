@@ -426,6 +426,18 @@ final class BookingDensityTests: XCTestCase {
         XCTAssertFalse(BookingRowClicks.opensNote(at: gap, regions: regions, textClick: true))
     }
 
+    func testNoteDoubleClickWorksOnLabelsButNotControlsWhileDetailsShowOnClick() {
+        let label = BookingRowClickRect(bounds: CGRect(x: 12, y: 4, width: 120, height: 18), region: .occupied)
+        let control = BookingRowClickRect(bounds: CGRect(x: 320, y: 4, width: 60, height: 18), region: .control)
+        func opens(_ x: CGFloat, textClick: Bool = false) -> Bool {
+            BookingRowClicks.opensNote(at: CGPoint(x: x, y: 12), regions: [label, control],
+                                       textClick: textClick, onLabels: true)
+        }
+        XCTAssertTrue(opens(20))
+        XCTAssertFalse(opens(330))
+        XCTAssertFalse(opens(20, textClick: true))
+    }
+
     func testRowControlsHandleTheirClicksWithoutInvokingRowGestures() {
         let category = BookingRowClickRect(bounds: CGRect(x: 30, y: 4, width: 60, height: 18), region: .control)
         let orderItems = BookingRowClickRect(bounds: CGRect(x: 130, y: 4, width: 16, height: 18), region: .control)
