@@ -24,8 +24,9 @@ enum CommerzbankCardsScripts {
       const listPath = api + 'transaction/transactions';
       const statusPath = api + 'login/auth/user-status';
       const contextPath = api + 'card-service/card/card-context-by-id';
-      // the portal asks for 15 bookings a page; history is tried from the longest range down
-      const size = 15, maxPages = 200, ranges = [400, 90, 30], pause = 150;
+      // the portal asks for 15 bookings a page; history is tried from the longest range down (the
+      // portal answers 400 days with a server error on every fetch, 90 days are the most it gave)
+      const size = 15, maxPages = 200, ranges = [90, 30], pause = 150;
       let stopped = false;   // the window was closed: send and hand over nothing more
       let captured = null;   // {headers, lost} of the portal's latest successful booking-list request
       let sent = 0, answered = 0;   // the portal's own booking-list requests, in order
@@ -144,6 +145,8 @@ enum CommerzbankCardsScripts {
             throw error;
           }
           if (!Array.isArray(data?.transactions)) throw new Error(prefix + 'Ungültige Umsatzliste.');
+          // the list of another card: the bookings of this one would be missing unnoticed
+          if (data.cardId != null && String(data.cardId) !== String(cardId)) throw new Error(prefix + 'Ungültige Umsatzliste.');
           const next = data.transactions.map(row);
           // the same page again: the rest of the list would be missing unnoticed
           if (next.length && next.every(r => r.id !== null && ids.has(r.id))) throw new Error(prefix + 'Ungültige Umsatzliste.');

@@ -45,7 +45,8 @@ page is hidden like other personal data, so it has to be off for the sign-in.
 - **Used limit** (`spentCard`) as the card's negative balance and the **card limit**
   (`usageLimit`). If the used limit cannot be read, the balance stays unknown instead of 0; until it
   was read once, the account shows the open amount derived from its bookings.
-- Not imported yet: rows that are not booked (other `transactionStatus` values), statement PDFs
+- Not imported yet: rows that are not booked (other `transactionStatus` values; a warning says
+  so when such a row already has a booking date), statement PDFs
   (`bankstatement-service`; the portal asks for a code of its own for every statement).
 
 ## Several cards
@@ -68,7 +69,8 @@ list (`cardId` 0, 1, …), which is not a stable id. The account key is the port
   replacement to a charge stored there is not imported. The old account also keeps its last
   balance: archive it, or the used limit may count twice in totals.
 - A card that cannot be read completely is left out and named in a warning; the other cards are
-  imported. Bookings paid with it that another card's list delivers wait for its next fetch;
+  imported. This includes a card for which the portal answers with the list of another one
+  (`cardId` of the answer). Bookings paid with it that another card's list delivers wait for its next fetch;
   so do all bookings paid with a card that ends the same way, or, if its digits are unknown, with
   any card. A warning names each card whose new bookings wait.
   This includes a blocked card whose status could not be read.
@@ -87,8 +89,9 @@ sends the portal's own requests with them:
 | `POST card-service/card/card-context-by-id` `{cardId}` | status, Karten-ID, used limit and limit of another card (the portal's request when its holder switches cards); sent once more at the end for the card shown before, unless the window was closed or the session was lost |
 | `POST transaction/transactions` `{cardId, dateFrom, dateTo, pageLimit: 15, pageNumber}` | bookings, 15 a page as the portal asks, until a page is shorter |
 
-The portal itself asks for the last 30 days. The script asks for 400 days first, then 90, then
-30, and uses the first range that is answered and not empty. If the portal fails on a longer range
+The portal itself asks for the last 30 days. The script asks for 90 days first, then
+30, and uses the first range that is answered and not empty. The first version asked for 400 days: the
+portal answered with a server error (HTTP 5xx or 408) on every fetch checked. If the portal fails on a longer range
 (HTTP 5xx) instead of refusing it, the shorter history is imported with a warning. A list of
 3,000 bookings (200 full pages) is an error. The login's settings therefore offer no
 period for the next fetch. A search word typed into the portal is not taken over. Only whitelisted booking fields and the card values (position,
@@ -102,8 +105,7 @@ interface does not serve card accounts. The portal can change without notice.
 
 ## Open points (to verify with more real accounts)
 
-- How far back the portal answers: two live runs with one card brought about 90 days, not the 400
-  asked for first.
+- Whether the portal gives other cards more than the last 90 days.
 - Sign of refunds and the status letters of rows that are not booked. Incoming amounts were
   imported in the live run; whether refunds were among them was not checked.
 - Whether the used limit includes amounts that are billed but not yet settled.

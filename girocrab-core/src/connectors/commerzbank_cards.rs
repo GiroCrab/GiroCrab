@@ -18,7 +18,8 @@ use crate::{
 };
 
 /// Bookings the portal reports as settled. Everything else (authorisations that are not
-/// booked yet) is left out: such a row can still change or disappear.
+/// booked yet) is left out: such a row can still change or disappear. One that already has a
+/// booking date does not fit that: it is left out with a warning.
 const BOOKED: &str = "R";
 /// A card the portal still lets its holder pay with.
 const ACTIVE: &str = "ACTIVE";
@@ -95,6 +96,8 @@ struct Card<'a> {
     last4: String,
     /// Its booked rows, each with the last digits of the card it was paid with.
     rows: Vec<Row<'a>>,
+    /// The digits of its rows that have a booking date but are not reported as booked.
+    unclear: Vec<&'a str>,
     spent: Option<i64>,
     limit: Option<i64>,
     /// The portal failed on a longer range: older bookings may be missing.
@@ -113,6 +116,7 @@ fn card<'a>(c: &'a Value) -> CoreResult<Option<Card<'a>>> {
     let Some(rows) = c.get("transactions").filter(|t| !t.is_null()) else {
         return Ok(None); // listed, but not fetched (a blocked card next to an active one)
     };
+    let rows = rows.as_array().ok_or_else(invalid)?;
     let account = RemoteAccount {
         external_ref: format!("commerzbankcards:{id}"),
         name: format!("{} {last4}", tr("Commerzbank Firmenkarte")),
@@ -125,7 +129,12 @@ fn card<'a>(c: &'a Value) -> CoreResult<Option<Card<'a>>> {
         balance_date: String::new(),
     };
     Ok(Some(Card {
-        rows: booked(rows.as_array().ok_or_else(invalid)?, &account),
+        rows: booked(rows, &account),
+        unclear: rows
+            .iter()
+            .filter(|t| !maybe_booked(t) && !optional(t, "accountingDate").is_empty())
+            .map(|t| optional(t, "cardLast4"))
+            .collect(),
         account,
         last4,
         spent: display_cents(&c["spent"]),
@@ -207,11 +216,16 @@ fn bookings(t: &Value, account: &RemoteAccount) -> CoreResult<Vec<RemoteTransact
 /// Bookings of this login that are already stored: `external_id` -> accounts holding it.
 type Stored = HashMap<String, HashSet<String>>;
 
+/// Reported as booked, or without a readable status.
+fn maybe_booked(t: &Value) -> bool {
+    !matches!(text(t, "status"), Ok(status) if status != BOOKED)
+}
+
 /// The booked rows of one card's list. A row that is not booked yet is left out unread: the
 /// portal fills in its booking date and final amount only later.
 fn booked<'a>(rows: &'a [Value], account: &RemoteAccount) -> Vec<Row<'a>> {
     rows.iter()
-        .filter(|t| !matches!(text(t, "status"), Ok(status) if status != BOOKED))
+        .filter(|t| maybe_booked(t))
         .map(|t| {
             let rows = text(t, "status").and_then(|_| bookings(t, account));
             (optional(t, "cardLast4"), rows.ok())
@@ -395,6 +409,16 @@ fn snapshot(json: &str, stored: &Stored, switched_off: &[String]) -> CoreResult<
                 });
             }
         }
+    }
+    // Cards of one billing account deliver the same rows: one warning names no card.
+    let unclear = (0..cards.len()).any(|index| {
+        cards[index].unclear.iter().any(|paid_with| {
+            owner(index, paid_with, &cards, listed, &HashSet::new())
+                .is_some_and(|owner| !switched_off.contains(&cards[owner].account.external_ref))
+        })
+    });
+    if unclear {
+        result.warnings.push(tr("Commerzbank Firmenkartenportal: Umsätze mit Buchungsdatum, aber unbekanntem Status wurden nicht übernommen. Bitte im Portal prüfen.").into());
     }
     for card in cards {
         let id = &card.account.external_ref;
@@ -655,6 +679,30 @@ mod tests {
         f["cards"][1]["transactions"][0]["status"] = json!("R");
         f["cards"][1]["transactions"][0]["accountingDate"] = json!("2026-03-06");
         assert_eq!(read(&f.to_string()).unwrap().transactions.len(), 4);
+    }
+
+    #[test]
+    fn a_row_with_a_booking_date_but_an_unknown_status_is_left_out_with_a_warning() {
+        let stored = Stored::new();
+        let mut f = fixture();
+        assert!(read(&f.to_string()).unwrap().warnings.is_empty());
+        f["cards"][1]["transactions"][0]["status"] = json!("X");
+        let r = read(&f.to_string()).unwrap();
+        assert_eq!(r.transactions.len(), 3);
+        assert_eq!(r.warnings.len(), 1);
+        assert!(r.warnings[0].contains("unbekanntem Status"));
+        // two cards with the same list: still one warning
+        f["cards"][0]["status"] = json!("ACTIVE");
+        f["cards"][0]["transactions"] = f["cards"][1]["transactions"].clone();
+        assert_eq!(read(&f.to_string()).unwrap().warnings.len(), 1);
+        // the row belongs to an account that is switched off: nothing is missing
+        let off = ["commerzbankcards:9900000000000002".to_string()];
+        assert!(
+            snapshot(&f.to_string(), &stored, &off)
+                .unwrap()
+                .warnings
+                .is_empty()
+        );
     }
 
     #[test]

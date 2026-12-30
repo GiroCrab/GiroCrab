@@ -86,7 +86,8 @@ function server(state) {
       if (state.broken) return {status: 200, body: {transactions: 'nein'}};
       const rows = state.emptyOver && days(request.body) > state.emptyOver ? [] : state.rows;
       const p = request.body.pageNumber, n = request.body.pageLimit;
-      return {status: 200, body: {cardId: request.body.cardId, transactions: rows.slice((p - 1) * n, p * n), pageNumber: p, pageLimit: n, nextPage: p + 1}};
+      const answered = state.answers ? state.answers(request.body) : request.body.cardId;
+      return {status: 200, body: {cardId: answered, transactions: rows.slice((p - 1) * n, p * n), pageNumber: p, pageLimit: n, nextPage: p + 1}};
     }
     return {status: 404, body: {}};
   };
@@ -105,14 +106,14 @@ test('ready only after the portal loaded its booking list', async () => {
 });
 
 test('fetches the active card page by page with the portal headers and restores the shown card', async () => {
-  const p = page(server({rows: rows(33), maxDays: 100}));
+  const p = page(server({rows: rows(33), maxDays: 60}));
   await p.portalLoadsList({Authorization: TOKEN, application: 'CoBa', 'Content-Type': 'application/json'});
   p.log.length = 0;
   const snapshot = await p.collect();
   assert.deepEqual(p.log.map(r => [r.method, r.path, r.body?.cardId ?? null, r.body?.pageNumber ?? 0]), [
     ['GET', 'login/auth/user-status', null, 0],
     ['POST', 'card-service/card/card-context-by-id', 1, 0],
-    ['POST', 'transaction/transactions', 1, 1],   // 400 days: refused
+    ['POST', 'transaction/transactions', 1, 1],   // 90 days: refused
     ['POST', 'transaction/transactions', 1, 1], ['POST', 'transaction/transactions', 1, 2], ['POST', 'transaction/transactions', 1, 3],
     ['POST', 'card-service/card/card-context-by-id', 0, 0]]);
   assert.ok(p.log.every(r => r.headers.Authorization === TOKEN && r.headers.application === 'CoBa'));
@@ -131,7 +132,7 @@ test('fetches the active card page by page with the portal headers and restores 
 });
 
 test('uses a shorter range when the longest one is empty and accepts a card without bookings', async () => {
-  const p = page(server({rows: rows(33), emptyOver: 200}));
+  const p = page(server({rows: rows(33), emptyOver: 60}));
   await p.portalLoadsList({Authorization: TOKEN});
   p.log.length = 0;
   assert.equal((await p.collect()).cards[1].transactions.length, 33);
@@ -144,7 +145,7 @@ test('uses a shorter range when the longest one is empty and accepts a card with
   await none.portalLoadsList({Authorization: TOKEN});
   none.log.length = 0;
   assert.equal((await none.collect()).cards[1].transactions.length, 0);
-  assert.equal(lists(none).length, 3, 'every range is asked once');
+  assert.equal(lists(none).length, 2, 'every range is asked once');
 });
 
 test('reports refused ranges, a lost session and broken answers', async () => {
@@ -242,8 +243,12 @@ test('a window closed during the very last page hands over nothing', async () =>
 });
 
 test('only a refused range is shortened silently; a server error is marked, a rate limit is an error', async () => {
+  // the longest range is one the portal answers: an ordinary fetch reports nothing
+  const usual = page(server({rows: rows(3), maxDays: 90, refusal: 503}));
+  await usual.portalLoadsList({Authorization: TOKEN});
+  assert.equal((await usual.collect()).cards[1].shortened, undefined);
   const run = async refusal => {
-    const p = page(server({rows: rows(3), maxDays: 100, refusal}));
+    const p = page(server({rows: rows(3), maxDays: 60, refusal}));
     await p.portalLoadsList({Authorization: TOKEN});
     return p;
   };
@@ -359,6 +364,30 @@ test('a card answered without its details is a failed card, never replaced by a 
     });
     await two.portalLoadsList({Authorization: TOKEN});
     await assert.rejects(two.window.__gcCobaCards.collect(), /Ungültige Kartendaten/);
+  }
+});
+
+test('the list of another card is not taken for the one that was asked for', async () => {
+  const cards = [{id: 0, pan: '0001'}, {id: 1, pan: '0002'}, {id: 2, pan: '0003'}];
+  // on the first page or only on a later one
+  for (const from of [1, 2]) {
+    const p = page(server({rows: rows(33), cards, answers: body => body.cardId === 2 && body.pageNumber >= from ? 1 : body.cardId}));
+    await p.portalLoadsList({Authorization: TOKEN});
+    p.log.length = 0;
+    const snapshot = await p.collect();
+    assert.equal(snapshot.cards[1].transactions.length, 33);
+    assert.equal(snapshot.cards[2].failed, true);
+    assert.equal(snapshot.cards[2].transactions, undefined);
+    assert.equal(lists(p).filter(r => r.body.cardId === 2).length, from, 'no shorter range is tried');
+  }
+  const only = page(server({rows: rows(3), answers: () => 0}));
+  await only.portalLoadsList({Authorization: TOKEN});
+  await assert.rejects(only.window.__gcCobaCards.collect(), /Ungültige Umsatzliste/);
+  // an answer that names no card, or names it as text, is accepted
+  for (const answers of [() => undefined, () => null, body => String(body.cardId)]) {
+    const p = page(server({rows: rows(3), answers}));
+    await p.portalLoadsList({Authorization: TOKEN});
+    assert.equal((await p.collect()).cards[1].transactions.length, 3);
   }
 });
 

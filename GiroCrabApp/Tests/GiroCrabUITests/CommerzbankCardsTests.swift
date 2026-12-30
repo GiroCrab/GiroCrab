@@ -67,7 +67,7 @@ final class CommerzbankCardsTests: XCTestCase {
         var location = {origin: 'ORIGIN', href: 'ORIGIN/'};
         window.calls = [];
         window.collected = null; window.failure = null;
-        window.mockTotal = 33; window.maxDays = 100; window.replyStatus = 0;
+        window.mockTotal = 33; window.maxDays = 60; window.replyStatus = 0;
         window.URL = function(u, base) {
           var s = String(u);
           if (!/^https?:/.test(s)) s = (base ? String(base).replace(/^(https?:\/\/[^\/]+).*$/, '$1') : '') + s;
@@ -196,7 +196,7 @@ final class CommerzbankCardsTests: XCTestCase {
         XCTAssertFalse(collected.contains("must-not-leak"))
         XCTAssertFalse(collected.contains("invented-token"))
 
-        // 400 days are refused by the fake portal, 90 days are answered in three pages;
+        // 90 days are refused by the fake portal, 30 days are answered in three pages;
         // afterwards the portal is switched back to the card it showed
         let calls = try XCTUnwrap(context.evaluateScript("""
         JSON.stringify(window.calls.map(function(c) { return [c.method, c.path, c.body ? c.body.cardId : null, c.body ? (c.body.pageNumber || 0) : 0,
