@@ -134,6 +134,10 @@ const IMPORT_PICKER_STATUS: &str = "Import: Datei wählen …";
 
 fn replace_session(win: &MainWindow, vault: Option<&Arc<Vault>>) {
     drop(take_import_prompt(win));
+    if vault.is_some() {
+        // Switching between the demo and the user's vault need not pass through Lock.
+        settings_import_ui::clear_import_previews(win);
+    }
     // A picker from the old session no longer owns the status line.
     let status = win.get_sync_status();
     let gs = win.global::<SettingsImportState>();
@@ -2509,13 +2513,26 @@ fn checked_import_path(win: &MainWindow, path: Option<PathBuf>) -> Option<PathBu
     None
 }
 
-/// Only the UI thread owns an import prompt. Retire it on reply or session
-/// change, never from a worker that might finish in a different session.
+/// Only the UI thread owns an import prompt. Retire it on reply, privacy
+/// activation or session change, never from a worker in another session.
 fn take_import_prompt(win: &MainWindow) -> Option<(Arc<Vault>, PathBuf)> {
     let pending = with_state(|st| st.pending_db_import.take())?;
     win.set_import_password_open(false);
     win.set_import_password_text(SharedString::new());
     Some(pending)
+}
+
+fn on_import_privacy_enabled(win: &MainWindow) {
+    settings_import_ui::clear_import_names(win);
+    // A worker already running has no prompt and keeps its status and busy flag.
+    if take_import_prompt(win).is_some() {
+        win.invoke_refocus();
+        win.set_busy(false);
+        win.set_sync_status(
+            win.global::<SettingsImportState>()
+                .get_import_lock_message(),
+        );
+    }
 }
 
 // File passwords have their own callback and never enter the PIN/TAN channel.
@@ -3553,7 +3570,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 category_edit::cancel(&win);
                 analysis_ui::clear_clipboard();
                 analysis_ui::clear(&win);
-                settings_import_ui::clear_import_names(&win);
+                on_import_privacy_enabled(&win);
             } else {
                 let gs = win.global::<SettingsImportState>();
                 if win.get_sync_status() == gs.get_import_lock_message() {
@@ -4349,7 +4366,27 @@ mod tests {
         assert!(!win.get_import_password_open() && !win.get_busy());
         assert_eq!(win.get_sync_status(), "Import abgebrochen.");
 
-        // Privacy may change again while the password prompt is visible.
+        // Enabling privacy retires the prompt even if the user never replies.
+        win.set_busy(true);
+        pick();
+        win.set_import_password_text("demo".into());
+        win.set_privacy(true);
+        on_import_privacy_enabled(&win);
+        assert!(!win.get_import_password_open() && !win.get_busy());
+        assert!(win.get_import_password_text().is_empty());
+        assert!(with_state(|st| st.pending_db_import.is_none()));
+        assert!(win.get_sync_status().contains("Privatmodus"));
+        win.set_privacy(false);
+        win.set_busy(true);
+        win.set_sync_status("Import läuft".into());
+        win.invoke_import_password_reply("stale".into());
+        win.set_privacy(true);
+        on_import_privacy_enabled(&win);
+        assert!(win.get_busy());
+        assert_eq!(win.get_sync_status(), "Import läuft");
+        win.set_privacy(false);
+
+        // Also check privacy at submission if the change callback has not run yet.
         win.set_busy(true);
         pick();
         win.set_privacy(true);
