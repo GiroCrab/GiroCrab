@@ -22,7 +22,7 @@ erwartete Zahlungen gibt es deshalb nicht. Was die Bank nicht als Aktivität lie
   eine eigene Zeile; die Aktivitäten nennen den Betrag „Nettobetrag“ bzw. „netto“.
 - Währungen (#569): Summen, Kopfzeile, Diagramm und Tabelle sind in einer Währung: Euro, oder die andere, wenn nie
   in Euro gezahlt wurde (`DistributionData.currency`). Andere Währungen kommen „zusätzlich“: eine Zeile in der Kopfkarte für den
-  gewählten Zeitraum, in der Monatsübersicht je Währung eine Spalte „+ ‹Währung›“, in Monatskacheln und Monatsdetail mit
+  gewählten Zeitraum, in der Monatsübersicht je Währung eine Spalte „+ ‹Währung›“, in Monatskarten und Monatsdetail mit
   „+“ und gedämpft, in „Zahlungen“ die Gruppe „Zusätzlich in ‹Währung›“; es wird nichts
   umgerechnet. Die Vermögensseite nimmt dafür auch Depots in anderer Währung mit.
 - **Bezugstag:** heute, bei gewähltem Stichtag (#3009) der Stichtag. Nichts danach Gebuchtes zählt, auch nicht in
@@ -82,32 +82,48 @@ Die Abschnittstitel nennen den Zeitraum nicht noch einmal:
    nur dieses Diagramm; zu Beginn die neuesten drei, höchstens vier (mehr Farben lassen sich nicht unterscheiden), das letzte
    bleibt an. Ein Jahr behält seine Farbe, solange es an ist. Ältere Jahre: „Weitere Jahre“.
 4. **Je Monat eines Jahres** (`DistributionYearMonthsChart`): ein einfarbiger Balken je Monat. Die gestrichelte Linie ist der
-   Durchschnitt je Monat, das Vorjahr steht als heller Umriss links daneben.
+   Durchschnitt je Monat, das Vorjahr steht als heller Umriss links daneben. Der Schalter „Nach Wertpapier aufteilen“ rechts
+   vom Titel (ab Werk aus, wird gemerkt) stapelt die Balken: Die fünf größten Wertpapiere über alle Zahlungen behalten ihre
+   Farbe in jedem Jahr, der Rest ist „Übrige“. Ihre Legende steht unter dem Diagramm, damit die Balken beim Umschalten
+   stehen bleiben. Farben je Wertpapier gibt es nur hier; Kalender und Listen zeigen Logos.
 5. **Monatsübersicht** (`DistributionMonthTable`): Jahr × Monat, immer offen, als Tabelle mit Rahmen, Kopfzeile und feinen Linien.
    Die Zellen sind bis an die Linien gefärbt; die Farbstärke folgt dem Betrag, gemessen am höchsten Monat. „Gesamt“ und
    „Ø Monat“ stehen hinter einer Linie und bleiben ohne Farbe. Ein Strich heißt: nichts gezahlt, „+“: nur in anderer Währung (wählbar wie die übrigen); künftige Monate sind leer.
    Das älteste Jahr steht oben, der Spaltenkopf „Jahr“ dreht die Reihenfolge um. Die Summenzeile „Alle“ gibt es nur bei
    „Alle Jahre“, immer unten. Reicht die Breite nicht, stehen ganze Beträge, erst danach scrollt die Tabelle seitlich.
-6. **Jahreskalender**: zwölf Kacheln mit der Summe und den Zahlungen des Monats (Logo, Wertpapier, Netto). Spalten: die größte Zahl aus 6, 4, 3, 2, 1, bei der jede Kachel
-   mindestens 190 pt breit bleibt; einspaltig ist ein Monat ohne Zahlung nur eine niedrige Zeile.
+6. **Jahreskalender** (`DistributionMonthCards`): zwölf Karten mit Anzahl und Summe, verglichen mit der Summe
+   des Vorjahresmonats. Ein Wertpapier ist je Monat und Währung eine Zeile, auch aus mehreren Depots: mit dem Tag, bei mehreren
+   Zahlungen mit „7×“. Alle Beträge zählen mit ihrem Vorzeichen, nichts wird gepaart oder weggelassen. Spalten: die größte Zahl
+   aus 6, 4, 3, 2, 1, bei der jede Karte mindestens 218 pt breit bleibt; auf dem iPhone mindestens 150 pt,
+   ohne Tag und Logo (im Hochformat zwei Spalten, quer mehr). Bei den Bedienungshilfen-Schriftgrößen ist es eine Spalte.
+   Alle zwölf Karten sind gleich hoch, auch Monate ohne Zahlung und künftige. Eine Karte hat höchstens fünf Zeilen (iPhone
+   drei); passt mehr nicht hinein, ist die letzte „3 weitere …“ und öffnet alle Zahlungen des Monats als Popover, auf dem
+   iPhone als Blatt. In der Karte wird nicht gescrollt: das finge das Scrollen der Seite ab.
 7. **Zahlungen im ‹Monat›**: erscheint nach der Auswahl eines Monats in Diagramm, Tabelle (dann unter der Monatsübersicht) oder
-   Kachel (dann unter den Kacheln); „Schließen“ rechts vom Titel oder dieselbe Auswahl hebt sie auf. Je Zahlung Wertpapier (bei mehreren Depots mit Depotname),
-   Zahltag, Stück, je Stück, Brutto, Steuern, Gebühren (nur wenn es welche gab) und Netto, nach Tag.
+   Karte (dann unter den Karten); „Schließen“ rechts vom Titel oder dieselbe Auswahl hebt sie auf. Je Zahlung Wertpapier (bei mehreren Depots mit Depotname),
+   Zahltag, Stück, je Stück, Brutto, Steuern, Gebühren (nur wenn es welche gab) und Netto, ein Wertpapier zusammen, nach Tag.
    „Je Stück zum Vorjahr“ nur mit Vergleich: gegen den Zahltag desselben Wertpapiers, der dem Tag ein Jahr davor am nächsten
    liegt, höchstens 30 Tage daneben; Buchungen eines Tages in einem Depot zählen zusammen; sonst „–“. Schmal und auf dem
    iPhone auch quer je Zahlung eine Fläche mit denselben Angaben.
    Die Zeile selbst reagiert nicht auf Klicks. Der Pfeil ganz rechts und das Kontextmenü „Aktivität im Depot zeigen“ öffnen
    das Depot auf „Aktivitäten“ (`AppModel.revealActivity`): Art, Jahr, Suche und Zeitraum werden nur gelöst, wenn sie die Zeile
    verdecken. „Buchung zeigen“ steht nur bei verknüpfter Buchung im Menü. ‹ führt zu demselben Jahr und Monat, mit
-   demselben Vergleich und derselben Reihenfolge der Jahre (`DistributionPick`). Wo es ‹ nicht
+   demselben Umschalter, Vergleich und denselben Sortierungen (`DistributionPick`). Wo es ‹ nicht
    gibt, tut das nach einem Sprung aus „Vermögen“ der Tab „Vermögen“, wenn er direkt danach gewählt wird; innerhalb eines
    Depots behält sein Reiter „Ausschüttungen“ den Monat. Was noch zu zeigen ist (`AppModel.arrival`), verfällt, sobald eine
    andere Ansicht aufgeht.
-8. **Zahlungen** des ganzen Zeitraums je Wertpapier, auch bei gewähltem Monat (dessen Zahlungen stehen in 7.): Logo, Name,
-   Rhythmus (am Stichtag keiner), Anzahl, letzte Zahlung, Rendite (nur wie oben) und Netto, nach Netto absteigend.
+8. **Zahlungen** des ganzen Zeitraums, auch bei gewähltem Monat (dessen Zahlungen stehen in 7.). Der Umschalter rechts vom Titel:
+   - **Je Wertpapier** (Start, `DistributionSecuritiesTable`): Wertpapier, Rhythmus (am Stichtag keiner), Zahlungen, Zuletzt,
+     Rendite und auf Einstand (nur wie oben), Anteil an der Summe in der Währung der Seite und Netto, Start ist Netto absteigend;
+     Zeilen ohne Wert stehen zuletzt.
+   - **Einzeln** (`DistributionPaymentsList`): jede Zahlung mit Zahltag, Wertpapier, Depot (nur bei mehreren) und Netto, neueste
+     zuerst. Beträge verschiedener Währungen werden beim Sortieren nicht verglichen. Pfeil und Kontextmenü führen wie in 7. zur Aktivität.
 
-**Hinweise am Zeiger** (`DistributionHint`): Balken und Felder der Monatsübersicht zeigen auf dem Mac Einzelheiten. Auf iPhone und
-iPad stehen sie nach dem Tippen auf der Seite: unter dem Diagramm für den gewählten Monat und in „Zahlungen im ‹Monat›“.
+   Jede Spalte sortiert; schmal zweizeilige Zeilen mit Sortiermenü.
+
+**Hinweise am Zeiger** (`DistributionHint`): Balken, Felder der Monatsübersicht, Kartenzeilen und „Zuletzt“ zeigen auf dem Mac Einzelheiten. Auf iPhone und
+iPad stehen sie nach dem Tippen auf der Seite: unter dem Diagramm für den gewählten Monat, in „Zahlungen im ‹Monat›“ und unter
+der angetippten Zeile der Wertpapiere.
 
 Passen die zwölf Monate nicht in die Breite, scrollt nur die Monatstabelle seitlich; die Jahre bleiben links stehen. Bei den
 größten Schriftgrößen von iPhone und iPad werden die Diagramme höher, schmale nennen nur jeden dritten Monat, und Tabellen
@@ -116,8 +132,10 @@ erscheinen auch auf dem iPad als zweizeilige Zeilen.
 Auf dem iPhone zeigen die Inhaber-Chips der Vermögensseite hier keine Beträge (das sind Depotwerte).
 **Datenlage**: Depots ohne gespeicherte Ausschüttung werden genannt.
 
-Die **Suche** des Depots (Wertpapier, ISIN, WKN) filtert die Zahlungen der Monate und „Zahlungen“;
-Kennzahlen, Diagramm und Tabelle zählen weiter alle, ein Hinweis darüber sagt das.
+Die **Suche** des Depots (Wertpapier, ISIN, WKN) filtert die Zahlungen der Monate samt Vorjahr und „Zahlungen“;
+Kennzahlen, Diagramm und Monatsübersicht zählen weiter alles, ein Hinweis darüber sagt das. Gesucht
+wird das Wertpapier: Passt eine seiner Buchungen, auch ein Kauf oder eine frühere Bezeichnung, erscheinen überall alle
+seine Zahlungen.
 
 ## Regeln
 

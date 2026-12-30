@@ -47,7 +47,7 @@ Sheet {
             DateField {
                 date: DirectDebits.collectionDue
                 minimum: sheet.today()
-                onPicked: d => { DirectDebits.collectionDue = d; DirectDebits.collectionFiles = [] }
+                onPicked: d => DirectDebits.setDue(d)
             }
         }
         Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border }
@@ -75,6 +75,7 @@ Sheet {
                 required property string amountText
                 required property string purpose
                 required property bool lastCollection
+                required property string hint
                 readonly property bool invalid: { void DirectDebits.linesRevision; return included && DirectDebits.lineCents({ amountText: amountText }) === null }
                 width: ListView.view.width
                 height: row.implicitHeight + 12
@@ -90,6 +91,8 @@ Sheet {
                         Text { Layout.fillWidth: true; elide: Text.ElideRight; text: line.name; font.pixelSize: Theme.body; font.weight: Font.Medium; color: Theme.text; Sensitive {} }
                         Text { Layout.fillWidth: true; elide: Text.ElideRight; text: line.reference + " · " + line.sequenceText
                                font.pixelSize: Theme.caption; color: Theme.secondary; Sensitive {} }
+                        Text { visible: line.hint !== ""; Layout.fillWidth: true; wrapMode: Text.WordWrap; text: line.hint
+                               font.pixelSize: Theme.caption; color: Theme.warning }
                     }
                     CheckBox {
                         visible: line.nextSequence === "RCUR"

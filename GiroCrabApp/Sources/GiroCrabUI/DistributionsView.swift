@@ -14,6 +14,8 @@ final class DistributionsState {
     var retries = 0
     /// `YYYY-MM` picked in a chart, the table or a tile; its payments are listed below. Nil: no list.
     var pickedMonth: String?
+    /// The month (1…12) whose card shows all its payments („… weitere“).
+    var openMonth: Int?
     var settings = DistributionSettings()
 }
 
@@ -25,8 +27,12 @@ struct DistributionSettings: Equatable {
     var pickedOnTile = false
     /// The years of the chart that compares months, by colour; nil: the newest three.
     var comparedYears: [Int?]?
+    /// „Zahlungen“ lists every payment, not one line per security.
+    var single = false
     /// „Monatsübersicht“: the oldest year first
     var yearsAscending = true
+    var sort = DistributionSort()
+    var paymentSort = DistributionPaymentSort()
 }
 
 /// Year (nil: every year) and month (`YYYY-MM`) chosen in the distributions, and the settings to find again on the way back.
@@ -78,8 +84,8 @@ struct DistributionsView: View {
         year.map { compares ? [$0 - 1, $0] : [$0] } ?? data.years
     }
 
-    /// Width of the month tiles.
-    @State private var tilesWidth: CGFloat = 0
+    @AppStorage(ViewLayout.distributionsBySecurityKey) private var bySecurity = false
+
     /// Width of the payments table: the context menu covers the gaps between its cells too.
     @State private var paymentsWidth: CGFloat = 0
 
@@ -126,14 +132,14 @@ struct DistributionsView: View {
                     tableCard
                     if let month = pickedMonth, !(state.settings.pickedOnTile && year != nil) { monthCard(month) }
                     if searching {
-                        Text("Die Suche filtert die Zahlungen der Monate und die Liste je Wertpapier. Kennzahlen, Diagramm und Tabelle zählen alle.")
+                        Text("Die Suche filtert die Monate und „Zahlungen“ nach Wertpapier. Kennzahlen, Diagramm und „Monatsübersicht“ zählen alles.")
                             .appFont(.caption).foregroundStyle(Theme.secondary)
                     }
                     if let year {
                         monthTilesCard(year)
                         if let month = pickedMonth, state.settings.pickedOnTile { monthCard(month) }
                     }
-                    securitiesCard
+                    paymentsCard
                     dataNote
                 }
             }
@@ -384,6 +390,15 @@ struct DistributionsView: View {
         .bandCardSurface()
     }
 
+    private var splitSwitch: some View {
+        Toggle(isOn: $bySecurity) { Text("Nach Wertpapier aufteilen").appFont(.callout) }
+            .toggleStyle(.switch)
+            #if os(macOS)
+            .controlSize(.small)
+            #endif
+            .help("Stapelt die Balken der Monate nach Wertpapier")
+    }
+
     private var compareSwitch: some View {
         let possible = data.canCompare(year)
         return Toggle(isOn: Binding(get: { compares }, set: { state.settings.compares = $0 })) {
@@ -449,11 +464,23 @@ struct DistributionsView: View {
     /// The first card: the figures of the period and its chart, a bar per year or the months of the chosen one.
     private var chartCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(year == nil ? "Ausschüttungen je Jahr" : "Ausschüttungen je Monat").appFont(.headline)
+            if year == nil {
+                Text("Ausschüttungen je Jahr").appFont(.headline)
+            } else {
+                let title = Text("Ausschüttungen je Monat").appFont(.headline)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) {
+                        title.fixedSize()
+                        Spacer(minLength: 0)
+                        splitSwitch.fixedSize()
+                    }
+                    VStack(alignment: .leading, spacing: 8) { title; splitSwitch }
+                }
+            }
             summaryHeader
             Divider()
             if let year {
-                DistributionYearMonthsChart(data: data, year: year, today: today, compares: compares, wide: wide,
+                DistributionYearMonthsChart(data: data, year: year, today: today, compares: compares, split: bySecurity, wide: wide,
                                             picked: pickedMonth) { pick($0) }
                 (data.years.count == 1 ? Text("Netto in \(currencyName).")
                     : Text("Netto in \(currencyName). Mehrere Jahre nebeneinander: oben „Alle Jahre“ wählen."))
@@ -546,16 +573,34 @@ struct DistributionsView: View {
         return DistributionPayment.month(month, in: transactions).filter { shownIds.contains($0.id) }
     }
 
+    /// Everything a month card has no room for: a popover, on the iPhone a sheet.
+    private func allPayments(of month: String) -> some View {
+        let payments = foundPayments(of: month)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(DateText.monthYear(month)).appFont(.headline)
+                Text(Self.payments(payments.count)).appFont(.caption).foregroundStyle(Theme.secondary)
+                Spacer()
+                if Self.isPhone { Button("Fertig") { state.openMonth = nil } }
+            }
+            ScrollView {
+                VStack(spacing: 8) { ForEach(payments) { narrowPayment($0) } }
+            }
+        }
+        .padding(14)
+        #if os(macOS)
+        .frame(width: 430 * textScale, height: min(480, 60 + 72 * CGFloat(payments.count)) * textScale)
+        #else
+        .frame(idealWidth: 430, idealHeight: min(560, 60 + 84 * CGFloat(payments.count)))
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
+        #endif
+    }
+
     /// Net per currency, euro first: amounts of different currencies are never added up.
     static func netByCurrency(_ payments: [SecurityTransaction]) -> [(currency: String, cents: Int64)] {
         var sums: [String: Int64] = [:]
         for t in payments { sums[t.currency, default: 0] += t.netCents }
         return sums.sorted { a, b in a.key == "EUR" || (b.key != "EUR" && a.key < b.key) }.map { ($0.key, $0.value) }
-    }
-
-    /// A sum of another currency carries "+": it comes on top and is never added up with the figures.
-    private func monthSum(_ cents: Int64, currency other: String) -> String {
-        (other == currency ? "" : "+ ") + Money.format(cents, currency: other)
     }
 
     /// The payment's depot, where the page shows several.
@@ -647,6 +692,7 @@ struct DistributionsView: View {
 
     /// A jump away from here: „Zurück“ finds the page as it was.
     private func leave(_ jump: () -> Void) {
+        state.openMonth = nil
         model.navigationHistory.leavingPick = DistributionPick(year: yearPick, month: pickedMonth, settings: state.settings)
         jump()
         model.navigationHistory.leavingPick = nil
@@ -724,36 +770,22 @@ struct DistributionsView: View {
         return out
     }
 
-    /// The most columns of 6, 4, 3, 2 and 1 whose tiles stay at least 190 points wide (logo, name and amount
-    /// readable): a divisor of twelve, so every row is full. A `Grid`, so the tiles of a row keep one height.
-    private var tileColumns: Int {
-        // the accessibility sizes of iOS would cut every name short in two columns
-        if typeSize.isAccessibilitySize { return 1 }
-        let minimum = 190 * textScale, spacing: CGFloat = 8
-        return [6, 4, 3, 2].first { CGFloat($0) * minimum + CGFloat($0 - 1) * spacing <= tilesWidth } ?? 1
-    }
-
-    /// January to December of one year: per month its net sum and its payments with logo, name and net.
-    /// Months without a payment, also those still to come, stay empty; a tile with payments lists them above.
+    /// The payments of the chosen year as a card per month; a click lists them below.
     private func monthTilesCard(_ y: Int) -> some View {
-        let months = DistributionPayment.byMonth(year: y, in: found)
-        let classes = self.classes
-        let cols = tileColumns
-        let rows = (0..<(12 / cols)).map { r in Array((r * cols + 1)...(r * cols + cols)) }
+        let paid = found
+        // the year before under the same search as the cards, else its months would be those of every security
+        let before = compares ? DistributionPayment.byMonth(year: y - 1, in: paid).mapValues { Self.netByCurrency($0).first { $0.currency == currency }?.cents } : nil
         return VStack(alignment: .leading, spacing: 8) {
             Text("Jahreskalender").appFont(.headline)
             (data.otherCurrencies(y).isEmpty ? Text(Self.tilesHint)
                 : Text(Self.tilesHint) + Text(verbatim: " ") + Text("Beträge mit + sind andere Währungen, getrennt geführt."))
                 .appFont(.caption).foregroundStyle(Theme.secondary)
-            Grid(horizontalSpacing: 8, verticalSpacing: 8) {
-                ForEach(rows, id: \.self) { row in
-                    GridRow {
-                        ForEach(row, id: \.self) { m in monthTile(y, m, payments: months[m] ?? [], classes: classes) }
-                    }
-                }
-            }
+            DistributionMonthCards(year: y, payments: DistributionPayment.byMonth(year: y, in: paid),
+                                   before: before.map { months in { months[$0] ?? nil } },
+                                   currency: currency, depotNames: depotNames, classes: classes, phone: Self.isPhone,
+                                   picked: pickedMonth, open: Bindable(state).openMonth,
+                                   pick: { pick($0, onTile: true) }, all: { allPayments(of: $0) })
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { tilesWidth = $0 }
         .card()
     }
 
@@ -771,161 +803,77 @@ struct DistributionsView: View {
 
     private static var tilesHint: LocalizedStringKey {
         #if os(macOS)
-        "Netto je Zahlung. Ein Klick auf einen Monat zeigt seine Zahlungen."
+        "Netto je Wertpapier. Ein Klick auf einen Monat zeigt jede Zahlung einzeln."
         #else
-        "Netto je Zahlung. Tippen auf einen Monat zeigt seine Zahlungen."
+        "Netto je Wertpapier. Tippen auf einen Monat zeigt jede Zahlung einzeln."
         #endif
     }
 
-    private func monthTile(_ y: Int, _ m: Int, payments: [SecurityTransaction], classes: [String: AssetClassification]) -> some View {
-        let key = DistributionData.monthKey(y, m)
-        let paid = !payments.isEmpty
-        let picked: Bool = paid && key == pickedMonth
-        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-        // one column on narrow widths: a month without payments is only a low line, without a frame
-        let quiet: Bool = !paid && !wide
-        return Button { pick(key, onTile: true) } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                let name = Text(Self.monthSymbols[m - 1])
-                    .appFont(.subheadline, weight: .semibold).foregroundStyle(paid ? Theme.text : Theme.tertiary)
-                let sums = ForEach(Self.netByCurrency(payments), id: \.currency) { c in
-                    Text(monthSum(c.cents, currency: c.currency)).sensitive(.amounts)
-                        .appFont(.subheadline, weight: .semibold, monospacedDigit: true).fixedSize()
-                        .foregroundStyle(c.currency == currency ? Theme.text : Theme.secondary)
-                }
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        name.fixedSize()
-                        Spacer(minLength: 4)
-                        sums
-                        if !paid { Text(verbatim: "–").appFont(.subheadline).foregroundStyle(Theme.tertiary) }
-                    }
-                    VStack(alignment: .leading, spacing: 2) { name; sums }
-                }
-                ForEach(payments, id: \.id) { t in
-                    HStack(spacing: 6) {
-                        PaymentLogoIcon(isin: t.isin, wkn: t.wkn, name: t.name, classification: classes[DistributionPayment.key(t)])
-                        Text(DistributionPayment.title(t)).sensitive(.securityNames).lineLimit(1)
-                        Spacer(minLength: 4)
-                        // the only payment: its amount is the month's sum above
-                        if payments.count > 1 {
-                            Text(Money.format(t.netCents, currency: t.currency)).sensitive(.amounts)
-                                .monospacedDigit().fixedSize()
-                        }
-                    }
-                    .appFont(.caption).foregroundStyle(Theme.secondary)
-                }
-            }
-            .padding(.horizontal, 10).padding(.vertical, quiet ? 3 : 10)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            // filled months on a tinted tile, empty ones only faintly outlined
-            .background(picked ? Theme.accent.opacity(0.1) : paid ? Theme.neutralTile : Color.clear, in: shape)
-            .overlay(shape.strokeBorder(picked ? Theme.accent : Theme.border.opacity(paid ? 1 : quiet ? 0 : 0.2), lineWidth: picked ? 2 : 1))
-            .contentShape(shape)
-        }
-        .buttonStyle(.plain)
-        .disabled(!paid)
-        .accessibilityAddTraits(picked ? .isSelected : [])
-    }
+    // MARK: every payment
 
-    // MARK: securities
-
-    private var securitiesCard: some View {
-        let positions = showsYields ? yieldPositions : [:]
-        let lastYear = Dictionary((data.primaryLastYear?.securities ?? []).map { ($0.key, $0.amounts.grossCents) }, uniquingKeysWith: +)
-        let foundKeys = Set(found.map { "\($0.currency)|\(DistributionPayment.key($0))" })
-        let groups = data.period(year).map { c in
-            (currency: c.currency, securities: searching ? c.securities.filter { foundKeys.contains("\(c.currency)|\($0.key)") } : c.securities)
-        }.filter { !$0.securities.isEmpty }
+    /// „Zahlungen“ of the period, also while a month is picked (its payments have a card of their own): one line per security, or every payment with the way to its activity.
+    private var paymentsCard: some View {
+        let title = Text("Zahlungen").appFont(.headline)
         return VStack(alignment: .leading, spacing: 8) {
-            Text("Zahlungen").appFont(.headline)
-            if showsYields {
-                Text(yieldHasNetOnly ? "Positionsrendite: Brutto der letzten zwölf Monate, bei einzelnen Zahlungen nur das Netto."
-                    : "Positionsrendite: Brutto der letzten zwölf Monate.")
-                    .appFont(.caption).foregroundStyle(Theme.secondary)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) { title; Spacer(minLength: 0); listPicker.fixedSize() }
+                VStack(alignment: .leading, spacing: 8) { title; listPicker }
             }
-            Divider()
-            if data.period(year).isEmpty {
-                Text("Für diesen Zeitraum sind keine Ausschüttungen gespeichert.").appFont(.callout).foregroundStyle(Theme.secondary)
-            } else if searching && groups.isEmpty {
-                Text("Kein Wertpapier passt zur Suche.").appFont(.callout).foregroundStyle(Theme.secondary)
-            }
-            ForEach(groups, id: \.currency) { c in
-                if data.period(year).count > 1 {
-                    Text(c.currency == currency ? "In \(currencyName)" : "Zusätzlich in \(c.currency)")
-                        .appFont(.subheadline, weight: .semibold).foregroundStyle(Theme.secondary).padding(.top, 4)
-                }
-                VStack(spacing: 0) {
-                    ForEach(Array(c.securities.enumerated()), id: \.element.key) { i, s in
-                        let p = positions[s.key]
-                        let y = c.currency == currency
-                            ? DistributionYield.make(grossCents: lastYear[s.key] ?? 0, valueCents: p?.value ?? 0, costCents: p?.cost ?? 0)
-                            : DistributionYield()
-                        securityRow(s, currency: c.currency, yield: y)
-                            .background(i % 2 == 1 ? Theme.rowAlternate : Theme.row, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    }
-                }
-            }
+            if state.settings.single { singlePayments } else { securities }
         }
         .card()
     }
 
-    private func securityRow(_ s: DistributionSecurity, currency: String, yield: DistributionYield) -> some View {
-        // from the shown activities: the core's last payment may lie after the Stichtag
-        let newest = transactions.filter { $0.direction == .dividend && $0.currency == currency && DistributionPayment.key($0) == s.key }
-            .max { $0.bookingDate < $1.bookingDate }
-        var last = newest.map {
-            String(localized: "Zuletzt \(DateText.medium($0.bookingDate)): \(Money.format($0.netCents, currency: currency))")
-        } ?? ""
-        if let t = newest, t.quantity > 0, let share = DistributionPayment.perShare(t) {
-            let quantity = t.quantity.formatted(.number.precision(.fractionLength(0...4)))
-            last += " · " + String(localized: "\(quantity) Stück je \(Money.format(share, currency: currency))")
+    private var listPicker: some View {
+        Picker("Darstellung", selection: Bindable(state).settings.single) {
+            Text("Je Wertpapier").tag(false)
+            Text("Einzeln").tag(true)
         }
-        let yields = [yield.current.map { String(localized: "Positionsrendite (12 M) \(Self.percent($0))") },
-                      yield.onCost.map {
-                          yield.current == nil ? String(localized: "Positionsrendite auf den Einstand (12 M) \(Self.percent($0))")
-                              : String(localized: "auf den Einstand \(Self.percent($0))")
-                      }].compactMap { $0 }
-        // the key is the ISIN, else the WKN, else the name
-        let wkn = s.isin.isEmpty && s.key != s.name ? s.key : ""
-        return HStack(alignment: .top, spacing: 10) {
-            PaymentLogoIcon(isin: s.isin, wkn: wkn, name: s.name, classification: classes[s.key], size: 30)
-            securityText(s, currency: currency, last: last, yields: yields)
-        }
-        .padding(.vertical, 6).padding(.horizontal, 6)
-        .frame(minHeight: 44)
+        .pickerStyle(.segmented)
+        .labelsHidden()
     }
 
-    private func securityText(_ s: DistributionSecurity, currency: String, last: String, yields: [String]) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(s.name.isEmpty ? s.key : s.name).sensitive(.securityNames).lineLimit(2)
-                Spacer()
-                Text(Money.format(s.amounts.netCents, currency: currency)).sensitive(.amounts)
-                    .monospacedDigit().fontWeight(.semibold).fixedSize()
-            }
-            let count = DistributionRhythm.paymentsLine(Int(s.amounts.count), rhythm: until == nil ? s.rhythm : nil,
-                                                        running: until == nil && (year == nil || year == currentYear))
-            if wide {
-                HStack(spacing: 6) {
-                    Text(count)
-                    Text(verbatim: "·")
-                    Text(last).sensitive(.amounts)
-                    if !yields.isEmpty {
-                        Text(verbatim: "·")
-                        Text(yields.joined(separator: ", ")).sensitive(.amounts)
-                    }
-                }
-                .appFont(.caption, monospacedDigit: true).foregroundStyle(Theme.secondary)
-            } else {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(count)
-                    Text(last).sensitive(.amounts)
-                    if !yields.isEmpty { Text(yields.joined(separator: ", ")).sensitive(.amounts) }
-                }
-                .appFont(.caption, monospacedDigit: true).foregroundStyle(Theme.secondary)
-            }
+    @ViewBuilder
+    private var singlePayments: some View {
+        let payments = DistributionPayment.paid(found, year: year, today: today)
+        if payments.isEmpty {
+            nothingPaid
+        } else {
+            DistributionPaymentsList(payments: payments, currency: currency, depotNames: depotNames, classes: classes, wide: showsColumns,
+                                     sort: Bindable(state).settings.paymentSort,
+                                     jump: { activityJump($0) }, menu: { paymentMenu($0) })
         }
+    }
+
+    private var nothingPaid: some View {
+        Text(searching ? "Keine Zahlung passt zur Suche." : "Noch keine Zahlung in diesem Zeitraum.")
+            .appFont(.callout).foregroundStyle(Theme.secondary)
+    }
+
+    @ViewBuilder
+    private var securities: some View {
+        let groups = DistributionSecurityRow.groups(
+            data, year: year, today: today, transactions: transactions, positions: yieldPositions, showsYields: showsYields,
+            keys: searching ? Set(found.map { "\($0.currency)|\(DistributionPayment.key($0))" }) : nil)
+        if groups.isEmpty {
+            nothingPaid
+        } else {
+            securitiesNote.appFont(.caption).foregroundStyle(Theme.secondary)
+            DistributionSecuritiesTable(
+                groups: groups,
+                heading: { c in
+                    groups.count == 1 && c == currency ? nil
+                        : c == currency ? String(localized: "In \(currencyName)") : String(localized: "Zusätzlich in \(c)")
+                },
+                showsRhythm: until == nil, showsYields: showsYields, running: until == nil && showsYields,
+                depotNames: depotNames, classes: classes, wide: showsColumns, sort: Bindable(state).settings.sort)
+        }
+    }
+
+    private var securitiesNote: Text {
+        guard showsYields else { return Text("Netto im Zeitraum.") }
+        return yieldHasNetOnly ? Text("Netto im Zeitraum. Rendite: Brutto der letzten zwölf Monate, bei einzelnen Zahlungen nur das Netto.")
+            : Text("Netto im Zeitraum. Rendite: Brutto der letzten zwölf Monate.")
     }
 
     // MARK: notes

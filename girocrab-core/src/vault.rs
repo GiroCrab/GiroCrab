@@ -43,6 +43,7 @@ mod rules;
 mod settings;
 mod transfer_pairs;
 
+pub use backup::replaced::RestorePreview;
 pub(crate) use bookings::{LIVE_BOOKINGS_SQL, PENDING_SQL, enrich, sql_int_list};
 pub use connections::ConnectionStatus;
 pub use enable_banking_apps::{ConnectionEnableBankingApp, EnableBankingLoginApp};
@@ -535,7 +536,11 @@ impl Vault {
         // paths); used to happen as part of the per-open schema probes
         let _ = crate::sync_merge::fill_missing_uuids(conn);
         // merge duplicate bank logins left by older versions (keeps bookings)
+        // before the deduplication, which folds such a login with its re-added twin
+        let _ = crate::connectors::advanzia::rekey_gebuhrenfrei(conn);
         let _ = connections::deduplicate(conn);
+        // a restore that broke off before this left the logins it brought back listed for removal
+        let _ = Self::keep_stores_in_use(conn);
         // fold MoneyMoney accounts a merge added next to the bank account
         // that took them over (keeps bookings)
         let _ = crate::sync_merge::twins::fold_twins(conn);
@@ -895,13 +900,14 @@ impl Vault {
         // Keep the list index hot between scans. Negative cache_size is in KiB,
         // allocated on demand, per live vault (also on mobile).
         conn.pragma_update(Some("main"), "cache_size", -16_384)?;
+        // before the repairs: they stamp what they change
+        crate::dates::register_next_version_stamp(&conn)?;
         Self::repair(&conn);
         // Fetch and import loops cycle through about a dozen cached statements
         // per booking; an LRU smaller than the cycle would evict every one.
         conn.set_prepared_statement_cache_capacity(64);
         let refund_offsets = crate::refunds::OffsetSlot::default();
         refund_offsets.register(&conn)?;
-        crate::dates::register_next_version_stamp(&conn)?;
         let vault = Arc::new(Vault {
             conn: Mutex::new(conn),
             dab_capture_lock: Mutex::new(()),
@@ -915,7 +921,7 @@ impl Vault {
             refunds: Default::default(),
             refund_offsets,
             merchant_rules: Mutex::new(crate::merchants::MerchantRules::builtin().clone()),
-            data_generation: AtomicU64::new(0),
+            data_generation: AtomicU64::new(rand::random()),
             price_loads: AtomicU64::new(0),
             used_customer_ids: Default::default(),
             _open: OpenVault::new(),
