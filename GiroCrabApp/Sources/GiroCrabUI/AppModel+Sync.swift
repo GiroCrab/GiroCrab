@@ -89,9 +89,12 @@ extension AppModel {
                             _ action: @escaping @MainActor () -> Void) {
         let refused = { [self] in refusesFetch(connection) || (connection == nil && refusesRunBehindOrderForm()) }
         if refused() { return }
-        fetchesStarting += 1
+        stoppedFetch = nil
+        let id = UUID()
+        fetchesStarting.append((id, connection?.id, { [weak self] in self?.startFetch(connection, if: stillWanted, action) }))
         withFreshBankingPolicy { [self] in
-            fetchesStarting -= 1
+            guard let i = fetchesStarting.firstIndex(where: { $0.id == id }) else { return }  // stopped (`pauseFetch`)
+            fetchesStarting.remove(at: i)
             if stillWanted(), !refused() { action() }
         }
     }
@@ -885,6 +888,7 @@ extension AppModel {
 
     func startSync(_ connection: BankConnection, secret: String) {
         guard let vault, !refusesFetch(connection), !waitsForBankDialog(connection, syncTargets) else { return }
+        if quietSyncConnectionID != connection.id { stoppedFetch = nil }
         if connection.connector == .advanzia, !isDemo, !Self.isMagicDemoLogin(connection.loginName) {
             startAdvanzia(connection); return
         }
@@ -1237,7 +1241,8 @@ extension AppModel {
     /// the end of a fetch are for. Without a prompt it is the order: its approval may still come in the bank's app.
     private var promptedOrder: TransferSession? { activeChallenge?.forOrder == false ? nil : activeTransfer }
 
-    func cancelSync() {
+    /// `pausing`: for an order (`pauseFetch`). The fetch then counts as running until its bank dialog is closed.
+    func cancelSync(pausing: Bool = false) {
         pollTask?.cancel()
         if let t = promptedOrder {
             endOrder(t, message: activeTransferIsDebit
@@ -1249,6 +1254,7 @@ extension AppModel {
                 : String(localized: "Überweisung abgebrochen – es wurde nichts gesendet, solange die TAN nicht bestätigt wurde."))
             return
         }
+        stoppedFetch = nil
         let s = activeSession
         let givenUp = syncToGiveUp
         let message = String(localized: "Vom Benutzer abgebrochen")
@@ -1266,21 +1272,96 @@ extension AppModel {
         if inRun, s == nil, syncingConnectionID != nil { return }
         syncGeneration &+= 1
         let generation = syncGeneration
-        guard inRun, s != nil else {
+        guard inRun || pausing, let session = s else {
             syncingConnectionID = nil
             Task { await self.end(s, givenUp, message: message) }
             // no bank dialog to wait for (a PIN or setup prompt was open): the run is over now
-            if inRun { syncNextInQueue() }
+            if inRun, !pausing { syncNextInQueue() }
             return
         }
         // As in skipCurrentSync: the bank dialog ends first, so an "Erneut versuchen" in the
         // window (queued meanwhile) never meets it still open at the same bank.
         Task {
-            await self.end(s, givenUp, message: message)
+            await self.end(session, givenUp, message: message)
             guard self.syncGeneration == generation else { return }
+            if pausing { self.fetchPaused(stored: session.stored() == nil ? nil : givenUp.connection?.id) }
             self.syncingConnectionID = nil
             self.syncNextInQueue()
         }
+    }
+
+    // MARK: Abruf unterbrechen
+
+    /// Not while a session is only being built, or still closes after the first press.
+    var canPauseFetch: Bool {
+        fetchUsesBankDialog && !orderUsesBankDialog && (syncingConnectionID == nil || activeSession != nil)
+    }
+
+    /// „Abruf unterbrechen“ in an order's form: ends what keeps the order from being approved and asks for it again
+    /// once the order is over (`repeatStoppedFetch`). Never sends the order.
+    func pauseFetch() {
+        guard canPauseFetch else { return }
+        var stopped = StoppedFetch(starts: stoppedFetch?.starts ?? [], quiet: quietSyncConnectionID ?? stoppedFetch?.quiet)
+        if let flow = advanziaWorkflow, flow.usesBank { stopped.starts.append((flow.connection.id, flow.pause(in: self))) }
+        if let run = syncRun, syncRunActive {
+            stopped.starts += run.entries.filter(\.isOpen).map { e in
+                (e.connectionID, { [weak self] in self?.retryInSyncRun(e.connectionID) })
+            }
+            setupRequest = nil
+            portalBatchConnectionID = nil  // as in cancelAllSync
+            webLoginConnection = nil
+        } else {
+            if let id = syncingConnectionID, quietSyncConnectionID != id { stopped.starts.append(fetch(id, syncTargets)) }
+            if let next = syncQueue.first { stopped.starts.append(fetch(next.id, queuedSyncTargets)) }
+            stopped.starts += fetchesStarting.map { ($0.login, $0.start) }
+        }
+        fetchesStarting = []
+        if syncingConnectionID != nil || syncRunActive { cancelSync(pausing: true) }
+        stoppedFetch = stopped  // after `cancelSync`, which drops it
+        if syncingConnectionID == nil { fetchPaused() }
+        repeatStoppedFetch()
+    }
+
+    private func fetch(_ id: Int64, _ targets: SyncTargets) -> (Int64?, @MainActor () -> Void) {
+        (id, { [weak self] in
+            guard let self, let c = connections.first(where: { $0.id == id }) else { return }
+            requestSync(c, targets: targets)
+        })
+    }
+
+    /// The bank dialog is closed. `stored`: the login whose fetch was just being stored and is complete after all.
+    private func fetchPaused(stored: Int64? = nil) {
+        guard var stopped = stoppedFetch else { return }  // dropped meanwhile
+        if let stored {
+            if stopped.quiet == stored { stopped.quiet = nil } else { stopped.starts.removeAll { $0.login == stored } }
+        }
+        if let id = stopped.quiet { AppDefaults.store.removeObject(forKey: AutoSync.attemptKey(id)) }  // due again
+        // the window of a run would take the order's TAN prompt
+        if !stopped.starts.isEmpty { stopped.run = syncRun ?? stopped.run; syncRun = nil }
+        stoppedFetch = stopped.starts.isEmpty && stopped.quiet == nil ? nil : stopped
+    }
+
+    /// No order is on screen, on its way or has an outcome nobody has read: a prompt of the fetch would cover it.
+    private var mayRepeatFetch: Bool {
+        !fetchUsesBankDialog && !orderUsesBankDialog && !showsOrderSheet && !transferKindSwitching && !transferBusy
+            && transferCancelNotice == nil && transferUnknown == nil && standingUnknown == nil
+            && errorMessage == nil && toast == nil && !showSettings
+    }
+
+    /// Asks for the stopped fetch again as soon as `mayRepeatFetch`, whatever makes it true.
+    private func repeatStoppedFetch() {
+        guard let stopped = stoppedFetch else { return }
+        let free = withObservationTracking { mayRepeatFetch } onChange: { [weak self] in
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(600))  // iOS drops a sheet asked for while another one closes
+                self?.repeatStoppedFetch()
+            }
+        }
+        guard free else { return }
+        stoppedFetch = nil
+        if let run = stopped.run { syncRun = run }
+        for s in stopped.starts where s.login == nil || connections.contains(where: { $0.id == s.login }) { s.start() }
+        if stopped.quiet != nil { autoSyncTick() }
     }
 
     private func endFetchPrompt() {

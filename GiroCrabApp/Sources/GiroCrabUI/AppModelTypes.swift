@@ -1307,6 +1307,16 @@ struct BandFigure: Equatable {
     var extra: String?
 }
 
+/// What „Abruf unterbrechen“ ended (`pauseFetch`), to be asked for again once.
+struct StoppedFetch {
+    /// One per fetch, in order, with its login (nil: a run that had not begun).
+    var starts: [(login: Int64?, start: @MainActor () -> Void)]
+    /// The window of a stopped run, kept with the logins it has fetched.
+    var run: SyncRun?
+    /// The login of a scheduled fetch: only the schedule starts it again.
+    var quiet: Int64?
+}
+
 /// What a sync was asked for besides (or instead of) the login's bookings. Every request carries
 /// its own: the one in the model belongs to the sync that runs, or to its prompt or retry.
 struct SyncTargets {

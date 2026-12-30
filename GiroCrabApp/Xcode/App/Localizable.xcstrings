@@ -4328,6 +4328,17 @@
         }
       }
     },
+    "Abruf unterbrechen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interrupt Fetch"
+          }
+        }
+      }
+    },
     "Abruf von „%@“ fehlgeschlagen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14003,13 +14014,13 @@
         }
       }
     },
-    "Der Advanzia-Abruf ist noch nicht fertig. Dieser Auftrag wurde nicht gesendet. Bitte das Formular schließen, den Abruf beenden oder abbrechen und den Auftrag dann erneut freigeben." : {
+    "Der Advanzia-Abruf ist noch nicht fertig. Dieser Auftrag wurde nicht gesendet. Sie können den Abruf unterbrechen und dann erneut freigeben. Der Abruf beginnt danach von vorn, mit einer neuen Anmeldung bei Advanzia." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The Advanzia retrieval is not finished yet. This order was not sent. Please close the form, finish or cancel the retrieval, and then approve the order again."
+            "value" : "The Advanzia retrieval is not finished yet. This order was not sent. You can interrupt the retrieval and then approve the order again. The retrieval then starts over, with a new login at Advanzia."
           }
         }
       }
@@ -21803,13 +21814,13 @@
         }
       }
     },
-    "Gerade läuft ein Abruf. Dieser Auftrag wurde nicht gesendet. Bitte danach erneut freigeben." : {
+    "Gerade läuft ein Abruf. Dieser Auftrag wurde nicht gesendet. Sie können warten oder den Abruf unterbrechen und dann erneut freigeben. Der Abruf startet danach neu." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "A fetch is running. This order was not sent. Please approve it again afterwards."
+            "value" : "A fetch is running. This order was not sent. You can wait, or interrupt the fetch and then approve the order again. The fetch then starts again."
           }
         }
       }

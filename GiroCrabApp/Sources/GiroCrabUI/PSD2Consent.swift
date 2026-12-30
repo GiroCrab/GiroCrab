@@ -216,6 +216,8 @@ extension AppModel {
             // so does one that waits for the banking policy: after this fetch started, "Alle Konten
             // abrufen" and "Ausgewähltes Konto abrufen" would do nothing
             && requestsAwaitingPolicy == 0
+            // „Abruf unterbrechen“ made way for the order in this form
+            && (stoppedFetch == nil || !showsOrderSheet)
     }
 
     /// Last fetch or scheduled attempt (Unix seconds, 0 = neither), as `AutoSync.isDue` counts it.

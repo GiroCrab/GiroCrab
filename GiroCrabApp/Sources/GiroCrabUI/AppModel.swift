@@ -30,6 +30,7 @@ public final class AppModel {
             vaultRevision &+= 1
             cancelOrderStart()  // a click that waits for the policy check was made for the vault before (also a restore)
             dropWaitingSync()   // so was one that waits for a sync
+            stoppedFetch = nil
             selectionKpiTask?.cancel()
             selectionKpiTask = nil
             selectionShares = [:]
@@ -1270,13 +1271,17 @@ public final class AppModel {
     var netRefundsWriteGeneration = 0
     var transferBusy = false
     @ObservationIgnored var waitingOrderStart: (id: UUID, action: @MainActor () -> Void)?
-    /// Fetches waiting for the banking policy (`startFetch`).
-    @ObservationIgnored var fetchesStarting = 0
+    /// Fetches waiting for the banking policy (`startFetch`), each with its login (nil: a run) and how to ask again.
+    var fetchesStarting: [(id: UUID, login: Int64?, start: @MainActor () -> Void)] = []
+    /// Dropped by whatever else starts or ends a fetch, and with the vault.
+    var stoppedFetch: StoppedFetch?
+    /// The click in the form on screen was refused because of a fetch (`orderRefusal`).
+    var orderRefused = false
     /// A fetch and an order share one bank dialog (`activeChallenge`, `pollTask`), so only one of them runs.
     /// `startOrder` asks the first, `refusesFetch` the second: every start goes through one of the two.
     /// Advanzia has a dialog of its own; it counts all the same.
     var fetchUsesBankDialog: Bool {
-        syncingConnectionID != nil || fetchesStarting > 0 || syncRunActive || advanziaWorkflow?.usesBank == true
+        syncingConnectionID != nil || !fetchesStarting.isEmpty || syncRunActive || advanziaWorkflow?.usesBank == true
     }
     var orderUsesBankDialog: Bool { activeTransfer != nil || waitingOrderStart != nil || orderEnding }
     var syncQueue: [BankConnection] = []

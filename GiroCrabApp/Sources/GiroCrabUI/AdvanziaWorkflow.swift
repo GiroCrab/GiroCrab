@@ -343,9 +343,15 @@ final class AdvanziaWorkflow {
     }
     func restart() {
         guard mayRun(), let model else { return }  // else this one stays, to try again later
+        pause(in: model)()
+    }
+    /// Ends it. What it returns begins from the start, with a new login at the bank.
+    func pause(in model: AppModel) -> @MainActor () -> Void {
         cancel()
-        model.startAdvanzia(connection, statementAccount: statementAccount, months: months,
-                            refreshAccountID: refreshAccountID)
+        return { [weak model, connection, statementAccount, months, refreshAccountID] in
+            model?.startAdvanzia(connection, statementAccount: statementAccount, months: months,
+                                 refreshAccountID: refreshAccountID)
+        }
     }
     func cancel() {
         guard !stopped else { return }
