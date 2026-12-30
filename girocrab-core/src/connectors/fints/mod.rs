@@ -536,8 +536,6 @@ pub struct FinTsConnector {
     /// The order was handed to the bank: from here on, an unclear reply or a
     /// lost connection means "result unknown", never "not executed".
     order_submitted: bool,
-    /// A direct debit was refused in an answer that would leave a transfer unknown.
-    refused_debit_may_be_open: bool,
     result: TransferResult,
     /// Order number the bank gave a changed scheduled transfer (HICSA), and the one it had.
     new_order_id: Option<String>,
@@ -647,7 +645,6 @@ impl FinTsConnector {
             dialog_hktan_version: None,
             stored: FinTsState::default(),
             order_submitted: false,
-            refused_debit_may_be_open: false,
             result: TransferResult::default(),
             new_order_id: None,
             old_order_id: String::new(),
@@ -1378,6 +1375,10 @@ impl BankConnector for FinTsConnector {
                         .await
                     {
                         Ok((t, closing)) => {
+                            let booked_until = closing
+                                .as_ref()
+                                .filter(|c| balance.is_none_or(|b| b == c.cents))
+                                .and_then(|c| c.booked_until.clone());
                             let recovered = !t.is_empty();
                             camt_unreadable &= !recovered;
                             if !t.is_empty() || txs.is_empty() {
@@ -1391,6 +1392,15 @@ impl BankConnector for FinTsConnector {
                                 if let Some(d) = c.date {
                                     balance_date = d;
                                 }
+                            }
+                            // The bank may date its balance before bookings that are in it
+                            // (Consorsbank, #3770): the running balance would add them again.
+                            // A depot's date is the day of its valuation.
+                            if kind != AccountKind::Brokerage
+                                && let Some(day) = booked_until
+                                && day > balance_date
+                            {
+                                balance_date = day;
                             }
                             ok_any = true;
                             let unreadable = std::mem::take(&mut self.unreadable_statements);
@@ -1855,10 +1865,6 @@ impl BankConnector for FinTsConnector {
 
     fn order_submitted(&self) -> bool {
         self.order_submitted
-    }
-
-    fn refused_debit_may_be_open(&self) -> bool {
-        self.refused_debit_may_be_open
     }
 
     fn new_order_id(&self) -> Option<String> {

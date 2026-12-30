@@ -7,6 +7,7 @@ import de.girocrab.app.model.ConnectorKind
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import java.util.Locale
 import org.junit.Test
 
 class AccountsArchivedFilterTest {
@@ -124,6 +125,17 @@ class AccountsArchivedFilterTest {
         assertEquals("EUR", groupBalanceCurrency(legacyAndEur))
         assertEquals("USD", groupBalanceCurrency(listOf(account("a4", fintsGroup.id, currency = " usd "))))
         assertEquals(null, groupBalanceCurrency(legacyAndEur + account("a5", fintsGroup.id, currency = "USD")))
+    }
+
+    @Test
+    fun groupBalanceCurrencyNormalizesCaseWithRootLocale() {
+        val previous = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.forLanguageTag("tr-TR"))
+            assertEquals("INR", groupBalanceCurrency(listOf(account("a1", fintsGroup.id, currency = " inr "))))
+        } finally {
+            Locale.setDefault(previous)
+        }
     }
 
     @Test

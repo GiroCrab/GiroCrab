@@ -205,7 +205,7 @@ fn login_id_there(id: i64, here: &[(i64, String)], there: &[(i64, String)]) -> O
 /// What SQLite may keep next to a database file.
 const SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
 
-fn remove_with_sidecars(path: &str) {
+pub(super) fn remove_with_sidecars(path: &str) {
     for suffix in ["", SIDECARS[0], SIDECARS[1], SIDECARS[2]] {
         let _ = std::fs::remove_file(format!("{path}{suffix}"));
     }
@@ -217,6 +217,7 @@ impl Vault {
     /// encrypted with `password` instead of the device key.
     pub fn write_backup(&self, dest_path: String, password: String) -> CoreResult<()> {
         let password = Zeroizing::new(password);
+        super::free_space::refuse_reserved_name(&dest_path)?;
         if password.is_empty() {
             return Err(CoreError::invalid(tr(
                 "Bitte ein Passwort für die Sicherung angeben.",
@@ -235,7 +236,8 @@ impl Vault {
         let _one_at_a_time = WRITING.lock().unwrap_or_else(|e| e.into_inner());
         let staging = format!("{}.backup", self.path);
         let res = self
-            .export_to(&staging, &password)
+            .db()
+            .and_then(|conn| Self::export_to(&conn, &staging, &password))
             .and_then(|()| drop_device_settings(&staging, &password))
             .and_then(|()| copy_private(&staging, &dest_path));
         remove_with_sidecars(&staging);
@@ -456,6 +458,10 @@ impl Vault {
         Backup::new(&tmp, &mut main)?.run_to_completion(256, Duration::ZERO, None)?;
         // the pages changed without moving the change count
         self.data_replaced();
+        #[cfg(test)]
+        {
+            main.replaced = true;
+        }
         Self::repair(&main);
         Ok(true)
     }

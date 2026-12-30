@@ -205,49 +205,20 @@ impl TransferSession {
     ) -> CoreResult<TransferStep> {
         loop {
             match phase {
-                Err(mut e) => {
+                Err(e) => {
                     // A dropped connection after the order reached the bank:
                     // it may have been executed, so never report "failed".
                     let unknown = st.stage == Stage::Submitted
                         && st.connector.order_submitted()
                         && error_leaves_outcome_unknown(&e);
-                    if !unknown && !st.connector.refused_debit_may_be_open() {
+                    if !unknown {
                         self.withdraw_in_flight(st);
                     }
-                    // stored before the dialog ends: that waits for the network
-                    let maybe_open = match &st.order {
-                        OrderKind::Debit(d) if st.connector.refused_debit_may_be_open() => {
-                            let recorded = self.vault.record_unclear_debit(d);
-                            st.in_flight = false;
-                            st.stage = Stage::OutcomeUnknown;
-                            Some(recorded)
-                        }
-                        _ => None,
-                    };
                     st.connector.finish(&st.ctx).await;
                     if unknown {
                         return Ok(self.outcome_unknown(st, e.to_string()));
                     }
-                    // still a refusal (the run keeps its files), but the mandates remember it, and a
-                    // cancel that waited for this answer must not say "cancelled"
-                    if maybe_open.is_none() {
-                        st.stage = Stage::Closed;
-                    }
-                    if let Some(recorded) = maybe_open {
-                        // the run offers the file again: say it before the user submits it twice
-                        if let CoreError::Bank { message, .. } = &mut e {
-                            let hint = tr(
-                                "Die Bank kann den Einzug trotzdem angenommen haben. Bitte dort prüfen, bevor Sie ihn erneut einreichen.",
-                            );
-                            *message = format!("{}. {hint}", message.trim_end_matches('.'));
-                            if recorded.is_err() {
-                                *message = not_remembered(message);
-                            }
-                        }
-                        if let Err(e) = recorded {
-                            eprintln!("transfer: unclear direct debit, not recorded: {e}");
-                        }
-                    }
+                    st.stage = Stage::Closed;
                     return Err(e);
                 }
                 Ok(Phase::Challenge(c)) => {
@@ -293,6 +264,15 @@ impl TransferSession {
                     };
                 }
                 Ok(Phase::Ready) => {
+                    // a collection is noted before the dialog ends: that waits for the network. Not a
+                    // transfer: its end may still tell what became of the order (bunq)
+                    if matches!(st.order, OrderKind::Debit(_))
+                        && let TransferResult::Unknown { reason } = st.connector.transfer_result()
+                    {
+                        let step = self.outcome_unknown(st, reason);
+                        st.connector.finish(&st.ctx).await;
+                        return Ok(step);
+                    }
                     st.connector.finish(&st.ctx).await;
                     return match st.connector.transfer_result() {
                         TransferResult::Executed { instant } => {

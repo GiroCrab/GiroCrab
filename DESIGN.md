@@ -265,20 +265,22 @@ abgeleitet von den [Ausschüttungen](docs/AUSSCHUETTUNGEN_UI.md):
 - **Form:** 66 % der Breite eines Zeitraums, unten gerade, am freien Ende 3 pt gerundet. In einer gestapelten Säule ist nur
   das oberste Stück gerundet.
 - **Skala:** rechts, mit Währung und gestrichelten Hilfslinien (`DistributionChart.axis`). Reicht die Höhe
-  dafür nicht (große Schrift, Beträge an niedrigen Säulen), nennt sie nur 0 und einen runden Betrag. Keine senkrechten Linien außer am Jahresanfang.
+  dafür nicht (große Schrift, Beträge an niedrigen Säulen), nennt sie nur 0 und einen runden Betrag. Senkrechte Linien nur am
+  Jahreswechsel, wenn die Zeiträume kürzer als ein Jahr sind.
 - **Beträge** über den Säulen, wenn alle Platz haben, sonst keiner.
 - **Zeitraum** darunter, der laufende mit „bis heute“. Reicht die Breite nicht, steht nur jeder zweite, dritte … Name. Beginnen
   dabei mindestens zwei Jahre, stehen stattdessen die Jahre rechts einer gestrichelten Linie am Jahresanfang. Reicht die Höhe
   nicht, entfallen „bis heute“ und die Beträge.
 - **Höhe:** `.columnChartHeight()`, ohne die Legende. Auf iPhone und iPad wächst sie mit der Schriftgröße.
-- **Legende** darüber, ab zwei Farben.
+- **Legende** darüber, ab zwei Farben. Bei den Sparplänen nennt die Karte am Zeiger die Pläne, die Farben erklärt die Karte
+  „Anteil an der Sparrate“ darunter.
 - **Hervorheben:** Die übrigen Zeiträume verblassen auf 40 %, eine Karte am Zeiger nennt die Beträge (`.columnCard`), auf iPhone
   und iPad nach einem Tipp. Ein Zeitraum ohne Säule hat keine Karte.
 - **VoiceOver** liest jeden Zeitraum mit den Namen und Beträgen seiner Stücke.
 
 Swift Charts liefert nur Skala und Namen, die Säulen malt ein `Canvas` in einem Zug. Der Mauszeiger ändert nur Hervorhebung und
-Karte (`ColumnPointer`), nie das Diagramm. Bisher nutzt es „Konsum vs. Investition“. Cashflow, Sparpläne, Kategorie-Summen,
-Kontostand und Ausschüttungen zeichnen ihre Säulen noch selbst.
+Karte (`ColumnPointer`), nie das Diagramm. Bisher nutzen es „Konsum vs. Investition“ und die Sparpläne eines Depots. Cashflow,
+Kategorie-Summen, Kontostand und Ausschüttungen zeichnen ihre Säulen noch selbst.
 
 ### Kreisdiagramme
 
@@ -313,12 +315,12 @@ Nur noch in Ansichten außerhalb der Hauptspalten. `.card()` (`Formatting.swift`
 
 Seitenleiste: Zeilen mindestens `34 * scale` hoch; Salden rechts in `subheadline` mit
 `monospacedDigit`, Name kürzt sich. Gruppen- und Bereichssummen in derselben Spalte.
-Mac, Dichte „Kompakt“: Kontozeilen ohne Symbol; mit eingeschalteten Bank-Logos trägt jede Zeile ein Logo oder,
+Mac, Dichte „Kompakt“: Kontozeilen ohne Symbol; mit eingeschalteten Bank-Logos trägt (außer unter „Nach Bank“) jede Zeile ein Logo oder,
 wo es keines gibt, das Symbol des Kontos (`SidebarDensity.showsAccountIcons`). Name in normaler
 Stärke, positive Salden in `secondary`; negative und Kreditsalden behalten ihre Farbe. „Großzügig“ zeigt die Symbole.
 Konten stehen in jeder Gruppierung („Gruppen“, „Banken“, „Kontoart“) eine Stufe (`DisclosureChevron.indentStep`,
 12 pt) rechts vom Symbol ihres Ordners, wie Untergruppen unter ihrer Gruppe; die Ordnerzeilen selbst bleiben links.
-Ausnahme Mac „Kompakt“ ohne Bank-Logos: Ohne Symbol beginnen die Konten auf der Symbolachse ihres Ordners.
+Ausnahme Mac „Kompakt“ ohne Bank-Logos oder unter „Nach Bank“: Ohne Symbol beginnen die Konten auf der Symbolachse ihres Ordners.
 
 Mac: Die Fußzeile trägt rechts „Seitenleiste anpassen“ (`switch.2`) und „+“ in gleicher Größe und Farbe,
 iPhone und iPad nur „Seitenleiste anpassen“ (Tippfläche 44 × 44 pt). Das Zahnrad

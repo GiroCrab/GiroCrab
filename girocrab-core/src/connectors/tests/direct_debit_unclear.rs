@@ -38,8 +38,8 @@ enum Bank {
     HangsWhilePreparing,
     /// The connection drops before the order left.
     DropsBeforeOrder,
-    /// Refuses, may have the order all the same, and never answers the end of the dialog.
-    RefusesButMayHaveIt,
+    /// Its answer leaves the result open, and it never answers the end of the dialog.
+    AnswersUnclearAndHangs,
 }
 
 fn challenge(kind: ChallengeKind) -> Phase {
@@ -92,7 +92,7 @@ impl BankConnector for Bank {
             Bank::Drops | Bank::DropsBeforeOrder => Err(CoreError::Network {
                 message: "connection lost".into(),
             }),
-            Bank::Refuses | Bank::RefusesButMayHaveIt => Err(CoreError::Bank {
+            Bank::Refuses => Err(CoreError::Bank {
                 code: "9010".into(),
                 message: "refused".into(),
             }),
@@ -105,13 +105,15 @@ impl BankConnector for Bank {
         }
     }
     async fn finish(&mut self, _: &ConnectContext) {
-        if matches!(self, Bank::HangsAtTheEnd | Bank::RefusesButMayHaveIt) {
+        if matches!(self, Bank::HangsAtTheEnd | Bank::AnswersUnclearAndHangs) {
             std::future::pending().await
         }
     }
     fn transfer_result(&self) -> TransferResult {
         match self {
-            Bank::AnswersUnclear => TransferResult::Unknown { reason: "x".into() },
+            Bank::AnswersUnclear | Bank::AnswersUnclearAndHangs => {
+                TransferResult::Unknown { reason: "x".into() }
+            }
             _ => TransferResult::default(),
         }
     }
@@ -122,11 +124,7 @@ impl BankConnector for Bank {
                 | Bank::DropsBeforeOrder
                 | Bank::HangsBeforeOrder
                 | Bank::HangsWhilePreparing
-                | Bank::RefusesButMayHaveIt
         )
-    }
-    fn refused_debit_may_be_open(&self) -> bool {
-        *self == Bank::RefusesButMayHaveIt
     }
 }
 
@@ -615,14 +613,16 @@ async fn a_cancel_after_a_tan_without_an_answer_is_unclear() {
 
 /// The end of the dialog waits for the network, and the caller may give up meanwhile.
 #[tokio::test(start_paused = true)]
-async fn a_refusal_that_may_be_open_is_unclear_before_the_dialog_ends() {
+async fn an_unclear_answer_is_remembered_before_the_dialog_ends() {
     for cancelled in [false, true] {
         let (v, _dir) = vault();
-        let s = session(&v, "M-1", &day(5), Bank::RefusesButMayHaveIt);
+        let s = session(&v, "M-1", &day(5), Bank::AnswersUnclearAndHangs);
         cut(s.start()).await;
         assert_eq!(unclear(&after_a_kill(&v).0, "M-1"), Some(day(5)));
         if cancelled {
-            unclear_cancel(s.cancel().await);
+            let limit = std::time::Duration::from_secs(1);
+            let outcome = tokio::time::timeout(limit, s.cancel()).await;
+            unclear_cancel(outcome.expect("answers without the bank"));
         }
         drop(s);
         assert_eq!(unclear(&v, "M-1"), Some(day(5)), "cancelled: {cancelled}");
@@ -1125,4 +1125,93 @@ async fn a_collection_learned_of_during_the_login_stops_the_order() {
             assert_eq!(s.cancel().await, CancelOutcome::Cancelled, "{what}");
         }
     }
+}
+
+/// The mandate was edited while the login waited for its approval: what would go out is not what the
+/// mandate says any more.
+#[tokio::test]
+async fn a_mandate_changed_during_the_login_stops_the_order() {
+    type Change = fn(&mut MandateInput);
+    let changes: [(&str, Change, bool); 11] = [
+        ("nothing", |_| {}, false),
+        ("the note", |m| m.note = "x".into(), false),
+        // the user saw amount and purpose in the form
+        ("the usual amount", |m| m.default_amount_cents = 1, false),
+        (
+            "the usual purpose",
+            |m| m.default_purpose = "x".into(),
+            false,
+        ),
+        (
+            "the name",
+            |m| m.debtor_name = "Erika Beispiel".into(),
+            true,
+        ),
+        (
+            "the IBAN",
+            |m| m.debtor_iban = "DE02120300000000202051".into(),
+            true,
+        ),
+        ("the BIC", |m| m.debtor_bic = "BYLADEM1001".into(), true),
+        (
+            "the signature",
+            |m| m.signed_date = "2025-01-16".into(),
+            true,
+        ),
+        ("the scheme", |m| m.scheme = MandateScheme::B2b, true),
+        ("one-off", |m| m.one_off = true, true),
+        ("not active", |m| m.active = false, true),
+    ];
+    for (what, change, stops) in changes {
+        let (v, _dir) = vault();
+        let s = session(&v, "M-1", &day(9), Bank::LoginPush);
+        s.start().await.unwrap();
+        let m = mandate(&v, "M-1");
+        let mut input = MandateInput {
+            account_id: m.account_id,
+            debtor_name: m.debtor_name,
+            debtor_iban: m.debtor_iban,
+            debtor_bic: m.debtor_bic,
+            reference: m.reference,
+            signed_date: m.signed_date,
+            scheme: m.scheme,
+            one_off: m.one_off,
+            default_amount_cents: m.default_amount_cents,
+            default_purpose: m.default_purpose,
+            note: m.note,
+            active: m.active,
+        };
+        change(&mut input);
+        v.save_mandate(Some(m.id), input).unwrap();
+        let step = s.poll().await;
+        assert_eq!(s.awaits_order_approval(), !stops, "{what}");
+        if !stops {
+            step.unwrap();
+            continue;
+        }
+        let Err(CoreError::BankingBlocked { message }) = step else {
+            panic!("{what}: {step:?}")
+        };
+        assert!(message.contains("Dateien neu erzeugen"), "{message}");
+        assert_eq!(s.cancel().await, CancelOutcome::Cancelled, "{what}");
+        assert_eq!(stored(&v), [], "{what}");
+    }
+}
+
+/// The same for the creditor ID, which belongs to the account and not to the mandate.
+#[tokio::test]
+async fn a_creditor_id_changed_during_the_login_stops_the_order() {
+    let (v, _dir) = vault();
+    let s = session(&v, "M-1", &day(9), Bank::LoginPush);
+    s.start().await.unwrap();
+    // the three characters after the check digits are free to choose
+    v.set_creditor_id(account(&v), "DE98ABC09999999999".into())
+        .unwrap();
+    let step = s.poll().await;
+    let Err(CoreError::BankingBlocked { message }) = step else {
+        panic!("{step:?}")
+    };
+    assert!(message.contains("Dateien neu erzeugen"), "{message}");
+    assert!(!s.awaits_order_approval());
+    assert_eq!(stored(&v), []);
 }

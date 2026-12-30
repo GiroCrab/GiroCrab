@@ -480,7 +480,7 @@ QtObject {
     /// Real data may exist in the (encrypted, hence unreadable while locked) vault.
     /// Without a stored answer, an existing vault file counts as real data.
     function vaultMayHoldRealData() {
-        if (defaults.hasRealData !== "") return defaults.hasRealData === "true"
+        if (!optionDemoSeed && defaults.hasRealData !== "") return defaults.hasRealData === "true"
         return vaultInfo.size > 0
     }
 
@@ -554,7 +554,7 @@ QtObject {
             celebrationTimer.next = () => {
                 if (r.account_count === 0 && !r.has_connections) {
                     // Nothing synced yet: show demo bookings so the UI can be judged.
-                    defaults.hasRealData = "false"
+                    if (!optionDemoSeed) defaults.hasRealData = "false"
                     openDemo(true)
                     toast = qsTr("Ihr Tresor ist noch leer – Sie sehen Demo-Daten")
                 } else {
@@ -601,7 +601,7 @@ QtObject {
         selectFirstBookingOnLoad = true
         reloadAll(() => {
             demoActive = demo
-            if (!demo) defaults.hasRealData = "true"
+            if (!demo && !optionDemoSeed) defaults.hasRealData = "true"
             // nothing of the demo stays clickable under the own accounts: spinner until the list is there
             showSelectionPlaceholder()
             page = null; bookings = []; rebuildStream()
@@ -625,6 +625,7 @@ QtObject {
     }
     /// A different vault is in front (or none): answers still on their way belong to the old one.
     function vaultSwitched() {
+        cancelOrderStart()   // the click was made for the vault before
         vaultGeneration++
         // a report the core still builds belongs to the previous vault: it is dropped with its
         // notice (printReport drops its answer)
@@ -5573,12 +5574,12 @@ QtObject {
         function onVaultStateChanged() { if (model.vaultState === "open") model.resumePaymentLink() }
         function onSyncingConnectionIDChanged() { if (model.syncingConnectionID === null) model.resumePaymentLink() }
         function onActiveTransferChanged() { if (model.activeTransfer === null) model.resumePaymentLink() }
-        function onShowTransferSheetChanged() { if (!model.showTransferSheet) model.resumePaymentLink() }
+        function onShowTransferSheetChanged() { if (!model.showTransferSheet) { model.cancelOrderStart(); model.resumePaymentLink() } }
     }
     property Connections paymentLinkResumeOrders: Connections {
         target: Payments
-        function onShowBatchSheetChanged() { if (!Payments.showBatchSheet) model.resumePaymentLink() }
-        function onShowStandingSheetChanged() { if (!Payments.showStandingSheet) model.resumePaymentLink() }
+        function onShowBatchSheetChanged() { if (!Payments.showBatchSheet) { model.cancelOrderStart(); model.resumePaymentLink() } }
+        function onShowStandingSheetChanged() { if (!Payments.showStandingSheet) { model.cancelOrderStart(); model.resumePaymentLink() } }
     }
 
     /// AppModel+Batch.swift: any own account other than a sender can receive an Umbuchung.
@@ -5615,15 +5616,58 @@ QtObject {
     function knownRecipients(query) { return core("list_known_recipients", { query: query }) }
     function setRecipientHidden(iban, hidden) { run(() => core("set_recipient_hidden", { iban: iban, hidden: hidden })) }
 
-    function startTransfer() {
+    /// AppModel+Transfer.swift › startOrder (#3854): a click on „freigeben“ waits here for the banking
+    /// policy, busy and one at a time: { approved, action } or null. Dropping it drops order and PIN.
+    property var waitingOrder: null
+    readonly property bool orderStartWaiting: waitingOrder !== null
+    /// An order is with the bank: the sheets stay open. A click that only waits can still be cancelled.
+    readonly property bool orderRunning: transferBusy && waitingOrder === null
+    /// `approved()` describes what the click approves: if it differs once the check is back, nothing is
+    /// sent and `changed(message)` says so. `action` gets copies made at the click, never the drafts.
+    function startOrder(approved, action, changed) {
+        if (waitingOrder !== null || activeTransfer !== null) return
+        // An order cancelled before may still go out, and this may be the same payment (#4048)
+        if (transferCancelsPending > 0) { changed(qsTr("Der abgebrochene Auftrag wird noch beendet …")); return }
+        if (transferCancelNotice !== null) {
+            changed(qsTr("Dieser Auftrag wurde nicht gesendet, weil der vorige, abgebrochene Auftrag vielleicht noch ausgeführt wird. Bitte zuerst dessen Status prüfen."))
+            return
+        }
+        const click = { approved: approved(), action: action }
+        waitingOrder = click
+        transferBusy = true
         withFreshBankingPolicy(() => {
-            const gate = bankingGateForAccount(transferDraft.account_id)
-            if (gate) { transferError = gate.message; return }
-            startTransferChecked()
+            // cancelled meanwhile: nothing to start, and a later click is not this one's to end
+            if (waitingOrder !== click) return
+            waitingOrder = null
+            transferBusy = false   // the order sets it again when it goes out
+            if (approved() === click.approved) click.action()
+            else changed(qsTr("Die Angaben haben sich während der Prüfung geändert. Es wurde nichts gesendet. Bitte prüfen und erneut freigeben."))
         })
     }
-    function startTransferChecked() {
-        const d = transferDraft
+    /// Ends a click that still waits: „Zurück“, a closed sheet, a lock or another vault. The PIN typed for it
+    /// leaves the form too; without a waiting click it stays. True when one did.
+    function cancelOrderStart() {
+        if (waitingOrder === null) return false
+        // the check still on its way holds this click: PIN and order go now, not with its answer
+        waitingOrder.approved = null
+        waitingOrder.action = null
+        waitingOrder = null
+        transferBusy = false
+        setDraft({ pin: "" })
+        Payments.setBatch({ pin: "" })
+        Payments.setStanding({ pin: "" })
+        return true
+    }
+
+    function startTransfer() {
+        const draft = transferDraft   // setDraft replaces it, this copy stays
+        startOrder(() => JSON.stringify(transferDraft), () => {
+            const gate = bankingGateForAccount(draft.account_id)
+            if (gate) { transferError = gate.message; return }
+            startTransferChecked(draft)
+        }, message => { transferError = message })
+    }
+    function startTransferChecked(d) {
         const accID = d.account_id
         if (accID === null || !canSendTransfer(accID)) return
         const account = accountsByID[accID]
@@ -5786,15 +5830,17 @@ QtObject {
     function cancelTransferSession(session, confirmedMessage) {
         if (session === null || session === undefined) return
         transferCancelsPending++
+        const generation = vaultGeneration
         coreAsync("session_cancel", { session: session },
-                  r => settleTransferCancel(session, r ? r.outcome : null, confirmedMessage),
-                  () => settleTransferCancel(session, null, confirmedMessage))
+                  r => settleTransferCancel(session, r ? r.outcome : null, confirmedMessage, generation),
+                  () => settleTransferCancel(session, null, confirmedMessage, generation))
     }
-    function settleTransferCancel(session, outcome, confirmedMessage) {
+    function settleTransferCancel(session, outcome, confirmedMessage, generation) {
         transferCancelsPending = Math.max(0, transferCancelsPending - 1)
         if (outcome === null || outcome === undefined || outcome === "Cancelled") {
             transferCancelNotice = null
-            if (confirmedMessage) { transferError = confirmedMessage; showTransferSheet = true }
+            // in another vault there is no form to go back to
+            if (confirmedMessage && generation === vaultGeneration) { transferError = confirmedMessage; showTransferSheet = true }
         } else {
             transferError = ""
             transferCancelNotice = { session: session, outcome: outcome, busy: false }
@@ -5871,6 +5917,7 @@ QtObject {
     }
     /// endBankDialogsForLock (transfer part): no session keeps running, no PIN stays in memory.
     function endTransferForLock() {
+        cancelOrderStart()
         pollTimer.stop()
         const t = activeTransfer
         if (t !== null) activeChallenge = null
