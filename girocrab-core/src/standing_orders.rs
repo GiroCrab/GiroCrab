@@ -1,6 +1,7 @@
 //! Standing orders (Daueraufträge, #239): what the bank reports is stored per
 //! account, replaced on every complete fetch, and expanded into the coming
 //! executions for the "Geplant" page. Read-only; nothing is sent from here.
+//! A new order of which nobody knows whether the bank accepted it: see [`unclear`].
 
 use jiff::civil::Date;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -11,6 +12,8 @@ use crate::error::CoreResult;
 use crate::models::StandingOrderAction;
 use crate::planned::{PlannedKind, PlannedPayment};
 use crate::vault::Vault;
+
+pub(crate) mod unclear;
 
 /// Without an end date a period shows at most this many executions per order
 /// (a weekly order would otherwise fill the page).
@@ -368,11 +371,12 @@ impl Vault {
 
     /// After the bank accepted the order: mirror it locally until the next fetch
     /// replaces the account's orders. A new order is not editable before that
-    /// (the bank's order id is not known yet).
+    /// (the bank's order id is not known yet); its note `note_id` goes in the same step.
     pub(crate) fn record_standing_order(
         &self,
         account_id: i64,
         job: &StandingOrderJob,
+        note_id: &str,
     ) -> CoreResult<()> {
         let db = self.db()?;
         match job.action {
@@ -416,7 +420,8 @@ impl Vault {
                     exec_day: job.exec_day,
                     ..Default::default()
                 };
-                db.execute(
+                let tx = db.unchecked_transaction()?;
+                tx.execute(
                     "INSERT OR REPLACE INTO standing_orders(account_id, key, order_id, recipient_name,
                             recipient_iban, amount_cents, purpose, first_date, last_date, time_unit,
                             interval, exec_day, can_change, can_delete, fetched_ms)
@@ -436,6 +441,8 @@ impl Vault {
                         crate::dates::now_ms()
                     ],
                 )?;
+                unclear::forget_sending(&tx, note_id)?;
+                tx.commit()?;
             }
         }
         Ok(())

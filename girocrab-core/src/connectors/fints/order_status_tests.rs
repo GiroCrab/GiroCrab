@@ -573,6 +573,9 @@ async fn confirming_the_name_never_sends_an_order_again_that_waits_for_its_appro
             asks,
             "{case}: {phase:?}"
         );
+        // while the user looks at the name, only the bank's app can complete the order
+        let in_app = asks && sent == 1 && approval == app;
+        assert_eq!(c.approval_open_in_app(), in_app, "{case}");
         if asks {
             let phase = c.confirm_payee(&test_ctx()).await;
             let open = matches!(phase, Ok(Phase::Challenge(_) | Phase::Pending(_)));

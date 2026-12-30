@@ -9,9 +9,9 @@ use crate::mandates::{CollectionItem, Mandate, MandateInput, MandateScheme};
 use crate::test_support::TempDir;
 use crate::vault::Vault;
 
-/// What the bank does with the collection.
+/// What the bank does with the collection, or another noted order (`standing_order_unclear`).
 #[derive(Clone, Copy, PartialEq)]
-enum Bank {
+pub(super) enum Bank {
     Accepts,
     /// Its answer leaves the result open.
     AnswersUnclear,
@@ -88,21 +88,14 @@ impl BankConnector for Bank {
         }
     }
     async fn send_direct_debit(&mut self, _: &ConnectContext, _: &DebitJob) -> CoreResult<Phase> {
-        match self {
-            Bank::Drops | Bank::DropsBeforeOrder => Err(CoreError::Network {
-                message: "connection lost".into(),
-            }),
-            Bank::Refuses => Err(CoreError::Bank {
-                code: "9010".into(),
-                message: "refused".into(),
-            }),
-            Bank::HangsOnOrder | Bank::HangsBeforeOrder => std::future::pending().await,
-            Bank::AsksTan | Bank::LoginPush | Bank::HangsOnTan | Bank::RefusesTan => {
-                Ok(challenge(ChallengeKind::Code))
-            }
-            Bank::AsksPush | Bank::HangsAtTheEnd => Ok(challenge(ChallengeKind::DecoupledPush)),
-            _ => Ok(Phase::Ready),
-        }
+        self.answer().await
+    }
+    async fn send_standing_order(
+        &mut self,
+        _: &ConnectContext,
+        _: &StandingOrderJob,
+    ) -> CoreResult<Phase> {
+        self.answer().await
     }
     async fn finish(&mut self, _: &ConnectContext) {
         if matches!(self, Bank::HangsAtTheEnd | Bank::AnswersUnclearAndHangs) {
@@ -128,11 +121,32 @@ impl BankConnector for Bank {
     }
 }
 
+impl Bank {
+    /// To the order itself.
+    async fn answer(&self) -> CoreResult<Phase> {
+        match self {
+            Bank::Drops | Bank::DropsBeforeOrder => Err(CoreError::Network {
+                message: "connection lost".into(),
+            }),
+            Bank::Refuses => Err(CoreError::Bank {
+                code: "9010".into(),
+                message: "refused".into(),
+            }),
+            Bank::HangsOnOrder | Bank::HangsBeforeOrder => std::future::pending().await,
+            Bank::AsksTan | Bank::LoginPush | Bank::HangsOnTan | Bank::RefusesTan => {
+                Ok(challenge(ChallengeKind::Code))
+            }
+            Bank::AsksPush | Bank::HangsAtTheEnd => Ok(challenge(ChallengeKind::DecoupledPush)),
+            _ => Ok(Phase::Ready),
+        }
+    }
+}
+
 pub(in crate::connectors) fn day(offset: i64) -> String {
     (crate::dates::today() + crate::dates::days(offset)).to_string()
 }
 
-fn account(v: &Vault) -> i64 {
+pub(super) fn account(v: &Vault) -> i64 {
     v.list_accounts()
         .unwrap()
         .into_iter()
@@ -539,7 +553,7 @@ pub(in crate::connectors) fn after_a_kill(v: &Vault) -> (Arc<Vault>, TempDir) {
 }
 
 /// Gives up on `step` once it waits for a bank that does not answer.
-async fn cut(step: impl Future<Output = CoreResult<TransferStep>>) {
+pub(super) async fn cut(step: impl Future<Output = CoreResult<TransferStep>>) {
     let limit = std::time::Duration::from_secs(1);
     let _ = tokio::time::timeout(limit, step).await;
 }

@@ -3386,6 +3386,12 @@ fn english(de: &str) -> Option<&'static str> {
         "Ob die Überweisung ausgeführt wurde, ist unklar." => {
             "It is unclear whether the transfer was executed."
         }
+        "Ob der Dauerauftrag angelegt wurde, ist unklar." => {
+            "It is unclear whether the standing order was created."
+        }
+        "Der Dauerauftrag wurde nicht angelegt, weil GiroCrab ihn vorher nicht speichern konnte." => {
+            "The standing order was not created because GiroCrab could not save it first."
+        }
         "Die Bank hat den Auftrag nicht eindeutig bestätigt." => {
             "The bank did not clearly confirm the order."
         }

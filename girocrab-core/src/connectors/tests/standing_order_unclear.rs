@@ -1,0 +1,185 @@
+//! A new standing order whose outcome is unknown: the vault remembers it before it is sent (#4314).
+
+use std::sync::Arc;
+
+use super::direct_debit_unclear::{Bank, account, after_a_kill, cut, vault};
+use super::*;
+use crate::models::StandingOrderAction as Action;
+use crate::vault::Vault;
+
+const PURPOSE: &str = "Miete, Größe 60 m², „Süd“, \"Haus 5\", {ab}";
+
+fn session(v: &Arc<Vault>, action: Action, bank: Bank) -> TransferSession {
+    let ctx = ConnectContext {
+        connection_id: 1,
+        since: "2020-01-01".into(),
+        ..Default::default()
+    };
+    let job = StandingOrderJob {
+        action,
+        source_iban: "DE02120300000000202051".into(),
+        source_owner: "A".into(),
+        order_id: "A1".into(),
+        recipient_name: "Jörg Müller".into(),
+        recipient_iban: "DE89370400440532013000".into(),
+        recipient_bic: None,
+        amount_cents: 85_000,
+        purpose: PURPOSE.into(),
+        first_date: "2099-01-01".into(),
+        last_date: Some("2099-12-01".into()),
+        time_unit: "M".into(),
+        interval: 1,
+        exec_day: 1,
+    };
+    let order = OrderKind::Standing(job);
+    TransferSession::new(Arc::clone(v), Box::new(bank), ctx, order, account(v))
+}
+
+/// The notes as they are stored. Read from the settings, so this file compiles without them and the
+/// tests fail there for their reason (fix-proof).
+fn notes(v: &Vault) -> Vec<serde_json::Value> {
+    v.db()
+        .unwrap()
+        .prepare("SELECT value FROM settings WHERE key LIKE 'standing_order.%'")
+        .unwrap()
+        .query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .map(|value| serde_json::from_str(&value.unwrap()).unwrap())
+        .collect()
+}
+
+/// The orders among them that are unclear.
+fn unclear(v: &Vault) -> Vec<serde_json::Value> {
+    let open = notes(v).into_iter().filter(|n| n["state"] == "open");
+    open.map(|n| n["order"].clone()).collect()
+}
+
+/// Every point of a dialog at which the app or the user can end it.
+#[tokio::test(start_paused = true)]
+async fn an_order_is_unclear_exactly_if_the_bank_may_have_it() {
+    for (point, bank, steps, open) in [
+        ("not started", Bank::AsksPush, 0, false),
+        ("login approval", Bank::LoginPush, 1, false),
+        ("order on its way", Bank::HangsOnOrder, 1, true),
+        ("TAN asked", Bank::AsksTan, 1, false),
+        ("TAN on its way", Bank::HangsOnTan, 2, true),
+        ("app approval", Bank::AsksPush, 1, true),
+    ] {
+        for end in ["killed", "dropped", "cancelled"] {
+            let case = format!("{point}, {end}");
+            let (v, _dir) = vault();
+            let s = session(&v, Action::Create, bank);
+            if steps > 0 {
+                cut(s.start()).await;
+            }
+            if steps > 1 {
+                cut(s.submit_code("123456".into())).await;
+            }
+            assert_eq!(unclear(&v).len(), 0, "{case}: still running");
+            match (end, open) {
+                ("cancelled", true) => {
+                    let CancelOutcome::CancellationUnknown { reason } = s.cancel().await else {
+                        panic!("{case}: not unclear")
+                    };
+                    assert!(reason.contains("Dauerauftrag"), "{case}: {reason}");
+                }
+                ("cancelled", false) => {
+                    assert_eq!(s.cancel().await, CancelOutcome::Cancelled, "{case}");
+                }
+                ("dropped", _) => drop(s),
+                _ => {}
+            }
+            let (next, _dir) = after_a_kill(&v);
+            assert_eq!(unclear(&next).len(), usize::from(open), "{case}");
+            assert_eq!(notes(&next).len(), usize::from(open), "{case}: no trace");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_unclear_answer_is_remembered_after_a_restart_and_counts_nowhere() {
+    for bank in [Bank::AnswersUnclear, Bank::Drops] {
+        let (v, _dir) = vault();
+        let counted = |v: &Vault| {
+            let planned = v.list_planned_payments(None, Some("2099-12-31".into()), vec![]);
+            let orders = v.list_standing_orders(vec![]).unwrap();
+            format!("{orders:?} {:?}", planned.unwrap())
+        };
+        let before = counted(&v);
+        let step = session(&v, Action::Create, bank).start().await.unwrap();
+        assert!(matches!(step, TransferStep::OutcomeUnknown { .. }));
+        let (next, _dir) = after_a_kill(&v);
+        let mut orders = unclear(&next);
+        assert_eq!(orders.len(), 1);
+        assert!(orders[0]["sent_ms"].take().as_i64() > Some(0));
+        assert_eq!(
+            orders[0],
+            serde_json::json!({
+                "sent_ms": null, "recipient_name": "Jörg Müller",
+                "recipient_iban": "DE89370400440532013000", "amount_cents": 85_000,
+                "purpose": PURPOSE, "first_date": "2099-01-01", "last_date": "2099-12-01",
+                "time_unit": "M", "interval": 1, "exec_day": 1,
+            })
+        );
+        assert_eq!(counted(&next), before);
+    }
+}
+
+#[tokio::test]
+async fn a_clear_answer_leaves_no_note() {
+    for (bank, accepted) in [
+        (Bank::Accepts, true),
+        (Bank::AsksTan, true),
+        (Bank::Refuses, false),
+        (Bank::RefusesTan, false),
+        (Bank::DropsBeforeOrder, false),
+    ] {
+        let (v, _dir) = vault();
+        let before = v.list_standing_orders(vec![]).unwrap().len();
+        let s = session(&v, Action::Create, bank);
+        let mut step = s.start().await;
+        if matches!(step, Ok(TransferStep::NeedsChallenge { .. })) {
+            step = s.submit_code("123456".into()).await;
+        }
+        assert_eq!(matches!(step, Ok(TransferStep::Finished { .. })), accepted);
+        assert_eq!(step.is_err(), !accepted);
+        drop(s);
+        let (next, _dir) = after_a_kill(&v);
+        assert_eq!(notes(&next).len(), 0);
+        let listed = next.list_standing_orders(vec![]).unwrap().len();
+        assert_eq!(listed, before + usize::from(accepted));
+    }
+}
+
+/// Neither the list nor the note may keep the order from the user, nor the note the order from the bank.
+#[tokio::test]
+async fn a_failed_write_loses_neither_the_order_nor_its_note() {
+    for (table, noted) in [("standing_orders", 1), ("settings", 0)] {
+        let (v, _dir) = vault();
+        let full = format!(
+            "CREATE TRIGGER full BEFORE INSERT ON {table}
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END;"
+        );
+        v.db().unwrap().execute_batch(&full).unwrap();
+        let step = session(&v, Action::Create, Bank::Accepts).start().await;
+        let Ok(TransferStep::Finished { outcome }) = step else {
+            panic!("an accepted order must finish")
+        };
+        assert_eq!(outcome.record_error.is_some(), noted == 1, "{table}");
+        assert_eq!(unclear(&v).len(), noted, "{table}");
+    }
+}
+
+/// Not noted yet: they stay as they were.
+#[tokio::test]
+async fn a_changed_or_deleted_order_gets_no_note() {
+    for action in [Action::Change, Action::Delete] {
+        let (v, _dir) = vault();
+        let step = session(&v, action, Bank::Drops).start().await.unwrap();
+        assert!(matches!(step, TransferStep::OutcomeUnknown { .. }));
+        let s = session(&v, action, Bank::AsksPush);
+        s.start().await.unwrap();
+        assert_eq!(s.cancel().await, CancelOutcome::Cancelled);
+        assert_eq!(notes(&v).len(), 0);
+    }
+}
