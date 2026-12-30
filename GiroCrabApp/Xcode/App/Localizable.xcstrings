@@ -14080,6 +14080,17 @@
         }
       }
     },
+    "Der Bankzugang dieses Kontos ist nicht mehr vorhanden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The bank connection of this account no longer exists."
+          }
+        }
+      }
+    },
     "Der Beleg liegt außerhalb von GiroCrab und öffnet sich im Browser." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14318,6 +14329,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The interest rate must be between 0 and 30 %."
+          }
+        }
+      }
+    },
+    "Der Status eines Mandats hat sich geändert. Bitte die Auswahl prüfen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The status of a mandate has changed. Please check your selection."
           }
         }
       }
@@ -15449,6 +15471,17 @@
         }
       }
     },
+    "Die Fälligkeit ist vorbei. Bitte die Dateien neu erzeugen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The due date has passed. Please create the files again."
+          }
+        }
+      }
+    },
     "Die Gruppe ist leer." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -16262,13 +16295,13 @@
         }
       }
     },
-    "Die übrigen Dateien dieses Einzugs wurden nicht gesendet. Bereiten Sie den Einzug für deren Mandate neu vor." : {
+    "Die übrigen Dateien dieses Einzugs wurden nicht gesendet. Haben Sie davon schon welche selbst bei der Bank eingereicht, erzeugen Sie nur diese neu und markieren Sie sie als eingezogen. Für die restlichen dieser Dateien bereiten Sie den Einzug neu vor." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The other files of this collection were not sent. Prepare the collection again for their mandates."
+            "value" : "The other files of this collection were not sent. If you have already submitted any of them to the bank yourself, create only those again and mark them as collected. For the rest of these files, prepare the collection again."
           }
         }
       }
@@ -17838,6 +17871,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "An account without a bank connection. You enter the bookings yourself."
+          }
+        }
+      }
+    },
+    "Ein Mandat hat sich geändert, die Dateien wurden deshalb verworfen. Bitte prüfen und neu erzeugen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A mandate has changed, so the files were discarded. Please check and create them again."
           }
         }
       }
@@ -39209,6 +39253,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Silver"
+          }
+        }
+      }
+    },
+    "Sind die verworfenen Dateien schon bei der Bank eingereicht, bitte nur neu erzeugen und als eingezogen markieren, nicht noch einmal einreichen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "If the discarded files have already been submitted to the bank, please only create them again and mark them as collected; do not submit them again."
           }
         }
       }
