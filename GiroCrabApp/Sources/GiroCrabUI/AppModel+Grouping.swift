@@ -103,8 +103,22 @@ extension AppModel {
         guard showsGroups, isUnlocked else { return nil }
         var selection = selectionFilter
         selection.limit = 0
-        return GroupingRequest(selection: selection, place: grouping.requestedPlace, mayChangeSide: grouping.path.isEmpty,
-                               currency: balanceCurrency, revision: refundRevision, vaultRevision: vaultRevision)
+        let place = grouping.requestedPlace
+        return GroupingRequest(selection: selection, place: place, mayChangeSide: grouping.path.isEmpty,
+                               currency: balanceCurrency, accountNames: place.by == .account ? allAccounts.map(\.name) : [],
+                               revision: refundRevision, vaultRevision: vaultRevision)
+    }
+
+    /// The name of an opened group. Its category or account may be called something else by now, also in the
+    /// groups ‹ › bring back.
+    func title(of step: BookingGrouping.Step) -> String {
+        let current: String? = switch step.key {
+        case .category(let id, _): categoryTree.node(id)?.category.name
+        case .account(let id): account(for: id)?.name
+        case .counterparty, .uncategorized: nil
+        }
+        guard let current else { return step.name }
+        return BookingGroup(key: step.key, name: current, bookingCount: 0, sumCents: 0).title(uncategorized: step.name)
     }
 
     /// Reads the figures of the shown level; what is on screen stays until they are there.

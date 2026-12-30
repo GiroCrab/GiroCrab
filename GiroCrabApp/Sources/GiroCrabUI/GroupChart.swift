@@ -131,9 +131,9 @@ struct GroupingPath: View {
             ForEach(steps.indices, id: \.self) { i in
                 Image(systemName: "chevron.compact.right").font(.system(size: 11)).foregroundStyle(Theme.tertiary).accessibilityHidden(true)
                 if i == steps.count - 1 {
-                    Text(steps[i].name).fontWeight(.semibold).sensitive(privacy(steps[i]))
+                    Text(model.title(of: steps[i])).fontWeight(.semibold).sensitive(privacy(steps[i]))
                 } else {
-                    crumb(steps[i].name, privacy(steps[i]), depth: i + 1)
+                    crumb(model.title(of: steps[i]), privacy(steps[i]), depth: i + 1)
                 }
             }
         }

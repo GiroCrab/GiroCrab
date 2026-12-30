@@ -41,6 +41,7 @@ struct BookingGrouping: Equatable {
     struct Step: Equatable {
         let dimension: GroupingDimension
         let key: BookingGroupKey
+        /// When it was opened; `AppModel.title(of:)` has the current one.
         let name: String
     }
 
@@ -193,6 +194,8 @@ struct GroupingRequest: Equatable {
     let mayChangeSide: Bool
     /// Currency of the sums: a single account has its own.
     let currency: String
+    /// Of a level divided by account: a new name shows at once. Every other change raises `revision`.
+    let accountNames: [String]
     let revision: Int
     let vaultRevision: Int
 

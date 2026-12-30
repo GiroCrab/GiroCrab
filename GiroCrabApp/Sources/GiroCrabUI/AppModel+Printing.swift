@@ -244,7 +244,7 @@ extension AppModel {
         if listsOpenedGroup {
             let side = (grouping.place.side == .income ? PrintDirection.income : .expenses).title
             if !notes.contains(side) { notes.append(side) }
-            notes += grouping.path.filter { account || $0.dimension != .account }.map(\.name)
+            notes += grouping.path.filter { account || $0.dimension != .account }.map(title)
         }
         if let note = tagFilterNote { notes.append(note) }
         return notes

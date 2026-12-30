@@ -230,6 +230,42 @@ final class BookingGroupingModelTests: XCTestCase {
         XCTAssertEqual(model.grouping.path.map(\.key), [inside.key])
     }
 
+    func testARenamedAccountIsRenamedInTheChart() async throws {
+        let model = demo()
+        model.showGroups(true)
+        model.groupBookings(by: .account)
+        let before = try await page(model), group = try XCTUnwrap(before.groups.groups.first)
+        guard case .account(let id) = group.key else { return XCTFail("\(group.key)") }
+        model.renameAccount(id, to: "Haushalt neu")
+        let after = try await page(model)
+        XCTAssertEqual(after.groups.groups.first { $0.key == group.key }?.name, "Haushalt neu")
+        XCTAssertEqual(after.groups.totalCents, before.groups.totalCents)
+    }
+
+    /// The path, the printed header and what ‹ › bring back.
+    func testOpenedGroupsFollowARename() async throws {
+        let model = demo(), account = try await openLargest(.account, model)
+        guard case .account(let accountID) = account.key else { return XCTFail("\(account.key)") }
+        model.groupBookings(by: .category)
+        let inside = try await page(model)
+        let group = try XCTUnwrap(inside.groups.groups.first { $0.key != .uncategorized })
+        guard case .category(let categoryID, false) = group.key else { return XCTFail("\(group.key)") }
+        await open(group, in: inside, model)
+        let named = { Array(model.exportReport(bookings: [], accountIDs: nil, period: .current, bookingIDs: nil, options: nil).filterNotes.dropFirst()) }
+        XCTAssertEqual(named(), [account.name, group.name])
+        model.renameAccount(accountID, to: "Haushalt neu")
+        model.renameCategory(categoryID, to: "Alltag neu")
+        await settle(model)
+        XCTAssertEqual(named(), ["Haushalt neu", "Alltag neu"])
+        let path = try DrawnContent(GroupingPath().environment(model).frame(width: 700))
+        XCTAssertTrue(path.contains("Alltag neu"), path.text)
+        model.goUpInGroups(to: 0)
+        await settle(model)
+        model.goBack()
+        await settle(model)
+        XCTAssertEqual(named(), ["Haushalt neu", "Alltag neu"])
+    }
+
     /// The tiles count the list of the opened group, so a search narrows them, too.
     func testASearchNarrowsTheFiguresOfTheOpenedGroup() async throws {
         let model = demo()
