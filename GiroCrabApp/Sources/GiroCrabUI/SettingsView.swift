@@ -1320,12 +1320,13 @@ final class KeychainSharingSwitch {
     }
 
     /// The settings were opened, or something else may have changed the stored state.
-    func refresh() {
+    /// `keepingError`: why the change just made failed stays readable.
+    func refresh(keepingError: Bool = false) {
         // SwiftUI resets it only while the alert is on screen: locking the app must not leave the question open.
         confirming = false
         guard !isBusy else { return }
         isOn = stored()
-        error = nil
+        if !keepingError { error = nil }
     }
 
     /// The user turned the switch. Off only asks (`confirming`) if the shared key goes.
@@ -1378,7 +1379,7 @@ struct KeychainSharingQuestion: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .onChange(of: model.keySharingNotice) { sharing.refresh() } // pasting a key can end the sharing as well
+            .onChange(of: model.keySharingNotice) { sharing.refresh(keepingError: true) } // pasting a key can end the sharing as well
             .onAppear { sharing.refresh() }
             .onDisappear { sharing.refresh() } // on iOS locking takes the settings away: no question may wait for the next time
             .alert("Tresor-Schlüssel nicht mehr teilen?", isPresented: $sharing.confirming) {

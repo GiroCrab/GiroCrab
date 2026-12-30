@@ -185,6 +185,24 @@ final class KeychainSharingSwitchTests: XCTestCase {
         XCTAssertNil(model.keySharingNotice)
     }
 
+    /// Updating an outdated notice leaves the reason why switching on just failed; opening the settings again clears it.
+    func testAnOutdatedNoticeDoesNotHideWhyAChangeFailed() async throws {
+        stored = false
+        failure = VaultKeyManager.KeyError.otherKeyInICloud
+        let sharing = makeSwitch()
+        let model = demoModel()
+        model.keySharingNotice = "veraltet"
+        let (window, _) = try await host(sharing, model)
+        defer { window.orderOut(nil); window.contentView = nil }
+        await sharing.request(true, in: model)
+        try await Task.sleep(for: .milliseconds(300)) // time for the view to follow the notice
+        XCTAssertNil(model.keySharingNotice)
+        XCTAssertEqual(sharing.error, failure?.localizedDescription)
+        XCTAssertFalse(sharing.isOn)
+        sharing.refresh()
+        XCTAssertNil(sharing.error)
+    }
+
     private func demoModel() -> AppModel {
         AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
     }
