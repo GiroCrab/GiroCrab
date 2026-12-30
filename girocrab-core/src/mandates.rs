@@ -23,7 +23,9 @@ mod returns;
 mod unclear;
 pub(crate) use collect::advance;
 pub use collect::{CollectionItem, DebitFile, DirectDebitRequest};
-pub use csv::{MandateCsvImport, MandateCsvRow, MandateImportResult, parse_mandate_csv};
+pub use csv::{
+    MandateCsvColumn, MandateCsvImport, MandateCsvRow, MandateImportResult, parse_mandate_csv,
+};
 pub(crate) use merge::merge_attached;
 pub use returns::{MandateBooking, return_reason};
 pub(crate) use returns::{mandate_return_ack, merge_ack};
@@ -240,17 +242,16 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Mandate> {
 impl Vault {
     pub(crate) fn mandate(&self, id: i64) -> CoreResult<Option<Mandate>> {
         let db = self.db()?;
-        Ok(db
-            .query_row(
-                &format!(
-                    "SELECT {COLUMNS}, {} FROM mandates WHERE id = ?1",
-                    unclear::MARKER_COLUMN
-                ),
-                [id],
-                row,
-            )
-            .optional()?)
+        mandate_in(&db, id)
     }
+}
+
+fn mandate_in(db: &Connection, id: i64) -> CoreResult<Option<Mandate>> {
+    let sql = format!(
+        "SELECT {COLUMNS}, {} FROM mandates WHERE id = ?1",
+        unclear::MARKER_COLUMN
+    );
+    Ok(db.prepare_cached(&sql)?.query_row([id], row).optional()?)
 }
 
 #[uniffi::export]
@@ -293,7 +294,8 @@ impl Vault {
 
     /// Saves imported rows under the creditor account `account_id`: a row whose
     /// reference exists already updates that mandate (and keeps its last
-    /// collection), the others are created. Rows with errors are skipped.
+    /// collection, its note and what the file has no column for), the others are
+    /// created. Rows with errors are skipped.
     pub fn import_mandate_rows(
         &self,
         account_id: i64,
@@ -311,8 +313,13 @@ impl Vault {
             }
             let reference = r.reference.trim().to_string();
             let existing = known.get(&reference).map(|(id, _, _)| *id);
+            let old = match existing {
+                Some(id) => mandate_in(&tx, id)?,
+                None => None,
+            };
+            let input = old.map_or_else(|| r.to_input(account_id), |old| r.to_update(old));
             // a failing row must not poison the transaction: it stops at its own check
-            match store_mandate(&tx, existing, &r.to_input(account_id)) {
+            match store_mandate(&tx, existing, &input) {
                 Ok(id) => {
                     if existing.is_some() {
                         result.updated += 1;

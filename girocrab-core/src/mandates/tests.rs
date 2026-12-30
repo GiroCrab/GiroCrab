@@ -146,6 +146,76 @@ Eva Probe;DE02120300000000202051;M-3;2025-03-01;B2B;;;ja\n";
     assert_eq!(v.list_mandates(Some(acc)).unwrap().len(), 2);
 }
 
+/// A list without some of the columns updates the others and leaves the rest of a known mandate alone.
+#[test]
+fn csv_import_keeps_what_the_file_does_not_say() {
+    let (v, _dir) = vault();
+    let acc = v.list_accounts().unwrap()[0].id;
+    let import = |text: &str| {
+        let r = v
+            .import_mandate_rows(acc, parse_mandate_csv(text.into()).rows)
+            .unwrap();
+        assert_eq!((r.created, r.updated, r.failed.len()), (0, 1, 0));
+        v.list_mandates(Some(acc)).unwrap().remove(0)
+    };
+    let old = v
+        .save_mandate(
+            None,
+            MandateInput {
+                account_id: acc,
+                debtor_name: "Mia Beispiel".into(),
+                debtor_iban: "DE89370400440532013000".into(),
+                debtor_bic: "COBADEFFXXX".into(),
+                reference: "M-1".into(),
+                signed_date: "2025-01-15".into(),
+                scheme: MandateScheme::B2b,
+                one_off: true,
+                default_amount_cents: 1250,
+                default_purpose: "Beitrag".into(),
+                note: "zahlt halbjährlich".into(),
+                active: false,
+            },
+        )
+        .unwrap();
+    // used up: an import must not make it collectable again
+    v.mark_collected(vec![old.id], "2025-02-01".into()).unwrap();
+    for header in ["Name;IBAN;Mandatsreferenz;Datum\n", ""] {
+        let m = import(&format!(
+            "{header}Mia Neu;DE89370400440532013000;M-1;2025-01-15"
+        ));
+        assert_eq!(m.debtor_name, "Mia Neu");
+        assert_eq!(
+            (m.debtor_bic, m.scheme),
+            (old.debtor_bic.clone(), old.scheme)
+        );
+        assert!(m.one_off && !m.active && m.last_collected.is_some());
+        assert_eq!(
+            (m.default_amount_cents, m.default_purpose, m.note),
+            (1250, old.default_purpose.clone(), old.note.clone())
+        );
+    }
+    // a new account at another bank: not with the old BIC
+    let m =
+        import("Name;IBAN;Mandatsreferenz;Datum\nMia Neu;DE02120300000000202051;M-1;2025-01-15");
+    assert_eq!(m.debtor_bic, "");
+    // what the file says counts, also an empty cell; there is no column for the note
+    let m = import(
+        "Name;IBAN;BIC;Mandatsreferenz;Datum;Art;Betrag;Zweck;Einmalig;Aktiv\n\
+         Mia Neu;DE02120300000000202051;;M-1;2025-01-15;CORE;;;nein;ja",
+    );
+    assert_eq!(
+        (
+            m.scheme,
+            m.one_off,
+            m.active,
+            m.default_amount_cents,
+            m.default_purpose.as_str(),
+            m.note
+        ),
+        (MandateScheme::Core, false, true, 0, "", old.note)
+    );
+}
+
 #[test]
 fn csv_without_header_uses_the_default_order_and_flags_a_missing_file() {
     let imp = parse_mandate_csv("Mia;DE89370400440532013000;M-1;2025-01-15".into());
