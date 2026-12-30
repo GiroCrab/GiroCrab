@@ -30,13 +30,7 @@ extension AppModel {
                let used = a.usedCreditForDisplay(enabled: showUsedCredit) {
                 return BandFigure(value: Money.format(used, currency: a.currency), caption: String(localized: "Verbraucht"))
             }
-            let currency: String
-            if case .categories = shownSelection, let shown = shownListFilter {
-                // the sum is the shown page's; while the next one loads, the filters may already name another account
-                currency = sumCurrency(forAccounts: shown.accountIds)
-            } else {
-                currency = isOrderSelection ? orderSelectionCurrency ?? balanceCurrency : balanceCurrency
-            }
+            let currency = isOrderSelection ? orderSelectionCurrency ?? shownCurrency : shownCurrency
             return BandFigure(value: Money.format(balance.cents, currency: currency), caption: balance.label)
         }
         return filteredAccountsBandFigure(showUsedCredit: showUsedCredit)

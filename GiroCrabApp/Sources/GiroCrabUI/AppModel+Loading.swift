@@ -1161,6 +1161,13 @@ extension AppModel {
         }
     }
 
+    /// Currency of the figures on screen (band, tiles, pie): that of the list they were loaded with. While the next
+    /// selection loads, `balanceCurrency` is already its currency.
+    var shownCurrency: String {
+        guard page != nil, let shown = shownListFilter else { return balanceCurrency }
+        return sumCurrency(forAccounts: shown.accountIds)
+    }
+
     /// „Saldo anzeigen“ changed (also from the settings window): switching it on
     /// reloads a list that can show balances; switching it off only drops them.
     func runningBalanceSettingChanged(on: Bool) {

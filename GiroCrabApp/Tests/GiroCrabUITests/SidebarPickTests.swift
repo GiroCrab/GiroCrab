@@ -104,12 +104,16 @@ final class SidebarPickTests: XCTestCase {
         model.categoryAccountFilter = [usd]
         let dollars = Money.format(-12_00, currency: "USD")
         XCTAssertEqual(model.bookingBandFigure?.value, dollars)
+        let tiles = { try DrawnContent(StreamHeaderCard(part: .figureRow).environment(model).frame(width: 900)) }
+        XCTAssertTrue(try tiles().contains(Money.format(12_00, currency: "USD")), try tiles().text)
 
         model.selectionPlaceholderDelay = .seconds(60) // the old list stays
         model.interactiveSidebarSelection = .allAccounts
         XCTAssertFalse(model.selectionSettled)
         XCTAssertEqual(model.balanceCurrency, "EUR")
         XCTAssertEqual(model.bookingBandFigure?.value, dollars)
+        XCTAssertTrue(try tiles().contains(Money.format(12_00, currency: "USD")), try tiles().text)
+        XCTAssertFalse(try tiles().contains(Money.format(12_00, currency: "EUR")), try tiles().text)
         await model.selectionLoadTask?.value
         XCTAssertNotEqual(model.bookingBandFigure?.value, dollars)
     }
@@ -141,6 +145,7 @@ final class SidebarPickTests: XCTestCase {
         let old = tops.prefix(2), new = tops.dropFirst(2).prefix(2)
         XCTAssertEqual(new.count, 2)
         model.sidebarSelection = picked(old.map(\.id))
+        model.selectionPlaceholderDelay = .seconds(60)
         model.interactiveSidebarSelection = picked(new.map(\.id))
         XCTAssertFalse(model.selectionSettled)
         let printed = await model.loadPrintSource()
@@ -150,6 +155,20 @@ final class SidebarPickTests: XCTestCase {
         XCTAssertTrue(new.allSatisfy { notes.contains($0.name) && report.title.contains($0.name) }, "\(report.title) | \(notes)")
         XCTAssertFalse(old.contains { notes.contains($0.name) }, notes)
         XCTAssertFalse(report.rows.isEmpty)
+    }
+
+    /// Closing the print dialog while it still waits for the list is no error.
+    func testAPrintDialogClosedWhileTheListLoadsReportsNoError() async throws {
+        let model = demo()
+        let tops = model.categories.filter { $0.depth == 0 }
+        model.interactiveSidebarSelection = picked(tops.prefix(2).map(\.id))
+        XCTAssertFalse(model.selectionSettled)
+        let dialog = Task { await model.loadPrintSource() }
+        await Task.yield()
+        dialog.cancel()
+        let report = await dialog.value
+        XCTAssertNil(report)
+        XCTAssertNil(model.errorMessage)
     }
 
     /// The filters are those all categories share, and nothing is saved for a selection of several rows.

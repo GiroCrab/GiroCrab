@@ -90,6 +90,7 @@ extension AppModel {
             await load.value
             awaited = load
         }
+        guard !Task.isCancelled else { return nil } // the sheet was closed meanwhile
         do {
             let filter = currentFilter
             var report = exportReport(bookings: [], accountIDs: nil, period: .current, bookingIDs: nil, options: nil)
@@ -100,6 +101,8 @@ extension AppModel {
             report.rows = rows.map { PrintRow($0, kpi: kpi[$0.id]) }
             report.filter = filter
             return report
+        } catch is CancellationError {
+            return nil
         } catch {
             showError(String(localized: "Drucken nicht möglich"), error.localizedDescription)
             return nil

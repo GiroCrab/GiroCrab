@@ -40,7 +40,7 @@ Die Liste zeigt die Buchungen aus allen gewählten Kategorien; Haupt- und Unterk
 (Konten, Gruppen, „Ohne Kategorie“ …) ersetzen die Auswahl, eingeklappte Kategorien bleiben gewählt. Wird eine gewählte Kategorie
 gelöscht, zeigt die Liste wieder „Alle Konten“. Der Titel nennt zwei Namen, ab drei die Anzahl; der Tooltip des Titels, Druck und PDF nennen alle.
 „Summe im Zeitraum“ ist die Summe der gelisteten Buchungen einschließlich Umbuchungen, wie bei einer Kategorie, weitere Währungen
-stehen daneben („Zusätzlich: …“). Es gelten die gemeinsamen Filter der Kategorien; anheften lassen sie sich nur für eine einzelne.
+stehen daneben („Zusätzlich: …“), außer neben „Monatlich investiert“. Es gelten die gemeinsamen Filter der Kategorien; anheften lassen sie sich nur für eine einzelne.
 Ein Diagramm gibt es für die gemeinsame Auswahl nicht.
 
 ## Tagesüberschrift (`DayHeader`)
