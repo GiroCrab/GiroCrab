@@ -321,12 +321,19 @@ fn keep_live_copy(conn: &Connection, keep: i64, dup: i64) -> CoreResult<()> {
     let (gone, live, ms) = match (deleted(keep)?, deleted(dup)?) {
         (Some(ms), None) => (keep, dup, ms),
         (None, Some(ms)) => (dup, keep, ms),
-        (Some(ms), Some(dup_ms)) => {
+        (Some(keep_ms), Some(dup_ms)) => {
             // a third copy may still be in use: then the bookings deleted together with either
-            // of these two come back
+            // of these two come back, and the account counts as created after both deletions
+            let newer = keep_ms.max(dup_ms);
+            for (id, ms) in [(keep, keep_ms), (dup, dup_ms)] {
+                conn.execute(
+                    "UPDATE transactions SET deleted_ms = ?1 WHERE account_id = ?2 AND deleted_ms = ?3",
+                    params![newer, id, ms],
+                )?;
+            }
             conn.execute(
-                "UPDATE transactions SET deleted_ms = ?1 WHERE account_id = ?2 AND deleted_ms = ?3",
-                params![ms, dup, dup_ms],
+                "UPDATE accounts SET deleted_ms = ?1 WHERE id = ?2",
+                params![newer, keep],
             )?;
             return Ok(());
         }
@@ -2063,36 +2070,27 @@ mod tests {
     }
 
     /// A login stored three times, only one copy in use: the bookings of both deleted ones come
-    /// back, whichever copies are merged first. One deleted on its own stays deleted.
+    /// back, whichever copies are merged first, and stay after a sync with a device that still has
+    /// the later deletion, its clock running ahead. One deleted on its own stays deleted.
     #[test]
     fn dedup_keeps_the_bookings_of_two_deleted_copies() {
-        for live in [901, 902, 903] {
-            let (dir, v) = crate::test_support::open("dedup-two-deleted");
-            let db = v.db().unwrap();
-            db.execute("INSERT INTO account_groups(id, name) VALUES (900, 'G')", [])
-                .unwrap();
-            for id in [901, 902, 903] {
-                // deleted at different times
-                let deleted = if id == live {
-                    "NULL".into()
-                } else {
-                    (id - 800).to_string()
-                };
-                db.execute_batch(&format!(
-                    "INSERT INTO bank_connections(id, connector, display_name, login_name, created_ms)
-                     VALUES ({id}, 'fints:52090000', 'VB', '1234567890', 1);
-                     INSERT INTO accounts(id, connection_id, group_id, external_ref, name, created_ms, deleted_ms)
-                     VALUES ({id}, {id}, 900, 'DE1', 'Giro', 1, {deleted});
-                     INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, deleted_ms)
-                     VALUES ({id}, 'with-{id}', '2026-11-01', -100, {deleted}),
-                            ({id}, 'alone-{id}', '2026-11-02', -200, 40);"
-                ))
-                .unwrap();
-            }
-            drop(db);
-            assert_eq!(v.deduplicate_bank_connections().unwrap(), 2);
-            let shown: Vec<String> = v
-                .db()
+        let ahead = crate::dates::now_ms() + 600_000;
+        let add = |v: &Vault, id: i64, deleted: Option<i64>| {
+            let deleted = deleted.map_or("NULL".into(), |ms| ms.to_string());
+            v.db().unwrap().execute_batch(&format!(
+                "INSERT OR IGNORE INTO account_groups(id, name) VALUES (900, 'G');
+                 INSERT INTO bank_connections(id, connector, display_name, login_name, created_ms)
+                 VALUES ({id}, 'fints:52090000', 'VB', '1234567890', 1);
+                 INSERT INTO accounts(id, connection_id, group_id, external_ref, name, created_ms, deleted_ms)
+                 VALUES ({id}, {id}, 900, 'DE1', 'Giro', 1, {deleted});
+                 INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, deleted_ms)
+                 VALUES ({id}, 'with-{id}', '2026-11-01', -100, {deleted}),
+                        ({id}, 'alone-{id}', '2026-11-02', -200, 40);"
+            ))
+            .unwrap();
+        };
+        let shown = |v: &Vault| -> Vec<String> {
+            v.db()
                 .unwrap()
                 .prepare(
                     "SELECT t.external_id FROM transactions t JOIN accounts a ON a.id = t.account_id
@@ -2102,9 +2100,30 @@ mod tests {
                 .query_map([], |r| r.get(0))
                 .unwrap()
                 .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        let all = ["with-901", "with-902", "with-903"];
+        for (first, second, live) in [
+            (901, 902, 903),
+            (902, 901, 903),
+            (901, 903, 902),
+            (902, 903, 901),
+        ] {
+            let (_dir, v) = crate::test_support::open("dedup-two-deleted");
+            let (_peer_dir, peer) = crate::test_support::open("dedup-two-deleted-peer");
+            add(&v, first, Some(100));
+            add(&v, second, Some(ahead));
+            add(&v, live, None);
+            add(&peer, second, Some(ahead));
+            assert_eq!(v.deduplicate_bank_connections().unwrap(), 2);
+            assert_eq!(shown(&v), all, "live {live}");
+            v.merge_other_vault(peer.file_path(), vec![9u8; 32])
                 .unwrap();
-            assert_eq!(shown, ["with-901", "with-902", "with-903"], "live {live}");
-            drop(dir);
+            peer.merge_other_vault(v.file_path(), vec![9u8; 32])
+                .unwrap();
+            for v in [&v, &peer] {
+                assert_eq!(shown(v), all, "synced, live {live}");
+            }
         }
     }
 
