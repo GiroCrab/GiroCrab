@@ -1628,6 +1628,7 @@ Rectangle {
             Rectangle { anchors.fill: parent; radius: 3; color: Theme.neutralTile }
             Rectangle { height: parent.height; radius: 3; color: bar.tint
                         width: Math.max(parent.width * bar.fraction, bar.fraction > 0 ? 4 : 0) }
+            Sensitive { amounts: true }
         }
     }
 
