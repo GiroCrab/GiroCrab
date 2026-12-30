@@ -845,7 +845,7 @@ pub(crate) fn tag_by_rules(
         // Only actual edits count. The folded union remembers a split stamp (#4343).
         " AND t.tags_ms = 0 AND NOT EXISTS (
             SELECT 1 FROM hidden_part_tags h WHERE h.transaction_id = t.id
-              AND h.tags_ms > 0 AND h.part_uuid != ?)"
+              AND h.tags_ms > 0 AND h.part_uuid NOT GLOB ?)"
     };
     let ids_json = only.map(serde_json::to_string).transpose()?;
     let ids_sql = if ids_json.is_some() {
@@ -872,7 +872,7 @@ pub(crate) fn tag_by_rules(
         "INSERT OR IGNORE INTO transaction_tags(transaction_id, tag_id) VALUES (?1, ?2)",
     )?;
     let args = (!all)
-        .then_some(merge::FOLDED_SPLIT)
+        .then_some(merge::FOLDED_PATTERN)
         .into_iter()
         .chain(ids_json.as_deref());
     let mut rows = stmt.query(params_from_iter(args))?;

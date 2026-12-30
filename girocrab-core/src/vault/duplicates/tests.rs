@@ -738,7 +738,8 @@ fn a_folded_split_stamp_alone_does_not_block_rule_tags() {
         // Only the split has a stamp. Both the duplicate check and the rule
         // applied to the surviving row must still treat its tags as untouched.
         db.execute(
-            "INSERT INTO hidden_part_tags VALUES (?1, 'old', 0, '[]'), (?1, '@folded-split', 200, '[]')",
+            "INSERT INTO hidden_part_tags VALUES (?1, 'old', 0, '[]'), (?1, '@folded-split', 200, '[]'),
+                (?1, '@folded-base', 50, '[]'), (?1, '@folded-part:old', 100, '[]')",
             [mm],
         ).unwrap();
     }

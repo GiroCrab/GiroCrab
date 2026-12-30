@@ -990,12 +990,8 @@ pub(crate) fn store_splits(
     if existing.is_empty() && !lines.is_empty() {
         crate::tags::hide_entries(conn, id, &[String::new()])?;
     }
-    if existing.is_empty() || lines.is_empty() {
-        // A local split or undo supersedes a union inherited from an earlier merge.
-        conn.execute(
-            "DELETE FROM hidden_part_tags WHERE transaction_id = ?1 AND part_uuid = ?2",
-            params![id, crate::tags::merge::FOLDED_SPLIT],
-        )?;
+    if existing.is_empty() != lines.is_empty() {
+        crate::tags::merge::reset_fold(conn, id, lines.is_empty())?;
     }
     for uuid in &dropped {
         conn.execute("DELETE FROM transaction_splits WHERE uuid=?1", [uuid])?;

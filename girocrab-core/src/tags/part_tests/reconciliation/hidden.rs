@@ -284,6 +284,76 @@ fn a_later_part_edit_survives_a_whole_edit_unknown_at_split_undo() {
 }
 
 #[test]
+fn a_tag_on_another_part_cannot_validate_an_older_undo_tag() {
+    check_concurrent_undos(150, 400, None, &["Sync-Erstattung"]);
+}
+
+#[test]
+fn an_intermediate_combined_display_does_not_replace_the_original_undo() {
+    check_concurrent_undos(300, 400, Some(500), &["Sync-Erstattung", "Sync-Hobby"]);
+    // Even when the winning undo contributes no tag, it still outranks the other one.
+    check_concurrent_undos(150, 500, Some(400), &["Sync-Erstattung"]);
+}
+
+fn check_concurrent_undos(first: i64, undo_a: i64, undo_c: Option<i64>, expected: &[&str]) {
+    let verify = |v: &Vault| {
+        let b = super::super::booking(v, BookingFilter::default(), BOOKING).unwrap();
+        assert!(b.parts.is_empty());
+        assert_eq!(super::super::names(&b.tags), expected);
+    };
+    for [i, j, k] in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let dir = TempDir::new("split-tag-undo-order");
+        let v = ["a.db", "b.db", "c.db"].map(|name| {
+            let path = dir.join(name);
+            legacy_copy(&path, "");
+            Vault::open(path.to_string_lossy().into(), KEY.to_vec()).unwrap()
+        });
+        let [a, b, c] = &v;
+        a.set_part_tags(BOOKING, "first".into(), vec![WORK])
+            .unwrap();
+        pin(a, "first", first);
+        resplit(a, undo_a, &[]);
+        b.db().unwrap().execute_batch(
+            "DELETE FROM transaction_tags WHERE transaction_id=70001;
+             DELETE FROM transaction_splits WHERE transaction_id=70001;
+             UPDATE transactions SET tags_ms=200, splits_ms=0 WHERE id=70001;
+             INSERT INTO tags(id,uuid,name,updated_ms) VALUES (70003,'refund','Sync-Erstattung',100);
+             INSERT INTO transaction_tags(transaction_id,tag_id) VALUES (70001,70003);"
+        ).unwrap();
+        if let Some(ms) = undo_c {
+            c.db().unwrap().execute(
+                "INSERT INTO tags(id,uuid,name,updated_ms) VALUES (70004,'hobby','Sync-Hobby',100)", []
+            ).unwrap();
+            c.set_part_tags(BOOKING, "second".into(), vec![70004])
+                .unwrap();
+            pin(c, "second", 310);
+            resplit(c, ms, &[]);
+        } else {
+            c.set_part_tags(BOOKING, "second".into(), vec![WORK])
+                .unwrap();
+            pin(c, "second", 300);
+        }
+        // Check the first pass, before a further exchange could hide an order dependency.
+        merge_into(&v[i], &v[j]);
+        merge_into(&v[i], &v[k]);
+        verify(&v[i]);
+        for peer in [j, k] {
+            merge_into(&v[peer], &v[i]);
+            verify(&v[peer]);
+            assert_eq!(state(&v[peer]), state(&v[i]));
+            assert_eq!(merge_into(&v[i], &v[peer]), 0);
+        }
+    }
+}
+
+#[test]
 fn a_folded_union_keeps_its_own_split_stamp_across_intermediate_merges() {
     three_devices(
         [""; 3],

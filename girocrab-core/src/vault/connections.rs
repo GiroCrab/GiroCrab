@@ -205,16 +205,17 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
         // the tags of parts either booking had before stay known, the newest per part (#3974);
         // those the whole duplicate had only with its parts: they would replace the tags here.
         // Equal stamps: the larger set by value, as `merge_part_tags` decides; without its closing
-        // bracket the text of a sorted list compares like the set.
+        // bracket the text of a sorted list compares like the set. The undo snapshot
+        // belongs to the kept booking alone: never mix in another booking's parts.
         conn.execute(
             "INSERT INTO hidden_part_tags(transaction_id, part_uuid, tags_ms, tag_uuids)
              SELECT ?1, part_uuid, tags_ms, tag_uuids FROM hidden_part_tags
-              WHERE transaction_id = ?2 AND (part_uuid != '' OR ?3)
+              WHERE transaction_id = ?2 AND (part_uuid != '' OR ?3) AND part_uuid NOT GLOB ?4
              ON CONFLICT(transaction_id, part_uuid) DO UPDATE
                 SET tags_ms = excluded.tags_ms, tag_uuids = excluded.tag_uuids
               WHERE (excluded.tags_ms, rtrim(excluded.tag_uuids, ']'))
                     > (hidden_part_tags.tags_ms, rtrim(hidden_part_tags.tag_uuids, ']'))",
-            params![k, o, becomes_split],
+            params![k, o, becomes_split, crate::tags::merge::FOLDED_PATTERN],
         )?;
         crate::refunds::fold_booking(conn, o, k, same_amount, source_had_splits)?;
         crate::offline::loan_payments::retire_source(conn, o, k)?;
@@ -2012,6 +2013,12 @@ mod tests {
                     db.execute("INSERT INTO bank_connections(id, connector, display_name, login_name) VALUES (?1, 'fints:52090000', 'VB', '1234567890')", [id]).unwrap();
                     db.execute("INSERT INTO accounts(id, connection_id, group_id, external_ref, name) VALUES (?1, ?1, 900, 'DE1', 'Giro')", [id]).unwrap();
                     db.execute("INSERT INTO transactions(id, account_id, external_id, booking_date, amount_cents) VALUES (?1, ?1, 'x1', '2026-11-01', -100)", [id]).unwrap();
+                    // Snapshots of two different bookings must not be joined per part.
+                    db.execute(
+                        "INSERT INTO hidden_part_tags VALUES (?1, '@folded-part:' || ?1, 0, '[]')",
+                        [id],
+                    )
+                    .unwrap();
                     if both_split || i == 1 {
                         db.execute("INSERT INTO transaction_splits(transaction_id, amount_cents, uuid, position) VALUES (?1, -100, 'p' || ?1, 0)", [id]).unwrap();
                     }
@@ -2034,6 +2041,16 @@ mod tests {
                 .unwrap()
                 .collect::<Result<_, _>>()
                 .unwrap();
+            let snapshots: i64 = v
+                .db()
+                .unwrap()
+                .query_row(
+                    "SELECT COUNT(*) FROM hidden_part_tags WHERE part_uuid GLOB '@folded-part:*'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(snapshots, 1);
             assert_eq!(
                 kept,
                 [(expected, format!(r#"["t{expected}"]"#))],
