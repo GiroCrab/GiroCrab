@@ -1044,9 +1044,9 @@ public final class AppModel {
     /// when the vault cannot list them while it is deleted.
     @ObservationIgnored var enableBankingSyncKeys: [Int64: String] = [:]
     /// Closed on lock/reset so no running upload writes after it (#962).
+    @ObservationIgnored var enableBankingUploadGate = EnableBankingUploadGate()
     /// How often each login (sync key) was deleted here since the app started (`forgetEnableBankingLogin`).
     @ObservationIgnored var enableBankingForgetRequests: [String: Int] = [:]
-    @ObservationIgnored var enableBankingUploadGate = EnableBankingUploadGate()
     /// The personal vault while demo data is shown (nil if never unlocked).
     private(set) var ownVault: Vault? {
         didSet { if oldValue !== ownVault { reconcileLocalApiServer() } }
