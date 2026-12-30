@@ -2246,10 +2246,12 @@ public final class AppModel {
                     return
                 }
                 if pasted != current {
+                    // `--fresh-vault`: `current` belongs to the user's real vault, not to this one.
+                    if options.freshVault { throw VaultKeyManager.KeyError.throwAwayKey }
                     try v.rekey(newKey: pasted)
                     do {
                         // On failure importKey writes `current` back into the keychain.
-                        try VaultKeyManager.shared.importKey(pasted, replacing: current)
+                        try importVaultKey(pasted, current)
                     } catch {
                         // keep vault and keychain consistent: both on `current` again
                         try? v.rekey(newKey: current)
@@ -2280,6 +2282,7 @@ public final class AppModel {
     /// Test hooks so recovery tests never touch the user's real vault or Keychain.
     @ObservationIgnored var recoveryVaultURLOverride: URL?
     @ObservationIgnored var readCurrentKey: () async throws -> Data = { try await VaultKeyManager.shared.unlock() }
+    @ObservationIgnored var importVaultKey: (_ key: Data, _ previous: Data) throws -> Void = { try VaultKeyManager.shared.importKey($0, replacing: $1) }
     @ObservationIgnored var storeRecoveredKeyHandler: (Data) throws -> Void = { try VaultKeyManager.shared.storeRecoveredKey($0) }
 
     /// True when the last unlock failed because the keychain entry for an existing vault is missing.
