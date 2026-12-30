@@ -150,6 +150,7 @@ extension AppModel {
                 portalBatchOpenedAt = Int64(Date().timeIntervalSince1970)
             }
             webLoginConnection = connection
+            updateQuirionSession()  // no view update sees the id change if a save just ended its fetch
             return
         }
         // Trade Republic: AWS WAF blocks raw logins – without a stored

@@ -494,6 +494,33 @@ final class PortalFillLoginTests: XCTestCase {
         XCTAssertNil(model.webLoginConnection)
     }
 
+    /// "Speichern & abrufen" with a changed e-mail while a fetch is open: login closed and opened in
+    /// one view update, which sees no change of its id. The new fetch must start all the same.
+    func testAFetchRightAfterAChangedQuirionEmailGetsItsSession() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        model.bankingPolicy = BankingPolicy(publicKeys: [], store: MemoryBankingPolicyStore(),
+                                            fetcher: nil, bundled: nil, distribution: .developerID,
+                                            bundleVersion: "1")
+        clearBankingBlock()  // the policy check cannot reach the network in a test run
+        defer { clearBankingBlock() }
+        let vault = try XCTUnwrap(model.vault)
+        let id = try vault.addBankConnection(connector: .quirion, displayName: "Test", loginName: "kunde")
+        let quirion = try XCTUnwrap(try vault.listBankConnections().first { $0.id == id })
+        try vault.deleteBankConnection(connectionId: id)   // a login the vault does not know gets a web store that keeps nothing
+        model.demoActive = false   // stands in for the own vault: the demo has no portal logins
+        let former = QuirionSession(connection: quirion, model: model, dataStore: .nonPersistent())
+        model.webLoginConnection = quirion
+        model.quirionSession = former
+
+        model.resetQuirionSession(quirion)
+        model.requestSync(quirion)
+        for _ in 0..<100 where model.quirionSession == nil { try await Task.sleep(for: .milliseconds(50)) }
+        let session = try XCTUnwrap(model.quirionSession, "the login stays open without a fetch and blocks the scheduled ones")
+        XCTAssertFalse(session === former)
+        model.webLoginConnection = nil   // ends it
+        XCTAssertNil(model.quirionSession)
+    }
+
     func testQuirionLoggedOutPage() {
         for (url, expected) in [("https://banking.quirion.de/logout/inactivity", true), ("https://banking.quirion.de/logout/", true),
                                 ("https://banking.quirion.de/login/", false), ("https://example.com/logout", false)] {
