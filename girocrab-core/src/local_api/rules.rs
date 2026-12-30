@@ -106,7 +106,7 @@ fn kind_str(kind: MatchKind) -> &'static str {
 }
 
 /// Whether every field the rule matches on is shared. A search expression can
-/// name any field (also IBANs and notes), so it needs all of them, like `search`.
+/// name any field (also IBANs and notes), so it needs all of them.
 fn reads_shared_fields(scope: &ShareScope, field: RuleField, kind: MatchKind) -> bool {
     if kind == MatchKind::Expression {
         return scope.share_counterparty

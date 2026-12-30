@@ -238,7 +238,7 @@ ScrollView {
                     onToggled: pane.setField(modelData.key, checked)
                 }
             }
-            Note { text: qsTr("Beträge, Daten, Kategorien und Salden werden immer geteilt. Ohne IBANs und Kontonummern werden auch lange Ziffernfolgen in Texten unkenntlich gemacht. Die Suche steht nur zur Verfügung, wenn alle vier Felder geteilt sind.") }
+            Note { text: qsTr("Beträge, Daten, Kategorien und Salden werden immer geteilt. Ohne IBANs und Kontonummern werden auch lange Ziffernfolgen in Texten unkenntlich gemacht. Die Suche findet nur, was geteilt ist.") }
         }
 
         // editsSection

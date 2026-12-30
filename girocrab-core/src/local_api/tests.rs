@@ -402,36 +402,202 @@ fn filters_and_cursor_are_validated() {
     assert!(page["transactions"].as_array().unwrap().len() <= MAX_PAGE as usize);
 }
 
+/// One booking on the Girokonto whose every text holds a word of its own and a number.
+fn searchable(v: &Vault) -> (i64, i64) {
+    let giro = account_id(v, "Musterbank Girokonto");
+    let db = v.db().unwrap();
+    db.execute(
+        "UPDATE accounts SET name = 'Zebrakonto 55556666' WHERE id = ?1",
+        [giro],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty,
+                                  counterparty_iban, purpose, booking_text, note, category_source)
+         VALUES (?1, 'api-search', '2026-01-02', -4711, 'Zebrapartner REWE 11112222', 'DE02120300000000202051',
+                 'Zebrazweck DE89370400440532013000 Vertrag 33334444', 'Zebratext', 'Zebranotiz', 'none')",
+        [giro],
+    )
+    .unwrap();
+    let id = db.last_insert_rowid();
+    drop(db);
+    let part = |amount_cents, note: &str| TransactionSplitInput {
+        uuid: None,
+        category_id: None,
+        amount_cents,
+        note: note.into(),
+    };
+    v.set_transaction_splits(id, vec![part(-4000, "Zebrateil"), part(-711, "")])
+        .unwrap();
+    (giro, id)
+}
+
+fn finds(v: &Vault, q: &str, id: i64) -> bool {
+    all_pages(v, json!({ "search": q }), 500)
+        .iter()
+        .any(|t| t["id"] == id)
+}
+
+/// Without everything shared, a search reads only what the client gets to read.
 #[test]
 fn search_cannot_probe_hidden_fields() {
     let (_d, v) = demo();
-    let giro = account_id(&v, "Musterbank Girokonto");
-    // "INGB" / "DE89" would match hidden IBANs, "Miete" hidden purposes; a term
-    // could also match a hidden note of a booking or of one of its parts.
-    for hidden in [
-        |s: &mut ShareScope| s.share_account_numbers = false,
-        |s: &mut ShareScope| s.share_purpose = false,
-        |s: &mut ShareScope| s.share_counterparty = false,
-        |s: &mut ShareScope| s.share_notes = false,
-    ] {
+    let (giro, id) = searchable(&v);
+    let numbers = [
+        "11112222",
+        "33334444",
+        "1111",
+        "DE89",
+        "3704",
+        "DE02120300000000202051",
+        "20205",
+        "55556666",
+    ];
+    type Edit = fn(&mut ShareScope);
+    let cases: [(Edit, &[&str]); 4] = [
+        (|s| s.share_account_numbers = false, &numbers),
+        (
+            |s| s.share_purpose = false,
+            &["Zebrazweck", "Zebratext", "33334444", "DE89", "3704"],
+        ),
+        (
+            |s| s.share_counterparty = false,
+            &["Zebrapartner", "REWE", "11112222", "1111"],
+        ),
+        (|s| s.share_notes = false, &["Zebranotiz", "Zebrateil"]),
+    ];
+    let words = [
+        "Zebrapartner",
+        "REWE", // also the merchant
+        "Zebrazweck",
+        "Zebratext",
+        "Zebranotiz",
+        "Zebrateil",
+        "Zebrakonto",
+    ];
+    let all: Vec<&str> = words.iter().chain(&numbers).copied().collect();
+    // no word is hidden in every case, so each one is also found: the control
+    for (hide, hidden) in cases {
         share(&v, &[giro], |s| {
             s.share_account_numbers = true;
             s.share_notes = true;
-            hidden(s);
+            hide(s);
         });
-        for q in ["Miete", "INGB", "DE89"] {
-            assert_eq!(
-                err_code(&v, "transactions", json!({ "search": q })),
-                "not_shared"
-            );
+        for q in &all {
+            assert_eq!(finds(&v, q, id), !hidden.contains(q), "{q} of {hidden:?}");
         }
     }
-    share(&v, &[giro], |s| {
-        s.share_account_numbers = true;
-        s.share_notes = true;
-    });
-    ok(&v, "transactions", json!({ "search": "DE89" }));
-    ok(&v, "transactions", json!({ "search": "Miete" }));
+}
+
+/// By default (no numbers, no notes) every hit shows the word that was searched for.
+#[test]
+fn a_hit_shows_what_was_searched() {
+    let (_d, v) = demo();
+    let (giro, id) = searchable(&v);
+    share(&v, &[giro], |_| {});
+    assert!(
+        finds(&v, "zebraZWECK zebrapartner", id),
+        "every term, any case"
+    );
+    assert!(!finds(&v, "Zebrazweck Flusspferd", id));
+    assert!(finds(&v, "47,11", id), "the amount");
+    let mut hits = 0;
+    for q in ["Miete", "Zebrakonto", "rewe", "DE", "[IBAN]", "12", "INGB"] {
+        for t in all_pages(&v, json!({ "search": q }), 7) {
+            let amount = crate::money::parse_cents(q).map(i64::abs);
+            // the values, not the names of the fields
+            let mut shown = "zebrakonto [number]".to_string();
+            let mut open = vec![&t];
+            while let Some(value) = open.pop() {
+                match value {
+                    Value::Object(o) => open.extend(o.values()),
+                    Value::Array(a) => open.extend(a),
+                    other => shown += &format!(" {other}").to_lowercase(),
+                }
+            }
+            assert!(
+                shown.contains(&q.to_lowercase())
+                    || amount.is_ok_and(|a| t["amount_cents"].as_i64().unwrap().abs() == a),
+                "{q}: {t}"
+            );
+            hits += 1;
+        }
+    }
+    assert!(hits > 100, "{hits}");
+}
+
+/// The merchant can come from the purpose alone: with either text hidden it is neither shown nor found.
+#[test]
+fn a_merchant_read_from_a_hidden_text_is_not_found() {
+    let (_d, v) = demo();
+    let giro = account_id(&v, "Musterbank Girokonto");
+    let id = {
+        let db = v.db().unwrap();
+        db.execute(
+            "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty,
+                                      purpose, category_source)
+             VALUES (?1, 'api-merchant', '2026-01-02', -999, 'PayPal Europe S.a.r.l. et Cie S.C.A',
+                     'PP.1234.PP . Spotify, Ihr Einkauf bei Spotify', 'none')",
+            [giro],
+        )
+        .unwrap();
+        db.last_insert_rowid()
+    };
+    share(&v, &[giro], |_| {});
+    let row = all_pages(&v, json!({ "search": "Einkauf bei Spotify" }), 500);
+    let row = row.iter().find(|t| t["id"] == id).unwrap();
+    assert_eq!(row["merchant"], "Spotify", "control: {row}");
+    share(&v, &[giro], |s| s.share_purpose = false);
+    assert!(finds(&v, "PayPal", id), "control");
+    assert!(!finds(&v, "Spotify", id));
+}
+
+#[test]
+fn a_search_has_a_limited_number_of_words() {
+    let (_d, v) = demo();
+    share(&v, &[account_id(&v, "Musterbank Girokonto")], |_| {});
+    let words = |n: usize| {
+        (0..n)
+            .map(|i| format!("w{i} w{i}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    assert!(all_pages(&v, json!({ "search": words(MAX_SEARCH_TERMS) }), 500).is_empty());
+    let q = words(MAX_SEARCH_TERMS + 1);
+    assert_eq!(
+        err_code(&v, "transactions", json!({ "search": q })),
+        "invalid_params"
+    );
+}
+
+/// Hits far apart: pages neither skip nor repeat one, whatever their size.
+#[test]
+fn searched_pages_are_complete() {
+    let (_d, v) = demo();
+    let giro = account_id(&v, "Musterbank Girokonto");
+    v.db()
+        .unwrap()
+        .execute_batch(&format!(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1200)
+             INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, purpose, category_source)
+             SELECT {giro}, 'many-' || i, date('2025-01-01', '-' || (i / 5) || ' days'), -100,
+                    CASE WHEN i % 400 = 0 THEN 'Zebra' ELSE 'Anderes' END, 'none' FROM n"
+        ))
+        .unwrap();
+    share(&v, &[giro], |_| {});
+    let ids = |q: &str, limit| -> Vec<i64> {
+        all_pages(&v, json!({ "search": q }), limit)
+            .iter()
+            .map(|t| t["id"].as_i64().unwrap())
+            .collect()
+    };
+    for (q, count) in [("Zebra", 3), ("Anderes", 1197), ("Flusspferd", 0)] {
+        let whole = ids(q, 500);
+        assert_eq!(whole.len(), count, "{q}");
+        for limit in [1, 2, 499].into_iter().filter(|l| *l > 2 || count < 10) {
+            assert_eq!(ids(q, limit), whole, "{q}, {limit}");
+        }
+    }
 }
 
 #[test]
