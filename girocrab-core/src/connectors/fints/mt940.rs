@@ -253,9 +253,10 @@ pub fn parse(
                 // C250131EUR1234,56
                 let v = value.trim();
                 if let (Some(date), Some(cur)) = (v.get(1..7), v.get(7..10)) {
-                    stmt.closing_date = yymmdd(date).map(iso);
                     stmt.currency = cur.to_string();
+                    // without an amount the balance before it stays, with its own day
                     if let Some(c) = balance_cents(v) {
+                        stmt.closing_date = yymmdd(date).map(iso);
                         stmt.closing_balance_cents = Some(c);
                     }
                 }
@@ -488,6 +489,8 @@ mod tests {
         let good = [
             [open, booking, close, next_open, next_close],
             [open, close, open, booking, close], // twice on one day
+            // interest counted 30/360: 30 February is the last day of the month
+            [":60F:C250228EUR1,\n", ":62F:C250230EUR1,\n", "", "", ""],
         ];
         for fields in good {
             assert!(complete_and_oldest_first(&fields.concat()), "{fields:?}");
@@ -504,6 +507,13 @@ mod tests {
         for fields in bad {
             assert!(!complete_and_oldest_first(&fields.concat()), "{fields:?}");
         }
+    }
+
+    #[test]
+    fn a_closing_balance_without_an_amount_does_not_date_the_one_before_it() {
+        let (_, stmt) = parse(":62F:C250102EUR5,\n:62F:C250103EUR?", "", "EUR");
+        assert_eq!(stmt.closing_balance_cents, Some(500));
+        assert_eq!(stmt.closing_date.as_deref(), Some("2025-01-02"));
     }
 
     #[test]
