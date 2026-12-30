@@ -3018,7 +3018,8 @@ class AppViewModel(
         val state = _state.value
         val derived = SearchQueryParser.analyze(text, state.data.categories).categoryId
         val applied = state.searchAppliedCategoryId
-        val userCategory = applied == null && state.filter.categoryId != null
+        val userCategory = applied == null &&
+            (state.filter.categoryId != null || state.filter.uncategorizedOnly)
         val nextCategory = when {
             userCategory -> state.filter.categoryId
             else -> derived
@@ -3043,10 +3044,12 @@ class AppViewModel(
 
     /** Wie iOS: selection_flow hängt an Konten und Zeitraum, nicht an der lokalen Suche. */
     fun setFilter(filter: BookingFilter) {
-        _state.update {
-            it.copy(
+        _state.update { s ->
+            val categoryChanged = filter.categoryId != s.filter.categoryId ||
+                filter.uncategorizedOnly != s.filter.uncategorizedOnly
+            s.copy(
                 filter = filter,
-                searchAppliedCategoryId = null,
+                searchAppliedCategoryId = if (categoryChanged) null else s.searchAppliedCategoryId,
                 selectedBookingIds = emptySet(),
             )
         }
@@ -4515,11 +4518,20 @@ class AppViewModel(
 
     // ---- Editing (categories, tags, notes, rules) ----
 
+    private fun reconcileSearchCategory(s: AppUiState): AppUiState {
+        val applied = s.searchAppliedCategoryId ?: return s
+        if (s.data.categories.any { it.id == applied }) return s
+        return s.copy(
+            filter = if (s.filter.categoryId == applied) s.filter.copy(categoryId = null) else s.filter,
+            searchAppliedCategoryId = null,
+        )
+    }
+
     private fun editData(f: (VaultSnapshot) -> VaultSnapshot) {
         _state.update { s ->
             val next = f(s.data)
             if (s.vaultState == VaultState.Own) ownSnapshot = next
-            s.copy(data = next)
+            reconcileSearchCategory(s.copy(data = next))
         }
         pruneSelection()
     }
@@ -4645,10 +4657,12 @@ class AppViewModel(
                             // own data must not land under the demo banner.
                             _state.update {
                                 if (it.vaultState == VaultState.Own) {
-                                    it.copy(
-                                        data = snapshot,
-                                        merchantLogo = null,
-                                        merchantSettingsRevision = it.merchantSettingsRevision + 1,
+                                    reconcileSearchCategory(
+                                        it.copy(
+                                            data = snapshot,
+                                            merchantLogo = null,
+                                            merchantSettingsRevision = it.merchantSettingsRevision + 1,
+                                        ),
                                     )
                                 } else it
                             }

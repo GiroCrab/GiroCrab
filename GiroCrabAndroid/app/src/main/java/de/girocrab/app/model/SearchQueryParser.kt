@@ -90,10 +90,13 @@ object SearchQueryParser {
             if (word.any { it.isDigit() } || word.contains('€')) return null
             if (categories.any { sameWord(it.name, word) || namesCategoryWord(word, it.name) }) return null
         }
-        return stemWords(kept.joinToString(" "))
+        return literalSearchTerm(kept.joinToString(" "))
     }
 
     fun categoryOnly(query: String, categories: List<Category>): Category? {
+        // Exact full names win before filler removal: categories such as "Einnahmen" or
+        // "Ausgaben Auto" / "Auto" must resolve deterministically.
+        categories.firstOrNull { phraseKey(it.name) == phraseKey(query) }?.let { return it }
         val words = tokens(query).filter { it.lowercase(Locale.ROOT) !in fillerWords }
         if (words.isEmpty()) return null
         val phrase = phraseFillerless(query)

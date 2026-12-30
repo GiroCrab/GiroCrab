@@ -123,4 +123,16 @@ class SearchQueryParserTest {
     @Test fun overlappingTranspositionAndInsertionCountsAsTwoEdits() {
         assertTrue(SearchQueryParser.matches("amzxaon", listOf("Amazon")))
     }
+
+    @Test fun fillerRemovalStillUsesLiteralCompoundNormalization() {
+        assertEquals("amazon", SearchQueryParser.analyze("amazonbestellungen", emptyList()).keyword)
+        assertEquals("amazon", SearchQueryParser.analyze("zeige amazonbestellungen", emptyList()).keyword)
+    }
+
+    @Test fun exactCategoryNamesWinBeforeFillerRemovalAndOrder() {
+        val income = listOf(cat("1", "Einnahmen"))
+        assertEquals("1", SearchQueryParser.categoryOnly("Einnahmen", income)?.id)
+        val overlapping = listOf(cat("1", "Ausgaben Auto"), cat("2", "Auto"))
+        assertEquals("2", SearchQueryParser.categoryOnly("Auto", overlapping)?.id)
+    }
 }
