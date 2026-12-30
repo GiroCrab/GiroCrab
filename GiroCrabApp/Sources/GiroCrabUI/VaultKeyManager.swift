@@ -268,6 +268,7 @@ public final class VaultKeyManager: @unchecked Sendable {
         }
         syncViaICloudKeychain = enabled
         sharingNote = nil
+        checkSharing(key)
     }
 
     /// Fingerprints, never the keys: which key opened the vault, and which one the own copy holds.
@@ -280,6 +281,9 @@ public final class VaultKeyManager: @unchecked Sendable {
     /// The own copy does not open the vault; only pasting a key replaces it.
     var hasOtherOwnCopy: Bool { ownCopy != nil && vaultKey != nil && ownCopy != vaultKey }
 
+    /// The vault's key is not this device's own copy: storing it failed, or an old copy is in the way.
+    var needsOwnCopy: Bool { vaultKey != nil && ownCopy != vaultKey }
+
     /// What the user should know about the shared key although nothing failed: the switch alone does not tell.
     enum SharingNote {
         /// Another key was stored here, which iCloud Keychain does not hold.
@@ -290,6 +294,8 @@ public final class VaultKeyManager: @unchecked Sendable {
         case missing, otherKey
         /// `hasOtherOwnCopy`
         case otherOwnCopy
+        /// The vault opened, but its key could not be stored on this device.
+        case notStored
 
         var text: String {
             switch self {
@@ -298,6 +304,7 @@ public final class VaultKeyManager: @unchecked Sendable {
             case .missing: String(localized: "Im iCloud-Schlüsselbund liegt zurzeit kein Tresor-Schlüssel, etwa weil ein anderes Gerät das Teilen ausgeschaltet hat. Um ihn wieder zu teilen, schalten Sie das Teilen hier aus und wieder ein.")
             case .otherKey: String(localized: "Im iCloud-Schlüsselbund liegt ein anderer Tresor-Schlüssel als auf diesem Gerät, der hiesige wird also nicht geteilt. Sollen beide Geräte denselben nutzen, wählen Sie auf dem anderen „Tresor-Schlüssel kopieren“ und hier „Schlüssel einfügen …“. Sonst schalten Sie das Teilen hier aus.")
             case .otherOwnCopy: KeyError.otherOwnCopy.localizedDescription
+            case .notStored: String(localized: "Der Tresor-Schlüssel ließ sich auf diesem Gerät nicht speichern. Bis das klappt, schalten Sie das Teilen auf Ihren anderen Geräten nicht aus. GiroCrab versucht es beim nächsten Öffnen des Tresors erneut.")
             }
         }
     }
@@ -306,6 +313,7 @@ public final class VaultKeyManager: @unchecked Sendable {
     /// Only looks: nothing is shared, removed or switched here.
     private func checkSharing(_ key: Data) {
         if hasOtherOwnCopy { sharingNote = .otherOwnCopy; return }
+        if needsOwnCopy { sharingNote = .notStored; return }
         guard syncViaICloudKeychain else {
             if sharingNote != .ended, sharingNote != .leftInICloud { sharingNote = nil } // still true
             return
@@ -322,7 +330,7 @@ public final class VaultKeyManager: @unchecked Sendable {
     func vaultOpened(with key: Data) {
         guard !Self.keychainBypassed else { return }
         vaultKey = SHA256.hash(data: key)
-        if ownCopy == nil { try? addOwnCopy(key) }
+        if ownCopy == nil { try? addOwnCopy(key) } // a failure is said below (`notStored`)
         checkSharing(key)
         #if os(macOS)
         biometricsOff = readBiometricsOff(key: key)
@@ -500,7 +508,14 @@ public final class VaultKeyManager: @unchecked Sendable {
         }
         // the choice belongs to the key: it is written again for the key stored below
         let off = biometricsOff
-        try removeOwnCopy()
+        var deleted = false
+        do { try removeOwnCopy(deleted: &deleted) } catch KeyError.keychain(let status) {
+            // Only a Mac has two places. If the copy that fits was the one already deleted, and iCloud
+            // Keychain has none either, the vault stays on the pasted key.
+            guard deleted, ownCopy != SHA256.hash(data: previous), (try? sharedKey()) != previous else { throw KeyError.keychain(status) }
+            vaultKey = SHA256.hash(data: key)
+            throw KeyError.keyNotRestored(status)
+        }
         do { try addOwnCopy(key) } catch {
             do { try addOwnCopy(previous) } catch KeyError.keychain(let status) {
                 vaultKey = SHA256.hash(data: key) // the vault stays on it (`adoptSyncKey`)
@@ -515,7 +530,8 @@ public final class VaultKeyManager: @unchecked Sendable {
     /// Stores a pasted key that opens the vault, when no stored one does.
     public func storeRecoveredKey(_ key: Data) throws {
         if Self.keychainBypassed { return }
-        try removeOwnCopy()
+        var deleted = false
+        try removeOwnCopy(deleted: &deleted)
         try addOwnCopy(key)
         ownCopyChanged(to: key)
         try? writeBiometricsOff(false, key: key)
@@ -719,7 +735,8 @@ public final class VaultKeyManager: @unchecked Sendable {
     private func read(context: LAContext) throws -> [Data] {
         var keys: [Data] = []
         for (index, query) in ownQueries().enumerated() {
-            let key = try value(query, context: context)
+            let key: Data?
+            do { key = try value(query, context: context) } catch where !keys.isEmpty { continue } // one was found already
             if index == 0 { ownCopy = key.map { SHA256.hash(data: $0) } }
             if let key, !keys.contains(key) { keys.append(key) }
         }
@@ -769,10 +786,12 @@ public final class VaultKeyManager: @unchecked Sendable {
     }
 
     /// Never touches the shared copy. The one that is read first goes last: after an error it is still there.
-    private func removeOwnCopy() throws {
+    /// `deleted`: whether one was gone by then.
+    private func removeOwnCopy(deleted: inout Bool) throws {
         for query in ownQueries().reversed() {
             let status = keychain.delete(query)
             guard [errSecSuccess, errSecItemNotFound, errSecMissingEntitlement].contains(status) else { throw KeyError.keychain(status) }
+            deleted = deleted || status == errSecSuccess
         }
         ownCopy = nil
     }
