@@ -1,4 +1,5 @@
 import XCTest
+import GiroCrabCore
 @testable import GiroCrabUI
 
 /// „App zurücksetzen“ (#241): works on a temp vault and recorded callbacks, never the real one.
@@ -36,6 +37,23 @@ final class AppResetTests: XCTestCase {
         try AppReset.perform(resources)
         for url in [vault, wal, legacy] { XCTAssertFalse(FileManager.default.fileExists(atPath: url.path)) }
         XCTAssertEqual(steps, ["settings", "keychain", "key"])
+    }
+
+    /// The working copy of a vault being made smaller (#4113) goes as well. Opening the vault clears it
+    /// away too, which shows that app and core mean the same file. Other files beside the vault stay.
+    func testDeletesTheWorkingCopyTheCoreKnows() throws {
+        let vault = dir.appendingPathComponent("tresor.girocrab")
+        let copyName = "tresor.girocrab" + VaultResources.workingCopySuffix
+        let other = touch("tresor.girocrab.compact")
+        var copy = touch(copyName)
+        _ = try Vault.open(path: vault.path, key: Data(repeating: 7, count: 32))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path), "the core has another name for it")
+
+        copy = touch(copyName)
+        try AppReset.perform(VaultResources(
+            vaultURL: vault, clearSettings: {}, clearKeychainItems: {}, clearKey: {}))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: other.path))
     }
 
     func testMissingFilesAreFine() throws {
