@@ -231,11 +231,7 @@ pub(crate) fn render_booking_csv(
             .then(|| daily.get(&b.booking_date).copied())
             .flatten();
         previous_date = Some(b.booking_date.clone());
-        let counterparty = if b.merchant_name.is_empty() {
-            b.counterparty
-        } else {
-            b.merchant_name
-        };
+        let counterparty = csv_name(&b).to_string();
         let purpose = csv_purpose(
             &b.purpose,
             &b.clean_purpose,
@@ -269,6 +265,15 @@ pub(crate) fn render_booking_csv(
         text: export_csv(rows, request.columns, balance_lines),
         filename,
         booking_count,
+    }
+}
+
+/// The name the export writes for a booking: the one the list shows.
+pub(crate) fn csv_name(b: &Booking) -> &str {
+    if b.merchant_name.is_empty() {
+        &b.counterparty
+    } else {
+        &b.merchant_name
     }
 }
 

@@ -2254,7 +2254,10 @@ pub(crate) fn merge_rows(
             *n += 1;
             k
         };
-        let cat_id = if preserve_categories {
+        // A booking found by an own export keeps its category with source and rule.
+        let keeps_category = r.stored_id.is_some()
+            && match_of[i].is_some_and(|j| existing[j].category_source != "none");
+        let cat_id = if preserve_categories && !keeps_category {
             let path = r.category_path();
             if path.is_empty() {
                 None
@@ -3260,7 +3263,7 @@ impl Vault {
         let suggested_account_id = suggest_account(&tx, &decode(&data), &rows, &file_name)?;
         // the samples look like the booking list: with the user's merchant changes (#1373)
         let merchants = self.merchant_rules(&tx)?;
-        let rows = super::own_export::restore_stored(&tx, rows, target_account_id, &merchants)?;
+        let rows = super::own_export::restore_stored(self, &tx, rows, target_account_id)?;
         // Preview counts rows and duplicates without resolving categories so
         // ambiguous category paths do not block imports with categories off.
         let st = run(&tx, &rows, &file_name, target_account_id, false, false)?;
@@ -3361,9 +3364,7 @@ impl Vault {
                 &file_name,
                 target_account_id,
             )?;
-            let rows = super::account_export::select_rows(&db, rows, target_account_id)?;
-            let merchants = self.merchant_rules(&db)?;
-            super::own_export::restore_stored(&db, rows, target_account_id, &merchants)?
+            super::account_export::select_rows(&db, rows, target_account_id)?
         };
         if preserve_categories {
             let variants = case_variant_paths(&rows);
@@ -3376,6 +3377,8 @@ impl Vault {
         }
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
+        // in the transaction that writes: no booking changes in between
+        let rows = super::own_export::restore_stored(self, &tx, rows, target_account_id)?;
         let st = run(
             &tx,
             &rows,

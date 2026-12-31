@@ -64,6 +64,7 @@ fn content(v: &Vault) -> Vec<String> {
         .prepare(
             "SELECT t.id || '|' || t.counterparty || '|' || t.counterparty_iban || '|' || t.purpose
                     || '|' || t.amount_cents || '|' || t.note || '|' || IFNULL(c.name, '')
+                        || '|' || t.category_source
                FROM transactions t LEFT JOIN categories c ON c.id = t.category_id ORDER BY t.id",
         )
         .unwrap();
@@ -347,6 +348,69 @@ fn an_older_import_key_does_not_decide_which_booking_it_is() {
         assert_eq!(import(&v, id, export_with(&v, id, iban, order)), 0);
         assert_eq!(content(&v), before, "newest first: {newest_first}");
     }
+}
+
+/// The list and the export name a purchase after the security, not after the bank's text.
+#[test]
+fn a_security_purchase_is_found_by_the_name_of_the_security() {
+    let (_dir, v, id) = vault();
+    let text = "Muster Welt ETF (Dist) 1.5 Stk";
+    let booking = add(&v, id, ["Depotbank", "", text], "2026-01-02", -10_000);
+    v.db()
+        .unwrap()
+        .execute_batch(&format!(
+            "INSERT INTO categories(name) VALUES ('Sparen & Anlegen');
+             INSERT INTO categories(name, parent_id) VALUES ('Wertpapieranlage', last_insert_rowid());
+             UPDATE transactions SET category_id = last_insert_rowid(), category_source = 'rule'
+              WHERE id = {booking};"
+        ))
+        .unwrap();
+    let before = content(&v);
+    let data = export(&v, id, false);
+    let csv = String::from_utf8(data.clone()).unwrap();
+    assert!(csv.contains(";Muster Welt ETF (Dist);"), "{csv}");
+    assert_eq!(import(&v, id, data), 0);
+    assert_eq!(content(&v), before);
+}
+
+/// The file fills an empty category, it never replaces one or takes it from its rule.
+#[test]
+fn a_booking_found_again_keeps_the_category_it_has_now() {
+    let (_dir, v, id) = vault();
+    let booking = add(&v, id, ["Markt", "", "Einkauf"], "2026-01-02", -1_000);
+    categorise(&v, booking, "Früher");
+    let data = export(&v, id, false);
+    categorise(&v, booking, "Heute");
+    let now = content(&v);
+    assert_eq!(import(&v, id, data.clone()), 0);
+    assert_eq!(content(&v), now);
+
+    let (_dir2, other, target) = vault();
+    add(
+        &other,
+        target,
+        ["Markt", "", "Einkauf"],
+        "2026-01-02",
+        -1_000,
+    );
+    assert_eq!(import(&other, target, data), 0);
+    assert!(
+        content(&other)[0].contains("|Früher|"),
+        "{:?}",
+        content(&other)
+    );
+}
+
+/// Two lines are one split booking only in the same currency.
+#[test]
+fn a_line_in_another_currency_is_no_part_of_a_split_booking() {
+    let (_dir, v, id) = vault();
+    let split = add(&v, id, ["Markt", "", "Einkauf"], "2026-01-02", -3_000);
+    split_into(&v, split, &[-1_000, -2_000]);
+    let text = "Datum;Konto;Name;Verwendungszweck;Betrag;Währung\r\n\
+                2026-01-02;Haushalt;Markt;Einkauf;-10,00;EUR\r\n\
+                2026-01-02;Haushalt;Markt;Einkauf;-20,00;USD\r\n";
+    assert_eq!(import(&v, id, text.as_bytes().to_vec()), 2);
 }
 
 /// An export filtered by a category can hold one part of a split booking. Nothing tells it from
