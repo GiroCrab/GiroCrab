@@ -1392,3 +1392,44 @@ fn undo_and_redo_of_a_loan_change_restore_every_value() {
     assert!(!undo(&first, &other));
     assert_eq!(v.list_manual_loans().unwrap()[0].setup, newer);
 }
+
+/// Undoing a new date must not join the old one with a balance set since (rates in between would count twice).
+#[test]
+fn undoing_a_new_stand_date_leaves_a_newer_balance_with_its_date() {
+    let (v, _dir) = temp_vault();
+    seed(&v);
+    let first = setup("2026-08-01", 8_400_00, None, "Autobank");
+    let id = v.create_manual_loan(first.clone()).unwrap();
+    let mut later = first.clone();
+    later.anchor_date = "2026-09-01".into();
+    v.update_manual_loan(id, later.clone()).unwrap();
+    v.set_loan_anchor(id, "2026-09-01".into(), 7_000_00)
+        .unwrap();
+    let state = v.loan_state(id).unwrap();
+    assert!(!v.undo_loan_change(id, first, later).unwrap());
+    assert_eq!(v.loan_state(id).unwrap(), state);
+}
+
+/// A loan without an original amount has none again after undo, whatever Stand was set since.
+#[test]
+fn undoing_an_original_amount_does_not_put_a_newer_stand_in_its_place() {
+    let (v, _dir) = temp_vault();
+    seed(&v);
+    let mut first = setup("2026-08-01", 0, None, "");
+    first.original_cents = None;
+    let id = v.create_manual_loan(first.clone()).unwrap();
+    let mut entered = first.clone();
+    entered.original_cents = Some(15_000_00);
+    v.update_manual_loan(id, entered.clone()).unwrap();
+    v.set_loan_anchor(id, "2026-09-01".into(), 7_000_00)
+        .unwrap();
+    for (before, after) in [(&first, &entered), (&entered, &first)] {
+        assert!(
+            v.undo_loan_change(id, before.clone(), after.clone())
+                .unwrap()
+        );
+        let now = v.list_manual_loans().unwrap().remove(0).setup;
+        assert_eq!(now.original_cents, before.original_cents);
+        assert_eq!(now.anchor_balance_cents, 7_000_00);
+    }
+}

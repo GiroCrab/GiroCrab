@@ -1029,7 +1029,7 @@ impl Vault {
     }
 
     /// Undo of a change of a manual loan (`update_manual_loan`) from `before` to `after`, and its redo the
-    /// other way round: takes back only the values it changed. `false`: one of them is a newer one by
+    /// other way round: takes back only the values it changed (the Stand is one value). `false`: one of them is a newer one by
     /// now, set here or by a sync, and nothing changes (#4049). Comparing and storing are one step.
     pub fn undo_loan_change(
         &self,
@@ -1041,18 +1041,16 @@ impl Vault {
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
         let mut s = require_setup(&tx, account_id)?;
+        // date and balance are one value: the old date with a newer balance is a Stand nobody entered
+        let stand_of = |s: &LoanSetup| (s.anchor_date.clone(), s.anchor_balance_cents);
+        let mut stand = stand_of(&s);
         let undone = take_back(&mut s.name, &before.name, &after.name)
             && take_back(
                 &mut s.original_cents,
                 &before.original_cents,
                 &after.original_cents,
             )
-            && take_back(&mut s.anchor_date, &before.anchor_date, &after.anchor_date)
-            && take_back(
-                &mut s.anchor_balance_cents,
-                &before.anchor_balance_cents,
-                &after.anchor_balance_cents,
-            )
+            && take_back(&mut stand, &stand_of(&before), &stand_of(&after))
             && take_back(
                 &mut s.interest_rate_ppm,
                 &before.interest_rate_ppm,
@@ -1062,7 +1060,12 @@ impl Vault {
         if !undone {
             return Ok(false);
         }
+        (s.anchor_date, s.anchor_balance_cents) = stand;
         let amount_changed = before.original_cents != after.original_cents;
+        if amount_changed {
+            // no amount again: `store_setup` would put the Stand in its place, as the editor wants it
+            s.original_cents = s.original_cents.or(Some(0));
+        }
         Self::store_setup(&tx, account_id, &s, amount_changed)?;
         tx.commit()?;
         Ok(true)
