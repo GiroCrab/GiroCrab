@@ -8677,6 +8677,17 @@ fn a_new_login_starts_without_settings_left_under_its_id() {
             "enablebanking.private_key_pem.{}",
             "web.secret_cookies.{}",
             "web.portal_store.{}",
+            "documents.fetch.{}",
+            "documents.fetch.off_since.{}",
+            "documents.fetch.catchup.{}",
+            "sharinbox.rights.{}",
+            "sync.history.{}",
+            "comdirect.postbox.{}",
+            "comdirect.postbox.last.{}",
+            "comdirect.postbox.failed.{}",
+            "sync.schedule.{}",
+            "sync.all_excluded.{}",
+            "sync.all_includes_portal.{}",
         ] {
             let key = key.replace("{}", &id.to_string());
             v.set_setting(key, "rest".into()).unwrap();

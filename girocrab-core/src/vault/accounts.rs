@@ -234,7 +234,7 @@ impl Vault {
             ],
         )?;
         let id = conn.last_insert_rowid();
-        Self::clear_connection_settings(conn, id)?;
+        Self::clear_reused_id(conn, id)?;
         Ok((id, true))
     }
 
@@ -313,12 +313,30 @@ impl Vault {
         Ok(())
     }
 
-    /// Removes everything stored under the row id `connection_id`. SQLite gives the id of a
-    /// removed row away again, so every new row starts with this, before anything is stored for it.
-    pub(crate) fn clear_connection_settings(
-        db: &Connection,
-        connection_id: i64,
-    ) -> Result<(), CoreError> {
+    /// SQLite gives the id of a removed row away again: every new row starts with this, before
+    /// anything is stored for it. Also removes how the former login was fetched, which a
+    /// deleted login keeps for the case that it is added again.
+    pub(crate) fn clear_reused_id(db: &Connection, connection_id: i64) -> Result<(), CoreError> {
+        Self::clear_connection_settings(db, connection_id)?;
+        for prefix in [
+            "comdirect.postbox",
+            "comdirect.postbox.last",
+            "comdirect.postbox.failed",
+            // written by the front ends
+            "sync.schedule",
+            "sync.all_excluded",
+            "sync.all_includes_portal",
+        ] {
+            db.execute(
+                "DELETE FROM settings WHERE key = ?1",
+                [format!("{prefix}.{connection_id}")],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The part of [`Self::purge_connection_secrets`] stored under the row id.
+    fn clear_connection_settings(db: &Connection, connection_id: i64) -> Result<(), CoreError> {
         db.execute(
             "DELETE FROM settings WHERE key IN (?1, ?2, ?3, ?4, ?5)",
             params![

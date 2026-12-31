@@ -121,7 +121,7 @@ pub(crate) fn merge_connections(conn: &Connection) -> CoreResult<HashMap<i64, i6
                 ],
             )?;
             let id = conn.last_insert_rowid();
-            crate::vault::Vault::clear_connection_settings(conn, id)?;
+            crate::vault::Vault::clear_reused_id(conn, id)?;
             imported.insert(key, id);
             id
         };
