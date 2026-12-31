@@ -42,6 +42,7 @@ mod print_ui;
 mod recurring_ui;
 mod recurring_view;
 mod refunds_ui;
+mod restore;
 mod settings_import;
 mod settings_import_ui;
 mod sync_flow;
@@ -152,10 +153,9 @@ fn open_vault(demo: bool) -> Result<Arc<Vault>, String> {
     Ok(vault)
 }
 
-/// German amount with a currency symbol: `-1.234,50 €`.
-fn money(cents: i64, currency: &str) -> String {
-    let abs = cents.unsigned_abs();
-    let whole = (abs / 100).to_string();
+/// `12.345`
+fn grouped(whole: u64) -> String {
+    let whole = whole.to_string();
     let mut grouped = String::new();
     for (i, c) in whole.chars().enumerate() {
         if i > 0 && (whole.len() - i).is_multiple_of(3) {
@@ -163,6 +163,13 @@ fn money(cents: i64, currency: &str) -> String {
         }
         grouped.push(c);
     }
+    grouped
+}
+
+/// German amount with a currency symbol: `-1.234,50 €`.
+fn money(cents: i64, currency: &str) -> String {
+    let abs = cents.unsigned_abs();
+    let grouped = grouped(abs / 100);
     let symbol = match currency {
         "EUR" | "" => "€",
         "USD" => "$",
