@@ -112,6 +112,15 @@ extension AppModel {
         noteNavigation()
     }
 
+    /// After categories or accounts were read: an opened group that is gone would leave an empty list under its old name.
+    func dropVanishedGroups() {
+        let before = grouping.place
+        grouping.dropVanished(in: groupingScope) { exists($0) }
+        guard grouping.place != before else { return }
+        navigationHistory.note(grouping.place)
+        if grouping.path != before.path { reloadGroupedList() }
+    }
+
     private func reloadOpenedGroup() {
         noteNavigation()
         reloadGroupedList()

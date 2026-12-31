@@ -179,6 +179,13 @@ struct BookingGrouping: Equatable {
         arrive(in: scope)
     }
 
+    /// A category or account is gone: the groups end above the first opened one that is, also while another chart shows.
+    mutating func dropVanished(in scope: GroupingScope, where exists: (Step) -> Bool) {
+        guard let first = place.opened.firstIndex(where: { !exists($0) }) else { return }
+        place.opened.removeSubrange(first...)
+        arrive(in: scope)
+    }
+
     mutating func open(_ key: BookingGroupKey, of dimension: GroupingDimension, name: String, in scope: GroupingScope) {
         place.opened.append(Step(dimension: dimension, key: key, name: name))
         arrive(in: scope)
