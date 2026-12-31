@@ -1772,11 +1772,20 @@ async fn sent_transfer(
     replies: Vec<Option<(u16, &'static str)>>,
 ) -> (
     crate::connectors::TransferSession,
+    std::sync::Arc<crate::vault::Vault>,
     crate::test_support::TempDir,
 ) {
     let (base, _) = scripted_server(replies).await;
-    let dir = crate::test_support::TempDir::new("girocrab-bunq-cancel");
-    let path = dir.join("v.db").to_string_lossy().to_string();
+    let (dir, v) = crate::test_support::open("girocrab-bunq-cancel");
+    let account = crate::test_support::insert_account(
+        &v,
+        "bunq",
+        AccountKind::Checking,
+        "EUR",
+        0,
+        "2026-01-01",
+        None,
+    );
     let job = TransferJob {
         source_iban: "DE02120300000000202051".into(),
         source_owner: "A".into(),
@@ -1790,14 +1799,14 @@ async fn sent_transfer(
         end_to_end_id: "GC1".into(),
     };
     let s = crate::connectors::TransferSession::new(
-        crate::vault::Vault::open(path, vec![7u8; 32]).unwrap(),
+        std::sync::Arc::clone(&v),
         Box::new(LoggedIn(connector_with_draft(base))),
         ConnectContext::default(),
         crate::connectors::OrderKind::Single(job),
-        1,
+        account,
     );
     s.start().await.unwrap();
-    (s, dir)
+    (s, v, dir)
 }
 
 /// Sends a transfer, polls `polls` times, cancels four times and names the answers. Once
@@ -1806,7 +1815,7 @@ async fn cancel_answers(
     replies: Vec<Option<(u16, &'static str)>>,
     polls: usize,
 ) -> [&'static str; 4] {
-    let (s, _dir) = sent_transfer(replies).await;
+    let (s, _v, _dir) = sent_transfer(replies).await;
     for _ in 0..polls {
         s.poll().await.unwrap();
     }
@@ -1851,7 +1860,7 @@ async fn an_approval_that_only_shows_when_the_dialog_ends_counts() {
     // three polls without an answer, then `finish` cannot withdraw the approved draft
     let mut replies = vec![None; 3];
     replies.extend([REFUSED, Some((200, ACCEPTED))]);
-    let (s, _dir) = sent_transfer(replies).await;
+    let (s, v, _dir) = sent_transfer(replies).await;
     for _ in 0..2 {
         let step = s.poll().await.unwrap();
         assert!(
@@ -1860,10 +1869,13 @@ async fn an_approval_that_only_shows_when_the_dialog_ends_counts() {
         );
     }
     let step = s.poll().await.unwrap();
-    assert!(
-        matches!(step, crate::connectors::TransferStep::Finished { .. }),
-        "{step:?}"
-    );
+    let crate::connectors::TransferStep::Finished { outcome } = step else {
+        panic!("not executed: {step:?}");
+    };
+    assert_eq!(outcome.record_error, None);
+    let sql = "SELECT booking_text FROM transactions WHERE external_id = 'pending-GC1'";
+    let booked: String = v.db().unwrap().query_row(sql, [], |r| r.get(0)).unwrap();
+    assert_eq!(booked, "Überweisung (vorgemerkt)");
 }
 
 #[tokio::test]
