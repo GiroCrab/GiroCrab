@@ -217,8 +217,11 @@ const TOOLS: &[Tool] = &[
         method: "create_rule",
         description: "Adds an auto-categorisation rule for the given shared accounts \
             (account_ids is required). Only works while the user allows creating rules in \
-            GiroCrab, only on text fields the user shares, and only while account numbers \
-            are shared too. The rule runs after all \
+            GiroCrab and only on text fields the user shares. While account numbers are not \
+            shared (get_info: shares_account_numbers), only keyword rules can be created whose \
+            pattern holds no digit and whose every keyword holds a letter; regex and \
+            expression rules, digits in the pattern and the field counterparty_iban need \
+            account numbers shared. The rule runs after all \
             existing rules, except a transfer rule (counter_booking) at the end of the list, \
             and on later bank syncs on new bookings; on stored ones only in exceptions, for \
             example when the bank completes them later. With apply uncategorized it also \
@@ -390,7 +393,7 @@ fn create_rule_schema() -> Value {
             },
             "match_kind": {
                 "type": "string", "enum": ["keyword", "regex", "expression"],
-                "description": "keyword: words separated by |, any of them matches (default); regex; expression: a search expression over all fields"
+                "description": "keyword: literal words separated by |, a comma or a line break, any of them matches (default); regex; expression: a search expression over all fields"
             },
             "pattern": { "type": "string", "maxLength": 1000, "description": "What the rule looks for, e.g. \"REWE|EDEKA\"" },
             "case_sensitive": { "type": "boolean", "description": "Default false" },

@@ -40,8 +40,9 @@ Sheet {
     property int focusUid: -1
     /// The part the share buttons fill: the one typed in last, else the last part.
     property int pickUid: -1
-    /// Removing a split whose parts carry loan links asks first (#2345).
-    property bool confirmRemoveSplit: false
+    /// Saving without stored parts that carry more than the sheet shows asks first (#2345, #4049):
+    /// `{ inputs, lost }`, see `AppModel.splitLosses`.
+    property var confirmRemoval: null
     visible: AppModel.splitBookingID !== null
     sheetWidth: 600
     padding: 22
@@ -79,7 +80,7 @@ Sheet {
     /// the booking's amount changed (a sync): typed parts would not add up any more.
     function load() {
         bookingChangedDuringRead = false
-        ready = false; error = ""; outdated = false; splitState = ""; hasSplits = false; storedPartsDiffer = false; ignoredShare = ""; confirmRemoveSplit = false; parts = []
+        ready = false; error = ""; outdated = false; splitState = ""; hasSplits = false; storedPartsDiffer = false; ignoredShare = ""; confirmRemoval = null; parts = []
         const generation = ++loadGeneration
         const b = booking
         // not known (any more): nothing to read; `canWrite` keeps the sheet from saving
@@ -137,11 +138,31 @@ Sheet {
             if (AppModel.splitBookingID === b.id && generation === loadGeneration && (data === null || data.split_state !== splitState)) outdated = true
         })
     }
+    /// Asks before `store` when links or tags would go with a removed part, as stored now: the
+    /// sheet does not show them. An edit after the question is refused by the core (`splitState`).
+    function storeAsking(inputs) {
+        const lost = AppModel.splitLosses(inputs, booking)
+        if (lost === null) error = qsTr("Die bestehende Aufteilung konnte nicht geladen werden.")
+        else if (lost.refunds || lost.loans || lost.tags) confirmRemoval = { inputs: inputs, lost: lost }
+        else store(inputs)
+    }
+    function removalMessage(request) {
+        const lost = request.lost
+        if (request.inputs.length === 0 && !lost.refunds)
+            return qsTr("Mindestens ein Teil dieser Buchung ist einem Darlehen zugeordnet. Wenn Sie die Aufteilung aufheben, fällt die Darlehenszuordnung weg.")
+        const names = []
+        if (lost.refunds) names.push(qsTr("Erstattungszuordnungen"))
+        if (lost.loans) names.push(qsTr("Darlehenszuordnungen"))
+        if (lost.tags) names.push(qsTr("Tags"))
+        const last = names.pop()
+        const list = names.length > 0 ? names.join(", ") + qsTr(" und ") + last : last
+        return (request.inputs.length === 0 ? qsTr("Damit gehen auch verloren: %1.") : qsTr("Mit den entfernten Teilen gehen auch verloren: %1.")).arg(list)
+    }
     function save() {
         if (!valid || !canWrite) return
         const amounts = draft.amounts_to_save
         const inputs = parts.map((p, i) => ({ uuid: p.uuid, category_id: p.categoryID, amount_cents: amounts[i], note: p.note }))
-        store(inputs)
+        storeAsking(inputs)
     }
     /// The share buttons (#1663): `percent` of the booking into the part typed in last
     /// (else the last part); the odd cent stays with the rest.
@@ -311,16 +332,7 @@ Sheet {
                 enabled: sheet.canWrite
                 text: qsTr("Aufteilung aufheben")
                 palette.buttonText: Theme.negative
-                onClicked: {
-                    // the stored links, not the copy the sheet opened with (a reload may be pending);
-                    // if that read fails, ask rather than drop a link unseen
-                    const current = AppModel.freshBooking(sheet.booking)
-                    if (current === null || AppModel.hasPartLoanLinks(current)) {
-                        sheet.confirmRemoveSplit = true
-                    } else {
-                        sheet.store([])
-                    }
-                }
+                onClicked: sheet.storeAsking([])
             }
             Item { Layout.fillWidth: true }
             Button { text: qsTr("Abbrechen"); onClicked: sheet.close() }
@@ -328,15 +340,19 @@ Sheet {
         }
     }
     ConfirmDialog {
-        visible: sheet.confirmRemoveSplit
+        readonly property var request: sheet.confirmRemoval
+        property var current: null   // stays while the dialog closes
+        readonly property bool whole: current !== null && current.inputs.length === 0
+        visible: request !== null
         parent: Overlay.overlay
-        onClosed: sheet.confirmRemoveSplit = false
-        heading: qsTr("Aufteilung entfernen?")
-        message: qsTr("Mindestens ein Teil dieser Buchung ist einem Darlehen zugeordnet. Wenn Sie die Aufteilung aufheben, fällt die Darlehenszuordnung weg.")
-        actionTitle: qsTr("Aufteilung aufheben")
+        onAboutToShow: current = request
+        onClosed: sheet.confirmRemoval = null
+        heading: whole ? qsTr("Aufteilung entfernen?") : qsTr("Teile entfernen?")
+        message: current ? sheet.removalMessage(current) : ""
+        actionTitle: whole ? qsTr("Aufteilung aufheben") : qsTr("Teile entfernen")
         onConfirmed: {
             if (!sheet.canWrite) return
-            sheet.store([])
+            sheet.store(current.inputs)
         }
     }
 }

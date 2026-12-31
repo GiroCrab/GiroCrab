@@ -10,5 +10,8 @@ pub mod amazon_orders;
 pub mod moneymoney_db;
 pub mod moneymoney_import;
 mod moneystats;
+mod own_export;
+#[cfg(test)]
+mod own_export_tests;
 pub mod portal_import;
 pub mod portal_statements;

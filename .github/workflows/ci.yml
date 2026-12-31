@@ -562,11 +562,12 @@ jobs:
       - name: Build SwiftUI app and tests
         if: needs.changes.outputs.swift == 'true'
         run: cd GiroCrabApp && swift build --build-tests
-      # Usually about 7 min. Over the limit a change made the tests slower (#3773 doubled the
-      # time unnoticed) or a test hangs: find the cause before raising it.
+      # 31 Dec 2026: 13 to 15 min on GitHub's Macs, 11 to 12 on the Mac mini; 7 min of it is the serial
+      # phase, most of that `BookingListScrollTests`. Over the limit a change made the tests slower
+      # (#3773 doubled the time unnoticed) or a test hangs: find the cause before raising it.
       - name: Run Swift tests (parallel + serial-defaults)
         if: needs.changes.outputs.swift == 'true'
-        timeout-minutes: 15
+        timeout-minutes: 20
         run: scripts/swift-test-split.sh
 
   # ---------------------------------------------------------------------------------------
@@ -669,7 +670,14 @@ jobs:
           persist-credentials: false
       - name: Rust toolchain
         run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          # Downloading the installer or rustup-init fails now and then (network): try again.
+          # No pipe into sh: the container shell has no pipefail, a failed curl would pass.
+          for try in 1 2 3 4 5; do
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup.sh &&
+              sh /tmp/rustup.sh -y --profile minimal --default-toolchain none && break
+            [ "$try" = 5 ] && exit 1
+            sleep $((try * 10))
+          done
           "$HOME/.cargo/bin/rustup" toolchain install  # version: rust-toolchain.toml
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       # Not on arm64: PRs do not build it, and its 1.6 GB pushed caches that PRs read out of the
