@@ -87,6 +87,18 @@ final class ExpiredSessionSingleFetchTests: XCTestCase {
         }
     }
 
+    /// The reporter's log: with a stored PIN the core tries to sign in with it first, and Trade Republic
+    /// refuses ("AWS WAF hat den Login abgelehnt (HTTP 405)"). The app gets the same kind of error as here,
+    /// where the core stops before that request.
+    func testSelectedAccountOpensTheBrowserLoginWithAStoredPin() async throws {
+        XCTAssertTrue(model.setConnectionPin(login.id, "1234"))
+        await select(account)
+        model.requestSelectedAccountSync()
+        try await fetchEnds()
+        XCTAssertNil(model.errorTitle ?? model.errorMessage)
+        XCTAssertEqual(model.webLoginConnection?.id, login.id)
+    }
+
     /// After the login only the selected account is fetched, not the whole login.
     func testTheFetchAfterTheLoginKeepsToTheAccount() async throws {
         await select(account)
