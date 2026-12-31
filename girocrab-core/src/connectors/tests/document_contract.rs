@@ -310,10 +310,8 @@ fn a_document_of_an_unknown_account_stays_without_one() {
 }
 
 /// Rule 5: a document imported before (other `source_url`, same bytes) is not stored again
-/// when a connector fetches it. Today only the FinTS mailbox compares contents
-/// (`fints::mailbox::stored_already`); the shared check in `store_fetch` is #4111.
+/// when a connector fetches it (content check in `store_fetch`, #4111).
 #[test]
-#[ignore = "needs the content check in store_fetch (#4111)"]
 fn an_imported_document_with_the_same_content_is_not_stored_again() {
     for c in CONNECTORS {
         let (_dir, v, login_id) = login(c);
