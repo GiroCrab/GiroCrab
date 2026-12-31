@@ -670,7 +670,14 @@ jobs:
           persist-credentials: false
       - name: Rust toolchain
         run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          # Downloading the installer or rustup-init fails now and then (network): try again.
+          # No pipe into sh: the container shell has no pipefail, a failed curl would pass.
+          for try in 1 2 3 4 5; do
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup.sh &&
+              sh /tmp/rustup.sh -y --profile minimal --default-toolchain none && break
+            [ "$try" = 5 ] && exit 1
+            sleep $((try * 10))
+          done
           "$HOME/.cargo/bin/rustup" toolchain install  # version: rust-toolchain.toml
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       # Not on arm64: PRs do not build it, and its 1.6 GB pushed caches that PRs read out of the

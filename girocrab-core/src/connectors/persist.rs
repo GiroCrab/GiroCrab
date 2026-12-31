@@ -89,7 +89,7 @@ fn keep_purchase_price(old: &[KeptPurchase], h: &mut crate::models::Holding) {
 }
 
 /// The stored positions of `to` take the purchase prices `from` has for them (#2997).
-pub(super) fn take_purchase_prices(
+pub(crate) fn take_purchase_prices(
     conn: &rusqlite::Connection,
     from: i64,
     to: i64,

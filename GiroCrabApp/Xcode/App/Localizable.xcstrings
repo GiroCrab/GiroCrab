@@ -1458,6 +1458,17 @@
         }
       }
     },
+    "%lld Kategorien" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld categories"
+          }
+        }
+      }
+    },
     "%lld Kategorien: %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -5837,6 +5848,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Deselect all"
+          }
+        }
+      }
+    },
+    "Alle als eingezogen markieren" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mark All as Collected"
           }
         }
       }
@@ -13163,6 +13185,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sharing via iCloud Keychain is now off on this device. If another key is stored there, it is kept for your other devices."
+          }
+        }
+      }
+    },
+    "Das betrifft „%@“. Die Dateien danach hat GiroCrab nicht gesendet." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This is about “%@”. GiroCrab has not sent the files after it."
           }
         }
       }
@@ -37048,13 +37081,13 @@
         }
       }
     },
-    "Programme können dann neue Regeln anlegen, die nur für geteilte Konten gelten und nur geteilte Felder durchsuchen. Dafür müssen auch IBANs und Kontonummern geteilt sein, weil eine Regel die vollständigen Texte durchsucht. Neue Regeln kommen nach Ihren eigenen und können sofort Buchungen ohne Kategorie zuordnen. Bestehende Regeln und gesetzte Kategorien bleiben unverändert." : {
+    "Programme können neue Regeln für geteilte Konten anlegen. Solange IBANs und Kontonummern nicht geteilt sind, gehen aus Sicherheitsgründen nur Stichwörter ohne Ziffern.\n\nNeue Regeln stehen in der Liste unter den vorhandenen. Passen mehrere Regeln, bestimmt die obere die Kategorie, Ihre bisherigen haben also Vorrang. Tags fügt jede passende Regel hinzu. Neue Regeln können sofort Buchungen ohne Kategorie zuordnen. Bestehende Regeln und gesetzte Kategorien bleiben unverändert." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Programs can then add new rules that apply only to shared accounts and only search shared fields. This also requires sharing IBANs and account numbers, because a rule searches the complete texts. New rules come after your own and can assign bookings without a category right away. Existing rules and assigned categories stay unchanged."
+            "value" : "Programs can add new rules for shared accounts. As long as IBANs and account numbers are not shared, only keywords without digits are possible, for security reasons.\n\nNew rules are listed below the existing ones. If several rules match, the upper one sets the category, so your existing rules take precedence. Every matching rule adds its tags. New rules can assign bookings without a category right away. Existing rules and assigned categories stay unchanged."
           }
         }
       }
@@ -48722,6 +48755,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "no complete plan overview"
+          }
+        }
+      }
+    },
+    "laufend" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ongoing"
           }
         }
       }

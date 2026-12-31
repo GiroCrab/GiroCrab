@@ -876,6 +876,112 @@ fn merge_newest_edit_wins_but_collections_are_never_taken_back() {
     assert_eq!(got.default_amount_cents, 2500);
 }
 
+/// A mandate both devices have, collected before.
+fn shared_mandate(a: &Vault, b: &Vault) {
+    let id = a
+        .save_mandate(None, input(first_account(a), "M-1"))
+        .unwrap()
+        .id;
+    a.mark_collected(vec![id], "2026-09-01".into()).unwrap();
+    merge(b, a);
+    tick();
+}
+
+/// The last collection (`FNAL`) of `M-1` on `v`.
+fn end_mandate(v: &Vault) {
+    let file = DebitFile {
+        file_name: String::new(),
+        scheme: MandateScheme::Core,
+        sequence: "FNAL".into(),
+        count: 1,
+        total_cents: 1500,
+        xml: String::new(),
+        mandate_ids: vec![by_ref(v, "M-1").unwrap().id],
+    };
+    v.mark_files_collected(vec![file], "2026-10-01".into())
+        .unwrap();
+    tick();
+}
+
+/// Edits note and switch of `M-1` on `v`.
+fn edit(v: &Vault, note: &str, active: bool) {
+    let mut m = input(first_account(v), "M-1");
+    m.note = note.into();
+    m.active = active;
+    v.save_mandate(Some(by_ref(v, "M-1").unwrap().id), m)
+        .unwrap();
+    tick();
+}
+
+/// (note, active, last collection) of `M-1`.
+fn seen(v: &Vault) -> (String, bool, Option<String>) {
+    let m = by_ref(v, "M-1").unwrap();
+    (m.note, m.active, m.last_collected)
+}
+
+#[test]
+fn an_edit_that_did_not_know_of_the_last_collection_does_not_switch_the_mandate_on() {
+    for ended_merges_first in [true, false] {
+        let (a, _da) = vault();
+        let (b, _db) = vault();
+        let (c, _dc) = vault();
+        shared_mandate(&a, &b);
+        end_mandate(&a);
+        edit(&b, "neu", true);
+        // a third device has the edit, and the collection without the end (marked by hand, or an older app)
+        merge(&c, &b);
+        c.mark_collected(vec![by_ref(&c, "M-1").unwrap().id], "2026-10-01".into())
+            .unwrap();
+        let (first, second) = if ended_merges_first {
+            (&a, &b)
+        } else {
+            (&b, &a)
+        };
+        merge(first, second);
+        // an edit made before the other device answers is not lost
+        if ended_merges_first {
+            edit(&b, "neuer", true);
+        }
+        for _ in 0..2 {
+            merge(second, first);
+            merge(first, second);
+            merge(&c, first);
+            merge(first, &c);
+            merge(second, &c);
+        }
+        let note = if ended_merges_first { "neuer" } else { "neu" };
+        for v in [&a, &b, &c] {
+            assert_eq!(
+                seen(v),
+                (note.into(), false, Some("2026-10-01".into())),
+                "ended merges first: {ended_merges_first}"
+            );
+        }
+        // switched on again by someone who knows of it
+        edit(&b, "doch", true);
+        for (into, from) in [(&a, &b), (&c, &a), (&b, &c)] {
+            merge(into, from);
+            assert!(seen(into).1, "ended merges first: {ended_merges_first}");
+        }
+    }
+}
+
+/// `b` had deleted it before the end, which therefore wins over the deletion, and entered another one after it.
+#[test]
+fn a_mandate_entered_after_the_end_of_another_one_is_active() {
+    let (a, _da) = vault();
+    let (b, _db) = vault();
+    shared_mandate(&a, &b);
+    b.delete_mandate(by_ref(&b, "M-1").unwrap().id).unwrap();
+    tick();
+    end_mandate(&a);
+    b.save_mandate(None, input(first_account(&b), "M-1"))
+        .unwrap();
+    merge(&a, &b);
+    merge(&b, &a);
+    assert!(seen(&a).1 && seen(&b).1);
+}
+
 #[test]
 fn merge_keeps_a_deleted_mandate_deleted_unless_it_was_edited_afterwards() {
     let (a, _da) = vault();

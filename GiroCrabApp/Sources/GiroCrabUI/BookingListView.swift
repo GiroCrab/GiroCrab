@@ -3475,6 +3475,15 @@ enum ClickModifiers {
     private static var sequence = ClickSequence()
     private static var monitor: Any?
 
+    /// The keys that count for what the current event does: with the mouse those at its press, as they may be up
+    /// again when a list reports the click; else those held now.
+    static var ofCurrentEvent: NSEvent.ModifierFlags {
+        switch NSApp.currentEvent?.type {
+        case .leftMouseDown?, .leftMouseDragged?, .leftMouseUp?: atLastMouseDown
+        default: NSEvent.modifierFlags
+        }
+    }
+
     static var clickCount: Int { sequence.count }
     static var sequenceID: Int { sequence.id }
 

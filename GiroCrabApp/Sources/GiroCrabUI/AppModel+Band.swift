@@ -53,7 +53,7 @@ extension AppModel {
             let query = CategorySumQuery(from: from, to: to, filter: filter)
             guard categoriesRequest?.perCategory[id] == query else { return nil }
             cents = category.totalCents
-            currency = balanceCurrency
+            currency = sumCurrency(forAccounts: categoryAccountIDs)
         default:
             guard let total = filteredHeaderTotal(showUsedCredit: showUsedCredit) else { return nil }
             (cents, currency) = total

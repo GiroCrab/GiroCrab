@@ -339,8 +339,8 @@ final class DirectDebitTests: XCTestCase {
         }
     }
 
-    /// The message is about the unclear file, the hint about the others: with one file there is nothing to hint at.
-    func testAnUnclearOutcomeHintsAtTheOtherFilesOnly() async throws {
+    /// Only the unclear file goes; with others left the message names it.
+    func testAnUnclearOutcomeKeepsTheOtherFiles() async throws {
         await model.reloadMandates()
         for single in [true, false] {
             model.openCollection()
@@ -348,9 +348,42 @@ final class DirectDebitTests: XCTestCase {
             model.buildCollection(dueDate: Calendar.current.date(byAdding: .day, value: 5, to: Date())!)
             await settle()
             XCTAssertEqual(model.collectionFiles.count == 1, single, "control")
+            let files = model.collectionFiles
+            model.debitOutcomeUnknown(reason: "")
+            XCTAssertEqual(model.collectionFiles, Array(files.dropFirst()))
+            XCTAssertFalse(model.droppedFilesMayBeHandedIn)
+            XCTAssertEqual(model.mandateError?.contains(files[0].fileName), !single)
+            let ticked = Set(model.collectionLines.filter(\.included).map(\.id))
+            XCTAssertEqual(ticked, Set(files.dropFirst().flatMap(\.mandateIds)))
+            guard !single else { continue }
+            // another one, and then the day passes: the message speaks of a list only while there is one
+            model.debitOutcomeUnknown(reason: "")
+            XCTAssertTrue(model.mandateError?.contains(files[1].fileName) == true && model.collectionFiles.count == 1)
+            model.collectionFiles = files
+            model.collectionDue = Date(timeIntervalSinceNow: -86_400)
             model.debitOutcomeUnknown(reason: "")
             XCTAssertTrue(model.collectionFiles.isEmpty)
-            XCTAssertEqual(model.droppedFilesMayBeHandedIn, !single)
+            XCTAssertEqual(model.mandateError?.contains(files[0].fileName), false)
+        }
+    }
+
+    /// Files handed in by hand are marked one by one (#4390): the others were not, or their outcome is unclear.
+    func testMarkingOneFileKeepsTheOthers() async throws {
+        await model.reloadMandates()
+        model.openCollection()
+        model.buildCollection(dueDate: Calendar.current.date(byAdding: .day, value: 5, to: Date())!)
+        await settle()
+        let files = model.collectionFiles
+        XCTAssertEqual(files.count, 3, "control")
+        for (n, file) in files.enumerated() {
+            model.markCollected([file], dueDate: model.collectionDue)
+            await settle()
+            await model.reloadMandates()
+            XCTAssertNil(model.mandateError)
+            let marked = Set(model.mandates.filter { $0.lastCollected == DateText.iso(model.collectionDue) }.map(\.id))
+            XCTAssertEqual(marked, Set(files.prefix(n + 1).flatMap(\.mandateIds)))
+            XCTAssertEqual(model.collectionFiles, Array(files.dropFirst(n + 1)))
+            XCTAssertEqual(model.showCollectionSheet, n < 2, "closed with the last one")
         }
     }
 

@@ -197,7 +197,7 @@ fn default_name_en(de: &str) -> Option<&'static str> {
         "Einnahmen" => "Income",
         "Gehalt" => "Salary",
         "Zinsen & Dividenden" => "Interest & dividends",
-        "Erstattungen" => "Refunds",
+        "Erstattungen" => "Refunds", // vaults from before #3735
         "Sonstige Einnahmen" => "Other income",
         "Wohnen & Energie" => "Housing & utilities",
         "Miete" => "Rent",
