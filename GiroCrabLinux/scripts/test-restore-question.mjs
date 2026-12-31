@@ -18,9 +18,9 @@ const NONE = { needs_confirmation: false, accounts: 0, bookings: 0, categories: 
 
 /// `answers`: per core call what comes back, `{ ok }` or `{ err }`, in this order.
 function sheet(answers) {
-    const calls = [], done = [], later = [];
+    const calls = [], done = [], later = [], late = [];
     const s = {
-        pending: null, message: "", isOpen: false, busy: false,
+        pending: null, message: "", isOpen: false, busy: false, locks: 0,
         open() { s.isOpen = true },
         close() { if (!s.isOpen) return; s.isOpen = false; vm.runInContext(block(question, "onAboutToHide: {").slice("onAboutToHide: ".length), s) },
         Qt: { callLater: f => later.push(f), locale: () => "de" },
@@ -31,7 +31,8 @@ function sheet(answers) {
             coreAsync(method, args, ok, failed) {
                 calls.push([method, args]);
                 const a = answers.shift();
-                if (a.err) failed(a.err); else ok(a.ok);
+                const reply = () => a.err ? failed(a.err) : ok(a.ok);
+                if (a.late) late.push(reply); else reply();
             },
         },
     };
@@ -47,8 +48,9 @@ function sheet(answers) {
     s.restore("/b", "pw", (ok, error) => done.push([ok, error]));
     // ConfirmDialog.qml: „Ersetzen“ closes, then confirms
     const flush = () => { while (later.length) later.shift()() };
-    return { s, calls, done, cancel() { s.close(); flush() }, replace() { s.close(); s.confirmed(); flush() },
-             lock() { s.AppModel.isUnlocked = false; s.locked(); flush() } };
+    return { s, calls, done, answer() { late.shift()() }, cancel() { s.close(); flush() }, replace() { s.close(); s.confirmed(); flush() },
+             lock() { s.AppModel.isUnlocked = false; s.locked(); flush() },
+             unlock() { s.AppModel.isUnlocked = true; s.locked(); flush() } };
 }
 const restored = state => ["restore_confirmed_backup", { backup_path: "/b", password: "pw", expected_state: state }];
 
@@ -99,6 +101,18 @@ test("locking the vault or an error ends the question without replacing anything
     assert.equal(locked.calls.length, 1);
     assert.deepEqual(locked.done, [[false, ""]]);
     assert.deepEqual(sheet([{ err: "kaputt" }]).done, [[false, "kaputt"]]);
+});
+
+test("locked and unlocked before the core answers: the restore ends there", () => {
+    for (const preview of [NONE, { ...NONE, needs_confirmation: true, tags: 1 }]) {
+        const early = sheet([{ ok: preview, late: true }]);
+        early.lock();
+        early.unlock();
+        early.answer();
+        assert.equal(early.s.isOpen, false);
+        assert.equal(early.calls.length, 1, "nothing replaced");
+        assert.deepEqual(early.done, [[false, ""]]);
+    }
 });
 
 test("both ways to restore go through the question", () => {

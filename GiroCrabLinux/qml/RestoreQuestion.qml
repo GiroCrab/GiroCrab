@@ -8,19 +8,22 @@ ConfirmDialog {
     id: question
     /// The backup in question until it is answered: { path, password, preview, done }.
     property var pending: null
+    /// Counts the locks: a restore started before one ends there, even if the vault is open again.
+    property int locks: 0
     heading: qsTr("Tresor ersetzen?")
     actionTitle: qsTr("Ersetzen")
 
     /// Restores the backup at `path` once confirmed. `done(ok, error)`; cancelled = (false, "").
     function restore(path, password, done) {
+        const started = locks
         BackupModel.restorePreview((preview, error) => {
-            if (preview) proceed({ path: path, password: password, preview: preview, done: done }, false)
+            if (preview) proceed({ path: path, password: password, preview: preview, done: done, locks: started }, false)
             else done(false, error)
         })
     }
     function proceed(request, changed) {
         // locked meanwhile: the figures of a locked vault stay hidden
-        if (!AppModel.hasOwnVault) { request.done(false, ""); return }
+        if (request.locks !== locks || !AppModel.hasOwnVault) { request.done(false, ""); return }
         if (!request.preview.needs_confirmation) { replace(request); return }
         message = text(request.preview, changed)
         pending = request
@@ -62,6 +65,6 @@ ConfirmDialog {
     // locking the vault takes the password and the figures away
     readonly property Connections lock: Connections {
         target: AppModel
-        function onIsUnlockedChanged() { if (!AppModel.isUnlocked) question.close() }
+        function onIsUnlockedChanged() { if (!AppModel.isUnlocked) { question.locks++; question.close() } }
     }
 }
