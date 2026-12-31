@@ -1194,3 +1194,27 @@ fn random_corrections_store_every_refund_once() {
         }
     }
 }
+
+/// The bank moves a refund by a week, only one device fetches that, and the other one takes the
+/// new date over from it: its next fetch, from after the old date, adds no second row.
+#[test]
+fn a_date_corrected_by_a_week_on_one_device_adds_no_booking_on_the_other() {
+    for a_first in [false, true] {
+        let (a, conn_a, _da) = setup();
+        let (b, conn_b, _db) = setup();
+        let mut bank = vec![on("01-01", -60_000), on("01-06", 10_000)];
+        fetch_since(&a, conn_a, &day(0), bank.clone());
+        fetch_since(&b, conn_b, &day(0), bank.clone());
+        redate(&mut bank[1], 12);
+        fetch_since(&a, conn_a, &day(4), listed(&bank, &day(4)));
+        if a_first {
+            merge_copy(&a, &b);
+        }
+        merge_copy(&b, &a);
+        fetch_since(&b, conn_b, &day(8), listed(&bank, &day(8)));
+        merge_copy(&a, &b);
+        for v in [&a, &b] {
+            assert_eq!(amounts(v), [-60_000, 10_000], "{a_first}");
+        }
+    }
+}

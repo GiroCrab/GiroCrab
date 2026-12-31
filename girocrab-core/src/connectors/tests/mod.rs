@@ -4679,6 +4679,7 @@ mod payment_method;
 mod postbox;
 pub(crate) mod redirects;
 mod reversal_refs;
+mod reversal_rows;
 mod rules_on_fetch;
 mod scalable_activities;
 mod scalable_day_change;
