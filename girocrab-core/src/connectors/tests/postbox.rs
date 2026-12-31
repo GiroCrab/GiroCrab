@@ -200,6 +200,46 @@ fn a_c24_account_with_restored_access_fetches_older_statements() {
 }
 
 #[test]
+fn a_c24_account_restored_on_another_device_fetches_older_statements() {
+    let (_dir_a, a) = vault("girocrab-c24-sync-a");
+    let (_dir_b, b) = vault("girocrab-c24-sync-b");
+    let c = connection(&a, "enablebanking:DE:C24");
+    let data = FetchResult {
+        accounts: vec![RemoteAccount {
+            external_ref: "1".into(),
+            name: "Girokonto".into(),
+            owner: String::new(),
+            iban: String::new(),
+            account_number: "1".into(),
+            currency: "EUR".into(),
+            kind: AccountKind::Checking,
+            balance_cents: 0,
+            balance_date: "2026-11-17".into(),
+        }],
+        ..Default::default()
+    };
+    store_fetch(&a, ConnectorKind::EnableBanking, c, data).unwrap();
+    let account = |v: &Vault| -> (i64, i64) {
+        v.db()
+            .unwrap()
+            .query_row("SELECT id, connection_id FROM accounts", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap()
+    };
+    let merge = || {
+        b.merge_other_vault(a.file_path(), vec![7u8; 32]).unwrap();
+    };
+    a.set_account_archived(account(&a).0, true).unwrap();
+    merge();
+    let key = postbox_last_key(account(&b).1);
+    b.set_setting(key.clone(), "2026-11-01".into()).unwrap();
+    a.set_account_archived(account(&a).0, false).unwrap();
+    merge();
+    assert_eq!(b.get_setting(key).unwrap(), None);
+}
+
+#[test]
 fn a_c24_window_reset_during_a_retrieval_is_not_overwritten() {
     let (_dir, v) = vault("girocrab-c24-reset-running");
     let c = connection(&v, "enablebanking:DE:C24");

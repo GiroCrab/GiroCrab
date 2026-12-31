@@ -690,6 +690,7 @@ pub(crate) fn merge_attached(
         // the #998 mark "state unknown" (`archive_unknown`) is part of the archive state and
         // goes with it (`ARCHIVE_WINS`). Chosen on a twin folded here, it goes on to the
         // bank account, like the note (#1691).
+        let c24 = archived_c24_connection(tx, id)?;
         let archive_rows = tx.execute(
             &format!(
                 "UPDATE accounts SET archived_unix = ?2, archived_ms = ?3, archive_unknown = ?4
@@ -699,6 +700,11 @@ pub(crate) fn merge_attached(
         )?;
         if archive_rows > 0 {
             archive_changed.push(id);
+            if archived.is_none()
+                && let Some(connection) = c24
+            {
+                crate::connectors::reset_c24_window(tx, connection)?;
+            }
         }
         changed += archive_rows as u32;
         // total switch (#337): the one field merge of value and stamp — newer
@@ -1695,6 +1701,18 @@ fn renumber(tx: &Connection, ids: &[i64]) -> CoreResult<()> {
     Ok(())
 }
 
+/// The C24 connection of an account that is archived right now.
+fn archived_c24_connection(conn: &Connection, account_id: i64) -> CoreResult<Option<i64>> {
+    Ok(conn
+        .query_row(
+            "SELECT c.id FROM accounts a JOIN bank_connections c ON c.id = a.connection_id
+             WHERE a.id = ?1 AND c.connector = ?2 AND a.archived_unix IS NOT NULL",
+            params![account_id, crate::connectors::c24_postbox::C24_KEY],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
 /// The user-facing archive check on an already held connection or transaction.
 pub(crate) fn set_account_archived_checked(
     conn: &Connection,
@@ -1703,14 +1721,7 @@ pub(crate) fn set_account_archived_checked(
 ) -> CoreResult<()> {
     if !archived {
         crate::connectors::dab::check_archived_restore(conn, account_id)?;
-        let c24: Option<i64> = conn
-            .query_row(
-                "SELECT c.id FROM accounts a JOIN bank_connections c ON c.id = a.connection_id
-                 WHERE a.id = ?1 AND c.connector = ?2 AND a.archived_unix IS NOT NULL",
-                params![account_id, crate::connectors::c24_postbox::C24_KEY],
-                |r| r.get(0),
-            )
-            .optional()?;
+        let c24 = archived_c24_connection(conn, account_id)?;
         if let Some(id) = c24 {
             crate::connectors::reset_c24_window(conn, id)?;
         }
