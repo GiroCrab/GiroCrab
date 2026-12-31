@@ -49,6 +49,20 @@ pub(crate) fn pass_on(conn: &Connection, from: i64, to: i64) -> CoreResult<()> {
     Ok(())
 }
 
+/// `pass_on` for a duplicate account folded into the one that is kept. Where the two differed,
+/// the kept loan's rule links are derived anew from the expression that won, as
+/// `set_loan_match_expr` does: links made by hand, exclusions and an archived loan's links stay.
+pub(crate) fn pass_on_and_relink(conn: &Connection, from: i64, to: i64) -> CoreResult<()> {
+    let handed = stored(conn, from)?.map(|s| s.0);
+    let kept = stored(conn, to)?.map(|s| s.0);
+    pass_on(conn, from, to)?;
+    if handed.is_some() && handed != kept {
+        super::drop_rule_links(conn, to)?;
+        super::apply_loan_rules(conn)?;
+    }
+    Ok(())
+}
+
 /// Takes over the expressions of an attached vault (`other`). An account that is a folded twin
 /// here hands its row to the bank account, as the terms do.
 pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> CoreResult<()> {

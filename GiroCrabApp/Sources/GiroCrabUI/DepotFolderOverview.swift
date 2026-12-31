@@ -14,15 +14,7 @@ struct DepotFolderOverview: View {
     @State private var width: CGFloat = 800
 
     /// The live securities depots of the shown selection when it is a group of only those; nil otherwise.
-    @MainActor static func depots(_ model: AppModel) -> [Account]? {
-        switch model.shownSelection {
-        case .group, .bank, .userGroup: break
-        default: return nil
-        }
-        let accounts = model.headerChartAccountIDs.compactMap { model.account(for: $0) }
-        guard !accounts.isEmpty, accounts.allSatisfy({ model.depotKind(of: $0.id) == .securities }) else { return nil }
-        return accounts
-    }
+    @MainActor static func depots(_ model: AppModel) -> [Account]? { model.securitiesDepots(of: model.shownSelection) }
 
     /// A new value, a sync, a classification or a merge reloads; the period only cuts what is shown.
     private var loadKey: String {

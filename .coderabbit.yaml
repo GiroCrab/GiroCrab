@@ -18,6 +18,9 @@ reviews:
     drafts: false
     # Saves the hourly review limit: after a push, ask for a review with `@coderabbitai review`.
     auto_incremental_review: false
+    # Without this only PRs against the default branch are reviewed automatically (#4491).
+    base_branches:
+      - "^integration/android-ui$"
   path_instructions:
     - path: "girocrab-core/**"
       instructions: |
