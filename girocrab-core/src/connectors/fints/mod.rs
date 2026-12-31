@@ -273,10 +273,11 @@ struct FinTsState {
     /// HIEKAS: a single statement can be requested by its number (and year).
     #[serde(default)]
     eka_by_number: bool,
-    /// Account label -> statements (`year/number`) already fetched, so the explicit fetch
-    /// asks the bank for each one only once. Saved together with the PDFs.
-    #[serde(default)]
-    fetched_statements: HashMap<String, std::collections::BTreeSet<String>>,
+    /// Account label -> statements (`year/number`) already fetched with the `source_url` of
+    /// their documents, so the explicit fetch asks the bank for each one only once. Saved
+    /// together with the PDFs; deleting one of them forgets the statement (#3020).
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    statement_sources: HashMap<String, std::collections::BTreeMap<String, Vec<String>>>,
     /// The bank accepted the TAN medium only as `SO:<name>` (BestSign security
     /// object); the user enters the plain device name.
     #[serde(default)]
@@ -1793,7 +1794,8 @@ impl BankConnector for FinTsConnector {
             pf.documents.clone_from(&stored.documents);
             pf.sources.clone_from(&stored.sources);
         }
-        kept.fetched_statements = self.stored.fetched_statements.clone();
+        kept.statement_sources
+            .clone_from(&self.stored.statement_sources);
         SecretJson::encode(&kept).ok()
     }
 
@@ -1948,8 +1950,8 @@ mod sca_seen_tests {
         c.st = c.stored.clone();
         // a PDF page read before the error: its receipt code went into the state
         c.st.pending_receipts.push("bb".into());
-        c.st.fetched_statements
-            .insert("a".into(), ["2026/10".to_string()].into());
+        c.st.statement_sources
+            .insert("a".into(), [("2026/10".to_string(), vec![])].into());
         assert!(c.learn_sca("HKCAZ", &reply(&["0030"])));
         let kept: FinTsState = c
             .state_after_failed_fetch()
@@ -1958,7 +1960,7 @@ mod sca_seen_tests {
             .unwrap();
         assert!(kept.sca_seen.contains("HKCAZ"));
         assert_eq!(kept.pending_receipts, vec!["aa".to_string()]);
-        assert!(kept.fetched_statements.is_empty());
+        assert!(kept.statement_sources.is_empty());
     }
 
     #[test]

@@ -191,7 +191,7 @@ pub(super) fn error_code(e: &CoreError) -> &str {
 
 /// The bank refused this one order and the dialog goes on. The first code is often the
 /// general 9050, so all of them count: 9800 ends the dialog, 99xx is about PIN and TAN.
-fn refused_only(e: &CoreError) -> bool {
+pub(super) fn refused_only(e: &CoreError) -> bool {
     match e {
         CoreError::Bank { code, message } => {
             code.starts_with('9')
@@ -228,7 +228,13 @@ pub(crate) fn stored_already(
     )?)
 }
 
-/// Lets a deleted mailbox document be fetched again.
+/// Whether a login remembers having fetched this document: from the mailbox, or a statement
+/// fetched by its number (HKEKA).
+pub(crate) fn remembered(source: &str) -> bool {
+    source.starts_with(SOURCE_PREFIX) || source.starts_with(super::statements::HKEKA_PREFIX)
+}
+
+/// Lets deleted documents ([`remembered`]) be fetched again.
 pub(crate) fn forget(db: &rusqlite::Connection, sources: &[String]) -> CoreResult<()> {
     let logins: Vec<(i64, crate::secret::SecretJson)> = db
         .prepare(
@@ -241,9 +247,20 @@ pub(crate) fn forget(db: &rusqlite::Connection, sources: &[String]) -> CoreResul
         let Ok(mut st) = state.decode::<FinTsState>() else {
             continue;
         };
-        let before = st.mailbox_known.len();
-        st.mailbox_known.retain(|k| !sources.contains(k));
-        if st.mailbox_known.len() != before {
+        let mut changed = false;
+        st.mailbox_known.retain(|k| {
+            let keep = !sources.contains(k);
+            changed |= !keep;
+            keep
+        });
+        for statements in st.statement_sources.values_mut() {
+            statements.retain(|_, of| {
+                let keep = !of.iter().any(|s| sources.contains(s));
+                changed |= !keep;
+                keep
+            });
+        }
+        if changed {
             let state = crate::secret::SecretJson::encode(&st)?;
             crate::vault::connections::store_state(db, id, &state)?;
         }

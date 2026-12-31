@@ -171,6 +171,9 @@ const MAX_BY_NUMBER: usize = 24;
 /// Refused single statements after which the rest is left for the next fetch.
 const MAX_REFUSED: usize = 3;
 
+/// `source_url` prefix of HKEKA statements, followed by `<account>:<period>`.
+pub(super) const HKEKA_PREFIX: &str = "fints:hkeka:";
+
 /// Result of [`FinTsConnector::statements_by_number`].
 #[derive(Default)]
 pub(super) struct OlderStatements {
@@ -719,7 +722,7 @@ impl FinTsConnector {
                     let source_url = if pdf_only {
                         format!("fints:hkekp:{label}:{:016x}", crate::fnv::fnv1a64(pdf))
                     } else {
-                        format!("fints:hkeka:{label}:{period}")
+                        format!("{HKEKA_PREFIX}{label}:{period}")
                     };
                     docs.push(crate::documents::RemoteDocument {
                         account_ref: label.to_string(),
@@ -742,6 +745,14 @@ impl FinTsConnector {
                 }
             }
         }
+    }
+
+    /// Whether the next order may follow the failed `tx`: only when the bank refused just that
+    /// one, not after a lost connection, an ended dialog, or a TAN that was skipped or wrong.
+    /// Banks word a wrong TAN differently, so any failure after a TAN counts as one: several
+    /// wrong TANs in a row can lock the method.
+    fn may_ask_on(&self, tx: &str, e: &CoreError) -> bool {
+        super::mailbox::refused_only(e) && !self.sca_asked.contains(tx)
     }
 
     /// Statements the bank's overview (HKKAU) lists as collectable and that were not fetched
@@ -768,6 +779,9 @@ impl FinTsConnector {
                 Err(e) => {
                     log_statement_error("HKKAU", &e);
                     out.warning = Some(tr("Die Übersicht der Kontoauszüge konnte nicht vollständig geladen werden.").into());
+                    if !self.may_ask_on("HKKAU", &e) {
+                        return out;
+                    }
                     break;
                 }
             };
@@ -782,8 +796,8 @@ impl FinTsConnector {
         let retrievable = entries.len();
         entries.sort_by_key(|e| std::cmp::Reverse((e.year, e.number)));
         entries.dedup_by_key(|e| (e.year, e.number));
-        if let Some(known) = self.st.fetched_statements.get(label) {
-            entries.retain(|e| !known.contains(&e.key()));
+        if let Some(known) = self.st.statement_sources.get(label) {
+            entries.retain(|e| !known.contains_key(&e.key()));
         }
         crate::depot_debug::log(&format!(
             "statements: HIKAU listed={listed} retrievable={retrievable} unfetched={}",
@@ -807,9 +821,8 @@ impl FinTsConnector {
                     log_statement_error("HKEKA", &err);
                     out.warning = Some(older_incomplete());
                     refused += 1;
-                    // one statement may not be available; more than that, or no connection, is
-                    // no reason to go on asking
-                    if refused < MAX_REFUSED && matches!(err, CoreError::Bank { .. }) {
+                    // one statement may not be available; more than that is no reason to go on
+                    if refused < MAX_REFUSED && self.may_ask_on("HKEKA", &err) {
                         continue;
                     }
                     break;
@@ -825,11 +838,13 @@ impl FinTsConnector {
                 Self::statement_documents(s, false, label, &mut out.documents);
             }
             if out.documents.len() > before {
+                let sources = out.documents[before..].iter();
+                let sources = sources.map(|d| d.source_url.clone()).collect();
                 self.st
-                    .fetched_statements
+                    .statement_sources
                     .entry(label.to_string())
                     .or_default()
-                    .insert(e.key());
+                    .insert(e.key(), sources);
             }
         }
         crate::depot_debug::log(&format!(

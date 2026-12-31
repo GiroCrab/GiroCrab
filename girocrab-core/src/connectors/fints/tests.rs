@@ -6342,7 +6342,100 @@ async fn a_statement_the_bank_refuses_does_not_stop_the_others() {
         r.warnings,
         ["Ältere Kontoauszüge konnten nicht vollständig geladen werden."]
     );
-    assert!(!c.st.fetched_statements[IBAN_A].contains("2026/10"));
+    assert!(!c.st.statement_sources[IBAN_A].contains_key("2026/10"));
+}
+
+/// Several wrong TANs in a row can lock the method: no further statement is asked for.
+#[tokio::test]
+async fn a_wrong_or_missing_tan_ends_the_fetch_by_number() {
+    const WRONG: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:3+9941::TAN ungueltig.'";
+    const DEMANDED: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'HIRMS:3:2:3+0030::TAN erforderlich.'";
+    for reply in [WRONG, DEMANDED] {
+        let (url, seen) = mock_bank_with(vec![EKA_NONE, KAU, reply, EKA_9], statement_label);
+        let mut c = statements_connector(&url, STATEMENTS_STATE, &["HKSAL", "HKEKA", "HKKAU"]);
+        let r = c.fetch(&statements_ctx()).await.unwrap();
+        assert!(r.documents.is_empty());
+        assert_eq!(
+            r.warnings,
+            ["Ältere Kontoauszüge konnten nicht vollständig geladen werden."]
+        );
+        assert_eq!(
+            orders(&seen.lock().unwrap()),
+            ["HKEKA /", "HKKAU", "HKEKA 10/2026"]
+        );
+    }
+}
+
+/// A bank may name a wrong TAN with a general code (9210): after a TAN any refusal ends it.
+#[tokio::test]
+async fn a_refusal_after_a_tan_ends_the_fetch_by_number() {
+    let (url, seen) = mock_bank_with(vec![EKA_NONE, KAU, REFUSED, EKA_9], statement_label);
+    let mut c = statements_connector(&url, STATEMENTS_STATE, &["HKSAL", "HKEKA", "HKKAU"]);
+    c.sca_asked.insert("HKEKA".into());
+    assert!(
+        c.fetch(&statements_ctx())
+            .await
+            .unwrap()
+            .documents
+            .is_empty()
+    );
+    assert_eq!(
+        orders(&seen.lock().unwrap()),
+        ["HKEKA /", "HKKAU", "HKEKA 10/2026"]
+    );
+}
+
+/// #3020: a deleted statement comes again with the next fetch, the others do not.
+#[tokio::test]
+async fn a_deleted_statement_is_fetched_by_number_again() {
+    let (url, _seen) = mock_bank(vec![EKA_NONE, KAU, EKA_10, EKA_9]);
+    let mut c = statements_connector(&url, STATEMENTS_STATE, &["HKSAL", "HKEKA", "HKKAU"]);
+    let r = c.fetch(&statements_ctx()).await.unwrap();
+
+    let dir = crate::test_support::TempDir::new("girocrab-eka-deleted");
+    let path = dir.join("v.db").to_string_lossy().to_string();
+    let v = crate::vault::Vault::open(path, vec![7u8; 32]).unwrap();
+    let conn = v
+        .add_fints_connection(
+            "50010517".into(),
+            "https://bank.example/fints".into(),
+            "Musterbank".into(),
+            "kennung".into(),
+            String::new(),
+        )
+        .unwrap();
+    let id: i64 = {
+        let db = v.db().unwrap();
+        crate::vault::connections::store_state(&db, conn, r.state.as_ref().unwrap()).unwrap();
+        db.execute_batch(
+            "INSERT INTO account_groups(name) VALUES ('G');
+             INSERT INTO accounts(group_id, name, kind)
+             VALUES ((SELECT id FROM account_groups LIMIT 1), 'Giro', 'checking');",
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO booking_documents(account_id, title, pdf_bytes, source_url)
+             VALUES ((SELECT id FROM accounts LIMIT 1), 'Auszug', x'25', ?1)",
+            [&r.documents[0].source_url],
+        )
+        .unwrap();
+        db.last_insert_rowid()
+    };
+    v.delete_document(id).unwrap();
+    let state: String = v
+        .db()
+        .unwrap()
+        .query_row("SELECT state_json FROM bank_connections", [], |r| r.get(0))
+        .unwrap();
+
+    let (url, seen) = mock_bank_with(vec![EKA_NONE, KAU, EKA_10], statement_label);
+    let mut c = statements_connector(&url, &state, &["HKSAL", "HKEKA", "HKKAU"]);
+    let r = c.fetch(&statements_ctx()).await.unwrap();
+    assert_eq!(r.documents.len(), 1);
+    assert_eq!(
+        orders(&seen.lock().unwrap()),
+        ["HKEKA /", "HKKAU", "HKEKA 10/2026"]
+    );
 }
 
 #[tokio::test]
