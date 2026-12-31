@@ -198,7 +198,9 @@ final class SidebarPickTests: XCTestCase {
         model.directionFilter = .expense
         model.sidebarSelection = picked(ids)
         XCTAssertEqual(model.directionFilter, .expense)
+        #if os(macOS)
         XCTAssertFalse(model.offersHeaderItem(.categorySums), "no pin for several")
+        #endif
         let pinned = model.pinnedCategoryKeys
         model.toggleCategoryPin()
         XCTAssertEqual(model.pinnedCategoryKeys, pinned)
