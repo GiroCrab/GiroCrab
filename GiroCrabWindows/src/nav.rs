@@ -549,13 +549,6 @@ fn build_with(
             // an excluded user group keeps its own sum: its accounts count by
             // their own switch, like the core's `sum_own` (#1100, #1844)
             let own_rule = group.is_some_and(|g| !g.in_total);
-            let counts = |a: &Account| {
-                if own_rule {
-                    a.include_in_total && a.archived_unix.is_none()
-                } else {
-                    a.in_total
-                }
-            };
             // user groups without a search take the core's balances, which
             // include the counted subgroups; a search sums matching accounts
             // across this group and its visible subgroups; bank and account-type
@@ -563,6 +556,7 @@ fn build_with(
             let core = group.filter(|_| !searching);
             // no currency counts as EUR, codes upper case, like the core (#2154)
             let mut subtree_members: Vec<&Account> = members.iter().copied().collect();
+            let mut all_subtree_members: Vec<&Account> = members.iter().copied().collect();
             let mut skip_below: Option<i32> = None;
             for (sub_label, sub_group, sub_members) in &grouped_rows[gi + 1..] {
                 let sub_depth =
@@ -570,6 +564,7 @@ fn build_with(
                 if sub_depth <= depth {
                     break;
                 }
+                all_subtree_members.extend(sub_members.iter().copied());
                 if let Some(skip_depth) = skip_below {
                     if sub_depth > skip_depth {
                         continue;
@@ -584,6 +579,23 @@ fn build_with(
                 }
                 subtree_members.extend(sub_members.iter().copied());
             }
+            // A subtree of only order accounts shows evidence balances in the core,
+            // even while those accounts are outside the general money totals.
+            let evidence_orders = core.is_some()
+                && !all_subtree_members.is_empty()
+                && all_subtree_members
+                    .iter()
+                    .all(|a| a.kind == AccountKind::Order);
+            let counts = |a: &Account| {
+                if evidence_orders && a.kind == AccountKind::Order {
+                    return a.archived_unix.is_none();
+                }
+                if own_rule {
+                    a.include_in_total && a.archived_unix.is_none()
+                } else {
+                    a.in_total
+                }
+            };
             let counted: Vec<&Account> = subtree_members.into_iter().filter(|a| counts(a)).collect();
             // A never-reported member makes this sum incomplete, like main.rs (#3873).
             let subtree_unknown = counted.iter().any(|a| a.balance_unknown);
@@ -1783,6 +1795,30 @@ mod tests {
         assert_eq!(
             rows.iter().find(|r| r.key == "wealth").unwrap().amount,
             "10000 EUR"
+        );
+    }
+
+    #[test]
+    fn order_only_group_marks_unknown_evidence_balance_incomplete() {
+        let mut known = account(1, "Bestellung", "A", AccountKind::Order, 500);
+        known.user_group_uuid = Some("p".into());
+        known.in_total = false;
+        let mut unknown = account(2, "Bestellung offen", "A", AccountKind::Order, 0);
+        unknown.user_group_uuid = Some("c".into());
+        unknown.in_total = false;
+        unknown.balance_unknown = true;
+        let groups = [
+            user_group("p", "Bestellgruppen", None, 0, true, &[("EUR", 500)]),
+            user_group("c", "Untergruppe", Some("p"), 1, true, &[("EUR", 0)]),
+        ];
+        let accounts = [known, unknown];
+        let folded = HashSet::new();
+        let mut inp = input(&accounts, &[], &folded, GroupMode::Groups, "");
+        inp.user_groups = &groups;
+        let rows = build_with(&inp, &HashSet::new(), &money);
+        assert_eq!(
+            group_amount(&rows, "Bestellgruppen").as_deref(),
+            Some("500 EUR (unvollständig)")
         );
     }
 }

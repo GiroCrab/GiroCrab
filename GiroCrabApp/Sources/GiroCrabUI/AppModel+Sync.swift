@@ -1373,7 +1373,7 @@ extension AppModel {
     /// What the bank would not give is no success (#1627).
     private func logFinishedSync(_ s: SyncSummary, connection: BankConnection, source: SyncLogSource) {
         logSync(connectionID: connection.id, source: source, outcome: s.warnings.isEmpty ? .ok : .partial,
-                message: connection.connector == .tradeRepublic ? Self.syncLogMessage(s) : (s.warnings + s.hints).joined(separator: " / "),
+                message: connection.connector == .tradeRepublic ? Self.syncLogMessage(s) : Self.syncLogNotes(s),
                 imported: Int(s.transactionsImported))
     }
 

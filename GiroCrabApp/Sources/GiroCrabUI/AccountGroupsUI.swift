@@ -233,9 +233,7 @@ struct UserGroupHeader: View {
     private var groupTotals: some View {
         // One amount per currency, EUR last, stacked under the first one (#1844).
         let totals = model.displayUserGroupBalances(group, enabled: usedCreditIDs)
-        let unknown = Set(model.userGroupBalanceAccounts(group.uuid)
-            .filter(\.balanceUnknown)
-            .map { $0.currency.isEmpty ? "EUR" : $0.currency.uppercased() })
+        let unknown = AppModel.unknownCurrencyCodes(in: model.userGroupBalanceAccounts(group.uuid))
         return VStack(alignment: .trailing, spacing: 1) {
             ForEach(totals, id: \.currency) { total in
                 let isUnknown = unknown.contains(total.currency)

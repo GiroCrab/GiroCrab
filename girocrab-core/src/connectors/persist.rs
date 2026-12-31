@@ -2203,9 +2203,7 @@ fn store_fetch_inner(
         let mut open_cards: Vec<(i64, bool)> = Vec::new();
         if !visa && !data.adjust_balances {
             for acc in data.accounts.iter().filter(|a| {
-                a.balance_cents == 0
-                    && !data.balances_reported.contains(&a.external_ref)
-                    && !data.balances_unknown.contains(&a.external_ref)
+                a.balance_cents == 0 && !data.balances_reported.contains(&a.external_ref)
             }) {
                 let Some(&id) = account_ids.get(&acc.external_ref) else {
                     continue;
@@ -2914,6 +2912,7 @@ fn store_fetch_inner(
                 .optional()?,
             None => None,
         };
+        let mut duplicates = 0u32;
         // switched off at a bank that delivers documents: the log says so
         let documents_off = !documents_enabled && kind_delivers_documents(kind);
         let documents_incomplete = data.documents_incomplete;
@@ -2987,6 +2986,12 @@ fn store_fetch_inner(
                 None => false,
             };
             same_file += u32::from(stored_already);
+            // the log's count: content already stored, but not under this name (#4111)
+            if stored_already
+                && (d.source_url.is_empty() || !crate::documents::source_known(&tx, &d.source_url)?)
+            {
+                duplicates += 1;
+            }
             // without bytes (download failed) only a stored copy gets its account
             let added = if d.bytes.is_empty() || stored_already {
                 Ok(None)
@@ -3328,6 +3333,7 @@ fn store_fetch_inner(
             warnings,
             hints,
             documents_imported: documents_stored,
+            documents_duplicate: duplicates,
             security_transactions: data.security_transactions.len() as u32,
             holdings: data.holdings.len() as u32,
             history_incomplete: data.history_incomplete,
@@ -6180,5 +6186,58 @@ mod balance_unknown_tests {
             (missing.balance_cents, missing.balance_date.as_str()),
             (0, "")
         );
+    }
+
+    #[test]
+    fn unknown_new_card_is_derived_by_the_fetch_before_list_accounts() {
+        let dir = crate::test_support::TempDir::new("unknown-card-derive");
+        let v = crate::vault::Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![7u8; 32],
+        )
+        .unwrap();
+        let conn = v
+            .add_bank_connection(ConnectorKind::Easybank, "Karte".into(), "max".into())
+            .unwrap();
+        let mut card = account("card", 0, "");
+        card.kind = AccountKind::CreditCard;
+        let today = crate::dates::today_iso();
+        store_fetch(
+            &v,
+            ConnectorKind::Easybank,
+            conn,
+            FetchResult {
+                accounts: vec![card],
+                balances_unknown: vec!["card".into()],
+                transactions: vec![RemoteTransaction {
+                    account_ref: "card".into(),
+                    booking_date: today.clone(),
+                    amount_cents: -2_015,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let db = v.db().unwrap();
+        let (id, unknown, cents): (i64, bool, i64) = db
+            .query_row(
+                "SELECT id, balance_unknown, balance_cents FROM accounts WHERE external_ref = 'card'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert!(!unknown, "the derived open amount clears the unknown state");
+        assert_eq!(cents, -2_015);
+        drop(db);
+        let page = v
+            .list_transactions(crate::models::BookingFilter {
+                account_ids: vec![id],
+                with_balances: true,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(page.running_balances.len(), 1);
+        assert_eq!(page.running_balances[0].balance_cents, -2_015);
     }
 }

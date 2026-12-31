@@ -181,17 +181,17 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
         let Some(&local) = acc_map.get(&acc) else {
             continue;
         };
-        let mine: Option<(i64, i64, Option<String>)> = conn
+        let mine: Option<(i64, i64, i64, Option<String>)> = conn
             .query_row(
-                "SELECT updated_ms, created_ms, last_collected FROM mandates
+                "SELECT id, updated_ms, created_ms, last_collected FROM mandates
                  WHERE account_id = ?1 AND reference = ?2",
                 params![local, reference],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
         match mine {
             // edited after the other side deleted it: the edit wins, its collection stays known
-            Some((updated, created, last)) if updated > ms => {
+            Some((_, updated, created, last)) if updated > ms => {
                 if let Some((date, until)) = collected
                     && created < until
                 {
@@ -202,7 +202,8 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
                     )?;
                 }
             }
-            Some((_, _, last)) => {
+            Some((id, _, _, last)) => {
+                super::unclear::keep_of(conn, id, local, &reference, ms)?;
                 conn.execute(
                     "DELETE FROM mandates WHERE account_id = ?1 AND reference = ?2",
                     params![local, reference],

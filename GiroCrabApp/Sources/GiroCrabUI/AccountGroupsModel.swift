@@ -622,16 +622,25 @@ extension AppModel {
         // an excluded selection sums its own accounts (review point 1 on
         // #1100): the chart follows the header's own-sum rule, not the
         // effective flag that the group's exclusion has switched off
-        let ownSum = userGroups.first(where: { $0.uuid == uuid })?.inTotal == false
-        for (n, g) in userGroupSubtree(uuid).enumerated() {
+        let subtree = userGroupSubtree(uuid)
+        let ownSum = subtree.first?.inTotal == false
+        let evidence = !subtree.flatMap(\.accounts).isEmpty
+            && subtree.flatMap(\.accounts).allSatisfy { $0.kind == .order }
+        for (n, g) in subtree.enumerated() {
             if let d = skipBelow {
                 if g.depth > d { continue }
                 skipBelow = nil
             }
             if n > 0 && !g.includeInTotal { skipBelow = g.depth; continue }
-            accounts += ownSum
-                ? g.accounts.filter { $0.includeInTotal && !$0.isArchived }
-                : g.accounts.filter(\.inTotal)
+            if evidence {
+                // Like the core, an order-only subtree shows its evidence value:
+                // active order accounts count even when they are outside the total.
+                accounts += g.accounts.filter { $0.kind == .order && !$0.isArchived }
+            } else {
+                accounts += ownSum
+                    ? g.accounts.filter { $0.includeInTotal && !$0.isArchived }
+                    : g.accounts.filter(\.inTotal)
+            }
         }
         return accounts
     }

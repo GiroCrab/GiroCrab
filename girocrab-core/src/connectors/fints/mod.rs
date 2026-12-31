@@ -1864,6 +1864,11 @@ impl BankConnector for FinTsConnector {
         self.order_submitted
     }
 
+    fn approval_open_in_app(&self) -> bool {
+        let open = self.vop_resume.as_ref();
+        open.is_some_and(|(c, _)| c.kind == crate::connectors::ChallengeKind::DecoupledPush)
+    }
+
     fn new_order_id(&self) -> Option<String> {
         self.new_order_id.clone()
     }
