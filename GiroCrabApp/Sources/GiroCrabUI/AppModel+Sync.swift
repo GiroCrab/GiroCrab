@@ -718,6 +718,9 @@ extension AppModel {
                 : String(localized: "\(n) neue Dokumente aus dem Online-Archiv")
         }
         guard let n = s.postboxDocuments else {
+            if c.connector != .finTsGeneric {
+                return String(localized: "Kontoauszüge nicht abgerufen. Bitte QR-Code und Web-PIN von C24 prüfen.")
+            }
             return String(localized: "Postbox nicht abgerufen. Bitte Client-ID und Client-Secret der comdirect-API prüfen.")
         }
         return n == 0

@@ -133,6 +133,37 @@ fn switching_the_c24_account_selection_fetches_everything_again() {
 }
 
 #[test]
+fn a_newly_linked_c24_account_fetches_older_statements() {
+    let (_dir, v) = vault("girocrab-c24-new-account");
+    let c = connection(&v, "enablebanking:DE:C24");
+    let account = |number: &str| RemoteAccount {
+        external_ref: number.into(),
+        name: "Girokonto".into(),
+        owner: String::new(),
+        iban: String::new(),
+        account_number: number.into(),
+        currency: "EUR".into(),
+        kind: AccountKind::Checking,
+        balance_cents: 0,
+        balance_date: "2026-11-17".into(),
+    };
+    let fetch = |numbers: &[&str]| {
+        let data = FetchResult {
+            accounts: numbers.iter().map(|n| account(n)).collect(),
+            ..Default::default()
+        };
+        store_fetch(&v, ConnectorKind::EnableBanking, c, data).unwrap();
+    };
+    fetch(&["1"]);
+    v.set_setting(postbox_last_key(c), "2026-11-01".into())
+        .unwrap();
+    fetch(&["1"]);
+    assert!(v.get_setting(postbox_last_key(c)).unwrap().is_some());
+    fetch(&["1", "2"]);
+    assert_eq!(v.get_setting(postbox_last_key(c)).unwrap(), None);
+}
+
+#[test]
 fn postbox_and_statements_are_refused_while_document_retrieval_is_off() {
     let (_dir, v) = vault("girocrab-postbox-docs-off");
     let c = connection(&v, "fints:20041155");

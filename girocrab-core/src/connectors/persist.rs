@@ -1622,8 +1622,12 @@ fn store_fetch_inner(
             .find(|b| !b.is_empty())
             .unwrap_or_else(|| generic_bank_name.clone());
         super::account_selection::drop_accountless_entry(&tx, kind, connection_id, &data)?;
-        let (blocked_refs, pending_refs) =
-            super::account_selection::prepare(&tx, kind, connection_id, &data)?;
+        // documents alone say nothing about which accounts the bank has
+        let (blocked_refs, pending_refs) = if data.documents_only {
+            Default::default()
+        } else {
+            super::account_selection::prepare(&tx, kind, connection_id, &data)?
+        };
         let deferred = (!pending_refs.is_empty()
             && (dab_incarnation.is_none()
                 || data
@@ -1685,6 +1689,21 @@ fn store_fetch_inner(
             )?;
         }
         let mut account_ids: HashMap<String, i64> = HashMap::new();
+        let linked = |db: &rusqlite::Connection| -> CoreResult<std::collections::HashSet<i64>> {
+            let mut stmt = db.prepare(
+                "SELECT id FROM accounts
+                  WHERE connection_id = ?1 AND deleted_ms IS NULL AND archived_unix IS NULL",
+            )?;
+            let ids = stmt.query_map([connection_id], |r| r.get(0))?;
+            Ok(ids.collect::<Result<_, _>>()?)
+        };
+        let c24: bool = tx.query_row(
+            "SELECT connector = ?2 FROM bank_connections WHERE id = ?1",
+            params![connection_id, super::c24_postbox::C24_KEY],
+            |r| r.get(0),
+        )?;
+        let linked_before = linked(&tx)?;
+        let fetched_before = Vault::setting_inner(&tx, &postbox_last_key(connection_id))?.is_some();
         let mut reported_card_zeros = HashSet::new();
         let visa = kind == ConnectorKind::AmazonVisa;
         let visa_date = (visa && !data.simulated).then(crate::dates::today_iso);
@@ -2989,6 +3008,14 @@ fn store_fetch_inner(
         let postbox_listed =
             data.postbox_fetched || data.postbox_partial || !data.postbox_failed.is_empty();
         let postbox_documents = postbox_listed.then_some(postbox_added);
+        // A newly linked C24 account needs its older statements: forget the window.
+        let widen = c24 && fetched_before && !linked(&tx)?.is_subset(&linked_before);
+        if widen {
+            tx.execute(
+                "DELETE FROM settings WHERE key = ?1",
+                [postbox_last_key(connection_id)],
+            )?;
+        }
         if postbox_listed
             && Vault::postbox_done(
                 &tx,
@@ -2996,6 +3023,7 @@ fn store_fetch_inner(
                 &data.postbox_failed,
                 data.postbox_partial,
             )?
+            && !widen
         {
             tx.execute(
                 "INSERT INTO settings(key, value) VALUES (?1, ?2)
@@ -3101,7 +3129,7 @@ fn store_fetch_inner(
                     [id],
                 )?;
             }
-        } else {
+        } else if !data.documents_only {
             tx.execute(
                 "UPDATE bank_connections SET last_sync_unix = strftime('%s','now') WHERE id = ?1",
                 [connection_id],
@@ -3180,6 +3208,7 @@ fn store_fetch_inner(
         if documents_stored == 0
             && !documents_incomplete
             && !data.single_account
+            && !data.documents_only
             && documents_fetch_on(&db, connection_id).unwrap_or(false)
         {
             let _ = db.execute(
@@ -4056,11 +4085,14 @@ impl Vault {
         {
             let known = self.c24_known_documents()?;
             let all = self.c24_all_accounts(connection_id)?;
-            connector = Box::new(super::comdirect_postbox::FintsWithPostbox::with_source(
-                connector,
-                Box::new(super::c24_postbox::C24Postbox::new(known, all)),
-                since,
-            ));
+            connector = Box::new(
+                super::comdirect_postbox::FintsWithPostbox::with_source(
+                    connector,
+                    Box::new(super::c24_postbox::C24Postbox::new(known, all)),
+                    since,
+                )
+                .with_fallback_accounts(self.c24_fallback_accounts(connection_id)?),
+            );
         } else if !demo
             && is_ing_fints(&key_str)
             && let Some(since) = self.postbox_since(connection_id, &ctx, postbox, false)?
@@ -4256,6 +4288,34 @@ impl Vault {
             }
         }
         Ok(known)
+    }
+
+    /// The stored accounts of a C24 login, to assign its statements when the bookings
+    /// fail. Only what assigning needs: they are never stored back.
+    pub(crate) fn c24_fallback_accounts(
+        &self,
+        connection_id: i64,
+    ) -> CoreResult<Vec<super::RemoteAccount>> {
+        let db = self.db()?;
+        let mut st = db.prepare(
+            "SELECT external_ref, iban, account_number, currency, kind FROM accounts
+              WHERE connection_id = ?1 AND external_ref != '' AND access_revoked = 0
+                AND archived_unix IS NULL AND deleted_ms IS NULL",
+        )?;
+        let rows = st.query_map([connection_id], |r| {
+            Ok(super::RemoteAccount {
+                external_ref: r.get(0)?,
+                name: String::new(),
+                owner: String::new(),
+                iban: r.get(1)?,
+                account_number: r.get(2)?,
+                currency: r.get(3)?,
+                kind: AccountKind::from_str(&r.get::<_, String>(4)?),
+                balance_cents: 0,
+                balance_date: String::new(),
+            })
+        })?;
+        rows.collect::<Result<_, _>>().map_err(Into::into)
     }
 
     /// Keys of the C24 statements already stored (from `source_url`).

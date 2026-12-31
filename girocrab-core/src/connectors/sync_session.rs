@@ -353,12 +353,14 @@ impl SyncSession {
                         data.keep_only(only);
                     }
                     data.tan_medium_entered = f.tan_medium_entered;
+                    let documents_only = data.documents_only;
                     let summary = store_fetch(&self.vault, self.kind, f.connection_id, data)?;
                     // Done once stored, also with warnings (an account that failed, a list cut
                     // at its page limit): kept, every sync would ask for the whole period again,
                     // and for a TAN, without ever finishing. The warnings say what is missing;
                     // `request_full_history` asks for the period again.
                     if let Some(history) = &self.history
+                        && !documents_only
                         && !(self.kind == ConnectorKind::EnableBanking
                             && matches!(
                                 super::HistoryRange::parse(history),

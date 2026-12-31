@@ -620,6 +620,9 @@ pub struct RemoteSecurityTransaction {
 
 #[derive(Debug, Default, Clone)]
 pub struct FetchResult {
+    /// The bookings could not be fetched, only `documents` came: storing them must not
+    /// count as a sync of the login (no sync time, no pending history done).
+    pub documents_only: bool,
     /// More history is left for the next sync (securities activities and their documents).
     pub history_incomplete: bool,
     pub history_remaining: u32,

@@ -213,7 +213,11 @@ fn qr_challenge(token: &str) -> CoreResult<Challenge> {
     Ok(Challenge {
         kind: ChallengeKind::DecoupledPush,
         title: tr("QR-Code mit der C24-App scannen").into(),
-        message: tr("Scannen Sie den Code mit der C24-App. Er wechselt alle paar Sekunden.").into(),
+        message: if cfg!(any(target_os = "ios", target_os = "android")) {
+            tr("Scannen Sie den Code mit der C24-App auf einem zweiten Handy. Er wechselt alle paar Sekunden. Auf Mobilgeräten geht das nur mit zwei Handys.")
+        } else {
+            tr("Scannen Sie den Code mit der C24-App. Er wechselt alle paar Sekunden.")
+        }.into(),
         method_name: METHOD.into(),
         redirect_url: None,
         image: Some(png(&code)),
@@ -428,7 +432,7 @@ impl PostboxSource for C24Postbox {
             account_ref: String::new(),
             booking_external_id: None,
             title: format!("{} {}", tr("Kontoauszug"), date.get(..7)?),
-            doc_type: "statement".into(),
+            doc_type: "kontoauszug".into(),
             mime_type: "application/pdf".into(),
             file_name,
             bytes: Vec::new(),

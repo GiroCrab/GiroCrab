@@ -1305,6 +1305,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Scannen Sie den Code mit der C24-App. Er wechselt alle paar Sekunden." => {
             "Scan the code with the C24 app. It changes every few seconds."
         }
+        "Scannen Sie den Code mit der C24-App auf einem zweiten Handy. Er wechselt alle paar Sekunden. Auf Mobilgeräten geht das nur mit zwei Handys." => {
+            "Scan the code with the C24 app on a second phone. It changes every few seconds. On mobile devices this only works with two phones."
+        }
         "Web-PIN eingeben" => "Enter web PIN",
         "Gescannt. Geben Sie jetzt Ihre C24 Web-PIN ein, Sie haben dafür etwa 25 Sekunden." => {
             "Scanned. Now enter your C24 web PIN, you have about 25 seconds."
@@ -1403,6 +1406,9 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Umsätze und Salden sind schon abgerufen. Wenn Sie diese Freigabe auslassen, fehlen nur die Dokumente. Abbrechen verwirft den ganzen Abruf." => {
             "Bookings and balances are already fetched. If you skip this approval, only the documents are missing. Cancelling discards the whole fetch."
+        }
+        "Die Umsätze konnten nicht abgerufen werden. Mit dieser Freigabe werden nur die Dokumente geladen." => {
+            "The bookings could not be fetched. This approval only loads the documents."
         }
         "Die Freigabe ist abgelaufen." => "The approval has expired.",
         "Freigabe ausgelassen, die Dokumente wurden nicht geladen." => {

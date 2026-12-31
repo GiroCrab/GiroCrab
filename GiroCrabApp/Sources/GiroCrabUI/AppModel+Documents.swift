@@ -185,11 +185,16 @@ extension AppModel {
     }
     #endif
 
+    private func c24Connection(_ account: Account) -> BankConnection? {
+        connections.first { $0.id == account.connectionId && connectionKey($0) == "enablebanking:DE:C24" }
+    }
+
     func canFetchStatements(_ account: Account) -> Bool {
         // BHW loans have statements in the mailbox too (annual statement of the loan).
         guard let c = account.connector, account.kind != .loan || c == .bhw else { return false }
         // switched off per connection (bank connection dialog): the core would refuse it
         if let cid = account.connectionId, documentsOffConnectionIDs.contains(cid) { return false }
+        if c24Connection(account) != nil { return !account.isArchived }
         if c == .advanzia {
             return !isDemo && account.connectionId != nil
                 && (account.kind == .creditCard || account.kind == .savings) && !account.isArchived
@@ -226,6 +231,12 @@ extension AppModel {
         guard syncingConnectionID == nil,
               let cid = account.connectionId,
               let connection = connections.first(where: { $0.id == cid }) else { return }
+        // C24 books through Enable Banking, its statements come from the web banking
+        if c24Connection(account) != nil {
+            if !comdirectPostboxEnabled(cid) { setComdirectPostbox(cid, true) }
+            fetchComdirectPostbox(connection)
+            return
+        }
         if connection.connector == .advanzia {
             guard let pin = pinVault() else { return }
             withFreshBankingPolicy { [self] in
