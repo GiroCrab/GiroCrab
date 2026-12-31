@@ -163,6 +163,9 @@
 //! - 83: `hidden_part_tags`, the tags of entries a booking does not show at the moment (#3974).
 //! - 84: `mandate_deletions.last_collected` and `collected_ms` (the deletion it belongs to): a
 //!   deleted mandate that a merge brings back is still known as collected.
+//! - 85: `document_sources` (#4111): further bank `source_url`s of a stored document whose
+//!   content a fetch finds already stored (written from #4212 on); removed with the document,
+//!   not merged.
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -263,6 +266,7 @@ const STEPS: &[Step] = &[
     Step::Hook(crate::tags::part_stamps),       // 82 (#2773)
     Step::Sql(crate::tags::HIDDEN_PART_TAGS),   // 83 (#3974)
     Step::Hook(crate::mandates::deletions_keep_the_collection), // 84
+    Step::Sql(crate::documents::SOURCES_SCHEMA), // 85 (#4111)
 ];
 
 fn advanzia_category_provenance(conn: &Connection) -> CoreResult<()> {
@@ -1780,7 +1784,7 @@ pub(crate) mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 84);
+        assert_eq!(SCHEMA_VERSION, 85);
     }
 
     /// A vault written by schema 55 with a pair from the switch to camt whose
