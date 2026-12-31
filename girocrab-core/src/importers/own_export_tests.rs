@@ -185,6 +185,12 @@ fn other_exports_keep_their_columns() {
     assert_eq!(rows[0].iban, IBAN);
     assert_eq!(rows[0].bic, "BYLADEM1001");
     assert_eq!(rows[0].category_path(), ["Haus", "Garten"]);
+    // the columns of the own export, but with German dates: „Konto“ is the counterparty's
+    let rows = parse_csv_export(&format!(
+        "Datum;Konto;Name;Verwendungszweck;Betrag;Währung\n02.01.2026;{IBAN};Markt;Einkauf;-1,00;EUR\n"
+    ))
+    .unwrap();
+    assert_eq!(rows[0].iban, IBAN);
 }
 
 fn categorise(v: &Vault, booking: i64, name: &str) {
@@ -292,6 +298,54 @@ fn bookings_that_differ_only_in_their_reference_are_both_found() {
     }
     for iban in [false, true] {
         assert_eq!(import(&v, id, export(&v, id, iban)), 0);
+    }
+}
+
+/// The first lines are equal, one is the whole purpose of the other booking.
+#[test]
+fn a_shortened_purpose_never_brings_the_category_of_another_booking() {
+    for newest_first in [false, true] {
+        let (_dir, v, id) = vault();
+        for (n, text) in ["Einkauf\nBeleg 2", "Einkauf"].into_iter().enumerate() {
+            let booking = add(&v, id, ["Markt", "", text], "2026-01-02", -1_000);
+            categorise(&v, booking, &format!("Kategorie {n}"));
+        }
+        let before = content(&v);
+        let order = BookingCsvRequest {
+            newest_first,
+            ..Default::default()
+        };
+        assert_eq!(import(&v, id, export_with(&v, id, false, order)), 0);
+        assert_eq!(content(&v), before, "newest first: {newest_first}");
+    }
+}
+
+/// The stored import key can come from other texts than the booking has now.
+#[test]
+fn an_older_import_key_does_not_decide_which_booking_it_is() {
+    let (_dir, v, id) = vault();
+    for (n, text) in ["Rate A MREF: M-1", "Rate B MREF: M-2"]
+        .into_iter()
+        .enumerate()
+    {
+        let booking = add(&v, id, ["Max", IBAN, text], "2026-01-02", -1_000);
+        categorise(&v, booking, &format!("Kategorie {n}"));
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE transactions SET import_fp = ?2 WHERE id = ?1",
+                rusqlite::params![booking, format!("key-{n}")],
+            )
+            .unwrap();
+    }
+    let before = content(&v);
+    for (newest_first, iban) in [(false, false), (true, false), (true, true)] {
+        let order = BookingCsvRequest {
+            newest_first,
+            ..Default::default()
+        };
+        assert_eq!(import(&v, id, export_with(&v, id, iban, order)), 0);
+        assert_eq!(content(&v), before, "newest first: {newest_first}");
     }
 }
 

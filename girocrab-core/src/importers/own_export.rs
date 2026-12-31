@@ -36,15 +36,24 @@ pub(super) struct Layout;
 
 impl Layout {
     /// Recognises the export by its header and corrects the meaning of its columns: „Konto“ and
-    /// „Bank“ are the own ones, not the counterparty's.
-    pub(super) fn detect(headers: &[String], cols: &mut [Option<Field>]) -> Option<Self> {
+    /// „Bank“ are the own ones, not the counterparty's. `rows`: the lines below the header. Other
+    /// programs name the same columns, but write no ISO dates into a German file.
+    pub(super) fn detect(
+        headers: &[String],
+        cols: &mut [Option<Field>],
+        rows: &[Vec<String>],
+    ) -> Option<Self> {
         let mut left = headers.iter().peekable();
         for (name, required) in COLUMNS {
             if left.next_if(|h| *h == name).is_none() && required {
                 return None;
             }
         }
-        if left.next().is_some() {
+        let iso = |r: &Vec<String>| {
+            let date = r.first().map_or("", |d| d.trim());
+            date.is_empty() || crate::dates::parse_iso(date).is_some()
+        };
+        if left.next().is_some() || !rows.iter().all(iso) {
             return None;
         }
         for (header, col) in headers.iter().zip(cols) {
@@ -87,10 +96,8 @@ struct Stored {
     /// For each of `names`, the whole purpose and only its first line.
     whole: [String; 2],
     first_line: [String; 2],
-    name: String,
+    id: i64,
     iban: String,
-    purpose: String,
-    end_to_end: String,
     currency: String,
     amount_cents: i64,
     parts: Vec<i64>,
@@ -100,7 +107,6 @@ struct Stored {
 
 impl Stored {
     fn wrote(&self, row: &MmRow, first_line: bool) -> bool {
-        let same_iban = normalize_iban(&self.iban) == row.iban;
         let purposes = if first_line {
             &self.first_line
         } else {
@@ -111,7 +117,7 @@ impl Stored {
             && if row.iban.is_empty() {
                 self.names.contains(&row.name)
             } else {
-                same_iban
+                self.iban == row.iban
             }
     }
 
@@ -140,8 +146,8 @@ impl Stored {
     }
 }
 
-/// Gives the rows of an own export the stored texts of the booking in `target` they were written
-/// from, and joins the lines of a split booking, so that the import finds each booking again.
+/// Finds the booking in `target` each row of an own export was written from (`stored_id`) and
+/// joins the lines of a split booking.
 /// Name and purpose have to be the exported ones: a row without such a booking stays as it is
 /// and becomes a new one, since a booking twice is seen and a lost one is not.
 pub(super) fn restore_stored(
@@ -158,27 +164,31 @@ pub(super) fn restore_stored(
     // The whole purposes of all rows first: a first line can be the whole purpose of another one.
     for first_line in [false, true] {
         for i in 0..rows.len() {
-            if joined[i] || !rows[i].own_export {
+            if joined[i] || rows[i].stored_id.is_some() {
                 continue;
             }
             let Some(day) = stored.get_mut(&rows[i].booking_date) else {
                 continue;
             };
-            // up to the next line that belongs to a booking already
-            let end = (i..rows.len())
-                .find(|&n| joined[n] || !rows[n].own_export)
-                .unwrap_or(rows.len());
+            // as many lines as a split booking of that day has, up to the next one found already
+            let most = day.iter().map(|s| s.parts.len()).max().unwrap_or(0).max(1);
+            let last = rows.len().min(i + most);
+            let end = (i..last)
+                .find(|&n| joined[n] || rows[n].stored_id.is_some())
+                .unwrap_or(last);
             let mut hit: Option<(usize, usize)> = None;
             let mut alike = 0;
             for (n, s) in day.iter().enumerate() {
-                if !s.wrote(&rows[i], first_line) {
+                let fits = s.wrote(&rows[i], first_line);
+                if !fits && !s.wrote(&rows[i], !first_line) {
                     continue;
                 }
                 let Some(lines) = s.lines(&rows[i..end]) else {
                     continue;
                 };
+                // in either form: the file does not say which one it was written in
                 alike += usize::from(!s.deleted);
-                if !s.used && hit.is_none_or(|(_, most)| lines > most) {
+                if fits && !s.used && hit.is_none_or(|(_, most)| lines > most) {
                     hit = Some((n, lines));
                 }
             }
@@ -193,11 +203,7 @@ pub(super) fn restore_stored(
                 row.note.clear();
             }
             row.amount_cents = s.amount_cents;
-            row.name.clone_from(&s.name);
-            row.iban.clone_from(&s.iban);
-            row.purpose.clone_from(&s.purpose);
-            row.end_to_end.clone_from(&s.end_to_end);
-            row.own_export = false;
+            row.stored_id = Some(s.id);
             joined[i + 1..i + lines].fill(true);
         }
     }
@@ -229,12 +235,12 @@ fn stored_by_day(
     let mut out: HashMap<String, Vec<Stored>> = HashMap::new();
     let mut q = conn.prepare(
         "SELECT id, booking_date, counterparty, counterparty_iban, purpose, currency, amount_cents,
-                end_to_end_id, deleted_ms IS NOT NULL
+                deleted_ms IS NOT NULL
            FROM transactions WHERE account_id = ?1 ORDER BY deleted_ms IS NOT NULL, id",
     )?;
     let mut found = q.query([account])?;
     while let Some(r) = found.next()? {
-        let (booking, day): (i64, String) = (r.get(0)?, r.get(1)?);
+        let (id, day): (i64, String) = (r.get(0)?, r.get(1)?);
         if !days.contains(day.as_str()) {
             continue;
         }
@@ -253,15 +259,13 @@ fn stored_by_day(
             whole: written(false),
             first_line: written(true),
             names: [read(&shown), read(&name)],
-            iban: r.get(3)?,
+            iban: normalize_iban(&r.get::<_, String>(3)?),
             currency: r.get(5)?,
             amount_cents: r.get(6)?,
-            end_to_end: r.get(7)?,
-            deleted: r.get(8)?,
-            parts: parts.remove(&booking).unwrap_or_default(),
+            deleted: r.get(7)?,
+            parts: parts.remove(&id).unwrap_or_default(),
             used: false,
-            name,
-            purpose,
+            id,
         });
     }
     Ok(out)

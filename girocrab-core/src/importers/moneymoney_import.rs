@@ -68,9 +68,11 @@ pub struct MmRow {
     /// The export may mix currencies of one login ([`super::account_export`]): into an account
     /// go only the rows of its currency.
     pub(crate) one_currency_only: bool,
-    /// From GiroCrab's own CSV export, and no booking of the target was found for it
-    /// ([`super::own_export`]): it is new, never one that merely looks alike.
+    /// From GiroCrab's own CSV export ([`super::own_export`]): it is the booking `stored_id`,
+    /// never one that merely looks alike.
     pub(crate) own_export: bool,
+    /// The booking of the target account this row of an own export was written from.
+    pub(crate) stored_id: Option<i64>,
     /// Parts of a split booking (database import, #877): the row is stored as a
     /// GiroCrab split booking. Empty = no split.
     pub splits: Vec<MmSplit>,
@@ -492,7 +494,7 @@ pub fn parse_csv_export(text: &str) -> CoreResult<Vec<MmRow>> {
     let account_export =
         super::account_export::Layout::detect(&headers, &mut cols, &rows[hi + 1..]);
     let moneystats = super::moneystats::Layout::detect(&headers, &mut cols);
-    let own_export = super::own_export::Layout::detect(&headers, &mut cols);
+    let own_export = super::own_export::Layout::detect(&headers, &mut cols, &rows[hi + 1..]);
     let booking_text_columns =
         ["beschreibung", "transaktionstyp"].map(|name| headers.iter().position(|h| h == name));
     let mut out = Vec::new();
@@ -1319,6 +1321,17 @@ fn match_unused<R: Borrow<MmRow>>(
     used: &mut [bool],
 ) -> Vec<Option<usize>> {
     let mut out: Vec<Option<usize>> = vec![None; rows.len()];
+    if rows.iter().any(|r| r.borrow().stored_id.is_some()) {
+        let by_id: HashMap<i64, usize> = existing
+            .iter()
+            .enumerate()
+            .map(|(j, e)| (e.id, j))
+            .collect();
+        for (hit, r) in out.iter_mut().zip(rows) {
+            let known = r.borrow().stored_id.and_then(|id| by_id.get(&id).copied());
+            *hit = known.filter(|&j| !std::mem::replace(&mut used[j], true));
+        }
+    }
     let e2e_key =
         |date: &str, cents: i64, id: Option<&str>| id.map(|id| format!("{date}|{cents}|{id}"));
     let mut pass = |row_key: &dyn Fn(&MmRow) -> Option<String>,
