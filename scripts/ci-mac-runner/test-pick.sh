@@ -9,8 +9,8 @@ cat > "$tmp/gh" <<'GH'
 case "$*" in *"/labels?"*) echo bug; [ "$FAKE" != off ] || echo mac-runner-aus; exit ;; esac
 case "$2" in
   */workflows/*status=in_progress*) echo 1 ;;
-  */workflows/*) ;;
   */workflows/*status=queued*) [ "$FAKE" != both ] || echo 1 ;;
+  */workflows/*) ;;
   */runs/1/jobs*) case "$FAKE" in
     busy) echo "42 in_progress 60" ;;
     nearly|both) echo "42 in_progress 700" ;;
