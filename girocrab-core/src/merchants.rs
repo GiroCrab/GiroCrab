@@ -1168,11 +1168,17 @@ pub(crate) fn custom_key(uuid: &str) -> String {
     format!("u:{uuid}")
 }
 
+/// A literal (non-canonicalised) match keeps precedence over canonical-only matches,
+/// even when the canonical spelling is one character longer (`uber` vs `ueber`).
+const RAW_MATCH_BONUS: usize = 1_000_000;
+
 /// An own merchant, ready for matching.
 struct CustomEntry {
     key: String,
     name: String,
     needles: Vec<String>,
+    /// The search words as the user entered them, before boilerplate canonicalisation.
+    raw_needles: Vec<String>,
     /// The bundled merchant it was copied from ("Bearbeiten" of a bundled one):
     /// logo, colour, kind and the securities check come from there.
     base: Option<&'static Entry>,
@@ -1187,27 +1193,58 @@ impl CustomEntry {
     /// none matches. A copy of a stock entry keeps the bundled securities check, so a
     /// surname ("Max Bayer") does not turn into the share: a securities hint, or a legal
     /// form right after a whole-word match. `text` and `ctx` come from [`normalise_words`].
-    fn matched_in(&self, text: &str, ctx: &str, min_len: usize) -> Option<&str> {
+    fn matched_in(
+        &self,
+        text: &str,
+        ctx: &str,
+        raw_text: &str,
+        raw_ctx: &str,
+        min_len: usize,
+    ) -> Option<&str> {
+        self.best_match(&self.raw_needles, raw_text, raw_ctx, min_len, true)
+            .or_else(|| self.best_match(&self.needles, text, ctx, min_len, false))
+            .map(|n| n.as_str())
+    }
+
+    fn best_match<'a>(
+        &self,
+        needles: &'a [String],
+        haystack: &str,
+        context: &str,
+        min_len: usize,
+        skip_standalone_uber: bool,
+    ) -> Option<&'a String> {
         let stock = self.base.filter(|e| e.kind == K::Stock);
-        let listed = stock.is_some_and(|e| securities_hint(e, ctx));
-        self.needles
+        let listed = stock.is_some_and(|e| securities_hint(e, context));
+        needles
             .iter()
+            .filter(|n| !(skip_standalone_uber && matches!(n.trim(), "uber" | "über" | "ueber")))
             .filter(|n| n.chars().count() >= min_len)
             .filter(|n| {
-                let mut at = word_starts(text, n);
+                let mut at = word_starts(haystack, n);
                 if stock.is_none() || listed {
                     at.next().is_some()
                 } else {
-                    at.any(|i| legal_form_at(text, i + n.len()))
+                    at.any(|i| legal_form_at(haystack, i + n.len()))
                 }
             })
             .max_by_key(|n| n.chars().count())
-            .map(String::as_str)
     }
 
-    /// Length of [`matched_in`](Self::matched_in), the measure among own merchants.
-    fn longest_in(&self, text: &str, ctx: &str, min_len: usize) -> Option<usize> {
-        self.matched_in(text, ctx, min_len)
+    /// Literal matches outrank canonical-only matches of the same length; among own merchants
+    /// the longest match wins (with the older entry staying first on a tie).
+    fn longest_in(
+        &self,
+        text: &str,
+        ctx: &str,
+        raw_text: &str,
+        raw_ctx: &str,
+        min_len: usize,
+    ) -> Option<usize> {
+        if let Some(raw) = self.best_match(&self.raw_needles, raw_text, raw_ctx, min_len, true) {
+            return Some(RAW_MATCH_BONUS + raw.chars().count());
+        }
+        self.best_match(&self.needles, text, ctx, min_len, false)
             .map(|n| n.chars().count())
     }
 
@@ -1286,6 +1323,7 @@ impl MerchantRules {
                 key: custom_key(&c.uuid),
                 name: c.name.clone(),
                 needles: c.needles.iter().flat_map(|n| needle_variants(n)).collect(),
+                raw_needles: c.needles.clone(),
                 base: entry_by_key(&c.based_on),
             })
             .collect();
@@ -1437,7 +1475,7 @@ impl MerchantRules {
         if let Some(c) = self.best_custom(|c| {
             c.base
                 .filter(|b| subs.contains(&b.key))
-                .and_then(|_| c.longest_in(&t.wctx, &t.wctx, 0))
+                .and_then(|_| c.longest_in(&t.wctx, &t.wctx, &t.raw_wctx, &t.raw_wctx, 0))
         }) {
             return Some(c.info());
         }
@@ -1477,7 +1515,7 @@ impl MerchantRules {
         };
         let shop_in = |c: &CustomEntry, text: &str| {
             (c.kind() != K::PaymentService)
-                .then(|| c.longest_in(text, &t.wctx, 0))
+                .then(|| c.longest_in(text, &t.wctx, text, &t.raw_wctx, 0))
                 .flatten()
         };
         if let Some(c) = self
@@ -1501,7 +1539,7 @@ impl MerchantRules {
         // merchant). An empty purpose never retries: nested processors would double the work.
         let named_again = match own {
             // by any of its search words, not only the one in the counterparty
-            Some(c) => c.matched_in(&t.wpu, &t.wctx, 0).is_some(),
+            Some(c) => c.matched_in(&t.wpu, &t.wctx, &t.raw_wpu, &t.raw_wctx, 0).is_some(),
             None => needle_in(&t.pu, needle),
         };
         behind_processor(counterparty).map(|shop| {
@@ -1524,9 +1562,9 @@ impl MerchantRules {
         // Own merchants come first wherever the bundled table looks (#1373). A copy keeps
         // what its original does about matching: a copy of a payment processor still
         // looks behind it, a copy of a sub-brand still wins over the parent company.
-        if let Some(c) = self.best_custom(|c| c.longest_in(&t.wcp, &t.wctx, 0)) {
+        if let Some(c) = self.best_custom(|c| c.longest_in(&t.wcp, &t.wctx, &t.raw_wcp, &t.raw_wctx, 0)) {
             if c.kind() == K::PaymentService
-                && let Some(needle) = c.matched_in(&t.wcp, &t.wctx, 0)
+                && let Some(needle) = c.matched_in(&t.wcp, &t.wctx, &t.raw_wcp, &t.raw_wctx, 0)
                 && let Some(real) = self.look_behind(needle, Some(c), counterparty, purpose, &t)
             {
                 return real;
@@ -1566,9 +1604,9 @@ impl MerchantRules {
         let no_counterparty = counterparty.trim().is_empty();
         if let Some(c) = self.best_custom(|c| {
             if matches!(c.kind(), K::Etf | K::Crypto | K::Stock | K::PaymentService) {
-                c.longest_in(&t.wpu, &t.wctx, 0)
+                c.longest_in(&t.wpu, &t.wctx, &t.raw_wpu, &t.raw_wctx, 0)
             } else if no_counterparty {
-                c.longest_in(&t.wpu, &t.wctx, 4)
+                c.longest_in(&t.wpu, &t.wctx, &t.raw_wpu, &t.raw_wctx, 4)
             } else {
                 None
             }
@@ -1598,6 +1636,13 @@ struct Texts {
     wcp: String,
     wpu: String,
     wctx: String,
+    // Normalised but not boilerplate-canonicalised, for literal user needles.
+    raw_cp: String,
+    raw_pu: String,
+    raw_ctx: String,
+    raw_wcp: String,
+    raw_wpu: String,
+    raw_wctx: String,
 }
 
 /// German „Zahlung über Lastschrift“ appears both with the umlaut
@@ -1651,36 +1696,50 @@ fn canonicalise_needle(s: &str) -> String {
 /// matches the canonicalised booking text (CodeRabbit 5080686577).
 fn needle_variants(s: &str) -> Vec<String> {
     let canonical = canonicalise_needle(s);
-    if canonical == s {
+    let mut variants = if canonical == s {
         vec![s.to_string()]
     } else {
         vec![s.to_string(), canonical]
+    };
+    // Hyphen-edged partials of the boilerplate keep matching the canonical text:
+    // `zahlung-` against `zahlung ueber …`, `-lastschrift` against `… lastschrift`.
+    if s.ends_with('-') && s.trim_end_matches('-') == "zahlung" {
+        variants.push("zahlung ".to_string());
     }
+    if s.starts_with('-') && s.trim_start_matches('-') == "lastschrift" {
+        variants.push(" lastschrift".to_string());
+    }
+    variants
 }
 
 impl Texts {
     fn new(counterparty: &str, purpose: &str, own: bool) -> Self {
         let counterparty = without_mail_local_parts(counterparty);
         let purpose = without_mail_local_parts(purpose);
-        let (cp, pu) = (
-            canonicalise_booking_text(&normalise(&counterparty)),
-            canonicalise_booking_text(&normalise(&purpose)),
-        );
-        let (wcp, wpu) = if own {
-            (
-                canonicalise_booking_text(&normalise_words(&counterparty)),
-                canonicalise_booking_text(&normalise_words(&purpose)),
-            )
+        let raw_cp = normalise(&counterparty);
+        let raw_pu = normalise(&purpose);
+        let cp = canonicalise_booking_text(&raw_cp);
+        let pu = canonicalise_booking_text(&raw_pu);
+        let (raw_wcp, raw_wpu) = if own {
+            (normalise_words(&counterparty), normalise_words(&purpose))
         } else {
             (String::new(), String::new())
         };
+        let wcp = canonicalise_booking_text(&raw_wcp);
+        let wpu = canonicalise_booking_text(&raw_wpu);
         Self {
             ctx: format!("{cp} {pu}"),
             wctx: format!("{wcp} {wpu}"),
+            raw_ctx: format!("{raw_cp} {raw_pu}"),
+            raw_wctx: format!("{raw_wcp} {raw_wpu}"),
             cp,
             pu,
             wcp,
             wpu,
+            raw_cp,
+            raw_pu,
+            raw_wcp,
+            raw_wpu,
         }
     }
 }
@@ -2523,6 +2582,28 @@ mod tests {
                 assert_ne!(uber.resolve(cp, boilerplate).key, "u:u1");
             }
         }
+    }
+
+    #[test]
+    fn custom_boilerplate_spellings_and_hyphen_edges_keep_their_owner() {
+        // The older ASCII merchant must still win for the ASCII booking, while the newer
+        // `ueber` spelling wins for its own booking even though both canonicalise alike.
+        let r = rules(
+            &[
+                ("a", "Alt", &["zahlung uber lastschrift"], ""),
+                ("b", "Neu", &["zahlung ueber lastschrift"], ""),
+            ],
+            &[],
+            true,
+        );
+        assert_eq!(r.resolve("ZAHLUNG UBER LASTSCHRIFT", "").key, "u:a");
+        assert_eq!(r.resolve("ZAHLUNG UEBER LASTSCHRIFT", "").key, "u:b");
+        // A user's hyphen-edged partial still matches the canonical boilerplate; the
+        // standalone ambiguous word remains excluded by the canonical text.
+        let left = rules(&[("l", "Links", &["zahlung-"], "")], &[], true);
+        let right = rules(&[("r", "Rechts", &["-lastschrift"], "")], &[], true);
+        assert_eq!(left.resolve("ZAHLUNG UBER LASTSCHRIFT", "").key, "u:l");
+        assert_eq!(right.resolve("ZAHLUNG UBER LASTSCHRIFT", "").key, "u:r");
     }
 
     #[test]
