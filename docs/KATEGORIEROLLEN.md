@@ -54,9 +54,10 @@ Wähle die Kategorie und prüfe **Rolle in Auswertungen**.
 | --- | --- |
 | Neutral | Umbuchungen. Beim Datenbankimport auch Kategorien, die in der Quelle von Diagrammen ausgeschlossen sind. |
 | Investment | Neue Kategorien, in denen alle Buchungen Geldanlagen sind, etwa „Geldanlage“ mit lauter Sparplänen. Außerdem „Wertpapierverkäufe“ sowie „Wertpapieranlage“ und „ETF-Sparpläne“ unter „Sparen & Anlegen“ oder „Sparen & Investieren“. |
-| Einkommen | Neue Kategorien, in denen mehr Geld ankommt als abgeht, und zwar in jeder Währung und auch in jeder Unterkategorie, die die Rolle erbt. |
+| Einkommen | Neue Kategorien, in denen mehr Geld ankommt als abgeht, und zwar in jeder Währung und auch in jeder Unterkategorie, die die Rolle erbt und Buchungen hat. |
 
-Alle anderen Kategorien erben ihre Rolle oder zählen als Konsum. Das gilt auch, wenn
+Erbt eine Kategorie eine Rolle, die du gewählt hast, bekommt sie weder Investment noch
+Einkommen. Alle anderen Kategorien erben ihre Rolle oder zählen als Konsum. Das gilt auch, wenn
 eine Kategorie neben Sparplänen andere Buchungen enthält, zum Beispiel Gebühren.
 
 ## Wie entscheidet GiroCrab?
