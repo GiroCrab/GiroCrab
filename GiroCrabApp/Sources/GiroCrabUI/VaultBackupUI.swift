@@ -4,7 +4,10 @@ import UniformTypeIdentifiers
 /// Rules and names for „Tresor sichern …“ (see `AppModel+Backup.swift`).
 enum VaultBackup {
     static let minPasswordLength = 8
-    static let contentType = UTType(filenameExtension: "girocrab-backup", conformingTo: .data) ?? .data
+    static let fileExtension = "girocrab-backup"
+    /// Declared with that extension in `Xcode/LaunchInfo.plist` and `package-macos-app.sh`: for an
+    /// undeclared (dynamic) type the macOS save panel adds the extension a second time.
+    static let contentType = UTType(exportedAs: "de.girocrab.backup", conformingTo: .data)
 
     /// Long enough and typed the same twice.
     static func acceptable(_ password: String, repeated: String) -> Bool {
@@ -27,7 +30,7 @@ enum VaultBackup {
     /// E.g. "GiroCrab-Sicherung 2026-11-15.girocrab-backup".
     static func fileName(date: Date = .now) -> String {
         let day = date.formatted(.iso8601.year().month().day())
-        return "GiroCrab-Sicherung \(day).girocrab-backup"
+        return "GiroCrab-Sicherung \(day).\(fileExtension)"
     }
 }
 
@@ -55,13 +58,22 @@ enum VaultBackupStep: Identifiable {
     var document: VaultBackupDocument?
     var exporting = false
     var importing = false
+    /// Confirmed with a password, handed on when the sheet has closed.
+    var restore: RestoreRequest?
 }
 
 struct VaultBackupSection: View {
     @Environment(VaultBackupFlow.self) private var flow
+    @Environment(AppModel.self) private var model
+    @AppStorage(AppModel.vaultBackedUpKey, store: AppDefaults.store) private var backedUp = false
 
     var body: some View {
         Section {
+            if model.showsBackupHint(backedUp: backedUp) {
+                Label("Sichern Sie Ihren Tresor. Geht der Schlüssel dieses Geräts verloren, lässt sich der Tresor ohne Sicherung oder passenden Schlüssel nicht öffnen. Den Schlüssel zu kopieren ist keine Sicherung.", systemImage: "exclamationmark.shield")
+                    .appFont(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Button("Tresor sichern …", systemImage: "externaldrive.badge.plus") { flow.step = .backup }
             Button("Tresor wiederherstellen …", systemImage: "clock.arrow.circlepath") { flow.importing = true }
             Text("Die Sicherung enthält alle Konten, Buchungen, Kategorien, Regeln und Einstellungen des Tresors, verschlüsselt mit einem Passwort Ihrer Wahl. Sie lässt sich auf jedem Gerät wiederherstellen, auch ohne diesen Schlüsselbund – aber nicht ohne das Passwort.")
@@ -75,6 +87,7 @@ struct VaultBackupSection: View {
 private struct VaultBackupPresenter: ViewModifier {
     @Environment(AppModel.self) private var model
     @State private var flow = VaultBackupFlow()
+    @State private var restoreRequest: RestoreRequest?
 
     private var backupAllowed: Bool {
         model.hasOwnVault && !AppDefaults.store.bool(forKey: PrivacyMode.enabledKey)
@@ -84,7 +97,8 @@ private struct VaultBackupPresenter: ViewModifier {
         @Bindable var flow = flow
         content
             .environment(flow)
-            .capturableSheet(item: $flow.step) { step in
+            // the question what gets replaced comes once the password sheet is gone
+            .capturableSheet(item: $flow.step, onDismiss: { restoreRequest = flow.restore; flow.restore = nil }) { step in
                 switch step {
                 case .backup:
                     BackupPasswordSheet(restoring: false) { password in
@@ -98,13 +112,17 @@ private struct VaultBackupPresenter: ViewModifier {
                     }
                 case .restore(let url):
                     BackupPasswordSheet(restoring: true) { password in
-                        Task { _ = await model.restoreBackup(from: url, password: password) }
+                        flow.restore = RestoreRequest(url: url, password: password)
                     }
                 }
             }
+            .restoreConfirmation($restoreRequest) { _ in } // a failure shows as a toast
             .fileExporter(isPresented: $flow.exporting, document: flow.document, contentType: VaultBackup.contentType,
                           defaultFilename: VaultBackup.fileName()) { result in
-                if case .success = result { model.toast = String(localized: "Sicherung gespeichert") }
+                if case .success = result {
+                    model.backupSaved()
+                    model.toast = String(localized: "Sicherung gespeichert")
+                }
                 flow.document = nil
             }
             .fileImporter(isPresented: $flow.importing, allowedContentTypes: [VaultBackup.contentType, .data]) { result in
@@ -119,7 +137,8 @@ extension View {
 
 /// Asks for the backup password: twice when saving, once (with a warning)
 /// when restoring.
-private struct BackupPasswordSheet: View {
+struct BackupPasswordSheet: View {
+    @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let restoring: Bool
     let confirm: (String) -> Void
@@ -128,6 +147,7 @@ private struct BackupPasswordSheet: View {
     /// Shown while both fields still hold the suggested password.
     @State private var suggestion: String?
     @State private var copied = false
+    @AppStorage(PrivacyMode.enabledKey) private var privacyMode = false
 
     private var ready: Bool {
         restoring ? !password.isEmpty : VaultBackup.acceptable(password, repeated: repeated)
@@ -153,13 +173,14 @@ private struct BackupPasswordSheet: View {
                 }
                 if let suggestion {
                     HStack {
-                        Text(suggestion).appFont(.body, design: .monospaced).textSelection(.enabled)
-                            .sensitive() // a password in clear text
+                        SecretText(text: suggestion).appFont(.body, design: .monospaced)
                         Spacer()
                         Button(copied ? "Kopiert" : "Kopieren", systemImage: copied ? "checkmark" : "doc.on.doc") {
-                            VaultKeyManager.copyToPasteboard(suggestion)
-                            copied = true
+                            if SecretClipboard.copy(suggestion, privacyEnabled: privacyMode, isUnlocked: model.isUnlocked) {
+                                copied = true
+                            }
                         }
+                        .disabled(SecretClipboard.actionsBlocked(privacyEnabled: privacyMode, isUnlocked: model.isUnlocked))
                     }
                     Text("Sichern Sie das Passwort jetzt in der Passwörter-App oder Ihrem Passwortmanager. Die Zwischenablage wird nach 60 Sekunden geleert.")
                         .appFont(.callout).foregroundStyle(.secondary)
@@ -186,5 +207,7 @@ private struct BackupPasswordSheet: View {
         .frame(minWidth: 360)
         // typed over the suggestion: it no longer applies
         .onChange(of: password) { _, p in if p != suggestion { suggestion = nil } }
+        // locking the vault closes the sheet, and the suggested password with it
+        .onChange(of: model.isUnlocked) { _, open in if !open { dismiss() } }
     }
 }

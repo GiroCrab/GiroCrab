@@ -70,6 +70,10 @@ WebLoginFlow {
     property bool accountConflict: false
     property bool openedTransactions: false
     property int stablePortalTicks: 0
+    /// Card discoveries in a row that a page load cut off.
+    property int interrupted: 0
+    /// „Erneut versuchen“ needs the page again: it did not load, or the session has ended.
+    property bool reloadOnRetry: false
     /// AdvanziaAuthentication: loading | credentials | method | sms | app | rejected | unknown
     property string authentication: "loading"
 
@@ -119,6 +123,10 @@ WebLoginFlow {
         const id = connection.id
         AppModel.corePromise("advanzia_profile", { connection_id: id }).then(p => {
             if (!connection || connection.id !== id) return
+            // synced from the Apple app: this flow only opens mein.advanzia.com
+            if (p.portal === "gebuhrenfrei") {
+                fail(qsTr("Zugänge über mein.gebuhrenfrei.com lassen sich unter Linux noch nicht abrufen.")); return
+            }
             // a card refresh needs the card saved for this login, and the login's only account to be it
             if (refreshRequest && (!p.has_account || !p.bank_account_id || p.portal === "tagesgeld"
                                    || !AppModel.refreshableAdvanziaCard(refreshRequest.account, id))) {
@@ -299,7 +307,8 @@ const visible = e => !e.disabled && e.getBoundingClientRect().width > 0 && e.get
 const inputs = Array.from(document.querySelectorAll('input')).filter(visible);
 const codes = inputs.filter(e => ['text','tel','number','password'].includes(e.type) &&
   (e.autocomplete === 'one-time-code' || /(^|[_-])(otp|sms|tan|code|verification)([_-]|$)/i.test((e.name || '') + '_' + (e.id || ''))));
-const rejected = Array.from(document.querySelectorAll('[role="alert"],.alert-danger,.error-message'))
+// The login form marks its error (wrong password, blocked, server error) only with this test id.
+const rejected = Array.from(document.querySelectorAll('[role="alert"],.alert-danger,.error-message,[data-testid="loginerrormsg"]'))
   .some(e => visible(e) && (e.textContent || '').trim().length > 0);
 if (rejected) return 'rejected';
 if (codes.length === 1) return 'sms';
@@ -348,6 +357,7 @@ return 'unknown';`
             if (gen !== generation) return
             browser.runAsync(discover, {}, browser.mainWorld).then(ids => {
                 if (gen !== generation) return
+                interrupted = 0
                 if (!Array.isArray(ids)) { fail(errorMessage("SCHEMA")); done(); return }
                 const found = {}
                 for (const i of ids) { const a = account(i); if (a) found[a] = true }
@@ -376,7 +386,13 @@ return 'unknown';`
                         next()
                     }, () => { if (gen === generation) next() })
                 } else next()
-            }, () => { if (gen === generation) fail(errorMessage("SCHEMA")); done() })
+            }, reason => {
+                if (gen !== generation) return
+                // null: the page loaded again meanwhile, the next tick asks the new document
+                stablePortalTicks = 0
+                if (reason !== null || ++interrupted >= 10) fail(errorMessage("SCHEMA"))
+                done()
+            })
         })
     }
 
@@ -391,7 +407,7 @@ return 'unknown';`
         browser.runAsync(collect, { account: bank }, browser.mainWorld).then(fields => {
             if (gen !== generation) return
             if (!fields || typeof fields !== "object") { fail(errorMessage("SCHEMA")); return }
-            if (typeof fields.error === "string") { fail(errorMessage(fields.error)); return }
+            if (typeof fields.error === "string") { reloadOnRetry = fields.error === "AUTH"; fail(errorMessage(fields.error)); return }
             if (!Array.isArray(fields.bodies) || typeof fields.balance !== "string") { fail(errorMessage("SCHEMA")); return }
             const selected = !profile.has_account && target > 0 ? target : null
             // coreAsync, not corePromise: the rejection keeps the error kind (InvalidInput: the core's own text)
@@ -465,19 +481,27 @@ return 'unknown';`
             close(true)
         })
     }
+    function pageFailed() {
+        if (phase !== "signingIn") return
+        generation++   // a poll of the page before is void
+        ticking = false
+        reloadOnRetry = true
+        fail(qsTr("Die Advanzia-Seite ist nicht erreichbar. Bitte die Internetverbindung prüfen und den Abruf erneut versuchen."))
+    }
     function fail(message) {
         phase = "failed"; error = message; ready = false
         if (automatic === "running") automatic = "failed"
     }
-    /// „Erneut versuchen“ (AdvanziaWorkflow.restart): a fresh attempt on the same page.
+    /// „Erneut versuchen“ (AdvanziaWorkflow.restart): a fresh attempt, on the same page if it still works.
     function retry() {
         generation++
         ticking = false
         error = ""; notice = ""
-        accountConflict = false; accountID = ""; stablePortalTicks = 0; openedTransactions = false; ready = false
+        accountConflict = false; accountID = ""; stablePortalTicks = 0; interrupted = 0; openedTransactions = false; ready = false
         automatic = "waiting"
         phase = profile ? "signingIn" : "preparing"
         if (!profile) loadProfile()
+        if (reloadOnRetry) { reloadOnRetry = false; browser.load(startURL) }
     }
 
     function close(success) {

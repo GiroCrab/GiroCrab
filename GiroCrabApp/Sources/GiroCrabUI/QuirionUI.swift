@@ -69,7 +69,14 @@ enum QuirionScripts {
         if (!Number.isSafeInteger(n) || n <= 0) throw new Error('quirion: Ungültige Konto-ID.');
         return String(n);
       };
-      const fields = (object, keys) => Object.fromEntries(keys.filter(k => object?.[k] !== undefined).map(k => [k, object[k]]));
+      // GIROCRAB_DEPOT_DEBUG=1 only: a row's field names ('?' = not in `keys`) with every value blanked.
+      let shapes = false;
+      const blank = (v, keys) => Array.isArray(v) ? [] : v && typeof v === 'object'
+        ? Object.fromEntries(Object.entries(v).map(([k,x]) =>
+            [(keys.includes(k) ? '' : '?') + (/^[A-Za-z_]{1,39}[0-9]?$/.test(k) ? k : '<id>'), blank(x,keys)]))
+        : {number:0,string:'',boolean:false}[typeof v] ?? null;
+      const fields = (object, keys) => ({...Object.fromEntries(keys.filter(k => object?.[k] !== undefined).map(k => [k, object[k]])),
+        ...(shapes && object ? {shape:blank(object,keys)} : {})});
       const cashKeys = ['accountHolder','iban','sortKey','currency','exchangeRate','balance'];
       const txKeys = ['amount','currency','status','bookingDate','valutaDate','type','verwendungszweck','Verwendungszweck',
         'creditorAccountHolder','creditorIban','debtorAccountHolder','debtorIban'];
@@ -85,7 +92,8 @@ enum QuirionScripts {
       };
       window.__gcQuirion = {
         ready: () => !!authorization,
-        collect: async () => {
+        collect: async debug => {
+          shapes = debug === true;
           const user = await json(prefix + 'user');
           if (!Array.isArray(user.businessPartner)) throw new Error('quirion: Keine Konten erkannt.');
           const partners = [];
@@ -203,7 +211,7 @@ struct QuirionWebSheet: View {
             let connectionId = connection.id
             do {
                 progress = String(localized: "Depotpositionen und Umsatzhistorie abrufen …")
-                let snapshot = try await run("return await window.__gcQuirion.collect();")
+                let snapshot = try await run("return await window.__gcQuirion.collect(debug);", arguments: ["debug": AppModel.debugLogEnabled])
                 let summary = try await pin.run { try $0.importQuirionSnapshot(connectionId: connectionId, snapshotJson: snapshot) }
                 var downloaded = 0
                 var failed = 0

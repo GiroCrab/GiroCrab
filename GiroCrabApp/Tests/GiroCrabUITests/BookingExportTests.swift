@@ -1,4 +1,3 @@
-// test: serial-defaults
 import XCTest
 import PDFKit
 @testable import GiroCrabUI
@@ -95,6 +94,7 @@ final class BookingExportTests: XCTestCase {
         return try XCTUnwrap(xml)
     }
 
+    #if os(macOS) // xmllint gibt es nur dort
     private func validate(_ xml: String, schema: String) throws {
         let xmllint = "/usr/bin/xmllint"
         guard FileManager.default.isExecutableFile(atPath: xmllint) else { throw XCTSkip("xmllint fehlt") }
@@ -128,6 +128,7 @@ final class BookingExportTests: XCTestCase {
             try validate(xml, schema: schema)
         }
     }
+    #endif
 
     func testCamtEndDateCapsFuturePeriodsAtToday() {
         XCTAssertEqual(BookingExportBuilder.camtEndDate("2026-11-30", today: "2026-11-15"), "2026-11-15")
@@ -185,6 +186,23 @@ final class BookingExportTests: XCTestCase {
         XCTAssertEqual(filter.scope, .all)
         XCTAssertEqual(filter.accountIds, [1])
         XCTAssertEqual(filter.limit, 0)
+    }
+
+    /// The dialog counts what the file holds, whatever amounts the list is narrowed to.
+    func testCamtCountIgnoresTheAmountFilter() async throws {
+        let model = demoModel()
+        let account = try camtAccount(model).id
+        func count(camt: Bool) async throws -> Int {
+            let page = try await model.loadExportPage(accountIDs: [account], period: .all, bookingIDs: nil, options: nil,
+                                                      ignoreListFilters: camt, withKpi: false)
+            return try XCTUnwrap(page).bookings.count
+        }
+        let all = try await count(camt: true)
+        XCTAssertGreaterThan(all, 0)
+        model.amountFilter = AmountFilter(minCents: Int64.max)
+        let listed = try await count(camt: false), camt = try await count(camt: true)
+        XCTAssertEqual(listed, 0)
+        XCTAssertEqual(camt, all)
     }
 
     // MARK: - CSV / XML edge cases, files

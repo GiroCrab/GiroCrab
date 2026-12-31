@@ -11,8 +11,24 @@
 //! - A new rule is limited to shared accounts (`account_ids` is required: an empty
 //!   list means "all accounts" in the core) and may only read shared fields, so
 //!   neither applying it now nor on later syncs reaches or probes hidden data.
-//!   It also needs account numbers shared: rules match the raw texts, in which the
-//!   API masks long numbers, so a pattern like `^Vertrag 123` would read them back.
+//! - Rules match the raw texts, in which the API masks IBANs and long numbers
+//!   unless account numbers are shared, and a client sees what a rule hits: a
+//!   pattern like `^Vertrag 123` would read a number back. Without them shared, a
+//!   new rule is therefore a keyword rule on a text field whose pattern holds no
+//!   numeric character and whose every word holds a letter
+//!   ([`spares_masked_numbers`]). Its words are matched literally, so none reaches
+//!   into a masked number: only a lone `-`, `/` or `.` fits between two digits.
+//! - Accepted rest: what `[IBAN]` hides besides digits. Such a keyword still
+//!   matches the country code of an IBAN (also from outside in: `an NL`) and a run
+//!   of letters inside it (a bank code like `ABNA`, letters of an alphanumeric
+//!   account number). The mask also takes words after an IBAN-like token with it
+//!   at times (`Rechnung AB12 vom Kunden Hans Meier 2024 0815` is served as
+//!   `Rechnung [IBAN]`), and a keyword matches those too. It never matches a
+//!   digit. No rule on the pattern closes that without refusing ordinary keywords
+//!   (`REWE` is as long as a bank code), and every probe leaves a rule in the
+//!   user's list. Follow-up that would close it: rules created here match the
+//!   masked texts, also on later syncs, which needs a marker stored per rule
+//!   (a schema step).
 //! - It goes last (after the user's rules) and, with `apply: uncategorized`,
 //!   categorises only bookings without a category, like "Regeln jetzt anwenden".
 
@@ -122,8 +138,16 @@ fn reads_shared_fields(scope: &ShareScope, field: RuleField, kind: MatchKind) ->
     }
 }
 
+/// Whether no word of a keyword pattern can match inside a masked number (see the
+/// module comment): no numeric character of any script (also `²`, `Ⅷ`, `½`), and
+/// a letter in every word.
+fn spares_masked_numbers(pattern: &str) -> bool {
+    !pattern.chars().any(char::is_numeric)
+        && crate::rules::keyword_words(pattern).all(|w| w.chars().any(char::is_alphabetic))
+}
+
 /// Live tags as (id, name).
-fn live_tags(db: &rusqlite::Connection) -> ApiResult<Vec<(i64, String)>> {
+pub(super) fn live_tags(db: &rusqlite::Connection) -> ApiResult<Vec<(i64, String)>> {
     let mut stmt = db
         .prepare("SELECT id, name FROM tags WHERE deleted_ms IS NULL")
         .map_err(CoreError::from)?;
@@ -264,17 +288,23 @@ impl Vault {
                 "min_amount_cents is above max_amount_cents",
             ));
         }
+        if !scope.share_account_numbers
+            && !(match_kind == MatchKind::Keyword
+                && field != RuleField::CounterpartyIban
+                && spares_masked_numbers(&pattern))
+        {
+            return Err(ApiError::new(
+                ApiErrorCode::NotShared,
+                "without account numbers shared, only keyword rules on any, counterparty, \
+                 purpose or booking_text can be created, with no digit in the pattern and a \
+                 letter in every keyword: a rule matches the texts with the numbers that are \
+                 masked otherwise",
+            ));
+        }
         if !reads_shared_fields(scope, field, match_kind) {
             return Err(ApiError::new(
                 ApiErrorCode::NotShared,
                 "the rule would read fields that are not shared",
-            ));
-        }
-        if !scope.share_account_numbers {
-            return Err(ApiError::new(
-                ApiErrorCode::NotShared,
-                "creating rules needs account numbers to be shared: a rule matches the \
-                 texts with the numbers that are masked otherwise",
             ));
         }
         let mut seen = HashSet::new();

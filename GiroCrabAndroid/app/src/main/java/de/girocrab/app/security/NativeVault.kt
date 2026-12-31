@@ -15,6 +15,9 @@ import de.girocrab.app.model.CategoryRoleChoice
 import de.girocrab.app.model.ConnectionStatus
 import de.girocrab.app.model.CoreCategoryBudgetProgress
 import de.girocrab.app.model.CoreKpiShare
+import de.girocrab.app.model.CryptoRefreshResult
+import de.girocrab.app.model.CryptoPositionRow
+import de.girocrab.app.model.DepotValuePoint
 import de.girocrab.app.model.TanMethod
 import de.girocrab.app.model.UserGroup
 import de.girocrab.app.model.VaultSnapshot
@@ -38,6 +41,7 @@ import uniffi.girocrab_core.PlannedPayment as CorePlannedPayment
 import uniffi.girocrab_core.BankConnection as CoreBankConnection
 import uniffi.girocrab_core.ConnectionStatus as CoreConnectionStatus
 import uniffi.girocrab_core.Booking as CoreBooking
+import uniffi.girocrab_core.BookingCursor as CoreCursor
 import uniffi.girocrab_core.BookingFilter as CoreFilter
 import uniffi.girocrab_core.KnownRecipient as CoreKnownRecipient
 import uniffi.girocrab_core.ConnectorKind as CoreConnector
@@ -92,6 +96,9 @@ import uniffi.girocrab_core.MerchantStats as CoreMerchantStats
 import uniffi.girocrab_core.MergeStats as CoreMergeStatsRecord
 import uniffi.girocrab_core.DocumentInfo as CoreDocumentInfo
 import uniffi.girocrab_core.DocumentFilter as CoreDocumentFilter
+import uniffi.girocrab_core.DepotValuePoint as CoreDepotValuePoint
+import uniffi.girocrab_core.CryptoPosition as CoreCryptoPosition
+import uniffi.girocrab_core.CryptoPriceRefresh as CoreCryptoPriceRefresh
 
 /**
  * Handle on an open vault of `girocrab-core`, reached through the UniFFI bindings.
@@ -331,6 +338,43 @@ interface OwnVault : AutoCloseable {
     fun merchantHistory(merchantKey: String, accountId: Long): MerchantHistory = MerchantHistory()
 
     /**
+     * #3927: echter Wertverlauf der Depots (`Vault::depot_value_history_aggregate`).
+     * [accountIds] leer = alle im Gesamtstand gezählten Depots; [days] = 0 für die ganze Historie.
+     * Der Kern liefert die Tage fertig inklusive Abdeckungswechsel; kein Fake-Verlauf.
+     */
+    fun depotValueHistory(accountIds: List<Long>, days: Int): List<DepotValuePoint> =
+        throw UnsupportedOperationException("depotValueHistory läuft hier nicht über den Kern")
+
+    /** 4.7: crypto accounts known to the core. */
+    fun listCryptoAccountIds(): List<Long> =
+        throw UnsupportedOperationException("listCryptoAccountIds läuft hier nicht über den Kern")
+
+    /** 4.7: creates a crypto account and returns its id. */
+    fun createCryptoAccount(name: String): Long =
+        throw UnsupportedOperationException("createCryptoAccount läuft hier nicht über den Kern")
+
+    /** 4.7: crypto positions of one account. */
+    fun listCryptoPositions(accountId: Long): List<CryptoPositionRow> =
+        throw UnsupportedOperationException("listCryptoPositions läuft hier nicht über den Kern")
+
+    /** 4.7: creates/updates one crypto position. */
+    fun saveCryptoPosition(
+        accountId: Long,
+        previousSymbol: String?,
+        symbol: String,
+        quantity: Double,
+        purchasePriceEur: Double?,
+    ): Unit = throw UnsupportedOperationException("saveCryptoPosition läuft hier nicht über den Kern")
+
+    /** 4.7: deletes one crypto position. */
+    fun deleteCryptoPosition(accountId: Long, symbol: String): Unit =
+        throw UnsupportedOperationException("deleteCryptoPosition läuft hier nicht über den Kern")
+
+    /** 4.7: refreshes crypto prices from the core's price source. */
+    suspend fun refreshCryptoPrices(): CryptoRefreshResult =
+        throw UnsupportedOperationException("refreshCryptoPrices läuft hier nicht über den Kern")
+
+    /**
      * 4.8b: Setzt (`domain`) oder entfernt (`null`) die manuelle Logo-Domain eines Händlers
      * (`Vault::set_merchant_domain`). Gibt die gespeicherte, normalisierte Domain zurück oder
      * `null`, wenn die Zuordnung entfernt wurde. Der echte Handle wirft, wenn der Kern nicht
@@ -411,6 +455,13 @@ interface OwnVault : AutoCloseable {
     /** Löscht ein gespeichertes Dokument (`Vault::delete_document`). */
     fun deleteDocument(docId: Long): Unit =
         throw UnsupportedOperationException("deleteDocument läuft hier nicht über den Kern")
+
+    /**
+     * Exportiert gespeicherte Dokumente in einen Ordner (`Vault::export_documents`); eine leere
+     * [docIds]-Liste exportiert alle. Liefert die Zahl der geschriebenen Dateien.
+     */
+    fun exportDocuments(destDir: String, docIds: List<Long>, subfolder: String): Long =
+        throw UnsupportedOperationException("exportDocuments läuft hier nicht über den Kern")
 
     /**
      * Ordnet eine Datei automatisch einer Buchung zu, wahlweise nur innerhalb eines Kontos
@@ -495,6 +546,18 @@ interface OwnVault : AutoCloseable {
     fun connectionStatus(connectionId: Long): ConnectionStatus =
         throw UnsupportedOperationException("connectionStatus läuft hier nicht über den Kern")
 
+    /** Whether this connection supports automatic document/statement fetching. */
+    fun documentsFetchSupported(connectionId: Long): Boolean =
+        throw UnsupportedOperationException("documentsFetchSupported läuft hier nicht über den Kern")
+
+    /** Whether document fetching is enabled for this connection (default true). */
+    fun documentsFetchEnabled(connectionId: Long): Boolean =
+        throw UnsupportedOperationException("documentsFetchEnabled läuft hier nicht über den Kern")
+
+    /** Enables/disables document fetching for this connection (`set_documents_fetch`). */
+    fun setDocumentsFetch(connectionId: Long, enabled: Boolean): Unit =
+        throw UnsupportedOperationException("setDocumentsFetch läuft hier nicht über den Kern")
+
     /**
      * Die TAN-Verfahren, die die Bank dem FinTS-Zugang beim letzten Abruf erlaubt hat (#2047,
      * `fints_tan_functions`); leer vor dem ersten Abruf. Die Wahl ist die Einstellung
@@ -510,9 +573,20 @@ interface OwnVault : AutoCloseable {
     /**
      * Creates a local account — needed to prove an import really brought data along (#1428, 2.6)
      * and the entry point for manual accounts later. [kind] is one of `CHECKING`, `SAVINGS`,
-     * `CREDIT_CARD`, `PAYMENT_SERVICE`, `BROKERAGE`, `CASH`, `LOAN`.
+     * `TIME_DEPOSIT`, `CREDIT_CARD`, `PAYMENT_SERVICE`, `CASH`.
      */
     fun createOfflineAccount(name: String, kind: String, currency: String, openingCents: Long): Long
+
+    /**
+     * Creates an offline loan (`Vault::create_offline_loan`); both amounts are positive magnitudes
+     * (`originalCents > 0`, `remainingCents >= 0`).
+     */
+    fun createOfflineLoan(
+        name: String,
+        currency: String,
+        originalCents: Long,
+        remainingCents: Long,
+    ): Long = throw UnsupportedOperationException("createOfflineLoan läuft hier nicht über den Kern")
 
     /** Stammdatenbearbeitung (4.2): die Setter des Kerns, nur im eigenen Tresor. */
     fun renameAccount(accountId: Long, name: String): Unit =
@@ -819,11 +893,12 @@ interface OwnVault : AutoCloseable {
         throw UnsupportedOperationException("setCreditorId läuft hier nicht über den Kern")
 
     /**
-     * Marks mandates as collected outside the app's submission path
-     * (`Vault::mark_collected`), so their next collection is a follow-up (`RCUR`).
+     * After [files] were handed to the bank outside the app's submission path (`Vault::mark_files_collected`):
+     * the next collection of their mandates is a follow-up (`RCUR`), after the last one (`FNAL`) the core
+     * switches the mandate off. It stores all of it or nothing.
      */
-    fun markCollected(mandateIds: List<Long>, dueDate: String): Unit =
-        throw UnsupportedOperationException("markCollected läuft hier nicht über den Kern")
+    fun markFilesCollected(files: List<DebitFile>, dueDate: String): Unit =
+        throw UnsupportedOperationException("markFilesCollected läuft hier nicht über den Kern")
 
     /**
      * Starts the bank fetch for one connection (`Vault::begin_sync`); [SyncRun] is the state machine
@@ -918,6 +993,24 @@ interface OwnVault : AutoCloseable {
         tagIds: List<Long>,
         untaggedOnly: Boolean,
     ): List<CoreCategory>
+
+    /**
+     * Signed sum of entries without a category (`uncategorized_filtered_amount`), with the same
+     * filters as [listCategoriesFilteredAmount] including the independent tag filter. Unlike
+     * [listCategoriesFilteredAmount], which never emits a NULL-category row, this aggregate
+     * exposes the „Ohne Kategorie“ amount directly (including uncategorized split parts).
+     */
+    fun uncategorizedFilteredAmount(
+        dateFrom: String?,
+        dateTo: String?,
+        accountIds: List<Long>,
+        checked: Boolean?,
+        direction: CoreBookingDirection,
+        amountMinCents: Long?,
+        amountMaxCents: Long?,
+        tagIds: List<Long>,
+        untaggedOnly: Boolean,
+    ): Long
 
     /** Sets the monthly budget of a category (`set_category_budget`); `null` clears it. */
     fun setCategoryBudget(categoryId: Long, budgetCents: Long?)
@@ -1204,6 +1297,17 @@ class NativeVaultOpener {
                 ?: throw IllegalStateException("createOfflineAccount did not return an id")
         }
 
+        override fun createOfflineLoan(
+            name: String,
+            currency: String,
+            originalCents: Long,
+            remainingCents: Long,
+        ): Long {
+            val raw = callWith("createOfflineLoan", name, currency, originalCents, remainingCents)
+            return (raw as? Number)?.toLong()
+                ?: throw IllegalStateException("createOfflineLoan did not return an id")
+        }
+
         override fun renameAccount(accountId: Long, name: String) {
             callWith("renameAccount", accountId, name)
         }
@@ -1269,14 +1373,22 @@ class NativeVaultOpener {
             val accounts = callNoArgs("listAccounts") as? List<CoreAccount>
                 ?: throw IllegalStateException("listAccounts did not return a list")
             // Every page, not just the first: the analytics screen sums whatever arrived, so a
-            // truncated page made its totals too small without saying so (#1429, 3.3).
-            val coverage = BookingsPaging.readAll<CoreBooking> { offset, limit ->
+            // truncated page made its totals too small without saying so (#1429, 3.3). Keyset
+            // cursors keep each query bounded and remove the old page cap.
+            val coverage = BookingsPaging.readAll<CoreBooking> { cursor ->
                 val page = callWith(
                     "listTransactions",
-                    VaultSnapshotMapper.firstPageFilter(offset, limit.toUInt()),
+                    VaultSnapshotMapper.pageFilter(
+                        cursor?.let { CoreCursor(it.bookingDate, it.id) },
+                        BookingsPaging.PAGE_SIZE.toUInt(),
+                    ),
                 ) as? CorePage
                     ?: throw IllegalStateException("listTransactions did not return a page")
-                BookingsPaging.Page(page.transactions, page.totalCount.toInt())
+                BookingsPaging.Page(
+                    page.transactions,
+                    page.totalCount.toInt(),
+                    page.nextCursor?.let { BookingsPaging.Cursor(it.bookingDate, it.id) },
+                )
             }
             // The core wants both bounds explicitly; `null` means "no limit", not "today".
             val noDate: String? = null
@@ -1557,6 +1669,30 @@ class NativeVaultOpener {
             ) as? List<CoreCategory>
                 ?: throw IllegalStateException("listCategoriesFilteredAmount did not return a list")
 
+        override fun uncategorizedFilteredAmount(
+            dateFrom: String?,
+            dateTo: String?,
+            accountIds: List<Long>,
+            checked: Boolean?,
+            direction: CoreBookingDirection,
+            amountMinCents: Long?,
+            amountMaxCents: Long?,
+            tagIds: List<Long>,
+            untaggedOnly: Boolean,
+        ): Long = callWith(
+            "uncategorizedFilteredAmount",
+            dateFrom,
+            dateTo,
+            accountIds,
+            checked,
+            direction,
+            amountMinCents,
+            amountMaxCents,
+            tagIds,
+            untaggedOnly,
+        ) as? Long
+            ?: throw IllegalStateException("uncategorizedFilteredAmount did not return a Long")
+
         override fun setCategoryBudget(categoryId: Long, budgetCents: Long?) {
             callWith("setCategoryBudget", categoryId, budgetCents)
         }
@@ -1642,6 +1778,16 @@ class NativeVaultOpener {
                 sessionSavedUnix = value.sessionSavedUnix,
                 consentValidUntil = value.consentValidUntil,
             )
+        }
+
+        override fun documentsFetchSupported(connectionId: Long): Boolean =
+            callWith("documentsFetchSupported", connectionId) as? Boolean ?: false
+
+        override fun documentsFetchEnabled(connectionId: Long): Boolean =
+            callWith("documentsFetchEnabled", connectionId) as? Boolean ?: true
+
+        override fun setDocumentsFetch(connectionId: Long, enabled: Boolean) {
+            callWith("setDocumentsFetch", connectionId, enabled)
         }
 
         override fun fintsTanFunctions(connectionId: Long): List<TanMethod> {
@@ -1879,6 +2025,76 @@ class NativeVaultOpener {
         override fun setMerchantDomain(merchantKey: String, domain: String?): String? =
             callWith("setMerchantDomain", merchantKey, domain) as? String
 
+        @Suppress("UNCHECKED_CAST")
+        override fun depotValueHistory(accountIds: List<Long>, days: Int): List<DepotValuePoint> {
+            // Der Kern rechnet `days.max(1)`: 0 würde nur heute liefern. "Max" ist deshalb eine
+            // bewusst begrenzte, aber für echte Tresore vollständige Spanne (100 Jahre); kein
+            // beliebig großes Tagesfenster, das eine endlose Tagesreihe allocate könnte.
+            val boundedDays = if (days <= 0) 36_500 else days
+            val raw = callWith("depotValueHistoryAggregate", accountIds, boundedDays) as? List<CoreDepotValuePoint>
+                ?: throw IllegalStateException("depotValueHistoryAggregate lieferte keine Historie")
+            return raw.map {
+                DepotValuePoint(
+                    date = it.date,
+                    valueCents = it.valueCents,
+                    // `covered_depots` / `total_depots` sind im Kern `u32` → JVM `UInt`.
+                    coveredDepots = it.coveredDepots.toInt(),
+                    totalDepots = it.totalDepots.toInt(),
+                    coverageChanged = it.coverageChanged,
+                )
+            }
+        }
+
+        override fun listCryptoAccountIds(): List<Long> {
+            val raw = callWith("listCryptoAccountIds") as? List<*> ?: return emptyList()
+            return raw.mapNotNull { (it as? Number)?.toLong() }
+        }
+
+        override fun createCryptoAccount(name: String): Long =
+            (callWith("createCryptoAccount", name) as? Number)?.toLong()
+                ?: throw IllegalStateException("createCryptoAccount did not return an id")
+
+        override fun listCryptoPositions(accountId: Long): List<CryptoPositionRow> {
+            val raw = callWith("listCryptoPositions", accountId) as? List<*>
+                ?: throw IllegalStateException("listCryptoPositions lieferte keine Positionen")
+            return raw.map { row ->
+                val p = row as? CoreCryptoPosition
+                    ?: throw IllegalStateException("listCryptoPositions lieferte eine ungültige Position")
+                CryptoPositionRow(
+                    accountId = accountId.toString(),
+                    symbol = p.symbol,
+                    quantity = p.quantity,
+                    purchasePriceEur = p.purchasePriceEur,
+                    priceEur = p.priceEur,
+                    valueCents = p.valueCents,
+                )
+            }
+        }
+
+        override fun saveCryptoPosition(
+            accountId: Long,
+            previousSymbol: String?,
+            symbol: String,
+            quantity: Double,
+            purchasePriceEur: Double?,
+        ) {
+            callWith("saveCryptoPosition", accountId, previousSymbol, symbol, quantity, purchasePriceEur)
+        }
+
+        override fun deleteCryptoPosition(accountId: Long, symbol: String) {
+            callWith("deleteCryptoPosition", accountId, symbol)
+        }
+
+        override suspend fun refreshCryptoPrices(): CryptoRefreshResult {
+            val value = callSuspendWith("refreshCryptoPrices") as? CoreCryptoPriceRefresh
+                ?: throw IllegalStateException("refreshCryptoPrices lieferte kein Ergebnis")
+            return CryptoRefreshResult(
+                updated = value.updated.toInt(),
+                unknown = value.unknown,
+                error = value.error,
+            )
+        }
+
         override suspend fun fetchLogo(domain: String): ByteArray? =
             callSuspendWith("fetchLogo", domain) as? ByteArray
 
@@ -1985,6 +2201,12 @@ class NativeVaultOpener {
 
         override fun deleteDocument(docId: Long) {
             callWith("deleteDocument", docId)
+        }
+
+        override fun exportDocuments(destDir: String, docIds: List<Long>, subfolder: String): Long {
+            val raw = callWith("exportDocuments", destDir, docIds, subfolder)
+            return (raw as? Number)?.toLong()
+                ?: throw IllegalStateException("exportDocuments did not return a count")
         }
 
         override fun autoMatchDocumentForAccount(
@@ -2100,6 +2322,8 @@ class NativeVaultOpener {
             secret: String,
             demo: Boolean,
         ): TransferRun {
+            // before bank contact: the current banking policy (the demo bank contacts nobody)
+            if (!demo) BankingPolicy.refresh()
             // The request is a generated record, so it is built typed instead of assembled by
             // reflection: a wrong order of `i64`/`Option` arguments would otherwise only show up as a
             // `IllegalArgumentException` from `Method.invoke` at the worst possible moment.
@@ -2160,6 +2384,7 @@ class NativeVaultOpener {
             secret: String,
             demo: Boolean,
         ): TransferRun {
+            if (!demo) BankingPolicy.refresh()
             val coreRequest = CoreStandingOrderRequest(
                 accountId = request.accountId,
                 action = when (request.action) {
@@ -2189,6 +2414,7 @@ class NativeVaultOpener {
             secret: String,
             demo: Boolean,
         ): TransferRun {
+            if (!demo) BankingPolicy.refresh()
             val payments = request.payments.map {
                 CoreBatchPaymentInput(
                     name = it.name,
@@ -2247,6 +2473,7 @@ class NativeVaultOpener {
             secret: String,
             demo: Boolean,
         ): TransferRun {
+            if (!demo) BankingPolicy.refresh()
             val coreItems = request.items.map {
                 CoreCollectionItem(
                     mandateId = it.mandateId,
@@ -2277,23 +2504,44 @@ class NativeVaultOpener {
             callWith("setCreditorId", accountId, creditorId)
         }
 
-        override fun markCollected(mandateIds: List<Long>, dueDate: String) {
-            callWith("markCollected", mandateIds, dueDate)
+        override fun markFilesCollected(files: List<DebitFile>, dueDate: String) {
+            val coreFiles = files.map {
+                CoreDebitFile(
+                    fileName = it.fileName,
+                    scheme = when (it.scheme) {
+                        MandateScheme.Core -> CoreMandateScheme.CORE
+                        MandateScheme.Cor1 -> CoreMandateScheme.COR1
+                        MandateScheme.B2b -> CoreMandateScheme.B2B
+                    },
+                    sequence = it.sequence,
+                    count = it.count.toUInt(),
+                    totalCents = it.totalCents,
+                    xml = it.xml,
+                    mandateIds = it.mandateIds,
+                )
+            }
+            callWith("markFilesCollected", coreFiles, dueDate)
         }
 
         override fun beginSync(connectionId: Long, secret: String, demo: Boolean): SyncRun {
+            // before bank contact: the current banking policy (the demo bank contacts nobody)
+            if (!demo) BankingPolicy.refresh()
             val session = callWith("beginSync", connectionId, secret, demo)
                 ?: throw IllegalStateException("beginSync did not return a session")
             return CoreSyncRun(session as CoreSyncSession)
         }
 
         override fun beginQuietSync(connectionId: Long, secret: String, demo: Boolean): SyncRun {
+            // before bank contact: the current banking policy (the demo bank contacts nobody)
+            if (!demo) BankingPolicy.refresh()
             val session = callWith("beginQuietSync", connectionId, secret, demo)
                 ?: throw IllegalStateException("beginQuietSync did not return a session")
             return CoreSyncRun(session as CoreSyncSession)
         }
 
         override fun beginAccountSync(accountId: Long, secret: String, demo: Boolean): SyncRun {
+            // before bank contact: the current banking policy (the demo bank contacts nobody)
+            if (!demo) BankingPolicy.refresh()
             val session = callWith("beginAccountSync", accountId, secret, demo)
                 ?: throw IllegalStateException("beginAccountSync did not return a session")
             return CoreSyncRun(session as CoreSyncSession)

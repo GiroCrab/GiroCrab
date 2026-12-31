@@ -1,4 +1,3 @@
-// test: serial-defaults (shares UserDefaults.standard across xctest processes)
 import XCTest
 import WebKit
 import GiroCrabCore
@@ -23,9 +22,7 @@ final class UnlockLoadTests: XCTestCase {
     }
 
     private func makeVault() throws -> Vault {
-        let v = try Vault.open(path: url.path, key: Data(repeating: 7, count: 32))
-        _ = try v.seedDemoData()
-        return v
+        try AppModel.openSeededDemoVault(at: url, key: Data(repeating: 7, count: 32))
     }
 
     func testMainViewAppearsOnlyWithTheLoadedLists() async throws {
@@ -98,16 +95,117 @@ final class UnlockLoadTests: XCTestCase {
         XCTAssertEqual(model.vaultState, .locked)
     }
 
+    /// Locked while the file is being opened: nothing is shown, the file is free again
+    /// and the next unlock opens it.
+    func testLockWhileOpeningKeepsTheLockScreen() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let key = Data(repeating: 7, count: 32)
+        _ = try makeVault()
+        AppDefaults.store.set(true, forKey: realDataKey)
+        var ranAction = false
+        model.pendingOwnVaultAction = { ranAction = true }
+
+        model.vaultState = .unlocking
+        model.onOpeningOwnVault = { [weak model] in
+            XCTAssertNil(model?.ownVault)
+            model?.lock()
+        }
+        let shown = try await model.openOwnVault(path: url.path, key: key) != nil
+        model.stopAutoSync()
+        XCTAssertFalse(shown)
+        XCTAssertEqual(model.vaultState, .locked)
+        XCTAssertNil(model.ownVault)
+        XCTAssertNil(model.pendingOwnVaultAction)
+        XCTAssertFalse(ranAction)
+        XCTAssertTrue(model.demoDismissedLock, "no automatic prompt after locking")
+        XCTAssertFalse(model.isUnlocked, "the demo it was opened from is gone too")
+        XCTAssertFalse(model.isDemo)
+
+        // would throw while the dropped vault still held the file
+        model.onOpeningOwnVault = nil
+        model.vaultState = .unlocking
+        let v = try await model.openOwnVault(path: url.path, key: key)
+        model.stopAutoSync()
+        XCTAssertNotNil(v)
+        XCTAssertTrue(model.vault === v)
+        XCTAssertEqual(model.vaultState, .open)
+        XCTAssertFalse(ranAction)
+    }
+
+    /// The last start found the vault empty, a sync has filled it since: what counts is what it holds.
+    func testLockWhileOpeningAFilledVaultLastSeenEmptyLocks() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        _ = try makeVault()
+        AppDefaults.store.set(false, forKey: realDataKey)
+        model.vaultState = .unlocking
+        model.onOpeningOwnVault = { [weak model] in model?.lock() }
+        let v = try await model.openOwnVault(path: url.path, key: Data(repeating: 7, count: 32))
+        model.stopAutoSync()
+        XCTAssertNil(v)
+        XCTAssertEqual(model.vaultState, .locked)
+        XCTAssertTrue(AppModel.vaultMayHoldRealData, "or a cancelled unlock and the next start would show the demo")
+    }
+
+    /// No accounts now, but there were some: a sync can bring them back right after opening.
+    func testLockWhileOpeningAnEmptyVaultThatHeldDataLocks() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        AppDefaults.store.set(true, forKey: realDataKey)
+        model.vaultState = .unlocking
+        model.onOpeningOwnVault = { [weak model] in model?.lock() }
+        let v = try await model.openOwnVault(path: url.path, key: Data(repeating: 7, count: 32))
+        XCTAssertNil(v)
+        XCTAssertEqual(model.vaultState, .locked)
+        XCTAssertFalse(model.isDemo)
+    }
+
+    /// Locked while the demo is being loaded for a vault without accounts: the lock screen stays.
+    func testLockWhileTheDemoLoadsForAnEmptyVaultKeepsTheLockScreen() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        _ = try makeVault()
+        AppDefaults.store.set(true, forKey: realDataKey)
+        model.vaultState = .unlocking
+        model.onOpeningOwnVault = { [weak model] in model?.lock() }
+        _ = try await model.openOwnVault(path: url.path, key: Data(repeating: 7, count: 32)) // on the lock screen now
+        XCTAssertFalse(model.demoActive)
+
+        let v = try Vault.open(path: url.path, key: Data(repeating: 7, count: 32))
+        model.vaultState = .unlocking
+        let opening = Task { await model.adoptOpenedOwnVault(v, isEmpty: true) }
+        while model.ownVault == nil { await Task.yield() }
+        model.lock()
+        await opening.value
+        XCTAssertEqual(model.vaultState, .locked)
+        XCTAssertFalse(model.isDemo)
+        XCTAssertNil(model.toast)
+    }
+
+    /// First start and empty vault: nothing to protect yet, the demo comes as before.
+    func testLockWhileOpeningAnEmptyVaultStillShowsTheDemo() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        AppDefaults.store.set(false, forKey: realDataKey)
+        model.vaultState = .unlocking
+        var asked = false
+        model.onOpeningOwnVault = { [weak model] in model?.lock(); asked = true }
+        _ = try await model.openOwnVault(path: url.path, key: Data(repeating: 7, count: 32))
+        XCTAssertTrue(asked)
+        XCTAssertTrue(model.isDemo)
+        XCTAssertTrue(model.hasOwnVault)
+        XCTAssertEqual(model.vaultState, .open)
+    }
+
     #if os(macOS)
     /// Stands in for the menu bar: reports tracking like AppKit, without showing anything.
     private final class FakeMainMenu: NSMenu {
         var closes = true
         private(set) var cancelCount = 0
+        /// Runs while the unlock starts to wait for the menu, before anything else can go on.
+        var onCancel: (() -> Void)?
 
         func open() { NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: self) }
         func close() { NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: self) }
         override func cancelTracking() {
             cancelCount += 1
+            onCancel?()
             if closes { DispatchQueue.main.async { self.close() } }
         }
     }
@@ -124,6 +222,11 @@ final class UnlockLoadTests: XCTestCase {
         return menu
     }
 
+    /// Waits until the unlock asked the menu to close (a busy machine takes its time).
+    private func waitForCancel(_ menu: FakeMainMenu) async throws {
+        for _ in 0..<500 where menu.cancelCount == 0 { try await Task.sleep(for: .milliseconds(10)) }
+    }
+
     /// #3055: an open menu is closed before the vault is swapped under the menu bar.
     func testUnlockClosesAnOpenMenuBeforeSwappingTheVault() async throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
@@ -133,7 +236,7 @@ final class UnlockLoadTests: XCTestCase {
         menu.open()
         model.vaultState = .unlocking
         let load = Task { await model.useOwnVaultAfterUnlock(v, hop: Task {}) }
-        try await Task.sleep(for: .milliseconds(60))
+        try await waitForCancel(menu)
         XCTAssertEqual(menu.cancelCount, 1)
         XCTAssertFalse(model.vault === v, "the vault waits for the menu")
         menu.close()
@@ -156,6 +259,71 @@ final class UnlockLoadTests: XCTestCase {
         XCTAssertEqual(model.vaultState, .open)
     }
 
+    /// The auto lock counts while the opened vault still loads; the open menu holds it there.
+    func testAutoLockIsArmedWhileTheVaultLoads() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let v = try makeVault()
+        let menu = installFakeMenu()
+        menu.closes = false
+        menu.open()
+        model.vaultState = .unlocking
+        XCTAssertFalse(MacAutoLock.armed(model), "Touch ID is still asking")
+        let load = Task { await model.adoptOpenedOwnVault(v, isEmpty: false) }
+        try await waitForCancel(menu)
+        // true from here on, however far the loading gets: the wait for the menu ends by itself after a second
+        XCTAssertTrue(MacAutoLock.armed(model))
+        model.lock()
+        menu.close()
+        await load.value
+        XCTAssertEqual(model.vaultState, .locked)
+        XCTAssertFalse(MacAutoLock.armed(model))
+    }
+
+    /// Locked and unlocked again while the menu closes: the first unlock must not show the vault
+    /// before the second one was authenticated.
+    func testLockingAndUnlockingWhileTheMenuClosesWaitsForTheSecondUnlock() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let v = try makeVault()
+        let menu = installFakeMenu()
+        menu.closes = false
+        menu.open()
+        model.vaultState = .unlocking
+        menu.onCancel = { [weak model] in
+            model?.lock()
+            XCTAssertEqual(model?.vaultState, .locked)
+            model?.vaultState = .unlocking // Touch ID asks again
+        }
+        let load = Task { await model.adoptOpenedOwnVault(v, isEmpty: false) }
+        try await waitForCancel(menu)
+        menu.close()
+        await load.value
+        model.stopAutoSync()
+        XCTAssertEqual(model.vaultState, .unlocking)
+        XCTAssertNil(model.ownVault)
+        XCTAssertFalse(model.vault === v)
+    }
+
+    /// Locked and unlocked again while the menu closes: the first unlock must not go on.
+    func testANewUnlockWhileTheMenuClosesDoesNotOpenTheEarlierVault() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--fresh-vault"], environment: [:]))
+        model.lock()
+        let v = try makeVault()
+        let menu = installFakeMenu()
+        menu.closes = false
+        menu.open()
+        model.vaultState = .unlocking
+        let first = Task { await model.adoptOpenedOwnVault(v, isEmpty: false) }
+        try await waitForCancel(menu)
+        model.lock()
+        XCTAssertEqual(model.vaultState, .locked)
+        model.vaultState = .unlocking // like `unlock()`, which still waits for the key
+        menu.close()
+        await first.value
+        model.stopAutoSync()
+        XCTAssertEqual(model.vaultState, .unlocking)
+        XCTAssertFalse(model.isUnlocked)
+    }
+
     func testLockWhileTheMenuClosesKeepsTheLockScreen() async throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         let v = try makeVault()
@@ -164,7 +332,7 @@ final class UnlockLoadTests: XCTestCase {
         menu.open()
         model.vaultState = .unlocking
         let load = Task { await model.useOwnVaultAfterUnlock(v, hop: Task {}) }
-        try await Task.sleep(for: .milliseconds(60))
+        try await waitForCancel(menu)
         model.vaultState = .locked
         menu.close()
         await load.value

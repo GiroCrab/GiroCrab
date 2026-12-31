@@ -18,16 +18,21 @@ struct ParsedPayment: Equatable {
     var isEmpty: Bool { name == nil && iban == nil && bic == nil && amountText == nil && purpose == nil }
 
     /// Fills only the fields that were found; with `onlyEmpty` never one the user already filled.
-    func apply(to d: inout TransferDraft, onlyEmpty: Bool = false) {
+    /// Returns whether at least one field was applied.
+    @discardableResult
+    func apply(to d: inout TransferDraft, onlyEmpty: Bool = false) -> Bool {
+        var applied = false
         func set(_ field: WritableKeyPath<TransferDraft, String>, _ value: String?) {
             guard let value, !onlyEmpty || d.isBlank(field) else { return }
             d[keyPath: field] = value
+            applied = true
         }
         set(\.name, name)
         set(\.iban, iban.map(TransferSheetView.groupedIBAN))
         set(\.bic, bic)
         set(\.amountText, amountText)
         set(\.purpose, purpose.map { String($0.prefix(140)) })
+        return applied
     }
 
     /// The same for the standing order form (#1475).
@@ -190,6 +195,10 @@ enum PaymentParser {
         await withCheckedContinuation { cont in
             let req = VNDetectBarcodesRequest()
             req.symbologies = [.qr]
+            #if targetEnvironment(simulator)
+            // The simulator finds nothing with the current revision, and reports no error (seen on iOS 27.3).
+            req.revision = VNDetectBarcodesRequestRevision1
+            #endif
             do {
                 try VNImageRequestHandler(cgImage: cg).perform([req])
                 cont.resume(returning: (req.results ?? []).compactMap { $0.payloadStringValue })

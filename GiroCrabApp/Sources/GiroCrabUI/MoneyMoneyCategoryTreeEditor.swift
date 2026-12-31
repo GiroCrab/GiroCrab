@@ -69,6 +69,7 @@ struct MoneyMoneyCategoryTreeEditor: View {
         }
         .padding(20)
         .frame(width: 720 * textScale, height: 580)
+        .focusesAlertField(isPresented: newGroupFor != nil)
         .alert("Neue Gruppe", isPresented: Binding(get: { newGroupFor != nil }, set: { if !$0 { newGroupFor = nil } })) {
             TextField("Name der Gruppe", text: $newGroupName)
             Button("Abbrechen", role: .cancel) { newGroupFor = nil }
@@ -96,7 +97,7 @@ struct MoneyMoneyCategoryTreeEditor: View {
                 Text("Oberste Ebene").appFont(.body, weight: .semibold)
             } else {
                 Text(MoneyMoneyCategoryTree.title(s.group)).appFont(.body, weight: .semibold)
-                    .sensitive(.labels)
+                    .sensitive(.categoryNames)
             }
             Text("\(s.entries.count)").appFont(.caption, monospacedDigit: true).foregroundStyle(Theme.secondary)
                 .sensitive(.amounts)
@@ -115,7 +116,7 @@ struct MoneyMoneyCategoryTreeEditor: View {
                     .focused($editingName, equals: e.id)
                     .textFieldStyle(.roundedBorder)
                     .foregroundStyle(conflict ? Theme.negative : Theme.text)
-                    .sensitive(.labels)
+                    .sensitive(.categoryNames)
                 groupPicker(e)
                     .frame(width: 230 * textScale)
             }

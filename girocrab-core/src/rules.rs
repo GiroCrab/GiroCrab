@@ -125,6 +125,17 @@ pub struct CompiledRule {
     matcher: Matcher,
 }
 
+/// The words of a keyword pattern, each matched literally: separated by `|`, `,`
+/// or a line break (one keyword per line works too: multi-line field, #179),
+/// trimmed, empty ones left out. The local API judges a pattern by these words
+/// (`local_api::rules`), so the split exists only here.
+pub(crate) fn keyword_words(pattern: &str) -> impl Iterator<Item = &str> {
+    pattern
+        .split(['|', ',', '\n', '\r'])
+        .map(str::trim)
+        .filter(|w| !w.is_empty())
+}
+
 /// Longest accepted rule pattern (bytes); bounds regex automaton allocation.
 pub const MAX_PATTERN_LEN: usize = 2048;
 
@@ -162,14 +173,7 @@ impl CompiledRule {
         let source = match rule.match_kind {
             MatchKind::Regex | MatchKind::Expression => rule.pattern.clone(),
             MatchKind::Keyword | MatchKind::CounterBooking => {
-                let words: Vec<String> = rule
-                    .pattern
-                    // one keyword per line works too (multi-line field, #179)
-                    .split(['|', ',', '\n', '\r'])
-                    .map(|w| w.trim())
-                    .filter(|w| !w.is_empty())
-                    .map(regex::escape)
-                    .collect();
+                let words: Vec<String> = keyword_words(&rule.pattern).map(regex::escape).collect();
                 if words.is_empty() {
                     // never matches, not even an empty text (`$^` would)
                     r"[^\s\S]".to_string()
@@ -297,6 +301,15 @@ impl RuleSet {
 
     pub(crate) fn released(&self) -> &HashSet<i64> {
         &self.released
+    }
+
+    /// The bookings a counter-booking rule matches or gives back.
+    pub(crate) fn counter_bookings(&self) -> impl Iterator<Item = i64> + '_ {
+        let hits = self.rules.iter().filter_map(|r| match &r.matcher {
+            Matcher::Counter { hits, .. } => Some(hits.keys()),
+            _ => None,
+        });
+        hits.flatten().chain(&self.released).copied()
     }
 
     /// Fills in what the counter-booking rule at `index` matches (booking id to category).

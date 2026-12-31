@@ -12,6 +12,8 @@ use girocrab_core::{Challenge, ChallengeKind, ConnectorKind, CoreError, SyncStep
 use zeroize::Zeroizing;
 
 /// Upper bound for one bank dialog (push approval, TAN entry).
+/// For the login only. During the fetch the core or the bank ends an open approval, as on the
+/// other platforms: a limit here would throw away what is fetched already (#3718).
 const DIALOG_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const TIMEOUT: &str = "Zeitüberschreitung: Der Abruf wurde abgebrochen.";
 
@@ -374,7 +376,7 @@ fn run_steps<S: Stepper, U: Ui>(
     };
     let mut step = session.start().map_err(|e| e.to_string())?;
     loop {
-        if now() >= deadline {
+        if !session.is_fetching() && now() >= deadline {
             attempt.warn("step=deadline");
             session.cancel();
             return Err(TIMEOUT.into());
@@ -436,12 +438,15 @@ fn wait_and_poll<S: Stepper, U: Ui>(
             expires = expires.min(now() + Duration::from_secs(ttl.into()));
         }
         let secs = u64::from(challenge.poll_interval_seconds.clamp(1, 30));
-        let wait = Duration::from_secs(secs).min(expires.saturating_duration_since(now()));
+        let mut wait = Duration::from_secs(secs);
+        if !fetching {
+            wait = wait.min(expires.saturating_duration_since(now()));
+        }
         if !wait.is_zero() && !ui.wait_push(&challenge, wait, retrying) {
             session.cancel();
             return Err(CANCELLED.into());
         }
-        if now() >= expires {
+        if !fetching && now() >= expires {
             session.cancel();
             return Err(if expires == deadline {
                 TIMEOUT
@@ -584,6 +589,7 @@ mod tests {
             history_total: 0,
             documents_off: false,
             approval_skipped: false,
+            documents_elsewhere: 0,
         }
     }
 
@@ -901,7 +907,7 @@ mod tests {
             let ui = waiting_ui();
             let message = error.to_string();
             let mut push = challenge(kind, None);
-            push.expires_in_seconds = fetching.then_some(0); // Fetch retains the existing dialog timeout.
+            push.expires_in_seconds = fetching.then_some(0); // The fetch has no limit.
             let mut session = FakeSession::with(vec![
                 Ok(SyncStep::StillWaiting { challenge: push }),
                 Err(error),
@@ -916,6 +922,47 @@ mod tests {
             }
             assert_eq!(*session.log.borrow(), expected);
         }
+    }
+
+    /// Twenty answers "still waiting", 30 seconds apart: the whole dialog timeout.
+    fn ten_minutes_of(kind: ChallengeKind) -> Vec<Result<SyncStep, CoreError>> {
+        let mut c = challenge(kind, None);
+        c.poll_interval_seconds = 30;
+        (0..20)
+            .map(|_| {
+                Ok(SyncStep::StillWaiting {
+                    challenge: c.clone(),
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn dialog_timeout_does_not_end_a_running_fetch() {
+        let ui = FakeUi {
+            codes: RefCell::new([Some("123456")].into()),
+            ..waiting_ui()
+        };
+        // an approval, a long download and a TAN to type, one after another
+        let mut steps = ten_minutes_of(ChallengeKind::DecoupledPush);
+        steps.extend(ten_minutes_of(ChallengeKind::Progress));
+        steps.push(need(ChallengeKind::Code, None));
+        steps.push(done());
+        let session = FakeSession::with(steps);
+        session.fetching.set(true);
+        drive(&session, &ui).unwrap();
+        assert!(ui.elapsed.get() >= DIALOG_TIMEOUT * 2);
+        let log = session.log.borrow();
+        assert_eq!(log.last().unwrap(), "code:123456");
+        assert!(!log.iter().any(|c| c == "cancel"));
+    }
+
+    #[test]
+    fn dialog_timeout_during_the_login_cancels() {
+        let ui = waiting_ui();
+        let session = FakeSession::with(ten_minutes_of(ChallengeKind::DecoupledPush));
+        assert_eq!(drive(&session, &ui).unwrap_err(), TIMEOUT);
+        assert_eq!(session.log.borrow().last().unwrap(), "cancel");
     }
 
     #[test]

@@ -120,7 +120,7 @@ final class AppModelNavigationTests: XCTestCase {
         model.sidebarSelection = .wealth
         XCTAssertTrue(model.hasDiagram)
         model.wealthScope = .tangibles
-        XCTAssertFalse(model.hasDiagram)
+        XCTAssertTrue(model.hasDiagram)
         for view in [SidebarItem.planned, .newBookings, .documents, .directDebits, .subscriptions] {
             model.sidebarSelection = view
             XCTAssertFalse(model.hasDiagram, "\(view)")

@@ -172,7 +172,9 @@ fn is_securities(entry: &Value) -> bool {
 }
 
 /// The account a listed archive document belongs to. Securities documents go
-/// to a depot of the same owner (or the login's only depot); the others to the
+/// to the one depot of the login the entry names. One naming several of them,
+/// another depot, or none in a login with depots, stays without an account: not
+/// the only depot, not the clearing account (#4112). Other documents go to the
 /// account in `accountno`, owner-level documents (`accountno` 0: tax
 /// certificates, terms) to the owner's clearing account. `None` = no match.
 pub(crate) fn assign<'a>(
@@ -181,22 +183,24 @@ pub(crate) fn assign<'a>(
 ) -> Option<&'a RemoteAccount> {
     let find = |number: &str| accounts.iter().copied().find(|a| has_number(a, number));
     if is_securities(entry) {
-        let own_depot = entry["depots"]
+        let named: Vec<&str> = entry["depots"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
-            .find_map(find);
-        if own_depot.is_some() {
-            return own_depot;
-        }
-        let depots: Vec<&RemoteAccount> = accounts
-            .iter()
-            .copied()
-            .filter(|a| a.kind == AccountKind::Brokerage)
+            .filter(|n| !n.trim().is_empty() && norm(n) != "0")
             .collect();
-        if let [only] = depots.as_slice() {
-            return Some(only);
+        let mut own: Vec<&RemoteAccount> = named.iter().copied().filter_map(find).collect();
+        // the same depot named twice is still one
+        own.sort_by_key(|a| std::ptr::from_ref(*a) as usize);
+        own.dedup_by(|a, b| std::ptr::eq(*a, *b));
+        let own_depot = match own.as_slice() {
+            [one] => Some(*one),
+            _ => None,
+        };
+        let has_depot = accounts.iter().any(|a| a.kind == AccountKind::Brokerage);
+        if own_depot.is_some() || !named.is_empty() || has_depot {
+            return own_depot;
         }
     }
     let accountno = entry["accountno"].as_str().unwrap_or_default();
@@ -920,7 +924,7 @@ impl PostboxSource for ConsorsbankArchive {
         }
     }
 
-    async fn download(&mut self, entry: &Value) -> Option<RemoteDocument> {
+    async fn download(&mut self, _ctx: &ConnectContext, entry: &Value) -> Option<RemoteDocument> {
         for attempt in 0..3u64 {
             if attempt > 0 {
                 tokio::time::sleep(Duration::from_secs(attempt)).await;
@@ -1074,20 +1078,30 @@ mod tests {
     }
 
     #[test]
-    fn securities_document_without_own_depot_uses_the_only_depot() {
+    fn securities_document_of_an_unknown_depot_gets_no_account() {
         let kto = account(AccountKind::Checking, "111111111", "");
         let dep = account(AccountKind::Brokerage, "222222222", "");
         let all = [&kto, &dep];
+        // the entry names another depot: neither the only depot nor the clearing account (#4112)
         let trade = entry(
             "DIVIDENDENGUTSCHRIFT",
             "111111111",
             "111111111",
             &["555555555"],
         );
-        assert_eq!(
-            assign(&trade, &all).map(|a| a.kind),
-            Some(AccountKind::Brokerage)
+        assert!(assign(&trade, &all).is_none());
+        // two depots of the login named: unclear, no account
+        let dep2 = account(AccountKind::Brokerage, "333333333", "");
+        let both = entry(
+            "DIVIDENDENGUTSCHRIFT",
+            "111111111",
+            "111111111",
+            &["222222222", "333333333"],
         );
+        assert!(assign(&both, &[&kto, &dep, &dep2]).is_none());
+        // no depot named at all: no account either
+        let plain = entry("DIVIDENDENGUTSCHRIFT", "111111111", "111111111", &[]);
+        assert!(assign(&plain, &all).is_none());
     }
 
     #[test]

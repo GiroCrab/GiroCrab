@@ -32,7 +32,7 @@ struct ListSelectionPalette: Equatable {
         let high = contrast == .increased
         let ink = bright ? (slate ? "#F2F6FB" : "#F9F6F1") : (slate ? "#202B36" : "#292723")
         let extreme = bright ? "#FFFFFF" : "#000000"
-        let bg = look.emphasis == .accent ? band.fill : Self.mix(band.fill, ink, 0.14)
+        let bg = look.emphasis == .accent ? band.fill : ReadableColor.mix(band.fill, ink, 0.14)
         let target = high ? 7.0 : 5.0
         let other = bright ? "#000000" : "#FFFFFF"
         let label = bright ? (slate ? "#D7E3EB" : "#E7E1D9") : (slate ? "#2F4051" : "#443F38")
@@ -45,18 +45,12 @@ struct ListSelectionPalette: Equatable {
         secondary = Self.ink(label, on: bg, light: bright, minimum: high ? 7 : 6)
         marker = Self.ink(stripe, on: bg, light: bright, minimum: high ? 4.5 : 3.5)
         // Tags move away from the ink, so every colour readable on the row also works on a tag.
-        tagFill = Color(hex: Self.mix(bg, other, 0.35))
+        tagFill = Color(hex: ReadableColor.mix(bg, other, 0.35))
         positive = Self.ink(bright ? "#84E4B7" : Theme.inflowSpec.light, on: bg, light: bright, minimum: target)
     }
 
     func readable(hex: String) -> Color {
         Self.ink(hex, on: background, light: lightInk, minimum: minimum)
-    }
-
-    private static func mix(_ a: String, _ b: String, _ fraction: Double) -> String {
-        let (r, g, blue) = ReadableColor.rgb(a)
-        let (x, y, z) = ReadableColor.rgb(b)
-        return ReadableColor.hexString(r + fraction * (x - r), g + fraction * (y - g), blue + fraction * (z - blue))
     }
 
     /// Keep a category's hue. Search towards white or black only when its contrast falls short.

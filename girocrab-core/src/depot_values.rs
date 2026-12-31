@@ -1166,4 +1166,56 @@ mod tests {
             vec![40_000; 5]
         );
     }
+
+    #[test]
+    fn a_lone_non_eur_depot_in_a_group_keeps_its_history_beside_a_cash_account() {
+        let (_d, v) = open("depot-values-group-non-eur");
+        let today = crate::dates::today();
+        let date = crate::dates::iso(today - crate::dates::days(1));
+        let usd = depot(&v, 12_000, &date);
+        let db = v.db().unwrap();
+        db.execute(
+            "UPDATE accounts SET currency = 'USD' WHERE id = ?1",
+            params![usd],
+        )
+        .unwrap();
+        let gid: i64 = db
+            .query_row(
+                "SELECT group_id FROM accounts WHERE id = ?1",
+                params![usd],
+                |r| r.get(0),
+            )
+            .unwrap();
+        db.execute(
+            "INSERT INTO accounts(group_id, name, kind, balance_cents, balance_date, currency)
+             VALUES (?1, 'Geldkonto', 'checking', 50_000, ?2, 'EUR')",
+            params![gid, date],
+        )
+        .unwrap();
+        let cash = db.last_insert_rowid();
+        observe(&db, usd, &date, 12_000, 1);
+        let accounts = crate::vault::Vault::list_accounts_locked(&db).unwrap();
+        let points = crate::vault::Vault::depot_value_history_of(
+            &db,
+            &accounts,
+            "EUR",
+            vec![usd, cash],
+            5,
+            true,
+        )
+        .unwrap();
+        assert!(
+            !points.is_empty(),
+            "group with one USD depot must show its history"
+        );
+        assert_eq!(points.last().unwrap().value_cents, 12_000);
+        assert_eq!(points.last().unwrap().covered_depots, 1);
+        assert_eq!(points.last().unwrap().total_depots, 1);
+        // An unscoped (Scope.All) aggregate still asks for EUR and must keep its
+        // EUR filter even when only one non-EUR depot is in history.
+        let all =
+            crate::vault::Vault::depot_value_history_of(&db, &accounts, "EUR", vec![], 5, true)
+                .unwrap();
+        assert!(all.is_empty());
+    }
 }

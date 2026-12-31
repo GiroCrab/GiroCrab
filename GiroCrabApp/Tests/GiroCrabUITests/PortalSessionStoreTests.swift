@@ -46,8 +46,10 @@ final class PortalSessionStoreTests: XCTestCase {
 
     /// Waits for the store cleanup a deletion, an unlock or a merge starts in the background:
     /// true once `id` is off the vault's list and gone from WebKit.
+    /// Gives up after 30 s: on a busy machine WebKit takes far longer than the usual few ms.
     static func storeRemoved(_ id: UUID, from v: Vault) async throws -> Bool {
-        for _ in 0..<200 {
+        let deadline = ContinuousClock.now + .seconds(30)
+        while ContinuousClock.now < deadline {
             let listed = try v.getSetting(key: AppModel.removedPortalStoresKey) ?? ""
             let stores = await WKWebsiteDataStore.allDataStoreIdentifiers
             if !listed.contains(id.uuidString), !stores.contains(id) { return true }
@@ -135,6 +137,25 @@ final class PortalSessionStoreTests: XCTestCase {
         XCTAssertNil(model.portalSignedOut(byRemoving: second))
     }
 
+    /// A login `demo` next to a real one never signs in to the portal: it neither keeps the
+    /// real login's session nor takes it along.
+    func testASimulatedLoginDoesNotCountForTheSharedSession() throws {
+        clearBankingBlock()  // the policy check cannot reach the network in a test run
+        defer { clearBankingBlock() }
+        let vault = try XCTUnwrap(model.vault)
+        let real = try vault.addBankConnection(connector: .schwaebischHall, displayName: "", loginName: "eins")
+        let simulated = try vault.addBankConnection(connector: .schwaebischHall, displayName: "", loginName: "Demo")
+        model.connections = try vault.listBankConnections()
+        let wasDemo = model.demoActive
+        defer { model.demoActive = wasDemo }
+
+        model.demoActive = false
+        XCTAssertEqual(model.portalSignedOut(byRemoving: real), .schwaebischHall)
+        XCTAssertNil(model.portalSignedOut(byRemoving: simulated))
+        model.connections.removeAll { $0.id == real }
+        XCTAssertNil(model.portalSignedOut(byRemoving: simulated))
+    }
+
     /// A sign-in still open would write the session back after it was removed.
     func testRemovingALoginClosesItsSignIn() throws {
         let a = model.connections[0], b = model.connections[1]
@@ -164,5 +185,36 @@ final class PortalSessionStoreTests: XCTestCase {
         let store = await model.portalDataStore(a)
         XCTAssertFalse(store.isPersistent, "never the shared store")
         XCTAssertNil(store.identifier)
+    }
+
+    /// A store identifier captured while the vault is open clears the store even if
+    /// the vault locks before the asynchronous cleanup runs.
+    func testForgettingWithCapturedStoreIDSurvivesVaultLock() async throws {
+        let a = model.connections[0]
+        let store = try await store(a)
+        let storeID = try XCTUnwrap(model.portalStoreID(a.id))
+        try await signIn(store)
+
+        model.releaseVaultState()
+        await model.forgetPortalSession(a, storeID: storeID)
+
+        let left = await store.httpCookieStore.allCookies()
+        XCTAssertTrue(left.isEmpty)
+    }
+
+    /// A connection deleted before its first store was allocated never gets a persistent
+    /// store or a leftover identifier.
+    func testDeletedPortalLoginGetsNoPersistentStore() async throws {
+        clearBankingBlock() // the policy check cannot reach the network in a test run
+        defer { clearBankingBlock() }
+        let vault = try XCTUnwrap(model.vault)
+        let id = try vault.addBankConnection(connector: .americanExpress, displayName: "Amex", loginName: "test@example.com")
+        let connection = try XCTUnwrap(vault.listBankConnections().first { $0.id == id })
+        try vault.deleteBankConnection(connectionId: id)
+
+        let store = await model.portalDataStore(connection)
+
+        XCTAssertFalse(store.isPersistent)
+        XCTAssertTrue(model.revealSetting(AppModel.portalStoreKey(id)).isEmpty)
     }
 }

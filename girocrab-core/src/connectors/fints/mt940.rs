@@ -10,6 +10,8 @@ use crate::money::{cents, decimal};
 #[derive(Debug, Default, Clone)]
 pub struct Mt940Statement {
     pub account: String,
+    /// Opening balance of the first statement.
+    pub opening_balance_cents: Option<i64>,
     pub closing_balance_cents: Option<i64>,
     pub closing_date: Option<String>,
     pub currency: String,
@@ -47,7 +49,7 @@ fn entry_date(mmdd: &str, value: Date) -> Option<Date> {
 
 /// Splits the statement into (tag, value) fields; continuation lines are
 /// appended to the previous field.
-fn fields(text: &str) -> Vec<(String, String)> {
+pub(super) fn fields(text: &str) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     for line in text.split(['\n']) {
         let line = line.trim_end_matches('\r');
@@ -75,6 +77,14 @@ fn fields(text: &str) -> Vec<(String, String)> {
         }
     }
     out
+}
+
+/// The debit/credit mark a `:61:` goes on with after its dates (`RC`/`RD` = reversal of a
+/// credit/debit), and what follows it.
+pub(super) fn mark(rest: &str) -> Option<(&'static str, &str)> {
+    ["RC", "RD", "C", "D"]
+        .into_iter()
+        .find_map(|m| rest.strip_prefix(m).map(|r| (m, r)))
 }
 
 /// Parsed ":86:" content.
@@ -184,6 +194,37 @@ pub(crate) fn sepa_purpose(text: &str) -> String {
     text.trim().to_string()
 }
 
+/// Signed amount of a balance (`C250131EUR1234,56`).
+fn balance_cents(value: &str) -> Option<i64> {
+    let amount = decimal(value.get(10..)?, ',').and_then(cents)?;
+    match value.starts_with('D') {
+        true => amount.checked_neg(),
+        false => Some(amount),
+    }
+}
+
+/// Whether every booking lies between the opening and the closing balance of its statement and
+/// the statements come oldest first: these balances can be read and their days never go back.
+pub(super) fn complete_and_oldest_first(text: &str) -> bool {
+    let (mut open, mut last) = (false, None);
+    for (tag, value) in fields(text) {
+        let opens = match tag.as_str() {
+            "20" if !open => continue,
+            "61" if open => continue,
+            "60F" | "60M" if !open => true,
+            "62F" | "62M" if open => false,
+            "20" | "61" | "60F" | "60M" | "62F" | "62M" => return false,
+            _ => continue,
+        };
+        let day = value.trim().get(1..).and_then(yymmdd);
+        if day.is_none() || day < last || balance_cents(value.trim()).is_none() {
+            return false;
+        }
+        (open, last) = (opens, day);
+    }
+    !open
+}
+
 /// Parses MT940 text into transactions for `account_ref`.
 pub fn parse(
     text: &str,
@@ -205,16 +246,18 @@ pub fn parse(
     for (tag, value) in fields(text) {
         match tag.as_str() {
             "25" => stmt.account = value.trim().to_string(),
+            "60F" | "60M" if stmt.opening_balance_cents.is_none() => {
+                stmt.opening_balance_cents = balance_cents(value.trim());
+            }
             "62F" | "62M" => {
                 // C250131EUR1234,56
                 let v = value.trim();
-                if let (Some(date), Some(cur), Some(amt)) = (v.get(1..7), v.get(7..10), v.get(10..))
-                {
-                    let sign = if v.starts_with('D') { -1 } else { 1 };
-                    stmt.closing_date = yymmdd(date).map(iso);
+                if let (Some(date), Some(cur)) = (v.get(1..7), v.get(7..10)) {
                     stmt.currency = cur.to_string();
-                    if let Some(c) = decimal(amt, ',').and_then(cents) {
-                        stmt.closing_balance_cents = Some(sign * c);
+                    // without an amount the balance before it stays, with its own day
+                    if let Some(c) = balance_cents(v) {
+                        stmt.closing_date = yymmdd(date).map(iso);
+                        stmt.closing_balance_cents = Some(c);
                     }
                 }
             }
@@ -233,17 +276,10 @@ pub fn parse(
                     booking_date = entry_date(mmdd, value_date).unwrap_or(value_date);
                     rest = &rest[4..];
                 }
-                let (sign, rest) = if let Some(r) = rest.strip_prefix("RC") {
-                    (-1, r)
-                } else if let Some(r) = rest.strip_prefix("RD") {
-                    (1, r)
-                } else if let Some(r) = rest.strip_prefix('C') {
-                    (1, r)
-                } else if let Some(r) = rest.strip_prefix('D') {
-                    (-1, r)
-                } else {
+                let Some((mark, rest)) = mark(rest) else {
                     continue;
                 };
+                let sign = if matches!(mark, "C" | "RD") { 1 } else { -1 };
                 // optional funds code (third currency letter)
                 let rest = if rest
                     .chars()
@@ -446,11 +482,47 @@ mod tests {
     }
 
     #[test]
+    fn statements_are_complete_and_oldest_first() {
+        let (open, close) = (":20:1\n:60F:C250102EUR1,\n", ":62F:C250102EUR1,\n");
+        let (next_open, next_close) = (":20:2\n:60M:C250103EUR1,\n", ":62M:C250103EUR1,\n");
+        let booking = ":61:2501020102C1,\n";
+        let good = [
+            [open, booking, close, next_open, next_close],
+            [open, close, open, booking, close], // twice on one day
+            // interest counted 30/360: 30 February is the last day of the month
+            [":60F:C250228EUR1,\n", ":62F:C250230EUR1,\n", "", "", ""],
+        ];
+        for fields in good {
+            assert!(complete_and_oldest_first(&fields.concat()), "{fields:?}");
+        }
+        let bad = [
+            [next_open, next_close, open, booking, close], // newest first
+            [open, booking, open, booking, close],         // first one not closed
+            [open, close, open, booking, ""],              // last one not closed
+            [open, booking, ":20:2\n", booking, close],    // one balance each
+            [":20:0\n", booking, open, booking, close],    // first one without balances
+            [open, booking, ":62F:C259999EUR1,\n", "", ""], // no such day
+            [open, booking, ":62F:C250102EUR?\n", "", ""], // amount not readable
+        ];
+        for fields in bad {
+            assert!(!complete_and_oldest_first(&fields.concat()), "{fields:?}");
+        }
+    }
+
+    #[test]
+    fn a_closing_balance_without_an_amount_does_not_date_the_one_before_it() {
+        let (_, stmt) = parse(":62F:C250102EUR5,\n:62F:C250103EUR?", "", "EUR");
+        assert_eq!(stmt.closing_balance_cents, Some(500));
+        assert_eq!(stmt.closing_date.as_deref(), Some("2025-01-02"));
+    }
+
+    #[test]
     fn non_ascii_fields_do_not_panic() {
         for t in [
             ":25:1\n:61:12345é\n:62F:C25013€EURabc",
             ":61:250131ééC1,\n:86:x",
             ":62F:Cäää0131EUR1,5",
+            ":60F:D250101EUR-92233720368547758,08",
             ":61:2501310131Cé1,",
         ] {
             let _ = parse(t, "", "EUR");

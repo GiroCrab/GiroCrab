@@ -97,15 +97,17 @@ struct RuleEditorView: View {
     @Environment(\.dismissWindow) private var dismissWindow
     #else
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.horizontalSizeClass) private var sizeClass
     #endif
 
     @State private var selection: Int64?
+    /// iPhone: the page on top. A new rule has no row to select, so nothing else opens its form.
+    @State private var compactColumn = NavigationSplitViewColumn.sidebar
     @State private var draft: Rule?
     @State private var draftRevision = 0
     @State private var searchText: String = ""
     @State private var ruleToDelete: Rule?
     @State private var isSaving = false
-    @State private var saveError: (title: String, message: String)?
     /// Matching bookings that carry all of a rule's tags (#580), loaded off main.
     @State private var tagCounts: [Int64: UInt32] = [:]
     /// Rules file being written / chosen (#1057).
@@ -129,7 +131,7 @@ struct RuleEditorView: View {
     }
 
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(preferredCompactColumn: $compactColumn) {
             VStack(spacing: 0) {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass")
@@ -137,6 +139,7 @@ struct RuleEditorView: View {
                     TextField("Regeln filtern (z. B. deu*b) …", text: $searchText)
                         .textFieldStyle(.plain)
                         .appFont(.callout)
+                        .sensitive()
                     if !searchText.isEmpty {
                         Button {
                             searchText = ""
@@ -227,50 +230,64 @@ struct RuleEditorView: View {
                 Divider()
                 exchangeBar
             }
+            .disabled(isSaving)
             .navigationTitle("Regeln")
             .navigationSplitViewColumnWidth(min: 240, ideal: 280)
             .toolbar {
                 ToolbarItem {
                     Button { newRule() } label: { Label("Neue Regel", systemImage: "plus") }
+                        .disabled(isSaving)
                 }
+                #if os(iOS)
+                // iOS shows only the toolbars of the columns, not one on the split view.
+                ToolbarItem(placement: .topBarLeading) {
+                    Menu { applyAllButton } label: { Label("Mehr", systemImage: "ellipsis") }
+                }
+                // side by side, the detail column's button is enough
+                if sizeClass == .compact {
+                    ToolbarItem(placement: .confirmationAction) { doneButton }
+                }
+                #endif
             }
         } detail: {
-            if let current = draft {
-                RuleForm(rule: Binding(get: { draft ?? current }, set: { draft = $0 }),
-                         onSave: save, onDelete: { ruleToDelete = $0 })
-                    .id(draftRevision)
-            } else {
-                ContentUnavailableView("Keine Regel ausgewählt", systemImage: "wand.and.stars", description: Text("Regeln werden von oben nach unten ausgewertet – die erste passende Regel gewinnt. Reihenfolge per Drag & Drop in der Liste ändern."))
+            Group {
+                if let current = draft {
+                    RuleForm(rule: Binding(get: { draft ?? current }, set: { draft = $0 }),
+                             onSave: save, onDelete: { ruleToDelete = $0 })
+                        .id(draftRevision)
+                } else {
+                    ContentUnavailableView("Keine Regel ausgewählt", systemImage: "wand.and.stars", description: Text("Regeln werden von oben nach unten ausgewertet – die erste passende Regel gewinnt. Reihenfolge per Drag & Drop in der Liste ändern."))
+                }
             }
+            .disabled(isSaving)
+            #if os(iOS)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { doneButton }
+            }
+            #endif
         }
         .macFrame(minWidth: 860, minHeight: 600)
         // the detail column's toolbar background must not poke into the rule list (as in the main window, #1531)
         .sidebarDividerToTop()
-        .disabled(isSaving)
+        #if os(macOS)
+        .disabled(isSaving) // on iOS this would block „Fertig“ too, which stays usable while a rule is saved
+        #endif
         .overlay {
             if isSaving { ProgressView("Speichern & anwenden") }
         }
+        #if os(macOS)
         .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button("Fertig") {
-                    #if os(macOS)
-                    dismissWindow(id: RuleEditorWindow.id)
-                    #else
-                    dismiss()
-                    #endif
-                }
-            }
-            ToolbarItem(placement: .automatic) {
-                Button { model.applyAllRules() } label: { Label("Alle Regeln anwenden", systemImage: "play.fill") }
-                    .disabled(isSaving)
-            }
+            ToolbarItem(placement: .confirmationAction) { doneButton }
+            ToolbarItem(placement: .automatic) { applyAllButton }
         }
-        .alert(saveError?.title ?? "", isPresented: Binding(
-            get: { saveError != nil }, set: { if !$0 { saveError = nil } }
+        #endif
+        // only „OK“ clears the error: an alert that goes down with the editor leaves it to the main view (`showRuleEditor`)
+        .alert(model.ruleSaveError?.title ?? "", isPresented: Binding(
+            get: { model.showRuleEditor && model.ruleSaveError != nil }, set: { _ in }
         )) {
-            Button("OK", role: .cancel) {}
+            Button("OK", role: .cancel) { model.ruleSaveError = nil }
         } message: {
-            Text(saveError?.message ?? "")
+            Text(model.ruleSaveError?.message ?? "")
         }
         .confirmationDialog("Regel löschen?",
                             isPresented: Binding(get: { ruleToDelete != nil }, set: { if !$0 { ruleToDelete = nil } }),
@@ -282,6 +299,7 @@ struct RuleEditorView: View {
         }
         .onChange(of: model.ruleDraft, initial: true) { _, incoming in
             guard let incoming else { return }
+            compactColumn = .detail
             draft = incoming
             selection = incoming.id == 0 ? nil : incoming.id
             draftRevision &+= 1
@@ -295,6 +313,21 @@ struct RuleEditorView: View {
             if let new, let r = model.rules.first(where: { $0.id == new }) { draft = r }
         }
         .ruleTagExchange(export: $exchange, importing: $importing)
+    }
+
+    private var doneButton: some View {
+        Button("Fertig") {
+            #if os(macOS)
+            dismissWindow(id: RuleEditorWindow.id)
+            #else
+            dismiss()
+            #endif
+        }
+    }
+
+    private var applyAllButton: some View {
+        Button { model.applyAllRules() } label: { Label("Alle Regeln anwenden", systemImage: "play.fill") }
+            .disabled(isSaving)
     }
 
     /// Bottom of the rule list: rules (with their tags) to and from a file (#1057),
@@ -367,8 +400,10 @@ struct RuleEditorView: View {
     }
 
     private func newRule() {
+        compactColumn = .detail
         selection = nil
         draft = model.newRuleDraft()
+        draftRevision &+= 1  // a fresh form, also when another new rule was open: its name gets the focus
     }
 
     private func save(_ rule: Rule, onlyUncategorized: Bool) {
@@ -391,16 +426,17 @@ struct RuleEditorView: View {
                 case .success(let count):
                     model.toast = String(localized: "Regel gespeichert – geänderte Buchungen: \(count)")
                 case .failure(let error):
-                    saveError = (String(localized: "Regel gespeichert, Anwenden fehlgeschlagen"), describe(error))
+                    model.ruleSaveFailed(String(localized: "Regel gespeichert, Anwenden fehlgeschlagen"), describe(error))
                 }
             } catch {
-                saveError = (String(localized: "Regel konnte nicht gespeichert werden"), describe(error))
+                model.ruleSaveFailed(String(localized: "Regel konnte nicht gespeichert werden"), describe(error))
             }
         }
     }
 
     private func delete(_ rule: Rule) {
         model.deleteRule(rule.id)
+        compactColumn = .sidebar
         selection = nil
         draft = nil
     }
@@ -417,12 +453,15 @@ struct RuleForm: View {
     @State private var maxText = ""
     @State private var direction = 0
 
+    /// A search expression can name amounts (`amount<-500`). For every kind: switching the kind keeps the text.
+    private static let patternPrivacy: ReportRedaction = [.personal, .amounts]
+
     var body: some View {
         let preview = model.preview(rule)
         VStack(spacing: 0) {
             Form {
                 Section {
-                    TextField("Name", text: $rule.name)
+                    TextField("Name", text: $rule.name).sensitive().focusedOnAppear(rule.id == 0)
                     Picker("Kategorie", selection: $rule.categoryId) {
                         // a rule may only add tags (#580)
                         Text("Keine (nur Tags)").tag(Int64(0))
@@ -458,8 +497,13 @@ struct RuleForm: View {
                         Text("Stichwörter").tag(MatchKind.keyword)
                         Text("Regulärer Ausdruck").tag(MatchKind.regex)
                         Text("Suchausdruck").tag(MatchKind.expression)
+                        Text("Umbuchungen").tag(MatchKind.counterBooking)
                     }
+                    #if os(macOS)
                     .pickerStyle(.segmented)
+                    #else
+                    .pickerStyle(.menu) // four segments are too narrow on the iPhone
+                    #endif
                     if rule.matchKind != .expression {
                         Toggle("Groß-/Kleinschreibung beachten", isOn: $rule.caseSensitive)
                     }
@@ -473,6 +517,7 @@ struct RuleForm: View {
                         .appFont(.body, design: .monospaced)
                         .autocorrectionDisabled()
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .sensitive(Self.patternPrivacy)
                 } header: {
                     Text("Muster").appSectionHeader()
                 } footer: {
@@ -488,6 +533,8 @@ struct RuleForm: View {
                             #else
                             Text("Stichwörter mit | trennen oder eines pro Zeile.")
                             #endif
+                        } else if rule.matchKind == .counterBooking {
+                            Text("Erkennt Umbuchungen an der IBAN eines eigenen Kontos. Ohne IBAN braucht es eine eindeutige Gegenbuchung auf einem eigenen Konto und eines dieser Wörter oder eine neutrale Kategorie auf einer der beiden Seiten. Kreditkartenabrechnungen (bis 7 Tage Abstand) und Buchungen von Zahlungsdiensten wie PayPal erkennt sie auch ohne diese Wörter.")
                         }
                     }
                     .appFont(.caption)
@@ -505,7 +552,12 @@ struct RuleForm: View {
                 } header: { Text("Betrag").appSectionHeader() }
                 Section {
                     if let err = preview.error {
-                        Label(err, systemImage: "exclamationmark.triangle.fill").foregroundStyle(Theme.warning)
+                        Label {
+                            Text(err).sensitive(Self.patternPrivacy) // quotes the pattern
+                        } icon: {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                        }
+                        .foregroundStyle(Theme.warning)
                     } else {
                         Text("\(preview.matches.count >= 200 ? "200+" : String(preview.matches.count)) passende Buchungen")
                             .appFont(.headline)
@@ -517,7 +569,7 @@ struct RuleForm: View {
                                 if b.categorySource == .manual && rule.categoryId != 0 {
                                     Image(systemName: "hand.raised.fill").foregroundStyle(.secondary).help("Manuell kategorisiert")
                                 }
-                                Text(Money.format(b.amountCents)).monospacedDigit().foregroundStyle(Money.ink(b.amountCents))
+                                Text(Money.format(b.amountCents, currency: b.currency)).monospacedDigit().foregroundStyle(Money.ink(b.amountCents))
                                     .sensitive(.amounts)
                             }
                             .appFont(.callout)

@@ -34,6 +34,7 @@ mod android_jni;
 mod bank_balance;
 pub mod banking_gate;
 pub mod batch_csv;
+pub mod clock;
 pub mod connectors;
 pub mod crypto;
 mod data_tables;
@@ -98,11 +99,14 @@ pub mod text;
 pub mod user_groups;
 pub mod vault;
 pub mod vault_manager;
+pub mod wealth_history;
 pub mod wealth_optimizer;
 pub mod wealth_snapshot;
 
 #[cfg(test)]
 pub(crate) mod test_support;
+#[cfg(test)]
+mod vault_check;
 
 /// Entry points for `girocrab-core/fuzz`: pure parsers of external bank and
 /// payment input. Results are discarded; the goal is no panic, no endless loop.

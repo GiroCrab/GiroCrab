@@ -33,12 +33,14 @@ mod accounts;
 mod bookings;
 mod categories;
 pub(crate) mod connection_ids;
+mod reversal_ids;
 mod rules;
 pub(crate) mod twins;
 
 pub(crate) use accounts::{merge_accounts, merge_connections, merge_kind_owner_amount};
 pub(crate) use bookings::{fold_booking_edits, merge_bookings};
 pub(crate) use categories::{RoleEntry, merge_categories, role_winners};
+pub(crate) use reversal_ids::align_reversal_ids;
 pub(crate) use rules::merge_rules;
 
 /// Fixed namespace for the deterministic (v5) uuids.
@@ -514,7 +516,13 @@ pub(crate) fn soft_delete_connection(conn: &Connection, id: i64) -> CoreResult<(
         "UPDATE bank_connections SET deleted_ms = ?1 WHERE id = ?2 AND deleted_ms IS NULL",
         params![now, id],
     )?;
-    // the bank session and tokens go with the connection
+    drop_connection_state(conn, id)
+}
+
+/// The bank session and tokens go with a deleted connection. What the app keeps
+/// outside the vault under a name from that state is listed for removal first.
+pub(crate) fn drop_connection_state(conn: &Connection, id: i64) -> CoreResult<()> {
+    crate::connectors::advanzia::list_profile_for_removal(conn, id)?;
     conn.execute(
         "UPDATE bank_connections SET state_json = '{}' WHERE id = ?1 AND state_json <> '{}'",
         [id],
@@ -525,9 +533,9 @@ pub(crate) fn soft_delete_connection(conn: &Connection, id: i64) -> CoreResult<(
 /// A deleted connection added again comes back as a new row in time.
 pub(crate) fn revive_connection(conn: &Connection, id: i64) -> CoreResult<()> {
     conn.execute(
-        "UPDATE bank_connections SET created_ms = max(?1, IFNULL(deleted_ms + 1, 0)),
-         deleted_ms = NULL WHERE id = ?2",
-        params![now_ms(), id],
+        "UPDATE bank_connections SET created_ms = next_version_stamp(IFNULL(deleted_ms, 0)),
+         deleted_ms = NULL WHERE id = ?1",
+        [id],
     )?;
     Ok(())
 }
@@ -694,6 +702,21 @@ pub(crate) fn account_key(conn: &Connection, id: i64) -> CoreResult<String> {
         None => String::new(),
     };
     Ok(format!("{prefix}|{}", unmarked(&external_ref)))
+}
+
+/// Fingerprint of an account for ids that travel between devices: from the IBAN, which every
+/// way of access and every device shares, else from [`account_key`]. Holds neither in the clear.
+pub(crate) fn account_mark(conn: &Connection, id: i64) -> CoreResult<String> {
+    let iban: String = conn.query_row("SELECT iban FROM accounts WHERE id = ?1", [id], |r| {
+        r.get(0)
+    })?;
+    let iban: String = iban.split_whitespace().collect();
+    let key = match iban.is_empty() {
+        true => account_key(conn, id)?,
+        false => iban.to_ascii_uppercase(),
+    };
+    let mark = Uuid::new_v5(&NAMESPACE, format!("account{SEP}{key}").as_bytes());
+    Ok(mark.simple().to_string())
 }
 
 /// Separator between the account keys of a rule restricted to several accounts.
@@ -925,5 +948,7 @@ pub(crate) fn assert_converged(a: &crate::vault::Vault, b: &crate::vault::Vault)
     assert_eq!(synced_state(a), synced_state(b), "vaults did not converge");
 }
 
+#[cfg(test)]
+mod edit_stamp_tests;
 #[cfg(test)]
 mod tests;

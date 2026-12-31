@@ -1,25 +1,34 @@
 import Foundation
 import GiroCrabCore
 
-/// The two Advanzia web portals share the login brand but not their API. The
-/// portal is chosen once when the connection is added and stored encrypted.
+/// The Advanzia web portals. `gebuhrenfrei` is the card portal under another brand
+/// and domain; the savings portal has its own API. The portal is chosen once when
+/// the connection is added and stored encrypted.
 enum AdvanziaPortal: String, CaseIterable, Identifiable, Sendable, Hashable {
     case card
+    case gebuhrenfrei
     case tagesgeld
     var id: String { rawValue }
     var title: String {
-        self == .card ? String(localized: "Kreditkarte") : String(localized: "Tagesgeld")
+        switch self {
+        case .card: return String(localized: "Kreditkarte")
+        case .gebuhrenfrei: return String(localized: "Kreditkarte (Gebührenfrei)")
+        case .tagesgeld: return String(localized: "Tagesgeld")
+        }
     }
-    var origin: String {
-        self == .card ? "https://mein.advanzia.com" : "https://mein.advanziakonto.com"
+    private var domain: String {
+        switch self {
+        case .card: return "advanzia.com"
+        case .gebuhrenfrei: return "gebuhrenfrei.com"
+        case .tagesgeld: return "advanziakonto.com"
+        }
     }
-    var loginOrigin: String {
-        self == .card ? "https://id.advanzia.com" : "https://id.advanziakonto.com"
-    }
+    var origin: String { "https://mein." + domain }
+    var loginOrigin: String { "https://id." + domain }
     var host: String { URL(string: origin)?.host ?? "" }
     var loginHost: String { URL(string: loginOrigin)?.host ?? "" }
     var domains: PortalDomains { PortalDomains([host], includeBaseDomains: false) }
-    var accountKind: AccountKind { self == .card ? .creditCard : .savings }
+    var accountKind: AccountKind { isSavings ? .savings : .creditCard }
     var isSavings: Bool { self == .tagesgeld }
 }
 
@@ -196,7 +205,9 @@ enum AdvanziaScripts {
     """#
 
     static func hook(for portal: AdvanziaPortal) -> String {
-        portal == .card ? hook : tagesgeldHook
+        // Both card portals run the same script, each bound to its own origin.
+        portal.isSavings ? tagesgeldHook
+            : hook.replacingOccurrences(of: AdvanziaPortal.card.origin, with: portal.origin)
     }
 
     static func discover(_ portal: AdvanziaPortal) -> String {

@@ -34,8 +34,6 @@ fn serve(dir: &ShortDir) -> App {
         .set_local_api_scope(ShareScope {
             enabled: true,
             account_ids: vec![shared_account],
-            // creating rules needs account numbers shared
-            share_account_numbers: true,
             allow_edits: true,
             allow_split_edits: true,
             allow_rule_edits: true,
@@ -69,6 +67,25 @@ fn tools_read_what_the_user_shares_and_stop_with_the_app() {
     assert_eq!(
         accounts["structuredContent"]["items"][0]["id"],
         app.shared_account
+    );
+    let groups = call(&mut mcp, "list_account_groups", json!({}));
+    assert_eq!(groups["isError"], false, "{}", text(&groups));
+    let mut grouped: Vec<Value> = groups["structuredContent"]["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|g| g["account_ids"].as_array().unwrap().clone())
+        .collect();
+    grouped.extend(
+        groups["structuredContent"]["ungrouped_account_ids"]
+            .as_array()
+            .unwrap()
+            .clone(),
+    );
+    assert_eq!(
+        grouped,
+        [json!(app.shared_account)],
+        "the demo has groups, and only the shared account is in them"
     );
     let page = call(&mut mcp, "list_transactions", json!({ "limit": 3 }));
     let bookings = page["structuredContent"]["transactions"]
@@ -259,7 +276,8 @@ fn the_adapter_speaks_the_cores_protocol() {
             "field" => json!("any"),
             "match_kind" => json!("keyword"),
             "apply" => json!("none"),
-            "tags" => Value::Null, // existing tags only
+            "tags" => Value::Null,               // existing tags only
+            "expected_split_state" => json!(""), // the booking is not split yet
             "min_amount_cents" | "max_amount_cents" => json!(-100),
             _ => match schema["type"].as_str() {
                 Some("integer") => json!(1),

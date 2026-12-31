@@ -20,8 +20,10 @@ Sheet {
     visible: DirectDebits.showCollectionSheet
     sheetWidth: 820
     padding: 0
-    closePolicy: AppModel.transferBusy ? Popup.NoAutoClose : Popup.CloseOnEscape
+    closePolicy: AppModel.orderRunning ? Popup.NoAutoClose : Popup.CloseOnEscape
     onAboutToShow: { b2bConfirmed = false; pin = "" }
+    onB2bConfirmedChanged: AppModel.cancelOrderStart()   // part of what a waiting click approved
+    onAboutToHide: AppModel.cancelOrderStart()   // from the Esc on, not only once the dialog is gone
     onClosed: { pin = ""; if (DirectDebits.showCollectionSheet) DirectDebits.showCollectionSheet = false }
 
     function today() { const d = new Date(); d.setHours(0, 0, 0, 0); return d }
@@ -47,12 +49,14 @@ Sheet {
             DateField {
                 date: DirectDebits.collectionDue
                 minimum: sheet.today()
-                onPicked: d => { DirectDebits.collectionDue = d; DirectDebits.collectionFiles = [] }
+                onPicked: d => DirectDebits.setDue(d)
             }
         }
         Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border }
 
-        readonly property real bodyHeight: Math.max(240, Math.min(560 * Theme.textScale, sheet.maxBodyHeight - head.implicitHeight - 40 - buttons.implicitHeight - 28
+        readonly property real waitingHeight: waiting.visible ? waiting.implicitHeight + 8 : 0
+        // the waiting line takes its room from the list, also from its minimum: the buttons stay put
+        readonly property real bodyHeight: Math.max(240 - waitingHeight, Math.min(560 * Theme.textScale, sheet.maxBodyHeight - head.implicitHeight - 40 - buttons.implicitHeight - 28 - waitingHeight
                                                                    - (message.visible ? message.implicitHeight + 8 : 0)))
         // MARK: lines
         ListView {
@@ -75,6 +79,7 @@ Sheet {
                 required property string amountText
                 required property string purpose
                 required property bool lastCollection
+                required property string hint
                 readonly property bool invalid: { void DirectDebits.linesRevision; return included && DirectDebits.lineCents({ amountText: amountText }) === null }
                 width: ListView.view.width
                 height: row.implicitHeight + 12
@@ -90,6 +95,8 @@ Sheet {
                         Text { Layout.fillWidth: true; elide: Text.ElideRight; text: line.name; font.pixelSize: Theme.body; font.weight: Font.Medium; color: Theme.text; Sensitive {} }
                         Text { Layout.fillWidth: true; elide: Text.ElideRight; text: line.reference + " · " + line.sequenceText
                                font.pixelSize: Theme.caption; color: Theme.secondary; Sensitive {} }
+                        Text { visible: line.hint !== ""; Layout.fillWidth: true; wrapMode: Text.WordWrap; text: line.hint
+                               font.pixelSize: Theme.caption; color: Theme.warning }
                     }
                     CheckBox {
                         visible: line.nextSequence === "RCUR"
@@ -203,6 +210,7 @@ Sheet {
         }
         Rectangle { Layout.fillWidth: true; Layout.topMargin: 8; height: 1; color: Theme.border }
 
+        OrderStartWaitingLine { id: waiting }
         RowLayout {
             id: buttons
             Layout.fillWidth: true
@@ -236,7 +244,7 @@ Sheet {
     Shortcut {
         sequences: ["Return", "Enter"]
         enabled: sheet.visible
-        onActivated: { if (!sheet.hasFiles) sheet.build(); else if (DirectDebits.canSubmit) sheet.submit() }
+        onActivated: { if (!sheet.hasFiles) sheet.build(); else if (DirectDebits.canSubmit && !AppModel.transferBusy) sheet.submit() }
     }
 
     // .fileExporter(document: XMLFileDocument(…), contentType: .xml, defaultFilename: exporting?.fileName)

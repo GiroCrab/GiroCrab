@@ -29,6 +29,7 @@ class GiroCrabApplication : Application() {
         sweepStaleMergeCopies()
         if (loadCore()) {
             initTlsPlatform(applicationContext)
+            de.girocrab.app.security.BankingPolicy.init(applicationContext)
         }
     }
 

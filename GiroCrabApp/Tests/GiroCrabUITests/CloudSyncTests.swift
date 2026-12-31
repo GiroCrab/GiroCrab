@@ -1,4 +1,3 @@
-// test: serial-defaults
 import XCTest
 import WebKit
 import GiroCrabCore
@@ -54,11 +53,21 @@ final class CloudSyncTests: XCTestCase {
         return d
     }
 
+    /// Copies of the demo share their random ids, two real devices don't: only a test's first
+    /// seeded device is a copy.
+    private var hasDemoCopy = false
+
     /// A device: its own local vault plus its view of the shared folder.
     private func device(_ folder: URL, key: Data = CloudSyncTests.key, seeded: Bool = false) throws -> (Vault, SyncFolder) {
         let local = try tempDir().appendingPathComponent("tresor.girocrab")
-        let v = try Vault.open(path: local.path, key: key)
-        if seeded { _ = try v.seedDemoData() }
+        let v: Vault
+        if seeded, !hasDemoCopy {
+            hasDemoCopy = true
+            v = try AppModel.openSeededDemoVault(at: local, key: key)
+        } else {
+            v = try Vault.open(path: local.path, key: key)
+            if seeded { _ = try v.seedDemoData() }
+        }
         return (v, SyncFolder(dir: folder, deviceID: UUID().uuidString.lowercased()))
     }
 
@@ -433,6 +442,27 @@ final class CloudSyncTests: XCTestCase {
         XCTAssertFalse(sync.isSyncing)
     }
 
+    #if os(macOS)
+    /// Turning the sync on looks for its folder in iCloud Drive and creates or moves it
+    /// there: never in a test run, where that is the developer's own data (#4117).
+    @MainActor
+    func test_enabling_sync_leaves_icloud_drive_alone() throws {
+        let sync = CloudSyncManager.shared
+        let wasEnabled = sync.isEnabled
+        XCTAssertNil(sync.folderName, "with a known folder the sync looks for none")
+        // stands in for iCloud Drive, which a CI machine does not have
+        let drive = try tempDir()
+        sync.cloudDocsForTesting = drive
+        defer {
+            sync.isEnabled = wasEnabled
+            sync.cloudDocsForTesting = nil
+        }
+        sync.isEnabled = true
+        XCTAssertNil(sync.folderName)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: drive.path), [])
+    }
+    #endif
+
     /// Locked while the sync started by unlocking still runs: its continuation
     /// must not hand the released vault back to the automatic sync.
     @MainActor
@@ -601,7 +631,17 @@ final class CloudSyncTests: XCTestCase {
             model.bookingWindowDismissed()
             XCTAssertTrue(model.demoActive, "Custom Dates still holds a booking")
 
+            model.showCollectionSheet = true
             model.customRecurringBooking = nil
+            model.bookingWindowDismissed()
+            XCTAssertTrue(model.demoActive, "a collection form is open")
+
+            model.mandateDraft = MandateDraft(accountID: booking.accountId)
+            model.showCollectionSheet = false
+            model.bookingWindowDismissed()
+            XCTAssertTrue(model.demoActive, "a mandate is being edited")
+
+            model.mandateDraft = nil
             model.bookingWindowDismissed()
             XCTAssertFalse(model.demoActive)
             XCTAssertTrue(model.vault === vault)

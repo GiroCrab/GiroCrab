@@ -1,5 +1,4 @@
-// test: serial-defaults
-// (the main window's `@AppStorage` values; and waiting for the focus needs a machine that is not busy)
+// test: serial-defaults (timing: waiting for the focus needs a machine that is not busy)
 #if os(macOS)
 import AppKit
 import SwiftUI
@@ -20,8 +19,11 @@ final class SidebarFocusTests: XCTestCase {
     private var model: AppModel!
     private var window: NSWindow!
     private var sidebar: NSTableView!
+    /// What the developer had copied, in every form (text, picture, files).
+    private var clipboard: [NSPasteboardItem]?
 
     override func setUp() async throws {
+        clipboard = Self.clipboardCopy()
         model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         window = KeyWindow(contentRect: NSRect(x: 0, y: 0, width: 1400, height: 900),
                            styleMask: [.titled, .resizable], backing: .buffered, defer: false)
@@ -35,11 +37,25 @@ final class SidebarFocusTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        if let clipboard {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.writeObjects(clipboard)
+        }
+        clipboard = nil
         window.orderOut(nil)
         window.contentView = nil
         window = nil
         sidebar = nil
         model = nil
+    }
+
+    /// Copies, because an item on the clipboard cannot be written again.
+    private static func clipboardCopy() -> [NSPasteboardItem] {
+        (NSPasteboard.general.pasteboardItems ?? []).map { item in
+            let copy = NSPasteboardItem()
+            for type in item.types { item.data(forType: type).map { _ = copy.setData($0, forType: type) } }
+            return copy
+        }
     }
 
     private static func table(in view: NSView) -> NSTableView? {
@@ -198,6 +214,138 @@ final class SidebarFocusTests: XCTestCase {
             }
         }
         XCTAssertTrue(found, "demo vault needs a category with multiple bookings")
+    }
+
+    /// Bearbeiten › Alles auswählen or Kopieren: the first responder in the chain that knows the command gets it.
+    /// Not `tryToPerform`: SwiftUI's focus view does not pass it on.
+    @discardableResult
+    private func perform(_ command: Selector) -> Bool {
+        var responder = window.firstResponder
+        while let current = responder, !current.responds(to: command) { responder = current.nextResponder }
+        responder?.perform(command, with: nil)
+        return responder != nil
+    }
+
+    /// Whether the menu item of the command is enabled: asked as the menu does.
+    private func enables(_ command: Selector) -> Bool {
+        var responder = window.firstResponder
+        while let current = responder, !current.responds(to: command) { responder = current.nextResponder }
+        let item = NSMenuItem(title: "", action: command, keyEquivalent: "")
+        return (responder as? NSUserInterfaceValidations)?.validateUserInterfaceItem(item) ?? (responder != nil)
+    }
+
+    /// Like a click on the second booking of the list, then ⌘C and ⌘A.
+    private func assertListTakesCopyAndSelectAll(_ state: String, file: StaticString = #filePath, line: UInt = #line) async throws {
+        let booking = try XCTUnwrap(model.visibleBookings.dropFirst().first, file: file, line: line)
+        model.selectBooking(booking.id, toggle: false, extend: false, fromListClick: true)
+        model.focusListToken &+= 1
+        try await focusSettles(file: file, line: line)
+
+        copyToPasteboard("before")
+        perform(#selector(NSText.copy(_:)))
+        XCTAssertEqual(NSPasteboard.general.string(forType: .string), booking.clipboardLine, "⌘C \(state)", file: file, line: line)
+
+        XCTAssertTrue(perform(#selector(NSResponder.selectAll(_:))), "⌘A \(state)", file: file, line: line)
+        for _ in 0..<300 where model.isSelectingAllBookings || model.selectAllAfterReload {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertGreaterThan(model.selectedBookingIDs.count, 1, "⌘A \(state)", file: file, line: line)
+        XCTAssertEqual(model.selectedBookingIDs, Set(model.visibleBookings.map(\.id)), "⌘A \(state)", file: file, line: line)
+    }
+
+    /// A list that comes back gets the focus on another hosting view than at the start (`BookingListCommands`).
+    func test_list_takes_copy_and_select_all_also_after_it_comes_back() async throws {
+        window.makeFirstResponder(nil)
+        for item in [SidebarItem.wealth, .documents, .planned] {
+            model.selectFromSidebar(item)
+            try await wait(for: "\(item)") { self.model.mainColumn == MainColumn(item) && self.model.selectionSettled }
+            try await focusSettles()
+            // on the other page both commands leave the hidden list alone
+            let hidden = try XCTUnwrap(model.visibleBookings.first ?? model.selectedBooking, "\(item)")
+            model.selectedBookingID = hidden.id
+            let selected = model.selectedBookingIDs
+            copyToPasteboard("before")
+            perform(#selector(NSText.copy(_:)))
+            perform(#selector(NSResponder.selectAll(_:)))
+            XCTAssertEqual(NSPasteboard.general.string(forType: .string), "before", "⌘C on \(item)")
+            XCTAssertFalse(model.isSelectingAllBookings || model.selectAllAfterReload, "⌘A on \(item)")
+            XCTAssertEqual(model.selectedBookingIDs, selected, "⌘A on \(item)")
+            try await show(account("Musterbank Girokonto"))
+            try await assertListTakesCopyAndSelectAll("after \(item)")
+        }
+    }
+
+    func test_list_takes_copy_and_select_all_at_the_start() async throws {
+        try await assertListTakesCopyAndSelectAll("at the start")
+    }
+
+    /// Without a booking to copy, and from the sidebar, ⌘C leaves the clipboard as it is.
+    func test_copy_without_a_booking_keeps_the_clipboard() async throws {
+        copyToPasteboard("before")
+        model.selectedBookingID = nil
+        model.focusListToken &+= 1
+        try await focusSettles()
+        XCTAssertFalse(enables(#selector(NSText.copy(_:))), "no booking selected")
+        perform(#selector(NSText.copy(_:)))
+        XCTAssertEqual(NSPasteboard.general.string(forType: .string), "before", "no booking selected")
+
+        model.selectedBookingID = try XCTUnwrap(model.visibleBookings.first).id
+        try await wait(for: "Kopieren") { self.enables(#selector(NSText.copy(_:))) }
+        try await focusSidebar()
+        perform(#selector(NSText.copy(_:)))
+        XCTAssertEqual(NSPasteboard.general.string(forType: .string), "before", "from the sidebar")
+    }
+
+    /// What must not leave the app as a file does not leave it by ⌘C either (`exportAllowed`).
+    func test_copy_is_blocked_in_privacy_mode() async throws {
+        let privacy = AppDefaults.store.object(forKey: PrivacyMode.enabledKey)
+        defer { AppDefaults.store.set(privacy, forKey: PrivacyMode.enabledKey) }
+        try await assertListTakesCopyAndSelectAll("before") // control
+        let booking = try XCTUnwrap(model.visibleBookings.first)
+        model.selectBooking(booking.id)
+        copyToPasteboard("before")
+        AppDefaults.store.set(true, forKey: PrivacyMode.enabledKey)
+        perform(#selector(NSText.copy(_:)))
+        XCTAssertEqual(NSPasteboard.general.string(forType: .string), "before", "privacy mode")
+        AppDefaults.store.set(false, forKey: PrivacyMode.enabledKey)
+        perform(#selector(NSText.copy(_:)))
+        XCTAssertEqual(NSPasteboard.general.string(forType: .string), booking.clipboardLine, "privacy mode off again")
+    }
+
+    /// The clicked booking of several, as in the inspector.
+    func test_copy_with_two_selected_bookings_takes_the_last_clicked() async throws {
+        let rows = Array(model.visibleBookings.prefix(2))
+        model.selectBooking(rows[0].id)
+        model.selectBooking(rows[1].id, toggle: true)
+        XCTAssertEqual(model.selectedBookingIDs.count, 2)
+        model.focusListToken &+= 1
+        try await focusSettles()
+        perform(#selector(NSText.copy(_:)))
+        XCTAssertEqual(NSPasteboard.general.string(forType: .string), rows[1].clipboardLine)
+    }
+
+    /// The search field of the sidebar and the note of the inspector keep both commands for their text.
+    func test_text_fields_keep_copy_and_select_all() async throws {
+        func all<V: NSView>(_: V.Type, in view: NSView) -> [V] {
+            ((view as? V).map { [$0] } ?? []) + view.subviews.flatMap { all(V.self, in: $0) }
+        }
+        let booking = try XCTUnwrap(model.visibleBookings.first)
+        model.selectBooking(booking.id)
+        try await wait(for: "note") { all(NSTextView.self, in: self.content).contains { $0.isEditable } }
+        let note = try XCTUnwrap(all(NSTextView.self, in: content).first { $0.isEditable })
+        let search = try XCTUnwrap(all(NSTextField.self, in: content).first { $0.isEditable })
+        for field in [note, search] as [NSView] {
+            window.makeFirstResponder(field)
+            let editor = try XCTUnwrap(window.firstResponder as? NSTextView, "\(type(of: field))")
+            editor.string = "Demo"
+            copyToPasteboard("before")
+            XCTAssertTrue(perform(#selector(NSResponder.selectAll(_:))))
+            XCTAssertEqual(editor.selectedRange(), NSRange(location: 0, length: 4))
+            XCTAssertTrue(perform(#selector(NSText.copy(_:))))
+            XCTAssertEqual(NSPasteboard.general.string(forType: .string), "Demo")
+            XCTAssertEqual(model.selectedBookingIDs, [booking.id])
+            editor.string = ""
+        }
     }
 
     func test_select_all_does_not_override_text_focus_or_other_columns() async throws {

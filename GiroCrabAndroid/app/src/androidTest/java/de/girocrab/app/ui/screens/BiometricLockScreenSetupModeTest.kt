@@ -40,7 +40,7 @@ class BiometricLockScreenSetupModeTest {
         }
         compose.onNodeWithText("Eigenes Konto anlegen").assertExists()
         compose.onNodeWithText(
-            "Auf diesem Gerät liegt noch kein Tresor. Lege ihn mit deiner Gerätesperre an — oder spiele eine Sicherung vom Desktop ein.",
+            "Auf diesem Gerät liegt noch kein Tresor. Lege ihn an und schütze ihn mit Fingerabdruck oder Gesicht — oder spiele eine Sicherung vom Desktop ein.",
         ).assertExists()
         compose.onNodeWithText("Entsperren").assertDoesNotExist()
         compose.onNodeWithText("Zurück zur Demo").assertExists()
@@ -48,6 +48,27 @@ class BiometricLockScreenSetupModeTest {
         compose.onNodeWithText("Zurück zur Demo").performClick()
         assertEquals(1, setupCalls)
         assertEquals(1, backCalls)
+    }
+
+    @Test
+    fun missingEnrollmentOffersTheSettings() {
+        var settingsCalls = 0
+        compose.setContent {
+            MaterialTheme {
+                BiometricLockScreen(
+                    previewMode = false,
+                    message = null,
+                    setupMode = true,
+                    autoPrompt = false,
+                    onUnlockRequest = {},
+                    onBackToDemo = {},
+                    onSetupRequest = {},
+                    onEnrollBiometrics = { settingsCalls++ },
+                )
+            }
+        }
+        compose.onNodeWithText("Einstellungen öffnen").performClick()
+        assertEquals(1, settingsCalls)
     }
 
     @Test

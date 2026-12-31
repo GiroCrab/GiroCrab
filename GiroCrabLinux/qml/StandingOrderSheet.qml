@@ -66,7 +66,7 @@ Sheet {
     sheetWidth: 560
     padding: 0
     // Esc closes the recipient list first.
-    closePolicy: AppModel.transferBusy || suggestions.length > 0 ? Popup.NoAutoClose : Popup.CloseOnEscape
+    closePolicy: AppModel.orderRunning || suggestions.length > 0 ? Popup.NoAutoClose : Popup.CloseOnEscape
     onAboutToShow: {
         reviewing = Payments.standingDraft.action === "Delete"
             || (AppModel.demoSheet === "standing-order-confirm" && !demoReviewShown) // screenshots
@@ -78,6 +78,7 @@ Sheet {
         ownTargetID = null
         detectOwnTransfer()
     }
+    onAboutToHide: AppModel.cancelOrderStart()   // from the Esc on, not only once the dialog is gone
     onClosed: if (Payments.showStandingSheet) Payments.cancelStandingSheet()
 
     /// Fills name and IBAN from the chosen own account (owner, else account name).
@@ -223,6 +224,7 @@ Sheet {
             ScrollBar.vertical: ScrollViewBar {}
             Layout.fillWidth: true
             readonly property real chrome: head.implicitHeight + 28 + (kindSwitch.visible ? kindSwitch.implicitHeight + 10 : 0) + messages.implicitHeight + buttonRow.implicitHeight + 32
+                                           + (waiting.visible ? waiting.implicitHeight + 8 : 0)
             readonly property real body: (sheet.reviewing ? review.implicitHeight : form.implicitHeight) + 40
             Layout.preferredHeight: Math.min(sheet.reviewing ? body : Math.max(body, 420), sheet.maxBodyHeight - chrome)
             contentWidth: availableWidth
@@ -273,16 +275,22 @@ Sheet {
                     FormRow {
                         visible: !sheet.ownTransfer
                         label: qsTr("Empfänger")
-                        TextField {
+                        LinesField {
                             id: nameField
-                            Layout.preferredWidth: 280; horizontalAlignment: TextInput.AlignRight
+                            Layout.preferredWidth: 280
+                            lines: 2; maxLines: 2
                             placeholderText: qsTr("Name")
-                            text: sheet.draft.name
+                            value: sheet.draft.name
+                            takeReturn: () => {
+                                if (sheet.highlighted < 0 || sheet.highlighted >= sheet.suggestions.length) return false
+                                sheet.pick(sheet.suggestions[sheet.highlighted])
+                                return true
+                            }
                             Accessible.name: qsTr("Empfänger")
-                            onTextEdited: {
-                                if (text !== sheet.pickedName) sheet.pickedName = null
+                            onEdited: line => {
+                                if (line !== sheet.pickedName) sheet.pickedName = null
                                 sheet.nameEdited = true
-                                Payments.setStanding({ name: text })
+                                Payments.setStanding({ name: line })
                                 sheet.refreshSuggestions()
                             }
                             onActiveFocusChanged: sheet.refreshSuggestions()
@@ -290,7 +298,6 @@ Sheet {
                             Keys.onDownPressed: e => e.accepted = sheet.moveHighlight(1)
                             Keys.onUpPressed: e => e.accepted = sheet.moveHighlight(-1)
                             Keys.onEscapePressed: e => { e.accepted = sheet.suggestions.length > 0; sheet.suggestions = [] }
-                            Sensitive {}
                         }
                     }
                     FormRow {
@@ -351,13 +358,14 @@ Sheet {
                     }
                     FormRow {
                         label: qsTr("Verwendungszweck")
-                        TextField {
-                            Layout.preferredWidth: 280; horizontalAlignment: TextInput.AlignRight
+                        LinesField {
+                            id: purposeLines
+                            Layout.preferredWidth: 280
+                            maxLines: 4; maxLength: 140
                             placeholderText: qsTr("optional")
-                            maximumLength: 140
-                            text: sheet.draft.purpose
-                            onTextEdited: Payments.setStanding({ purpose: text })
-                            Sensitive {}
+                            value: sheet.draft.purpose
+                            Accessible.name: qsTr("Verwendungszweck")
+                            onEdited: line => Payments.setStanding({ purpose: line })
                         }
                     }
                 }
@@ -467,6 +475,7 @@ Sheet {
         }
         Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border }
 
+        OrderStartWaitingLine { id: waiting }
         // MARK: buttons
         RowLayout {
             id: buttonRow
@@ -475,7 +484,7 @@ Sheet {
             spacing: 8
             Button { text: qsTr("Abbrechen"); onClicked: Payments.cancelStandingSheet() }
             Item { Layout.fillWidth: true }
-            Button { visible: sheet.reviewing && !sheet.isDelete; text: qsTr("Zurück"); onClicked: { sheet.reviewing = false; AppModel.transferError = "" } }
+            Button { visible: sheet.reviewing && !sheet.isDelete; text: qsTr("Zurück"); onClicked: { AppModel.cancelOrderStart(); sheet.reviewing = false; AppModel.transferError = "" } }
             // HIG: a destructive action is never the default button (Return does nothing here)
             Button {
                 visible: sheet.isDelete
@@ -508,7 +517,9 @@ Sheet {
     // .keyboardShortcut(.defaultAction) – not for a deletion
     Shortcut {
         sequences: ["Return", "Enter"]
+        // in the recipient and purpose field Return adds a line
         enabled: sheet.visible && !sheet.isDelete && !templatesButton.dialogOpen && !recipientsDialog.visible
+                 && !((nameField.activeFocus || purposeLines.activeFocus) && sheet.editing)
         onActivated: {
             // Return takes the recipient chosen with ↑/↓
             if (sheet.editing && sheet.highlighted >= 0 && sheet.highlighted < sheet.suggestions.length) {

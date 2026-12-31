@@ -52,11 +52,28 @@ fn messages_pass_the_sanitizer_unchanged() {
         AppLogCause::File { code: Some(13) },
         AppLogCause::File { code: Some(4354) },
         AppLogCause::File { code: None },
+        AppLogCause::KeyMissing,
+        AppLogCause::KeyStore { code: -34018 },
+        AppLogCause::DeviceAuthUnavailable,
         AppLogCause::Interrupted,
         AppLogCause::Unknown,
     ];
     for lang in [Lang::De, Lang::En] {
         with_language(lang, || {
+            let unchanged = |event: AppLogEvent| {
+                let text = event.message();
+                assert_eq!(sanitize_report_text(text.clone(), Vec::new()), text);
+            };
+            unchanged(AppLogEvent::VaultRecovered);
+            for minutes_ahead in [10, -10, 600, 5_000_000] {
+                unchanged(AppLogEvent::SyncedWithWrongClock { minutes_ahead });
+            }
+            for cause in causes {
+                unchanged(AppLogEvent::VaultUnlockFailed { cause });
+                unchanged(AppLogEvent::BackupRestoreFailed { cause });
+                unchanged(AppLogEvent::KeySyncFailed { cause });
+                unchanged(AppLogEvent::SafetyBackupFailed { cause });
+            }
             for step in [
                 AppLogSyncStep::OpenFolder,
                 AppLogSyncStep::ReadSnapshot,
@@ -64,8 +81,7 @@ fn messages_pass_the_sanitizer_unchanged() {
                 AppLogSyncStep::WriteSnapshot,
             ] {
                 for cause in causes {
-                    let text = AppLogEvent::VaultSyncFailed { step, cause }.message();
-                    assert_eq!(sanitize_report_text(text.clone(), Vec::new()), text);
+                    unchanged(AppLogEvent::VaultSyncFailed { step, cause });
                 }
             }
         });
@@ -132,6 +148,18 @@ fn different_events_have_different_keys() {
         failed(AppLogCause::Database),
         failed(AppLogCause::AccessDenied),
         failed(AppLogCause::NotFound),
+        failed(AppLogCause::KeyMissing),
+        failed(AppLogCause::KeyStore { code: -25_300 }),
+        failed(AppLogCause::KeyStore { code: -34_018 }),
+        AppLogEvent::VaultRecovered,
+        AppLogEvent::SyncedWithWrongClock { minutes_ahead: 10 },
+        AppLogEvent::SyncedWithWrongClock { minutes_ahead: -10 },
+        AppLogEvent::VaultUnlockFailed {
+            cause: AppLogCause::Unknown,
+        },
+        AppLogEvent::KeySyncFailed {
+            cause: AppLogCause::Unknown,
+        },
         failed(AppLogCause::Interrupted),
         failed(AppLogCause::Unknown),
         AppLogEvent::VaultSyncFailed {

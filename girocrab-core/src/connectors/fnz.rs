@@ -15,17 +15,29 @@ use crate::{
 };
 
 pub(crate) mod portal;
+pub(super) mod reinvestments;
 mod snapshot;
 
+#[track_caller]
 fn invalid(message: &'static str) -> CoreError {
+    crate::depot_debug::check_failed("fnz", message);
     CoreError::invalid(tr(message))
 }
 
-fn field<'a>(v: &'a Value, pointer: &str) -> CoreResult<&'a str> {
+fn filled<'a>(v: &'a Value, pointer: &str) -> Option<&'a str> {
     v.pointer(pointer)
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| invalid("FNZ: Unvollständige Portalantwort. Bitte erneut anmelden."))
+}
+
+#[track_caller]
+fn field<'a>(v: &'a Value, pointer: &str) -> CoreResult<&'a str> {
+    match filled(v, pointer) {
+        Some(s) => Ok(s),
+        None => Err(invalid(
+            "FNZ: Unvollständige Portalantwort. Bitte erneut anmelden.",
+        )),
+    }
 }
 
 /// ISO 4217 shape: three uppercase ASCII letters.
@@ -206,6 +218,7 @@ impl Vault {
         }
         let docs: Vec<Value> = serde_json::from_str(&documents_json)
             .map_err(|_| invalid("FNZ: Ungültige Dokumentenliste."))?;
+        crate::depot_debug::layouts("fnz: documents", &docs);
         let db = self.db()?;
         let mut known = db.prepare(crate::documents::DOCUMENT_EXISTS_SQL)?;
         let mut excluded = db.prepare(

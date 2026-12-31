@@ -35,8 +35,26 @@ struct AddBankSheet: View {
     private static let manualFinTs = BankSearchResult(id: "fints:custom", name: "", mode: .finTs, country: "DE", blz: "", url: "", connector: nil, aspsp: "", tested: "")
     private static let rah10Bank = BankSearchResult(id: "fints:commerzbank-rah10", name: "Commerzbank · Schlüsseldatei", mode: .finTs, country: "DE", blz: "", url: "", connector: nil, aspsp: "", tested: "")
 
+    /// The last search, remembered: the view reads `results` several times per pass, and a
+    /// pass also runs when only the selection changes. Asked like the search itself, so
+    /// nothing about when the list changes is different. The key holds the live list itself,
+    /// not its length: another list of the same length is searched anew. Comparing costs
+    /// nothing while the model's list is the same array (shared storage).
+    final class SearchMemo {
+        private var key: (query: String, live: [Psd2Bank])?
+        private var value: [BankSearchResult] = []
+
+        func results(query: String, live: [Psd2Bank]) -> [BankSearchResult] {
+            if let key, key.query == query, key.live == live { return value }
+            value = searchBanks(query: query, livePsd2: live, perGroupLimit: 12)
+            key = (query, live)
+            return value
+        }
+    }
+    @State private var memo = SearchMemo()
+
     private var results: [BankSearchResult] {
-        searchBanks(query: query, livePsd2: model.livePsd2Banks, perGroupLimit: 12)
+        memo.results(query: query, live: model.livePsd2Banks)
     }
 
     private var searching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
@@ -453,20 +471,23 @@ struct AddBankSheet: View {
                     }
                 }
                 .id(s.id) // a new form reports its own readiness
-                Section {
-                    Picker("Zeitraum beim ersten Abruf", selection: firstFetchPeriod) {
-                        ForEach(HistoryRange.pickerOptions, id: \.setting) { Text($0.title).tag($0.setting) }
-                        // a value set elsewhere (e.g. synced from another device) stays selectable
-                        if !HistoryRange.pickerOptions.contains(where: { $0.setting == firstFetchPeriod.wrappedValue }) {
-                            Text("\(Int(firstFetchPeriod.wrappedValue) ?? 90) Tage").tag(firstFetchPeriod.wrappedValue)
+                // the portal window always asks for the longest range the bank answers
+                if s.connector != .commerzbankCards {
+                    Section {
+                        Picker("Zeitraum beim ersten Abruf", selection: firstFetchPeriod) {
+                            ForEach(HistoryRange.pickerOptions, id: \.setting) { Text($0.title).tag($0.setting) }
+                            // a value set elsewhere (e.g. synced from another device) stays selectable
+                            if !HistoryRange.pickerOptions.contains(where: { $0.setting == firstFetchPeriod.wrappedValue }) {
+                                Text("\(Int(firstFetchPeriod.wrappedValue) ?? 90) Tage").tag(firstFetchPeriod.wrappedValue)
+                            }
                         }
+                    } header: {
+                        Text("Erster Abruf").appSectionHeader()
+                    } footer: {
+                        Text("„Maximum“ reicht so weit zurück, wie Bank und Anbindung es zulassen. Für mehr als 90 Tage verlangen viele Banken eine TAN. Später lässt sich ein Zeitraum in den Einstellungen des Zugangs erneut abrufen.")
+                            .appFont(.caption).foregroundStyle(Theme.secondary)
+                            .leadingFooter()
                     }
-                } header: {
-                    Text("Erster Abruf").appSectionHeader()
-                } footer: {
-                    Text("„Maximum“ reicht so weit zurück, wie Bank und Anbindung es zulassen. Für mehr als 90 Tage verlangen viele Banken eine TAN. Später lässt sich ein Zeitraum in den Einstellungen des Zugangs erneut abrufen.")
-                        .appFont(.caption).foregroundStyle(Theme.secondary)
-                        .leadingFooter()
                 }
             }
             .formStyle(.grouped)
@@ -562,7 +583,7 @@ struct AddBankSheet: View {
     // MARK: - Labels
 
     static func displayName(_ result: BankSearchResult) -> String {
-        result.connector == .advanzia ? String(localized: "Advanzia Bank (Kreditkarte oder Tagesgeld)") : result.name
+        result.connector == .advanzia ? String(localized: "Advanzia Bank (Kreditkarte, Gebührenfrei oder Tagesgeld)") : result.name
     }
 
     static func groupTitle(_ m: BankAccessMode) -> LocalizedStringKey {

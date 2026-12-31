@@ -25,17 +25,93 @@ extension AppModel {
             return true
         }
         let version = mandatesVersion
+        mandatesLoad += 1
+        let load = mandatesLoad
         guard let r = try? await vaultOffMain({ v in
             (try v.listMandates(accountId: acc), try v.creditorId(accountId: acc), try v.suggestedCreditorId(),
              try v.openMandateReturns(accountId: acc))
         }) else { return false }
         guard acc == effectiveMandateAccount?.id, version == mandatesVersion else { return false }
+        guard load > mandatesShown else { return true } // a newer load is already shown
+        mandatesShown = load
         mandates = r.0
+        refreshCollectionLines(from: mandates, of: acc)
         creditorID = r.1
         suggestedCreditorID = r.2
         openMandateReturns = r.3
         if let s = selectedMandateID, !mandates.contains(where: { $0.id == s }) { selectedMandateID = nil }
         return true
+    }
+
+    static var collectionStatusChanged: String {
+        String(localized: "Der Status eines Mandats hat sich geändert. Bitte die Auswahl prüfen.")
+    }
+
+    static var collectionFilesOutdated: String {
+        String(localized: "Ein Mandat hat sich geändert, die Dateien wurden deshalb verworfen. Bitte prüfen und neu erzeugen.")
+    }
+
+    /// The user may have uploaded the dropped files by hand; the app does not know.
+    static var collectionFilesHandedIn: String {
+        String(localized: "Sind die verworfenen Dateien schon bei der Bank eingereicht, bitte nur neu erzeugen und als eingezogen markieren, nicht noch einmal einreichen.")
+    }
+
+    /// The form shows what became of its mandates (a hint, the next sequence type). Entries stay, and so does a tick
+    /// unless the bank has or may have a collection the user was not told about when ticking (#4044). A mandate of
+    /// `account` that is gone (deleted on another device; a new reference is a new mandate there) leaves the form.
+    /// `mandates`: all of the account.
+    func refreshCollectionLines(from mandates: [Mandate], of account: Int64) {
+        let current = Dictionary(uniqueKeysWithValues: mandates.map { ($0.id, $0) })
+        let gone = { (l: CollectionLine) in l.mandate.accountId == account && current[l.id] == nil }
+        var unticked = collectionLines.contains { $0.included && gone($0) }
+        collectionLines.removeAll(where: gone)
+        for i in collectionLines.indices {
+            guard let m = current[collectionLines[i].id] else { continue }
+            if collectionLines[i].included, m.hasCollectionUnknown(to: collectionLines[i].mandate) {
+                collectionLines[i].included = false
+                unticked = true
+            }
+            collectionLines[i].mandate = m
+        }
+        // files still being built have the old selection, also when the form is closed and the tick is set again
+        if unticked { collectionBuild &+= 1 }
+        guard showCollectionSheet, debitRun == nil else { return }
+        dropOutdatedFiles()
+        if unticked { tell(Self.collectionStatusChanged) }
+    }
+
+    /// Next to what the form already says, e.g. that the order was cancelled.
+    private func tell(_ change: String) {
+        if mandateError?.contains(change) == true { return }
+        mandateError = [mandateError, change].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
+    /// Why the files must not be used any more, else nil: a mandate in them is no longer ticked, or not as it was when
+    /// they were built (another device can have changed its IBAN since).
+    func whatChanged(since files: [DebitFile]) -> String? {
+        let ticked = Dictionary(uniqueKeysWithValues: collectionLines.filter(\.included).map { ($0.id, $0) })
+        let ids = files.flatMap(\.mandateIds)
+        guard ids.allSatisfy({ ticked[$0] != nil }) else { return Self.collectionStatusChanged }
+        let same = ids.allSatisfy { id in
+            guard let line = ticked[id], let built = collectionFileMandates[id] else { return false }
+            return line.mandate.givesSameDebit(as: built, purpose: line.purpose)
+        }
+        return same ? nil : Self.collectionFilesOutdated
+    }
+
+    private func dropOutdatedFiles() {
+        guard let change = whatChanged(since: collectionFiles) else { return }
+        dropOfferedFiles()
+        tell(change)
+    }
+
+    /// Files the app takes back without the user having changed anything: the form had offered them for saving, so they
+    /// may be at the bank. Every such place goes through here, except a cancel that came too late: there the form is
+    /// gone too, and the notice says it (`UnconfirmedTransferCancel.unsentFiles`).
+    func dropOfferedFiles() {
+        guard !collectionFiles.isEmpty else { return }
+        collectionFiles = []
+        droppedFilesMayBeHandedIn = true
     }
 
     /// Open returns of one mandate, newest first.
@@ -100,11 +176,29 @@ extension AppModel {
         var d = MandateDraft(m)
         d.active = active
         let input = d.input
+        let pin = pinVault()
         Task { @MainActor in
-            _ = try? await vaultOffMain { try $0.saveMandate(id: m.id, input: input) }
+            do {
+                _ = try await run(in: pin) { try $0.saveMandate(id: m.id, input: input) }
+                guard isShown(pin) else { return }
+                mandateError = nil
+            } catch {
+                guard isShown(pin) else { return }
+                showBookingSheet = false  // iPhone: the details would cover the message on the page
+                mandateError = describe(error)
+            }
             mandatesVersion += 1
         }
     }
+
+    /// Runs in the vault the user acted in, also when another one is shown by now.
+    private func run<T: Sendable>(in pin: VaultPin?, _ work: @escaping @Sendable (Vault) throws -> T) async throws -> T {
+        guard let pin else { throw CoreError.Database(message: "vault locked") }
+        return try await pin.run(work)
+    }
+
+    /// Whether the outcome may be shown: not in another vault than the one it belongs to.
+    private func isShown(_ pin: VaultPin?) -> Bool { pin.map(isCurrent) ?? true }
 
     func deleteMandate(_ m: Mandate) {
         Task { @MainActor in
@@ -204,52 +298,103 @@ extension AppModel {
 
     // MARK: Einzug
 
+    /// See `dropForms`: these two would come back with the page.
+    func dropMandateForms() {
+        mandates = []
+        mandateDraft = nil
+        mandateError = nil
+        showCollectionSheet = false
+        collectionLines = []
+        collectionFiles = []
+        droppedFilesMayBeHandedIn = false
+    }
+
+    /// Not during a running collection: it still needs its lines and date.
+    var canOpenCollection: Bool { mandates.contains(where: \.active) && !orderEnding && debitRun == nil }
+
     func openCollection() {
         let active = mandates.filter(\.active)
-        guard !active.isEmpty else { return }
+        guard canOpenCollection else { return }
         collectionLines = active.map {
-            CollectionLine(mandate: $0, included: true,
+            CollectionLine(mandate: $0, included: $0.openCollectionHint == nil,
                            amountText: $0.defaultAmountCents > 0 ? Money.plain($0.defaultAmountCents) : "",
                            purpose: $0.defaultPurpose)
         }
         collectionFiles = []
+        collectionDue = Calendar.current.date(byAdding: .day, value: 5, to: Date()) ?? Date()
         mandateError = nil
+        droppedFilesMayBeHandedIn = false
         showCollectionSheet = true
     }
 
-    /// Builds the files for the included lines.
-    func buildCollection(dueDate: Date) {
-        guard let acc = effectiveMandateAccount?.id else { return }
-        let items = collectionLines.filter(\.included).compactMap { l -> CollectionItem? in
+    /// The form comes back with what is left of its collection. Files for a day that has passed meanwhile do not:
+    /// the date picker cannot show it, so the form would say another date than the one that is submitted.
+    func reopenCollection() {
+        if DateText.iso(collectionDue) < DateText.iso(Date()) {
+            collectionDue = Date()
+            dropOfferedFiles()
+        }
+        dropOutdatedFiles()
+        showCollectionSheet = true
+        mandatesVersion += 1
+    }
+
+    /// What the form collects as it is now.
+    var collectionItems: [CollectionItem] {
+        collectionLines.filter(\.included).compactMap { l in
             l.cents.map { CollectionItem(mandateId: l.mandate.id, amountCents: $0, purpose: l.purpose, lastCollection: l.lastCollection) }
         }
+    }
+
+    /// Builds the files for the included lines. Files that no longer fit the lines when they are done are dropped:
+    /// what is submitted or marked must be what the file list shows.
+    func buildCollection(dueDate: Date) {
+        guard let acc = effectiveMandateAccount?.id else { return }
+        let items = collectionItems
         let due = DateText.iso(dueDate)
+        collectionBuild &+= 1
+        let build = collectionBuild
+        let mandates = Dictionary(uniqueKeysWithValues: collectionLines.map { ($0.id, $0.mandate) })
         Task { @MainActor in
             do {
-                guard let files = try await vaultOffMain({ try $0.buildCollectionFiles(accountId: acc, items: items, collectionDate: due) }) else { return }
-                collectionFiles = files
+                guard let files = try await vaultOffMain({ try $0.buildCollectionFiles(accountId: acc, items: items, collectionDate: due) }),
+                      build == collectionBuild, items == collectionItems else { return }
+                collectionFileMandates = mandates
                 mandateError = nil
+                if let change = whatChanged(since: files) {  // a mandate changed while they were being built
+                    dropOfferedFiles()
+                    tell(change)
+                } else {
+                    collectionFiles = files
+                }
             } catch {
-                collectionFiles = []
+                guard build == collectionBuild, items == collectionItems else { return }
+                dropOfferedFiles()
                 mandateError = describe(error)
             }
         }
     }
 
-    /// After the files were handed to the bank: the next collection of these
-    /// mandates is a follow-up (`RCUR`).
+    /// After the files were handed to the bank: the next collection of these mandates is a follow-up (`RCUR`),
+    /// after the final one (`FNAL`) the mandate is done. The core stores all of it or nothing.
     func markCollected(_ files: [DebitFile], dueDate: Date) {
-        let ids = files.flatMap(\.mandateIds)
         let due = DateText.iso(dueDate)
+        let pin = pinVault()
         Task { @MainActor in
-            _ = try? await vaultOffMain { try $0.markCollected(mandateIds: ids, dueDate: due) }
-            // after the final collection the mandate is done
-            for file in files where file.sequence == "FNAL" {
-                for id in file.mandateIds { if let m = mandates.first(where: { $0.id == id }) { setMandateActive(m, false) } }
+            defer { mandatesVersion += 1 }  // also after an error: a mandate may be gone
+            do {
+                try await run(in: pin) { try $0.markFilesCollected(files: files, dueDate: due) }
+            } catch {
+                guard isShown(pin) else { return }
+                // nothing was marked: the form stays open, else the mandates are ticked again next time
+                mandateError = describe(error)
+                return
             }
+            guard isShown(pin) else { return }
+            mandateError = nil
             showCollectionSheet = false
             collectionFiles = []
-            mandatesVersion += 1
+            droppedFilesMayBeHandedIn = false
         }
     }
 }

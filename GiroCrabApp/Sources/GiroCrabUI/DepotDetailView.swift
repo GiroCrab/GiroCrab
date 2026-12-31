@@ -77,7 +77,7 @@ struct DepotTabPicker: View {
         return Picker("Ansicht", selection: $model.depotTab) {
             ForEach(DepotTab.allCases) { Text($0.title).tag($0) }
         }
-        .pickerStyle(.segmented)
+        .modifier(ToolbarPickerStyle())
         .labelsHidden()
         .help("Positionen, Wertpapieraktivitäten, Ausschüttungen oder Sparpläne (⌘1, ⌘2, ⌘3, ⌘4)")
     }
@@ -92,7 +92,7 @@ struct DepotDetailView: View {
     let account: Account
 
     @State private var load: DepotLoadState = .loading
-    /// Year of the distributions tab (nil: every year); its own, not the depot period.
+    /// Year of the distributions tab (nil: every year), at first the running one; its own, not the depot period.
     @State private var distributionYear: Int? = DistributionData.year(of: Date())
     @State private var distributionState = DistributionsState()
     @State private var reloadToken = 0
@@ -101,6 +101,8 @@ struct DepotDetailView: View {
     @State private var activityFilter = DepotActivityFilter.all
     @State private var activitySort = ActivitySort()
     @State private var activityYear: Int?
+    /// The activity a jump led to: scrolled to and tinted for a moment.
+    @State private var revealedActivity: RowReveal?
     /// The plans grid page: how many months before the period's last month it ends (0: the newest).
     @State private var planGridBack = 0
     #if os(iOS)
@@ -144,6 +146,7 @@ struct DepotDetailView: View {
         AssetAccountFrame(
             searchText: $query,
             searchPrompt: "Wertpapier, ISIN oder WKN",
+            reveal: revealedActivity,
             top: { tabPicker },
             header: { header },
             metrics: { wide in
@@ -174,6 +177,14 @@ struct DepotDetailView: View {
             planGridBack = 0
             Task { await reloadPlans() }
         }
+        .onChange(of: data == nil ? nil : arrivingActivity, initial: true) { _, reveal in
+            if let reveal { showRevealed(reveal) }
+        }
+        .task(id: revealedActivity) {
+            guard revealedActivity != nil else { return }
+            try? await Task.sleep(for: .seconds(2.5))
+            if !Task.isCancelled { withAnimation(Motion.animation(.easeOut(duration: 0.6))) { revealedActivity = nil } }
+        }
         // privacy mode turned on while the save panel is open: close it, nothing gets written
         .onChange(of: model.exportAllowed) { if !model.exportAllowed { showCSVExporter = false; csvDocument = CSVFileDocument(data: Data()) } }
         .fileExporter(isPresented: $showCSVExporter, document: csvDocument, contentType: .commaSeparatedText,
@@ -182,11 +193,27 @@ struct DepotDetailView: View {
         }
     }
 
+    private var arrivingActivity: RowReveal? {
+        model.arrival?.view.item == .account(account.id) ? model.arrival?.activity : nil
+    }
+
+    /// Lifts only what hides the activity (kind, year, search, period), then scrolls to it.
+    private func showRevealed(_ reveal: RowReveal) {
+        model.arrival = nil
+        // gone since the distributions were loaded (a sync): the activities as they are
+        guard let t = data?.transactions.first(where: { $0.id == reveal.id }) else { return }
+        let shown = DepotActivities.revealing(t, .init(filter: activityFilter, year: activityYear, query: query))
+        (activityFilter, activityYear, query) = (shown.filter, shown.year, shown.query)
+        let (from, to) = model.depotPeriodRange
+        if !DepotActivities.inPeriod(t.bookingDate, from: from, to: to) { model.interactivePeriod = .all }
+        revealedActivity = reveal
+    }
+
     // MARK: CSV export (what the table shows: search, period and filter applied)
 
     private func shownPositions(_ data: DepotData) -> [DepotPosition] {
         let positions = DepotPosition.make(data.assets)
-        return DepotPosition.sorted(DepotPosition.filtered(DepotPosition.filtered(positions, query: query), keys: compositionFilter, inventory: positions), by: sort)
+        return DepotPosition.sorted(DepotPosition.filtered(DepotPosition.filtered(positions, query: query), keys: DepotComposition.effective(compositionFilter, in: data.assets), inventory: positions), by: sort)
     }
 
     private func shownActivities(_ data: DepotData) -> [SecurityTransaction] {
@@ -270,7 +297,7 @@ extension DepotDetailView {
     }
 
     private func distributions(_ data: DepotData, wide: Bool, part: DistributionsView.Part) -> some View {
-        DistributionsView(depots: [account], stamp: DistributionData.revision(of: data.transactions), assets: data.assets,
+        DistributionsView(page: .account(account.id), depots: [account], stamp: DistributionData.revision(of: data.transactions), assets: data.assets,
                           state: distributionState, part: part, wide: wide, query: query, yearPick: $distributionYear)
     }
 
@@ -294,13 +321,13 @@ extension DepotDetailView {
             // the period changed while this load ran: its plans are of the period it started with
             if period != model.depotPeriodRange { Task { await reloadPlans() } }
             // (developer) `--demo-sheet datenlage`: the coverage sheet of this depot, once
-            if ["datenlage", "datenlage-nachgeladen"].contains(model.options.demoSheetName), !demoSheetShown {
+            if model.options.demoSheetName == "datenlage", !demoSheetShown {
                 demoSheetShown = true
                 coverageShown = true
             }
             // (developer) `--demo-sheet position-history` (and the sheets it opens): once, the first position
-            if ["position-history", "price-import", "stored-prices"].contains(model.options.demoSheetName), !demoSheetShown,
-               let request = DepotPosition.make(data.assets).lazy.compactMap({ PriceHistoryRequest(position: $0) }).first {
+            if ["position-history", "price-import", "stored-prices", "loaded-prices"].contains(model.options.demoSheetName), !demoSheetShown,
+               let request = DepotPosition.make(data.assets).lazy.compactMap({ PriceHistoryRequest(position: $0, accounts: [id]) }).first {
                 demoSheetShown = true
                 historyRequest = request
             }
@@ -478,8 +505,8 @@ extension DepotDetailView {
     private func positionsTab(_ data: DepotData, wide: Bool) -> some View {
         heldPositions(data, wide: wide)
         let sold = data.soldPositions.map { SoldPosition(accountId: account.id, value: $0) }.filter { $0.matches(query) }
-        if !sold.isEmpty, compositionFilter == nil {
-            SoldPositionsSection(positions: sold) { historyRequest = PriceHistoryRequest(position: $0.value) }
+        if !sold.isEmpty, DepotComposition.effective(compositionFilter, in: data.assets) == nil {
+            SoldPositionsSection(positions: sold) { historyRequest = PriceHistoryRequest(position: $0.value, account: $0.accountId) }
         }
     }
 
@@ -510,7 +537,8 @@ extension DepotDetailView {
                 let table = DepotPositionsTable(positions: shown, totalCount: positions.count, sort: $sort, wide: wide,
                                     currency: currency, onClassify: { editingClassification = $0 },
                                     copyAll: { model.copyHoldings(positions.map(\.clipboardLine).joined(separator: "\n")) })
-                    .priceHistory(available: { PriceHistoryRequest(position: $0) != nil }, open: { historyRequest = PriceHistoryRequest(position: $0) })
+                    .priceHistory(available: { PriceHistoryRequest(position: $0, accounts: []) != nil },
+                                  open: { historyRequest = PriceHistoryRequest(position: $0, accounts: [account.id]) })
                     .activities(show: { p in
                         query = p.identifier
                         activityFilter = .all
@@ -545,7 +573,7 @@ extension DepotDetailView {
     @ViewBuilder
     private func analysis(_ data: DepotData) -> some View {
         AssetCompositionCard(assets: data.assets, currency: currency, mode: $compositionMode, filter: $compositionFilter,
-                             expandedKey: "depotAnalysisExpanded", displayKey: "depotCompositionDisplay")
+                             expandedKey: ViewLayout.depotCompositionKey, displayKey: "depotCompositionDisplay")
     }
 
     /// The depot's valuation history for the header chart: the values the core holds (the bank's own
@@ -625,6 +653,6 @@ extension DepotDetailView {
     private func activitiesTab(_ data: DepotData, wide: Bool) -> some View {
         let shown = shownActivities(data)
         DepotActivitiesView(all: data.transactions, shown: shown, filter: $activityFilter, year: $activityYear, export: { exportCSV(data) }, sort: $activitySort, query: query,
-                            periodTitle: model.depotPeriodTitle, wide: wide)
+                            periodTitle: model.depotPeriodTitle, wide: wide, revealedID: revealedActivity?.id)
     }
 }

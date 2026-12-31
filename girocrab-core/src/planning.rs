@@ -13,8 +13,11 @@ use crate::vault::Vault;
 use crate::vault::bookings::{SumsScope, sums_over_totals};
 
 pub(crate) mod entry_sql;
+mod losses;
 pub(crate) mod parts;
+mod replace;
 mod split_ids;
+pub(crate) mod split_state;
 pub(crate) use split_ids::migrate as stable_split_ids;
 
 pub(crate) const PLANNING_SCHEMA: &str = "
@@ -37,10 +40,11 @@ CREATE TABLE IF NOT EXISTS transfer_templates (
     default_purpose      TEXT    NOT NULL DEFAULT ''
 );";
 
-/// Whether a booking in `currency` enters the sums (category totals, history, KPI tiles) of a
+/// Whether a booking in `currency` enters the sums (category totals, history, cashflow) of a
 /// selection of `account_count` accounts (#1049, as in `balances::chosen` and #569): one account
 /// counts in its own currency, several (or all) only EUR; amounts in other currencies are never
-/// added to them. An empty currency is EUR.
+/// added to them. An empty currency is EUR. The KPI tiles of a single account, except a loan,
+/// are stricter (`vault::bookings::account_currency`).
 pub(crate) fn counts_in_sums(account_count: usize, currency: &str) -> bool {
     account_count == 1 || currency.is_empty() || currency.eq_ignore_ascii_case("EUR")
 }
@@ -157,8 +161,8 @@ impl Vault {
         }
         let db = self.db()?;
         let n = db.execute(
-            "UPDATE categories SET budget_cents = ?1, budget_ms = ?3 WHERE id = ?2",
-            params![budget_cents, category_id, crate::dates::now_ms()],
+            "UPDATE categories SET budget_cents = ?1, budget_ms = next_version_stamp(budget_ms) WHERE id = ?2",
+            params![budget_cents, category_id],
         )?;
         if n == 0 {
             return Err(CoreError::NotFound {
@@ -250,12 +254,57 @@ impl Vault {
         splits: Vec<TransactionSplitInput>,
     ) -> Result<(), CoreError> {
         let mut db = self.db()?;
-        set_transaction_splits_on(&mut db, transaction_id, &splits)
+        set_transaction_splits_on(&mut db, transaction_id, &splits, Vec::new())
+    }
+
+    /// Read draft defaults together so opening the editor never writes tags.
+    pub fn split_editor_state(&self, transaction_id: i64) -> Result<SplitEditorState, CoreError> {
+        let db = self.db()?;
+        let amount_cents = split_booking_amount(&db, transaction_id)?;
+        let parts = read_transaction_splits(&db, transaction_id)?;
+        let tags_by_uuid = crate::tags::part_tags_for_bookings(&db, &[transaction_id])?
+            .into_iter()
+            .map(|((_, uuid), tags)| (uuid, tags.into_iter().map(|t| t.id).collect()))
+            .collect();
+        Ok(SplitEditorState {
+            amount_cents,
+            parts,
+            tags_by_uuid,
+            common_tag_ids: crate::tags::common_tags(&db, transaction_id)?,
+            split_state: split_state::of(&db, transaction_id)?,
+        })
+    }
+
+    /// Save draft tags and amounts in one transaction, even for parts without a UUID.
+    /// `expected_split_state`: the `SplitEditorState::split_state` the draft started from; when
+    /// the stored split differs by now, nothing is saved (#4049).
+    pub fn save_tagged_splits(
+        &self,
+        transaction_id: i64,
+        rows: Vec<TaggedSplitInput>,
+        expected_split_state: String,
+    ) -> Result<(), CoreError> {
+        let mut parts = Vec::with_capacity(rows.len());
+        let mut edits = Vec::new();
+        for (i, row) in rows.into_iter().enumerate() {
+            parts.push(row.part);
+            if let Some(tags) = row.tag_ids {
+                edits.push((i, tags));
+            }
+        }
+        let mut db = self.db()?;
+        if split_state::of(&db, transaction_id)? != expected_split_state {
+            return Err(CoreError::invalid(tr(
+                "Die Aufteilung wurde inzwischen geändert. Es wurde nichts gespeichert.",
+            )));
+        }
+        set_transaction_splits_on(&mut db, transaction_id, &parts, edits)
     }
 
     /// Removes the split of a booking and gives it `category_id` (or none), in one step: a
     /// booking has either its own category or a split (#1662). For the question the apps ask
-    /// when a split booking gets a category.
+    /// when a split booking gets a category. Does not check what it removes:
+    /// `replace_splits_with_category` does.
     pub fn replace_split_with_category(
         &self,
         transaction_id: i64,
@@ -617,18 +666,6 @@ pub(crate) fn cashflow_for(
         .collect())
 }
 
-impl Vault {
-    /// Read the exact booking amount and its stored splits for the split editor.
-    pub fn split_editor_data(
-        &self,
-        transaction_id: i64,
-    ) -> Result<(i64, Vec<TransactionSplit>), CoreError> {
-        let db = self.db()?;
-        let amount = split_booking_amount(&db, transaction_id)?;
-        Ok((amount, read_transaction_splits(&db, transaction_id)?))
-    }
-}
-
 fn split_booking_amount(db: &rusqlite::Connection, transaction_id: i64) -> Result<i64, CoreError> {
     db.query_row(
         "SELECT amount_cents FROM transactions WHERE id = ?1 AND deleted_ms IS NULL",
@@ -776,6 +813,7 @@ pub(crate) fn set_transaction_splits_on(
     db: &mut rusqlite::Connection,
     transaction_id: i64,
     splits: &[TransactionSplitInput],
+    tags_by_position: Vec<(usize, Vec<i64>)>,
 ) -> Result<(), CoreError> {
     let amount = split_booking_amount(db, transaction_id)?;
     validate_splits(amount, splits)?;
@@ -791,6 +829,15 @@ pub(crate) fn set_transaction_splits_on(
     }
     let tx = db.transaction()?;
     store_splits(&tx, transaction_id, splits)?;
+    // Resolve the final identities after UUID inheritance and tag normalization.
+    for (position, tags) in tags_by_position {
+        let uuid: String = tx.query_row(
+            "SELECT uuid FROM transaction_splits WHERE transaction_id=?1 AND position=?2",
+            params![transaction_id, position as i64],
+            |r| r.get(0),
+        )?;
+        crate::tags::replace_entry_tags_in(&tx, transaction_id, &uuid, tags)?;
+    }
     if !splits.is_empty() {
         // the parts carry the categories now: the booking keeps no category and no loan
         // link of its own (#1662); only this booking changed, not every split booking
@@ -822,19 +869,55 @@ pub(crate) fn validate_splits(
     })
 }
 
-/// Replaces the splits of booking `id`, retaining the identities of kept parts,
-/// and stamps `splits_ms`. The amounts are the caller's to check.
-pub(crate) fn store_splits(
+/// Whether the parts of booking `id` are exactly `lines`: same identities, values and order.
+fn has_parts(
     conn: &rusqlite::Connection,
     id: i64,
     lines: &[TransactionSplitInput],
-) -> Result<(), CoreError> {
-    for category in lines.iter().filter_map(|l| l.category_id) {
-        ensure_live_category(conn, category)?;
-    }
-    // a part the edit adds gets the tags every entry had so far: splitting a tagged booking
-    // changes no tag's sum (#2773)
-    let common_tags = crate::tags::common_tags(conn, id)?;
+) -> Result<bool, CoreError> {
+    let stored = conn
+        .prepare_cached(
+            "SELECT uuid, category_id, amount_cents, note FROM transaction_splits
+              WHERE transaction_id = ?1 ORDER BY position",
+        )?
+        .query_map([id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<i64>>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(stored.len() == lines.len()
+        && stored
+            .iter()
+            .zip(lines)
+            .all(|((uuid, category, amount, note), line)| {
+                line.uuid.as_ref() == Some(uuid)
+                    && line.category_id == *category
+                    && line.amount_cents == *amount
+                    && line.note.trim() == note
+            }))
+}
+
+/// Which stored parts stay when `lines` replace the split of a booking (ADR 0004).
+struct PartIdentities {
+    /// One per line, in their order.
+    uuids: Vec<String>,
+    existing: std::collections::HashSet<String>,
+    /// The stored parts that go, with their links and tags.
+    dropped: Vec<String>,
+    /// The stored parts that belong to a loan, with their amounts.
+    old_loan_amounts: HashMap<String, i64>,
+}
+
+/// Reads only: `store_splits` saves by it, `split_losses` asks by it.
+fn part_identities(
+    conn: &rusqlite::Connection,
+    id: i64,
+    lines: &[TransactionSplitInput],
+) -> Result<PartIdentities, CoreError> {
     let existing = conn
         .prepare_cached("SELECT uuid FROM transaction_splits WHERE transaction_id=?1")?
         .query_map([id], |r| r.get::<_, String>(0))?
@@ -902,8 +985,43 @@ pub(crate) fn store_splits(
             kept.insert(uuid.clone());
         }
     }
+    Ok(PartIdentities {
+        uuids,
+        dropped: existing.difference(&kept).cloned().collect(),
+        existing,
+        old_loan_amounts,
+    })
+}
+
+/// Replaces the splits of booking `id`, retaining the identities of kept parts,
+/// and stamps `splits_ms`. The parts the booking already has are no edit. The amounts are the
+/// caller's to check.
+pub(crate) fn store_splits(
+    conn: &rusqlite::Connection,
+    id: i64,
+    lines: &[TransactionSplitInput],
+) -> Result<(), CoreError> {
+    for category in lines.iter().filter_map(|l| l.category_id) {
+        ensure_live_category(conn, category)?;
+    }
+    if has_parts(conn, id, lines)? {
+        return Ok(());
+    }
+    // a part the edit adds gets the tags every entry had so far: splitting a tagged booking
+    // changes no tag's sum (#2773)
+    let common_tags = crate::tags::common_tags(conn, id)?;
+    let PartIdentities {
+        uuids,
+        existing,
+        dropped,
+        old_loan_amounts,
+    } = part_identities(conn, id, lines)?;
     let mut loans_changed = false;
-    let dropped: Vec<String> = existing.difference(&kept).cloned().collect();
+    // another device may still show what this edit removes (#3974)
+    crate::tags::hide_entries(conn, id, &dropped)?;
+    if existing.is_empty() && !lines.is_empty() {
+        crate::tags::hide_entries(conn, id, &[String::new()])?;
+    }
     for uuid in &dropped {
         conn.execute("DELETE FROM transaction_splits WHERE uuid=?1", [uuid])?;
         if old_loan_amounts.contains_key(uuid) {
@@ -940,9 +1058,9 @@ pub(crate) fn store_splits(
         ])?;
     }
     conn.prepare_cached(
-        "UPDATE transactions SET splits_ms = MAX(splits_ms + 1, ?2) WHERE id = ?1",
+        "UPDATE transactions SET splits_ms = next_version_stamp(splits_ms) WHERE id = ?1",
     )?
-    .execute(params![id, crate::dates::now_ms()])?;
+    .execute([id])?;
     // links added or dropped by the edit
     let mut tags_changed = 0;
     for uuid in &added {
@@ -957,12 +1075,40 @@ pub(crate) fn store_splits(
             )?;
         }
     }
-    if crate::tags::normalize_part_tags(conn, Some(id))? || tags_changed > 0 {
+    if crate::tags::normalize_part_tags(conn, Some(id))? {
         crate::tags::stamp_tags(conn, id)?;
+    } else if tags_changed > 0 {
+        // the parts that stay kept their tags: only the new ones are an edit
+        crate::tags::stamp_parts(conn, id, &added)?;
     }
     if loans_changed {
         crate::loans::refresh_all(conn)?;
     }
+    Ok(())
+}
+
+/// Drops the parts of booking `id` that no longer add up to its amount after a merge changed it.
+/// No edit, so no stamp. Which part had which tags stays known (#3974).
+pub(crate) fn drop_unfit_parts(conn: &rusqlite::Connection, id: i64) -> Result<(), CoreError> {
+    let parts: Vec<String> = conn
+        .prepare_cached(
+            "SELECT uuid FROM transaction_splits WHERE transaction_id = ?1
+                AND (SELECT SUM(amount_cents) FROM transaction_splits WHERE transaction_id = ?1)
+                    != (SELECT amount_cents FROM transactions WHERE id = ?1)",
+        )?
+        .query_map([id], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    if parts.is_empty() {
+        return Ok(());
+    }
+    crate::tags::hide_entries(conn, id, &parts)?;
+    conn.execute(
+        "DELETE FROM transaction_splits WHERE transaction_id = ?1",
+        [id],
+    )?;
+    conn.execute("UPDATE transactions SET splits_ms = 0 WHERE id = ?1", [id])?;
+    crate::tags::normalize_part_tags(conn, Some(id))?;
+    enforce_split_rules_for(conn, id)?;
     Ok(())
 }
 
@@ -1159,7 +1305,10 @@ pub(crate) fn enforce_split_rules_on(
 
 /// A part or a booking never gets a deleted category: its row stays, so the foreign key alone
 /// lets it pass (CodeRabbit #1855).
-fn ensure_live_category(conn: &rusqlite::Connection, category: i64) -> Result<(), CoreError> {
+pub(crate) fn ensure_live_category(
+    conn: &rusqlite::Connection,
+    category: i64,
+) -> Result<(), CoreError> {
     let live: bool = conn
         .prepare_cached(
             "SELECT EXISTS(SELECT 1 FROM categories WHERE id = ?1 AND deleted_ms IS NULL)",
@@ -1178,10 +1327,11 @@ fn ensure_live_category(conn: &rusqlite::Connection, category: i64) -> Result<()
 /// own (its splits carry them, #654), unless the user set it.
 pub(crate) fn clear_split_category(conn: &rusqlite::Connection, id: i64) -> Result<(), CoreError> {
     conn.prepare_cached(
-        "UPDATE transactions SET category_id = NULL, category_source = 'none', rule_id = NULL, category_ms = ?2
+        "UPDATE transactions SET category_id = NULL, category_source = 'none', rule_id = NULL,
+                category_ms = next_version_stamp(category_ms)
           WHERE id = ?1 AND category_id IS NOT NULL AND category_source != 'manual'",
     )?
-    .execute(params![id, crate::dates::now_ms()])?;
+    .execute([id])?;
     Ok(())
 }
 
@@ -1262,11 +1412,11 @@ mod tests {
             )
             .unwrap();
         }
-        let (amount, parts) = v.split_editor_data(id).unwrap();
-        assert_eq!(amount, i64::MIN);
+        let state = v.split_editor_state(id).unwrap();
+        assert_eq!(state.amount_cents, i64::MIN);
         assert!(split_amounts_match(
-            amount,
-            parts.iter().map(|part| part.amount_cents)
+            state.amount_cents,
+            state.parts.iter().map(|part| part.amount_cents)
         ));
         drop(v);
         let _ = std::fs::remove_dir_all(dir);
@@ -1536,6 +1686,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// It would count as set by hand without showing a category, and rules would skip it.
+    #[test]
+    fn a_booking_never_gets_a_deleted_category() {
+        let (v, dir) = vault();
+        let kept = cat(&v, "Test-Bleibt", None);
+        let gone = cat(&v, "Test-Weg", None);
+        let id = tx(&v, "deleted-cat", "2025-01-01", -100, None);
+        v.set_transaction_category(id, Some(kept)).unwrap();
+        v.delete_category(gone).unwrap();
+        assert!(v.set_transaction_category(id, Some(gone)).is_err());
+        let list = v.list_transactions(BookingFilter::default()).unwrap();
+        let booking = list.transactions.iter().find(|b| b.id == id).unwrap();
+        assert_eq!(booking.category_id, Some(kept), "keeps what it had");
+        v.set_transaction_category(id, None).unwrap();
+        drop(v);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn budget_progress_includes_subcategories_and_month_only() {
         let (v, dir) = vault();
@@ -1592,6 +1760,203 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn several_categories_count_together_and_a_parent_with_its_child_once() {
+        let (v, dir) = vault();
+        let car = cat(&v, "Test-Auto", None);
+        let fuel = cat(&v, "Test-Tanken", Some(car));
+        let parking = cat(&v, "Test-Parken", Some(car));
+        let trip = cat(&v, "Test-Reise", None);
+        tx(&v, "1", "2025-03-05", -7_00, Some(car));
+        tx(&v, "2", "2025-03-06", -70_00, Some(fuel));
+        tx(&v, "3", "2025-03-07", 5_00, Some(fuel)); // refund
+        tx(&v, "4", "2025-03-08", -9_00, Some(trip));
+        let split = tx(&v, "5", "2025-03-09", -20_00, None);
+        let part = |category_id, amount_cents| TransactionSplitInput {
+            uuid: None,
+            category_id: Some(category_id),
+            amount_cents,
+            note: String::new(),
+        };
+        v.set_transaction_splits(split, vec![part(parking, -8_00), part(trip, -12_00)])
+            .unwrap();
+        let sums = |category_id, category_ids, include_subcategories| {
+            let page = v
+                .list_transactions(BookingFilter {
+                    category_id,
+                    category_ids,
+                    include_subcategories,
+                    limit: 1, // the sum is not the one of the page
+                    ..Default::default()
+                })
+                .unwrap();
+            (page.total_count, page.net_cents)
+        };
+        assert_eq!(sums(None, vec![fuel, parking], true), (3, -73_00));
+        // a split booking with parts in both counts once, with both parts
+        assert_eq!(sums(None, vec![parking, trip], true), (2, -29_00));
+        for picked in [vec![car, fuel], vec![fuel, car], vec![car, car]] {
+            assert_eq!(sums(None, picked, true), (4, -80_00));
+        }
+        assert_eq!(sums(None, vec![car, parking], false), (2, -15_00));
+        assert_eq!(sums(Some(car), vec![trip], true), (5, -101_00));
+        assert_eq!(sums(None, vec![], true), (5, -101_00));
+
+        // the CSV writes only the parts in the picked categories
+        let csv = |category_ids| {
+            let request = crate::export::BookingCsvRequest {
+                filter: BookingFilter {
+                    category_ids,
+                    ..Default::default()
+                },
+                booking_ids: Some(vec![split]),
+                ..Default::default()
+            };
+            v.export_booking_csv(request).unwrap().text.lines().count() - 1
+        };
+        assert_eq!((csv(vec![parking]), csv(vec![parking, trip])), (1, 2));
+
+        // other currencies stand beside the sum, on the whole filter and with any page size
+        tx(&v, "6", "2025-03-10", -30_00, Some(trip));
+        tx(&v, "7", "2025-03-11", 1_00, Some(fuel));
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE transactions SET currency = 'usd' WHERE external_id IN ('6', '7')",
+                [],
+            )
+            .unwrap();
+        for limit in [0, 1] {
+            let net = |category_ids, account_ids| {
+                let page = v
+                    .list_transactions(BookingFilter {
+                        category_ids,
+                        account_ids,
+                        limit,
+                        ..Default::default()
+                    })
+                    .unwrap();
+                let others: Vec<_> = page
+                    .net_other_currencies
+                    .into_iter()
+                    .map(|c| (c.currency, c.cents))
+                    .collect();
+                (page.net_cents, others)
+            };
+            let usd = |cents| vec![("USD".to_string(), cents)];
+            assert_eq!(net(vec![trip, fuel], vec![]), (-86_00, usd(-29_00)));
+            assert_eq!(net(vec![car], vec![]), (-7_00, vec![]));
+        }
+        drop(v);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn other_currencies_follow_splits_refunds_and_the_accounts() {
+        let (v, dir) = vault();
+        let food = cat(&v, "Test-Essen", None);
+        let trip = cat(&v, "Test-Reise", None);
+        tx(&v, "eur", "2025-03-01", -5_00, Some(food));
+        let dinner = tx(&v, "dinner", "2025-03-02", -30_00, Some(food));
+        let back = tx(&v, "back", "2025-03-03", 10_00, Some(trip));
+        let split = tx(&v, "split", "2025-03-04", -20_00, None);
+        let part = |category_id, amount_cents| TransactionSplitInput {
+            uuid: None,
+            category_id: Some(category_id),
+            amount_cents,
+            note: String::new(),
+        };
+        v.set_transaction_splits(split, vec![part(food, -8_00), part(trip, -12_00)])
+            .unwrap();
+        let dollars = {
+            let db = v.db().unwrap();
+            db.execute(
+                "INSERT INTO accounts(group_id, external_ref, name, currency)
+                 VALUES ((SELECT id FROM account_groups), 'D', 'Dollar', 'USD')",
+                [],
+            )
+            .unwrap();
+            let id = db.last_insert_rowid();
+            db.execute(
+                "UPDATE transactions SET currency = 'USD', account_id = ?1 WHERE external_id <> 'eur'",
+                [id],
+            )
+            .unwrap();
+            id
+        };
+        let net = |category_ids: Vec<i64>, account_ids: Vec<i64>, respect_in_total| {
+            // a page and the whole list are summed in different places
+            let [whole, page] = [0, 1].map(|limit| {
+                let page = v
+                    .list_transactions(BookingFilter {
+                        category_ids: category_ids.clone(),
+                        account_ids: account_ids.clone(),
+                        respect_in_total,
+                        limit,
+                        ..Default::default()
+                    })
+                    .unwrap();
+                let others = page.net_other_currencies.into_iter();
+                let others: Vec<_> = others.map(|c| (c.currency, c.cents)).collect();
+                (page.net_cents, others)
+            });
+            assert_eq!(whole, page);
+            whole
+        };
+        let usd = |cents| vec![("USD".to_string(), cents)];
+        // a split booking adds only its part
+        assert_eq!(net(vec![food], vec![], false), (-5_00, usd(-38_00)));
+        assert_eq!(net(vec![food, trip], vec![], false), (-5_00, usd(-40_00)));
+        // one account: its own currency is the sum
+        assert_eq!(net(vec![food], vec![dollars], false), (-38_00, vec![]));
+        assert_eq!(net(vec![food], vec![dollars; 2], false), (-38_00, vec![]));
+        // also with a booking in another one; without a currency it is in the account's
+        tx(&v, "euro", "2025-03-02", -7_00, Some(food));
+        let set = |sql: &str| v.db().unwrap().execute(sql, []).unwrap();
+        let eur = vec![("EUR".to_string(), -7_00)];
+        let mixed = (-12_00, usd(-38_00));
+        for (booking, account, own, all) in [
+            // an account without a currency either: EUR; its other bookings keep theirs
+            ("", "", (-7_00, usd(-38_00)), (-12_00, usd(-38_00))),
+            ("EUR", "USD", (-38_00, eur.clone()), mixed.clone()),
+            ("eur", "usd", (-38_00, eur), mixed),
+            ("", "USD", (-45_00, vec![]), (-5_00, usd(-45_00))),
+        ] {
+            set(&format!(
+                "UPDATE transactions SET currency = '{booking}', account_id = {dollars} WHERE external_id = 'euro'"
+            ));
+            set(&format!(
+                "UPDATE accounts SET currency = '{account}' WHERE id = {dollars}"
+            ));
+            assert_eq!(net(vec![food], vec![dollars], false), own);
+            assert_eq!(net(vec![food], vec![dollars], true), own);
+            assert_eq!(net(vec![food], vec![], false), all);
+        }
+        set("UPDATE transactions SET deleted_ms = 1 WHERE external_id = 'euro'");
+        // a netted refund lowers what it refunds
+        v.link_refund(back, String::new(), dinner, String::new())
+            .unwrap();
+        v.set_net_refunds_in_stats(true).unwrap();
+        assert_eq!(net(vec![food], vec![], false), (-5_00, usd(-28_00)));
+        assert_eq!(net(vec![food], vec![dollars], false), (-28_00, vec![]));
+        // a currency that adds up to zero is no figure
+        tx(&v, "pay", "2025-03-05", 12_00, Some(trip));
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE transactions SET currency = 'USD', account_id = ?1 WHERE external_id = 'pay'",
+                [dollars],
+            )
+            .unwrap();
+        assert_eq!(net(vec![trip], vec![], false), (0, vec![]));
+        // an account left out of the totals adds nothing to them
+        assert_eq!(net(vec![food], vec![], true), (-5_00, usd(-28_00)));
+        v.set_account_include_in_total(dollars, false).unwrap();
+        assert_eq!(net(vec![food], vec![], true), (-5_00, vec![]));
+        drop(v);
         let _ = std::fs::remove_dir_all(dir);
     }
 

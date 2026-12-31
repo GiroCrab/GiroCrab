@@ -24,11 +24,18 @@ extension AppModel {
         reloadSettings()
     }
 
-    func saveSetting(_ key: String, _ value: String) {
-        guard let vault else { return }
-        runCore { try vault.setSetting(key: key, value: value) }
+    /// False when the write failed (the error is shown).
+    @discardableResult
+    func saveSetting(_ key: String, _ value: String) -> Bool {
+        guard let vault else { return false }
+        var saved = false
+        runCore {
+            try vault.setSetting(key: key, value: value)
+            saved = true
+        }
         reloadSettings()
         enableBankingSettingSaved(key)
+        return saved
     }
 
     /// Same as `saveSetting`, but the write and the list reload run off the main
@@ -150,20 +157,22 @@ extension AppModel {
     }
 
     /// Adds a login at any FinTS 3.0 bank (BLZ + https URL), then starts setup / PIN entry.
-    func addFinTsConnection(name: String, blz: String, url: String, login: String, tanMedium: String = "") {
+    func addFinTsConnection(name: String, blz: String, url: String, login: String, tanMedium: String = "", customerID: String = "") {
         let history = newLoginHistory
         withFreshBankingPolicy { [self] in
             guard Self.isMagicDemoLogin(login) || bankingAllowsAdding(bankingGate(forNewFinTS: blz)) else { return }
-            addFinTsConnectionChecked(name: name, blz: blz, url: url, login: login, tanMedium: tanMedium, history: history)
+            addFinTsConnectionChecked(name: name, blz: blz, url: url, login: login, tanMedium: tanMedium, customerID: customerID, history: history)
         }
     }
 
-    private func addFinTsConnectionChecked(name: String, blz: String, url: String, login: String, tanMedium: String, history: String?) {
+    private func addFinTsConnectionChecked(name: String, blz: String, url: String, login: String, tanMedium: String, customerID: String, history: String?) {
         runInOwnVault(allowDemo: Self.isMagicDemoLogin(login)) { [self] in
             guard let vault else { return }
             var newID: Int64?
             runCore {
                 let id = try vault.addFintsConnection(blz: blz, url: url, displayName: name, loginName: login, tanMedium: tanMedium)
+                let customer = customerID.trimmingCharacters(in: .whitespaces)
+                if !customer.isEmpty { try vault.setSetting(key: "fints.customer_id.\(id)", value: customer) }
                 try Self.requestNewLoginHistory(history, for: id, in: vault)
                 newID = id
             }
@@ -478,6 +487,7 @@ extension AppModel {
             Task { await WebLoginSheet.clearAllTradeRepublicWebData() }
         }
         let portal = portalSignedOut(byRemoving: id)
+        let enableBankingLogin = enableBankingAssignment(of: id)
         var deleted = false
         runCore { try vault.deleteBankConnection(connectionId: id); deleted = true }
         // its own portal session (#3001): the core listed the store with the deletion
@@ -485,6 +495,9 @@ extension AppModel {
         // a sign-in still open in the main window would write the session back
         if deleted, webLoginConnection?.id == id { webLoginConnection = nil }
         if deleted, let portal { Task { await clearPortalSession(portal) } }
+        if deleted, let login = enableBankingLogin {
+            forgetEnableBankingLogin(syncKey: login.syncKey, applicationIDs: login.applicationIDs)
+        }
         reloadAll()
     }
 
@@ -492,8 +505,10 @@ extension AppModel {
     /// with a sheet of its own keeps one there, until its last login is removed. None in
     /// the demo: that store is the user's own.
     func portalSignedOut(byRemoving id: Int64) -> ConnectorKind? {
-        guard !isDemo, let kind = connections.first(where: { $0.id == id })?.connector, !kind.portalHosts.isEmpty,
-              !connections.contains(where: { $0.id != id && $0.connector == kind }) else { return nil }
+        // a login `demo` is simulated and never signs in to the portal
+        let real = connections.filter { !Self.isMagicDemoLogin($0.loginName) }
+        guard !isDemo, let kind = real.first(where: { $0.id == id })?.connector, !kind.portalHosts.isEmpty,
+              !real.contains(where: { $0.id != id && $0.connector == kind }) else { return nil }
         return kind
     }
 
@@ -538,7 +553,7 @@ extension AppModel {
 
     /// Whether a portal supports storing its username and password in the vault.
     nonisolated static func supportsStoredPortalLogin(_ connector: ConnectorKind) -> Bool {
-        [.americanExpress, .amazonVisa, .schwaebischHall, .airPlus].contains(connector)
+        [.americanExpress, .amazonVisa, .schwaebischHall, .airPlus, .commerzbankCards].contains(connector)
     }
 
     /// Vault setting with the portal user name; the password is the login's PIN
@@ -699,6 +714,15 @@ extension AppModel {
 
     func revealSetting(_ key: String) -> String {
         ((try? vault?.getSetting(key: key)) ?? nil) ?? ""
+    }
+
+    /// Browser store of a login, read while the vault is open before asynchronous
+    /// cleanup starts ("Sitzung löschen" must not lose the identifier to a lock).
+    func portalStoreID(_ connectionID: Int64) -> UUID? {
+        guard let stored = (try? vault?.getSetting(key: Self.portalStoreKey(connectionID))) ?? nil else {
+            return nil
+        }
+        return UUID(uuidString: stored)
     }
 
     /// Cookies from the in-app browser login -> vault -> sync without 2FA.

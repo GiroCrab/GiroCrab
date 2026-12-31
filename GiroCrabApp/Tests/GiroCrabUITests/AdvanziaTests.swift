@@ -24,6 +24,24 @@ final class AdvanziaTests: XCTestCase {
         XCTAssertFalse(AdvanziaSecurity.isPortalURL(URL(string: "https://mein.advanzia.com/"), portal: portal))
         XCTAssertFalse(AdvanziaSecurity.isPortalURL(URL(string: "https://mein.advanziakonto.com/"), portal: .card))
     }
+    func testGebuhrenfreiTrustsOnlyItsOwnOrigins() {
+        let portal = AdvanziaPortal.gebuhrenfrei
+        XCTAssertTrue(AdvanziaSecurity.isPortalURL(URL(string: "https://mein.gebuhrenfrei.com/"), portal: portal))
+        XCTAssertTrue(AdvanziaSecurity.isLoginURL(URL(string: "https://id.gebuhrenfrei.com/Login"), portal: portal))
+        for value in ["http://mein.gebuhrenfrei.com/", "https://mein.gebuhrenfrei.com.evil.invalid/", "https://sub.mein.gebuhrenfrei.com/", "https://mein.gebuhrenfrei.com:444/", "https://mein.advanzia.com/", "https://id.gebuhrenfrei.com/"] {
+            XCTAssertFalse(AdvanziaSecurity.isPortalURL(URL(string: value), portal: portal), value)
+        }
+        XCTAssertFalse(AdvanziaSecurity.isPortalURL(URL(string: "https://mein.gebuhrenfrei.com/"), portal: .card))
+        XCTAssertFalse(AdvanziaSecurity.isLoginURL(URL(string: "https://id.advanzia.com/"), portal: portal))
+        XCTAssertEqual(portal.accountKind, .creditCard)
+        XCTAssertEqual(AdvanziaSecurity.account("00000000-0000-4000-8000-000000000001", portal: portal), "00000000-0000-4000-8000-000000000001")
+    }
+    func testEachCardPortalScriptNamesOnlyItsOwnOrigin() {
+        XCTAssertEqual(AdvanziaScripts.hook(for: .card), AdvanziaScripts.hook)
+        let hook = AdvanziaScripts.hook(for: .gebuhrenfrei)
+        XCTAssertTrue(hook.contains("https://mein.gebuhrenfrei.com"))
+        XCTAssertFalse(hook.contains("advanzia.com"))
+    }
     func testProfileNamespacesDoNotUseSequentialConnectionIDs() {
         let a = AdvanziaLocalSecrets.key("00000000-0000-4000-8000-000000000001")
         let b = AdvanziaLocalSecrets.key("00000000-0000-4000-8000-000000000002")

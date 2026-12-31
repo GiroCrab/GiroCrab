@@ -99,9 +99,7 @@ fn err(e: girocrab_core::CoreError) -> String {
 
 fn equateplus_import_error(error: girocrab_core::CoreError) -> String {
     match error {
-        girocrab_core::CoreError::Bank { code, message }
-            if code == "EQUATEPLUS_PROGRAM_MAPPING" =>
-        {
+        girocrab_core::CoreError::Bank { code, message } if code.starts_with("EQUATEPLUS_") => {
             format!(
                 "\u{1}{}",
                 serde_json::json!({ "kind": "Bank", "code": code, "message": message })
@@ -159,6 +157,12 @@ pub fn call(method: &str, a: &Value, vault: fn() -> Result<Arc<Vault>, String>) 
             return Err(crate::i18n::tr("Tresor ist gesperrt"));
         }
         Ok(v)
+    };
+    // the pin is held until the write is done: a restore waits instead of slipping in between
+    let pinned_write = |write: &dyn Fn(Arc<Vault>) -> R| -> R {
+        let identity: String = arg(a, "vault_identity")?;
+        let v = vault()?;
+        crate::dispatch::with_pinned_vault(&v, &identity, || write(v.clone()))
     };
     match method {
         // SAFETY: Core.call runs on the GUI thread, where the QML objects live.
@@ -357,15 +361,21 @@ pub fn call(method: &str, a: &Value, vault: fn() -> Result<Arc<Vault>, String>) 
         "import_schwaebisch_hall_document" => ok(vault()?
             .import_schwaebisch_hall_document(id()?, arg(a, "document_json")?, bytes(a)?)
             .map_err(err)?),
-        "import_equateplus_snapshot" => ok(vault()?
-            .import_equateplus_snapshot(id()?, arg(a, "snapshot_json")?)
-            .map_err(equateplus_import_error)?),
-        "pending_equateplus_documents" => ok(vault()?
+        "import_equateplus_snapshot" => pinned_write(&|v| {
+            ok(
+                v.import_equateplus_snapshot(id()?, arg(a, "snapshot_json")?)
+                    .map_err(equateplus_import_error)?,
+            )
+        }),
+        "pending_equateplus_documents" => ok(pinned_vault()?
             .pending_equateplus_documents(id()?, arg(a, "documents_json")?)
             .map_err(err)?),
-        "import_equateplus_document" => ok(vault()?
-            .import_equateplus_document(id()?, arg(a, "document_json")?, bytes(a)?)
-            .map_err(err)?),
+        "import_equateplus_document" => pinned_write(&|v| {
+            ok(
+                v.import_equateplus_document(id()?, arg(a, "document_json")?, bytes(a)?)
+                    .map_err(err)?,
+            )
+        }),
         // AdvanziaWorkflow.swift (#935): the login's profile and the import of one capture.
         // The release method (`set_advanzia_auth_method`) only steers the Mac's login
         // automation, which Linux leaves out: the user confirms in the browser window.
@@ -852,8 +862,13 @@ mod tests {
                 "test".into(),
             )
             .unwrap();
+        let _serial = crate::dispatch::PIN_SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let identity = crate::dispatch::pin_refund_target(&v);
         assert!(EQUATEPLUS_VAULT.set(v).is_ok());
-        let call_ok = |m: &str, a: Value| {
+        let call_ok = |m: &str, mut a: Value| {
+            a["vault_identity"] = json!(identity);
             call(m, &a, equateplus_vault).unwrap_or_else(|e| panic!("{m}: {e}"))
         };
         assert!(handles("import_equateplus_snapshot"));
@@ -1018,6 +1033,38 @@ mod tests {
         assert!(new_card.existing_connection.is_empty());
         assert_eq!(new_card.number, "22222");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #4195: a portal the user signs in to in the browser window has a start page and hosts in
+    /// AppModel.qml, or is listed there as unsupported. With neither, its window opens empty.
+    #[test]
+    fn every_browser_portal_has_a_start_page_or_is_listed_as_unsupported() {
+        let qml = include_str!("../qml/AppModel.qml");
+        let between = |start: &str, end: &str| {
+            let rest = qml.split_once(start).expect(start).1;
+            rest.split_once(end).expect(end).0
+        };
+        let urls = between("function portalURL(kind) {", "\n    }");
+        let hosts = between("function portalHosts(kind) {", "\n    }");
+        let mut unsupported: Vec<String> =
+            serde_json::from_str(&format!("[{}]", between("unsupportedPortals: [", "]"))).unwrap();
+        let mut without_page = Vec::new();
+        for d in girocrab_core::bank_catalog() {
+            // the core's label for a login that happens only in the portal's own page
+            if d.secret_label != "(Anmeldung im Browser-Fenster)" {
+                continue;
+            }
+            let kind = format!("{:?}", d.kind);
+            let has_url = urls.contains(&format!("case \"{kind}\": return \"https://"));
+            let has_hosts = hosts.contains(&format!("case \"{kind}\": return [\""));
+            assert_eq!(has_url, has_hosts, "{kind}: portalURL and portalHosts");
+            if !has_url {
+                without_page.push(kind);
+            }
+        }
+        without_page.sort();
+        unsupported.sort();
+        assert_eq!(without_page, unsupported);
     }
 
     #[test]

@@ -2377,6 +2377,149 @@ fn one_hold_replaces_one_of_two_equal_transfers() {
     assert_eq!(c.sent().len(), 1);
 }
 
+/// Two equal transfers to one recipient on one day: the bank's booking of the first stands for
+/// that one only, also when the bank reported it as a hold before.
+#[test]
+fn a_booking_settles_only_one_of_two_equal_transfers() {
+    let booked = |n: u32| RemoteTransaction {
+        external_id: format!("camt:BOOKED-{n}"),
+        ..HoldCase::hold(n, 100, HOLD_RECIPIENT, "")
+    };
+    let hold = |n: u32| HoldCase::hold(n, 100, HOLD_RECIPIENT, "");
+    let second = vec!["pending-E2E2".to_string()];
+    for (first, then) in [
+        // booked before the second is sent
+        (vec![booked(1)], vec![booked(1)]),
+        // reported as a hold before the second is sent, booked after
+        (vec![hold(1)], vec![booked(1)]),
+    ] {
+        let c = HoldCase::new();
+        c.send("E2E1", "Überweisung (vorgemerkt)");
+        c.fetch(first);
+        assert!(c.sent().is_empty());
+        c.send("E2E2", "Überweisung (vorgemerkt)");
+        for _ in 0..2 {
+            c.fetch(then.clone());
+            assert_eq!(c.sent(), second);
+        }
+        c.fetch(vec![booked(1), booked(2)]);
+        assert!(c.sent().is_empty());
+    }
+    // both sent before the first is booked
+    let c = HoldCase::new();
+    c.send("E2E1", "Überweisung (vorgemerkt)");
+    c.send("E2E2", "Überweisung (vorgemerkt)");
+    for _ in 0..2 {
+        c.fetch(vec![booked(1)]);
+        assert_eq!(c.sent(), second);
+    }
+    c.fetch(vec![booked(1), booked(2)]);
+    assert!(c.sent().is_empty());
+}
+
+/// What settled a transfer stays its own, and none claims the booking of another: after its 14
+/// days, when a booking with an earlier date comes later, and when the user deletes one.
+#[test]
+fn every_transfer_keeps_its_own_booking() {
+    let booked = |n: u32, days: i64| {
+        let mut b = RemoteTransaction {
+            external_id: format!("camt:BOOKED-{n}"),
+            ..HoldCase::hold(n, 100, HOLD_RECIPIENT, "")
+        };
+        let date = crate::dates::today().checked_add(jiff::ToSpan::days(days));
+        b.booking_date = date.unwrap().to_string();
+        b.value_date = b.booking_date.clone();
+        b
+    };
+    let earlier = |c: &HoldCase, seconds: i64| {
+        let sql = format!(
+            "UPDATE transactions SET imported_unix = imported_unix - {seconds},
+                    deleted_ms = deleted_ms - {seconds} * 1000"
+        );
+        c.v.db().unwrap().execute(&sql, []).unwrap();
+    };
+    // sent an hour apart, only the first is booked
+    let c = HoldCase::new();
+    c.send("E2E1", "Überweisung (vorgemerkt)");
+    earlier(&c, 3600);
+    c.send("E2E2", "Überweisung (vorgemerkt)");
+    c.fetch(vec![booked(1, 0)]);
+    let second = vec!["pending-E2E2".to_string()];
+    assert_eq!(c.sent(), second);
+    earlier(&c, 14 * 86400 - 1800);
+    c.fetch(vec![booked(1, 0)]);
+    assert_eq!(c.sent(), second);
+
+    let c = HoldCase::new();
+    c.send("E2E1", "Überweisung (vorgemerkt)");
+    c.fetch(vec![booked(1, 1)]);
+    assert!(c.sent().is_empty());
+    earlier(&c, 60);
+    c.send("E2E2", "Überweisung (vorgemerkt)");
+    c.fetch(vec![booked(1, 1), booked(2, 0)]);
+    assert!(c.sent().is_empty());
+
+    // the first was never booked and has expired
+    let c = HoldCase::new();
+    c.send("E2E1", "Überweisung (vorgemerkt)");
+    earlier(&c, 16 * 86400);
+    c.send("E2E2", "Überweisung (vorgemerkt)");
+    c.fetch(vec![booked(2, 0)]);
+    assert!(c.sent().is_empty());
+
+    // the hold is the first one's; the bank refused the second, the user sends it again
+    let c = HoldCase::new();
+    c.send("E2E1", "Überweisung (vorgemerkt)");
+    c.send("E2E2", "Überweisung (vorgemerkt)");
+    c.fetch(vec![HoldCase::hold(1, 100, HOLD_RECIPIENT, "")]);
+    assert_eq!(c.sent(), second);
+    earlier(&c, 120);
+    let sql = "SELECT id FROM transactions WHERE external_id = 'pending-E2E2'";
+    let id = c.v.db().unwrap().query_row(sql, [], |r| r.get(0)).unwrap();
+    c.v.delete_bookings(vec![id]).unwrap();
+    earlier(&c, 60);
+    c.send("E2E3", "Überweisung (vorgemerkt)");
+    c.fetch(vec![booked(1, 0)]);
+    assert_eq!(c.sent(), vec!["pending-E2E3".to_string()]);
+    c.fetch(vec![booked(1, 0), booked(3, 0)]);
+    assert!(c.sent().is_empty());
+}
+
+/// The bank refused a transfer, the user deletes it and sends it again: the booking is the new one's.
+#[test]
+fn a_transfer_the_user_deleted_does_not_keep_the_next_one_open() {
+    let c = HoldCase::new();
+    c.send("E2E1", "Überweisung (vorgemerkt)");
+    let sql = "SELECT id FROM transactions WHERE external_id = 'pending-E2E1'";
+    let id = c.v.db().unwrap().query_row(sql, [], |r| r.get(0)).unwrap();
+    // a card payment of the same amount says nothing about the transfer, nor does an earlier
+    // payment to the same recipient
+    let mut earlier = HoldCase::hold(8, 100, HOLD_RECIPIENT, "");
+    earlier.external_id = "camt:EARLIER".into();
+    let yesterday = crate::dates::today().checked_sub(jiff::ToSpan::days(1));
+    earlier.booking_date = yesterday.unwrap().to_string();
+    earlier.value_date = earlier.booking_date.clone();
+    c.fetch(vec![
+        RemoteTransaction {
+            external_id: "camt:CARD".into(),
+            ..HoldCase::hold(9, 100, "", "")
+        },
+        earlier,
+    ]);
+    assert_eq!(c.sent(), vec!["pending-E2E1".to_string()]);
+    c.v.delete_bookings(vec![id]).unwrap();
+    // a minute ago: the bank's answer comes later
+    let sql = "UPDATE transactions SET imported_unix = imported_unix - 60, deleted_ms = deleted_ms - 60000
+                WHERE id = ?1";
+    c.v.db().unwrap().execute(sql, [id]).unwrap();
+    c.send("E2E2", "Überweisung (vorgemerkt)");
+    c.fetch(vec![RemoteTransaction {
+        external_id: "camt:BOOKED-1".into(),
+        ..HoldCase::hold(1, 100, HOLD_RECIPIENT, "")
+    }]);
+    assert!(c.sent().is_empty());
+}
+
 /// An order with an unclear outcome keeps its marker until the bank books it: a hold
 /// of another order must not make it look as if it had not gone through.
 #[test]
@@ -2631,6 +2774,125 @@ fn revoked_accounts_are_marked_and_new_ones_named() {
     std::fs::remove_file(path).ok();
 }
 
+/// #1788: a consent that covers only some accounts must not look like a full success.
+#[test]
+fn every_fetch_counts_the_accounts_without_access() {
+    let (v, path) = demo_vault();
+    let conn = v
+        .add_bank_connection(
+            ConnectorKind::EnableBanking,
+            String::new(),
+            "Testbank".into(),
+        )
+        .unwrap();
+    let acc = |r: &str, name: &str| RemoteAccount {
+        external_ref: r.into(),
+        name: name.into(),
+        owner: String::new(),
+        iban: String::new(),
+        account_number: String::new(),
+        currency: "EUR".into(),
+        kind: AccountKind::Checking,
+        balance_cents: 100_00,
+        balance_date: "2026-11-11".into(),
+    };
+    let store = |data| store_fetch(&v, ConnectorKind::EnableBanking, conn, data).unwrap();
+    let all = || vec![acc("A", "Giro"), acc("B", "Tagesgeld"), acc("C", "Karte")];
+    let main_only = || FetchResult {
+        accounts: vec![acc("A", "Giro")],
+        accounts_complete: true,
+        ..Default::default()
+    };
+    // all accounts accessible: nothing to report
+    let s = store(FetchResult {
+        accounts: all(),
+        accounts_complete: true,
+        ..Default::default()
+    });
+    assert!(s.warnings.is_empty() && s.hints.is_empty());
+    // some without access, on the fetch that finds out and on every later one
+    for _ in 0..2 {
+        let s = store(main_only());
+        assert_eq!(s.accounts_updated, 1);
+        assert_eq!(
+            (s.warnings.len(), s.hints.len()),
+            (1, 1),
+            "{:?}",
+            s.warnings
+        );
+        assert!(s.warnings[0].ends_with(": 2"), "{:?}", s.warnings);
+        // logged on every fetch, so without account names
+        let logged = format!("{:?}{:?}", s.warnings, s.hints);
+        assert!(!logged.contains("Tagesgeld") && !logged.contains("Karte"));
+    }
+    // one account without access: only that one counts
+    let mut one = main_only();
+    one.keep_only("C");
+    let s = store(one);
+    assert_eq!(
+        (s.accounts_updated, s.warnings.len()),
+        (0, 1),
+        "{:?}",
+        s.warnings
+    );
+    assert!(s.warnings[0].ends_with(": 1"), "{:?}", s.warnings);
+    // one accessible account: a success
+    let mut one = main_only();
+    one.keep_only("A");
+    let s = store(one);
+    assert!(
+        s.warnings.is_empty() && s.hints.is_empty(),
+        "{:?}",
+        s.warnings
+    );
+    // access back: nothing to report
+    let s = store(FetchResult {
+        accounts: all(),
+        accounts_complete: true,
+        ..Default::default()
+    });
+    assert!(s.warnings.is_empty() && s.hints.is_empty());
+    std::fs::remove_file(path).ok();
+}
+
+/// An automatic fetch keeps the advice to the log: a sync notice shows `hints`.
+#[test]
+fn an_automatic_fetch_does_not_repeat_the_advice_in_the_notice() {
+    let (v, path) = demo_vault();
+    let conn = v
+        .add_bank_connection(
+            ConnectorKind::EnableBanking,
+            String::new(),
+            "Testbank".into(),
+        )
+        .unwrap();
+    let acc = |r: &str| RemoteAccount {
+        external_ref: r.into(),
+        name: r.into(),
+        owner: String::new(),
+        iban: String::new(),
+        account_number: String::new(),
+        currency: "EUR".into(),
+        kind: AccountKind::Checking,
+        balance_cents: 0,
+        balance_date: "2026-11-11".into(),
+    };
+    let store = |data| store_fetch(&v, ConnectorKind::EnableBanking, conn, data).unwrap();
+    store(FetchResult {
+        accounts: vec![acc("Giro"), acc("Karte")],
+        ..Default::default()
+    });
+    let s = store(FetchResult {
+        accounts: vec![acc("Giro")],
+        accounts_complete: true,
+        quiet: true,
+        ..Default::default()
+    });
+    assert!(s.hints.is_empty(), "{:?}", s.hints);
+    assert_eq!(s.warnings.len(), 2, "{:?}", s.warnings);
+    std::fs::remove_file(path).ok();
+}
+
 #[test]
 fn automatic_names_and_bank_name_are_updated_user_names_kept() {
     let (v, path) = demo_vault();
@@ -2770,6 +3032,60 @@ fn a_kind_the_user_picked_is_not_overwritten_by_a_fetch() {
     assert_eq!(kind_of("P").1, "cash");
     assert_eq!(kind_of("U").1, "savings");
     std::fs::remove_file(path).ok();
+}
+
+/// A name the user picked stays, also when it is the one a connector replaces; a name
+/// nobody edited follows the bank.
+#[test]
+fn a_name_the_user_picked_is_not_overwritten_by_a_fetch() {
+    for kind in [ConnectorKind::TradeRepublic, ConnectorKind::EnableBanking] {
+        for picked in [false, true] {
+            let (v, path) = demo_vault();
+            let conn = v
+                .add_bank_connection(kind, String::new(), "Bank".into())
+                .unwrap();
+            let fetch = |name: &str, renamed: bool| {
+                let data = FetchResult {
+                    accounts: vec![RemoteAccount {
+                        external_ref: "N".into(),
+                        name: name.into(),
+                        owner: String::new(),
+                        iban: String::new(),
+                        account_number: String::new(),
+                        currency: "EUR".into(),
+                        kind: AccountKind::Checking,
+                        balance_cents: 0,
+                        balance_date: "2026-11-11".into(),
+                    }],
+                    name_updates: renamed
+                        .then(|| ("N".into(), "Girokonto".into(), name.into()))
+                        .into_iter()
+                        .collect(),
+                    ..Default::default()
+                };
+                store_fetch(&v, kind, conn, data).unwrap();
+            };
+            let account = || -> (i64, String) {
+                let sql = "SELECT id, name FROM accounts WHERE external_ref = 'N'";
+                let db = v.db().unwrap();
+                db.query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .unwrap()
+            };
+            fetch("Girokonto", false);
+            if picked {
+                v.rename_account(account().0, "Urlaub".into()).unwrap();
+                v.rename_account(account().0, "Girokonto".into()).unwrap();
+            }
+            fetch("Verrechnungskonto", kind == ConnectorKind::EnableBanking);
+            let expected = if picked {
+                "Girokonto"
+            } else {
+                "Verrechnungskonto"
+            };
+            assert_eq!(account().1, expected, "{kind:?}");
+            std::fs::remove_file(path).ok();
+        }
+    }
 }
 
 /// #2164 (PR review): a card balance the bank does not report is kept by the
@@ -3910,6 +4226,74 @@ fn amounts_above_the_sepa_limit_are_rejected_before_the_tan() {
 }
 
 #[test]
+fn transfer_line_breaks_become_spaces() {
+    assert_eq!(
+        super::persist::one_line_text("Rechnung 4711\r\nKunde 12\nDanke\n"),
+        "Rechnung 4711 Kunde 12 Danke"
+    );
+    assert_eq!(
+        super::persist::one_line_text(" Müller\r\nGmbH\n"),
+        "Müller GmbH"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn transfer_name_and_purpose_line_breaks_are_stored_one_line() {
+    let (v, path) = demo_vault();
+    let acc = v
+        .list_accounts()
+        .unwrap()
+        .into_iter()
+        .find(|a| a.name == "Musterbank Girokonto" && a.connection_id.is_some())
+        .unwrap();
+    let s = v
+        .clone()
+        .begin_transfer(
+            SepaTransferRequest {
+                account_id: acc.id,
+                recipient_name: "Müller\nGmbH".into(),
+                recipient_iban: "DE89370400440532013000".into(),
+                recipient_bic: None,
+                amount_cents: 1_250,
+                purpose: "Rechnung\r\n42\nDanke".into(),
+                instant: false,
+                execution_date: None,
+            },
+            "pin".into(),
+            true,
+        )
+        .unwrap();
+    let mut step = s.start().await.unwrap();
+    while matches!(
+        step,
+        TransferStep::NeedsChallenge { .. } | TransferStep::StillWaiting { .. }
+    ) {
+        step = s.poll().await.unwrap();
+    }
+    assert!(matches!(step, TransferStep::Finished { .. }), "{step:?}");
+    let page = v
+        .list_transactions(BookingFilter {
+            account_ids: vec![acc.id],
+            category_id: None,
+            include_subcategories: false,
+            uncategorized_only: false,
+            search: Some("Müller GmbH".into()),
+            date_from: None,
+            date_to: None,
+            limit: 10,
+            offset: 0,
+            scope: BookingScope::All,
+            merchant_key: None,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(page.transactions.len(), 1);
+    assert_eq!(page.transactions[0].counterparty, "Müller GmbH");
+    assert_eq!(page.transactions[0].purpose, "Rechnung 42 Danke");
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
 fn savings_transfer_only_goes_to_an_own_active_checking_account() {
     let (v, path) = demo_vault();
     let accounts = v.list_accounts().unwrap();
@@ -4282,15 +4666,21 @@ mod batch_transfer;
 mod body_limit;
 mod content_id;
 mod direct_debit;
+pub(super) mod direct_debit_unclear;
+mod distribution_credits;
 mod document_matching;
 mod easybank_listing;
 mod fetch_prompt;
 mod history;
 mod hold_takeover;
 mod import_takeover;
+mod import_twins;
+mod order_guards;
 mod payment_method;
 mod postbox;
 pub(crate) mod redirects;
+mod reversal_refs;
+mod rules_on_fetch;
 mod scalable_activities;
 mod scalable_day_change;
 mod scheduled_confirmed;
@@ -4300,6 +4690,7 @@ mod statements_auto;
 mod sync_session_retry;
 mod transfer_cancel;
 mod uberspace_pages;
+mod unclear_scheduled;
 
 /// Local server answering every request with a redirect to `location(port)`;
 /// returns (port, request counter).
@@ -4898,6 +5289,90 @@ fn store_fetch_derives_card_balance_after_bookings_and_refreshes_derived_syncs()
     )
     .unwrap();
     assert_eq!(stored(), (-7_000, today_iso));
+}
+
+/// The holds of a card count into its earlier balances only while the balance has them in it
+/// (#4439): not when they could not be fetched this time and the stored ones stay.
+#[test]
+fn holds_count_only_with_the_balance_they_came_with() {
+    let (v, _path) = demo_vault();
+    let kind = ConnectorKind::EnableBanking;
+    let conn = v
+        .add_bank_connection(kind, String::new(), "card-user".into())
+        .unwrap();
+    let day = |back: i64| crate::dates::iso(crate::dates::today() - crate::dates::days(back));
+    let tx = |id: &str, cents: i64| RemoteTransaction {
+        account_ref: "card-h".into(),
+        external_id: id.into(),
+        booking_date: day(0),
+        value_date: day(0),
+        amount_cents: cents,
+        currency: "EUR".into(),
+        counterparty: format!("Laden {id}"),
+        ..Default::default()
+    };
+    let fetch = |balance_cents: i64, transactions: Vec<RemoteTransaction>, complete: bool| {
+        let refs = |on: bool| {
+            if on {
+                vec!["card-h".to_string()]
+            } else {
+                vec![]
+            }
+        };
+        FetchResult {
+            accounts: vec![RemoteAccount {
+                external_ref: "card-h".into(),
+                name: "Mastercard".into(),
+                owner: String::new(),
+                iban: String::new(),
+                account_number: String::new(),
+                currency: "EUR".into(),
+                kind: AccountKind::CreditCard,
+                balance_cents,
+                balance_date: day(0),
+            }],
+            transactions,
+            hold_prefix: Some("pending-hold-eb-".into()),
+            holds_incomplete: refs(!complete),
+            holds_in_balance: refs(complete),
+            ..Default::default()
+        }
+    };
+    let yesterday = || {
+        let id = v
+            .list_accounts()
+            .unwrap()
+            .into_iter()
+            .find(|a| a.connection_id == Some(conn))
+            .unwrap()
+            .id;
+        let chart = v.balance_history(vec![id], 3).unwrap();
+        chart
+            .iter()
+            .find(|p| p.date == day(1))
+            .unwrap()
+            .balance_cents
+    };
+    let hold = || tx("pending-hold-eb-h1", -2_000);
+    store_fetch(
+        &v,
+        kind,
+        conn,
+        fetch(-10_000, vec![tx("b1", -8_000), hold()], true),
+    )
+    .unwrap();
+    assert_eq!(yesterday(), 0);
+    // the holds could not be fetched: the balance comes without them, the stored one stays
+    store_fetch(&v, kind, conn, fetch(-8_000, vec![tx("b1", -8_000)], false)).unwrap();
+    assert_eq!(yesterday(), 0);
+    store_fetch(
+        &v,
+        kind,
+        conn,
+        fetch(-10_000, vec![tx("b1", -8_000), hold()], true),
+    )
+    .unwrap();
+    assert_eq!(yesterday(), 0);
 }
 
 #[test]

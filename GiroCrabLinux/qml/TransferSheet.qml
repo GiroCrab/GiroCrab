@@ -99,7 +99,7 @@ Sheet {
     sheetWidth: 560
     padding: 0
     // Esc closes the recipient list first; in the review it goes back to the form (it closes from there).
-    closePolicy: AppModel.transferBusy || suggestions.length > 0 || showsReview ? Popup.NoAutoClose : Popup.CloseOnEscape
+    closePolicy: AppModel.orderRunning || suggestions.length > 0 || showsReview ? Popup.NoAutoClose : Popup.CloseOnEscape
     onAboutToShow: {
         // a new presentation starts like a new SwiftUI view: form, no Umbuchung
         const demoStep = demoReviewShown ? "" : AppModel.demoSheet // screenshots
@@ -119,6 +119,7 @@ Sheet {
         // opened as Umbuchung from the batch sheet's switch
         else if (ownTransfer) setOwnTransfer(ownTargets.length > 0)
     }
+    onAboutToHide: AppModel.cancelOrderStart()   // from the Esc on, not only once the dialog is gone
     onClosed: AppModel.showTransferSheet = false
 
     function close_() { AppModel.showTransferSheet = false }
@@ -190,7 +191,7 @@ Sheet {
     }
     function setExecutionMode(mode) { AppModel.setDraft({ instant: mode === "instant", scheduled: mode === "scheduled" }) }
     function goToReview() { AppModel.transferError = ""; confirming = true }
-    function goBack() { confirming = false; giroCodeChosen = false }
+    function goBack() { AppModel.cancelOrderStart(); confirming = false; giroCodeChosen = false }
     /// Nothing typed or prefilled yet (template, link, booking and Umbuchung count as filled).
     function draftIsEmpty() {
         return !ownTransfer && [draft.name, draft.iban, draft.amountText, draft.purpose].every(f => f.trim() === "")
@@ -347,6 +348,7 @@ Sheet {
             Layout.fillWidth: true
             readonly property real chrome: head.implicitHeight + 28 + (kindPicker.visible ? kindPicker.implicitHeight + 10 : 0)
                                            + messages.implicitHeight + buttonRow.implicitHeight + 30
+                                           + (waiting.visible ? waiting.implicitHeight + 8 : 0)
             readonly property real body: sheet.confirming ? (sheet.showsGiroCode ? giroCode.implicitHeight : review.implicitHeight) : form.implicitHeight
             // The sheet takes what the form needs (#879), at most what the window offers, and
             // grows within a step, never shrinks (#881).
@@ -431,13 +433,20 @@ Sheet {
                         visible: !sheet.ownTransfer
                         label: qsTr("Empfänger")
                         fillValue: true
-                        TransferField {
+                        LinesField {
                             id: nameField
-                            text: sheet.draft.name
+                            Layout.fillWidth: true
+                            lines: 2; maxLines: 2
+                            value: sheet.draft.name
+                            takeReturn: () => {
+                                if (sheet.highlighted < 0 || sheet.highlighted >= sheet.suggestions.length) return false
+                                sheet.pick(sheet.suggestions[sheet.highlighted])
+                                return true
+                            }
                             Accessible.name: qsTr("Empfänger")
-                            onTextEdited: {
-                                if (text !== sheet.pickedName) sheet.pickedName = null
-                                AppModel.setDraft({ name: text })
+                            onEdited: line => {
+                                if (line !== sheet.pickedName) sheet.pickedName = null
+                                AppModel.setDraft({ name: line })
                                 sheet.refreshSuggestions()
                             }
                             onActiveFocusChanged: sheet.refreshSuggestions()
@@ -445,7 +454,6 @@ Sheet {
                             Keys.onDownPressed: e => e.accepted = sheet.moveHighlight(1)
                             Keys.onUpPressed: e => e.accepted = sheet.moveHighlight(-1)
                             Keys.onEscapePressed: e => { e.accepted = sheet.suggestions.length > 0; sheet.suggestions = [] }
-                            Sensitive {}
                         }
                     }
                     FormRow {
@@ -524,22 +532,18 @@ Sheet {
                                 Item { Layout.fillWidth: true }
                             }
                         }
-                        // TextField("Verwendungszweck", axis: .vertical).lineLimit(1...3), bezeled
+                        // TextField("Verwendungszweck", axis: .vertical).lineLimit(4), bezeled
                         FormRow {
                             label: qsTr("Verwendungszweck")
                             fillValue: true
-                            TextArea {
+                            LinesField {
+                                id: purposeArea
                                 Layout.fillWidth: true
-                                Layout.maximumHeight: 3 * contentHeight / Math.max(1, lineCount) + topPadding + bottomPadding
-                                font.pixelSize: Theme.body
+                                maxLines: 4; maxLength: sheet.maxPurpose
                                 placeholderText: qsTr("optional")
-                                wrapMode: TextEdit.Wrap
-                                text: sheet.draft.purpose
-                                onTextChanged: if (text !== sheet.draft.purpose) AppModel.setDraft({ purpose: text.slice(0, sheet.maxPurpose) })
-                                Keys.onReturnPressed: e => e.accepted = true
-                                Keys.onEnterPressed: e => e.accepted = true
+                                value: sheet.draft.purpose
                                 Accessible.name: qsTr("Verwendungszweck")
-                                Sensitive {}
+                                onEdited: line => AppModel.setDraft({ purpose: line })
                             }
                         }
                         // Mutually exclusive choices in one pop-up (HIG): one row instead of a radio group of three.
@@ -761,6 +765,7 @@ Sheet {
 
         Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border }
 
+        OrderStartWaitingLine { id: waiting }
         // MARK: buttons
         RowLayout {
             id: buttonRow
@@ -805,7 +810,9 @@ Sheet {
     // .keyboardShortcut(.defaultAction)
     Shortcut {
         sequences: ["Return", "Enter"]
+        // in the recipient and purpose field Return adds a line
         enabled: sheet.visible && !templatesButton.dialogOpen && !giroCodeSaveDialog.visible
+                 && !((nameField.activeFocus || purposeArea.activeFocus) && !sheet.confirming)
         onActivated: {
             // Return takes the recipient chosen with ↑/↓
             if (!sheet.confirming && sheet.highlighted >= 0 && sheet.highlighted < sheet.suggestions.length) {
@@ -821,7 +828,7 @@ Sheet {
     // review: Esc goes back to the form (.keyboardShortcut(.cancelAction) on „Zurück“)
     Shortcut {
         sequence: "Escape"
-        enabled: sheet.visible && sheet.showsReview && !AppModel.transferBusy && !templatesButton.dialogOpen
+        enabled: sheet.visible && sheet.showsReview && !AppModel.orderRunning && !templatesButton.dialogOpen
         onActivated: sheet.goBack()
     }
 

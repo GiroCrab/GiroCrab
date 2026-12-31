@@ -12,9 +12,6 @@ struct InspectorView: View {
 
     /// Einfach is `SimpleInspector`; „Anpassen“ belongs to Erweitert.
     private var detail: InspectorDetail { InspectorDetail(rawValue: detailValue) ?? .advanced }
-    private var detailBinding: Binding<InspectorDetail> {
-        Binding(get: { detail }, set: { detailValue = $0.rawValue; editingLayout = false })
-    }
     private var layout: InspectorLayout { InspectorLayout(storageValue: layoutValue) }
 
     private func updateLayout(_ change: (inout InspectorLayout) -> Void) {
@@ -27,8 +24,8 @@ struct InspectorView: View {
         // The bar sits above the scroll view instead of in a `safeAreaInset` or as its first row:
         // there it got no clicks, and clicks below it landed a row too low (macOS 27, #448, #492).
         VStack(spacing: 0) {
-            if showsBookingCards {
-                InspectorLayoutBar(editing: $editingLayout, detail: detailBinding, canReset: !layout.isStandard) {
+            if showsBookingCards && detail == .advanced {
+                InspectorLayoutBar(editing: $editingLayout, canReset: !layout.isStandard) {
                     updateLayout { $0 = .standard }
                 }
             }
@@ -99,6 +96,9 @@ struct InspectorView: View {
                     if revealedNoteBookingID != selectedID { revealedNoteBookingID = nil }
                 }
                 .onChange(of: detailValue) { _, _ in editingLayout = false }
+                #if os(macOS)
+                .onChange(of: model.inspectorLayoutRequest) { _, _ in editingLayout = detail == .advanced }
+                #endif
                 .onChange(of: editingLayout) { _, editing in
                     if editing { revealedNoteBookingID = nil }
                 }
@@ -161,7 +161,7 @@ struct ReceiptCard: View {
     @Environment(AppModel.self) private var model
     @Environment(\.textScale) private var textScale
     let booking: Booking
-    /// The standard Mac inspector shows `ReceiptControls` below the receipt's own scroll area.
+    /// The standard Mac inspector shows `ReceiptControls` below the receipt's minimum height.
     var includesControls = true
 
     /// Name des eigenen Kontos hinter der Gegenkonto-IBAN (#2211) — nur der Grund `OwnAccount`
@@ -273,12 +273,13 @@ struct ReceiptCard: View {
                         // with the recognition off no logo shows, so there is no domain to set (#1373)
                         if model.merchantRecognitionEnabled {
                             MerchantDomainRow(merchant: booking.merchant)
+                                .id(booking.merchant.key) // a typed domain belongs to its merchant, not to the next one
                         }
                     }
                 }
                 Text(Money.signed(booking.amountCents, currency: booking.currency))
                     .sensitive(.amounts)
-                    .appFont(.largeTitle, weight: .semibold, design: .rounded, monospacedDigit: true)
+                    .appFont(.largeTitle, weight: .semibold, monospacedDigit: true)
                     .foregroundStyle(Money.ink(booking.amountCents))
                 HStack(spacing: 6) {
                     Image(systemName: "calendar").foregroundStyle(Theme.tertiary)
@@ -356,7 +357,7 @@ struct BookingTextEditButton: View {
         .capturablePopover(isPresented: $editing) {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Gegenpartei").appFont(.caption).foregroundStyle(Theme.secondary)
-                TextField("Gegenpartei", text: $draftName).textFieldStyle(.roundedBorder).sensitive()
+                TextField("Gegenpartei", text: $draftName).textFieldStyle(.roundedBorder).sensitive().focusedOnAppear()
                 Text("Verwendungszweck").appFont(.caption).foregroundStyle(Theme.secondary)
                 TextEditor(text: $draftPurpose)
                     .sensitive()
@@ -499,13 +500,39 @@ extension EnvironmentValues {
     }
 }
 
+/// The domain typed into a `MerchantDomainRow` and not saved yet; nil: the row is not being edited.
+@MainActor @Observable
+final class MerchantDomainDraft {
+    var text: String?
+}
+
+/// One draft per merchant key, for a list that drops the state of a row out of view. Not observed itself:
+/// typing re-runs only its own row.
+@MainActor
+final class MerchantDomainDrafts {
+    private var drafts: [String: MerchantDomainDraft] = [:]
+
+    subscript(key: String) -> MerchantDomainDraft {
+        if let draft = drafts[key] { return draft }
+        let draft = MerchantDomainDraft()
+        drafts[key] = draft
+        return draft
+    }
+}
+
 /// Resolved logo domain with source and an edit button (manual override).
 struct MerchantDomainRow: View {
     @Environment(AppModel.self) private var model
     @Environment(\.merchantDomainError) private var paneError
     let merchant: MerchantInfo
-    @State private var editing = false
-    @State private var text = ""
+    /// Set where the row can go away while its text is being edited; else the row keeps its own.
+    var draft: MerchantDomainDraft?
+    @State private var ownDraft = MerchantDomainDraft()
+
+    private var text: String? {
+        get { (draft ?? ownDraft).text }
+        nonmutating set { (draft ?? ownDraft).text = newValue }
+    }
 
     private var sourceLabel: String {
         switch merchant.domainSource {
@@ -518,9 +545,9 @@ struct MerchantDomainRow: View {
     }
 
     var body: some View {
-        if editing {
+        if let shown = text {
             HStack(spacing: 4) {
-                TextField("z. B. enbw.com", text: $text)
+                TextField("z. B. enbw.com", text: Binding(get: { shown }, set: { if text != nil { text = $0 } }))
                     .textFieldStyle(.roundedBorder)
                     .sensitive()
                     .appFont(.caption)
@@ -533,7 +560,7 @@ struct MerchantDomainRow: View {
                         .labelStyle(.iconOnly)
                         .buttonStyle(.borderless).help("Automatische Erkennung wiederherstellen")
                 }
-                Button { editing = false } label: { Label("Abbrechen", systemImage: "xmark") }
+                Button { text = nil } label: { Label("Abbrechen", systemImage: "xmark") }
                     .labelStyle(.iconOnly).buttonStyle(.borderless)
                     .help("Abbrechen").keyboardShortcut(.cancelAction)
             }
@@ -541,7 +568,7 @@ struct MerchantDomainRow: View {
             HStack(spacing: 4) {
                 Image(systemName: "globe").appFont(.caption2)
                 Text(merchant.domain.isEmpty ? (merchant.isPerson ? String(localized: "Privatperson – kein Logo") : String(localized: "Domain festlegen")) : merchant.domain)
-                    .appFont(.caption, design: .monospaced)
+                    .appFont(.caption)
                     // a guessed domain spells out the (redacted) counterparty; dictionary brands show their logo anyway
                     .sensitive(merchant.domain.isEmpty || merchant.domainSource == "dictionary" ? [] : .personal)
                 if !merchant.domain.isEmpty {
@@ -549,7 +576,6 @@ struct MerchantDomainRow: View {
                 }
                 Button {
                     text = merchant.domain
-                    editing = true
                 } label: { Label("Domain bearbeiten", systemImage: "pencil").labelStyle(.iconOnly).appFont(.caption2) }
                     .buttonStyle(.borderless)
                     .help("Eigene Domain für das Logo eintragen")
@@ -566,13 +592,13 @@ struct MerchantDomainRow: View {
     private func apply(_ domain: String?) {
         guard let paneError else {
             model.setMerchantDomain(merchant, domain)
-            editing = false
+            text = nil
             return
         }
         do {
             try model.storeMerchantDomain(merchant, domain)
             paneError.wrappedValue = nil
-            editing = false
+            text = nil
         } catch {
             paneError.wrappedValue = describe(error)
         }
@@ -662,16 +688,16 @@ struct MerchantHistoryCard: View {
     enum Presentation { case full, summary, details }
     var presentation: Presentation = .full
 
-    private var stats: MerchantStats? {
-        guard let stats = model.merchantStats, stats.key == booking.merchant.key else { return nil }
-        return stats
-    }
+    private var figures: MerchantFigures? { model.merchantFigures(for: booking) }
+    /// Below the figures of all accounts, if there are both.
+    private var accountStats: MerchantStats? { figures?.all == nil ? nil : figures?.account }
 
-    private var accountStats: MerchantStats? {
-        guard let stats, let own = model.merchantAccountStats,
-              own.accountId == booking.accountId, own.stats.key == stats.key, own.stats.count < stats.count
-        else { return nil }
-        return own.stats
+    private var main: (stats: MerchantStats, currency: String)? {
+        figures.flatMap { f in f.all.map { ($0, "EUR") } ?? f.account.map { ($0, f.accountCurrency) } }
+    }
+    private var mainLabel: LocalizedStringKey? {
+        guard let figures, figures.account != nil else { return nil }
+        return figures.all == nil ? "Dieses Konto" : "Alle Konten"
     }
 
     private var hasSecurityDetails: Bool {
@@ -685,19 +711,19 @@ struct MerchantHistoryCard: View {
                     HStack {
                         historyLink
                         Spacer(minLength: 0)
-                        if accountStats != nil {
-                            Text("Alle Konten").appFont(.caption).foregroundStyle(Theme.secondary)
+                        if let mainLabel {
+                            Text(mainLabel).appFont(.caption).foregroundStyle(Theme.secondary)
                         }
                     }
                     // Reserve the same space before and after the merchant statistics arrive (#492).
-                    statsRows(label: nil, stats, reservesPeriod: true)
+                    statsRows(label: nil, main?.stats, currency: main?.currency ?? "EUR", reservesPeriod: true)
                 } else {
                     if presentation == .full {
                         historyLink
-                        if let stats { statsRows(label: accountStats == nil ? nil : "Alle Konten", stats) }
+                        if let main { statsRows(label: mainLabel, main.stats, currency: main.currency) }
                     }
                     if let accountStats {
-                        statsRows(label: "Dieses Konto", accountName: booking.accountName, accountStats)
+                        statsRows(label: "Dieses Konto", accountName: booking.accountName, accountStats, currency: figures?.accountCurrency ?? "EUR")
                     }
                     if hasSecurityDetails {
                         if presentation == .full || accountStats != nil { InspectorRowDivider() }
@@ -743,14 +769,14 @@ struct MerchantHistoryCard: View {
         VStack(spacing: 0) {
             if divided { InspectorRowDivider() }
             InspectorValueRow(title) {
-                Text(value).appFont(.callout, design: .monospaced).textSelection(.enabled).sensitive(.labels)
+                Text(value).appFont(.callout, design: .monospaced).textSelection(.enabled).sensitive([.personal, .labels])
             }
         }
     }
 
     /// Count, sum, average and period as label/value rows; without statistics the values read "–".
     private func statsRows(
-        label: LocalizedStringKey?, accountName: String? = nil, _ stats: MerchantStats?, reservesPeriod: Bool = false
+        label: LocalizedStringKey?, accountName: String? = nil, _ stats: MerchantStats?, currency: String, reservesPeriod: Bool = false
     ) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             if let label {
@@ -763,9 +789,9 @@ struct MerchantHistoryCard: View {
             }
             InspectorValueRow("Buchungen") { statValue(stats.map { "\($0.count)×" } ?? "–") }
             InspectorRowDivider()
-            InspectorValueRow("Summe") { statValue(stats.map { Money.format($0.totalCents) } ?? "–", sensitive: true) }
+            InspectorValueRow("Summe") { statValue(stats.map { Money.format($0.totalCents, currency: currency) } ?? "–", sensitive: true) }
             InspectorRowDivider()
-            InspectorValueRow("Ø Betrag") { statValue(stats.map { Money.format($0.averageCents) } ?? "–", sensitive: true) }
+            InspectorValueRow("Ø Betrag") { statValue(stats.map { Money.format($0.averageCents, currency: currency) } ?? "–", sensitive: true) }
             let hasPeriod = stats.map { !$0.firstDate.isEmpty } ?? false
             if hasPeriod || reservesPeriod {
                 InspectorRowDivider()
@@ -873,7 +899,7 @@ struct CategoryGridCard: View {
         let path = openPath ?? currentPath
         VStack(alignment: .leading, spacing: 8) {
             InspectorValueRow("Kategorie") { currentValue }
-            Text("Taste C").appFont(.caption2, design: .monospaced).foregroundStyle(Theme.tertiary)
+            Text("Taste C").appFont(.caption2).foregroundStyle(Theme.tertiary)
             #if !os(macOS)
             suggestionBox
             #endif
@@ -911,7 +937,7 @@ struct CategoryGridCard: View {
         .onChange(of: booking.id) { _, _ in openPath = nil; query = ""; showAll = false }
     }
 
-    /// The assigned category with its symbol, or the empty state.
+    /// The assigned category with its symbol, the split, or the empty state.
     @ViewBuilder private var currentValue: some View {
         if let c = current {
             HStack(spacing: 5) {
@@ -920,6 +946,9 @@ struct CategoryGridCard: View {
                     .accessibilityHidden(true)
                 Text(c.path).sensitive(.labels)
             }
+        } else if booking.splitCount > 0 {
+            // the parts have the categories, listed below (#1662)
+            Text("Aufgeteilt in \(Int(booking.splitCount)) Teile").foregroundStyle(Theme.secondary)
         } else {
             Text("Ohne Kategorie").foregroundStyle(Theme.secondary)
         }
@@ -1328,7 +1357,7 @@ struct ReceiptControls: View {
                         Text("Geprüft").appFont(.callout, weight: .medium)
                         #if os(macOS)
                         // keyboard shortcut hint: only meaningful on the Mac
-                        Text(verbatim: "⇧⌘U").appFont(.caption2, design: .monospaced).foregroundStyle(Theme.tertiary)
+                        Text(verbatim: "⇧⌘U").appFont(.caption2).foregroundStyle(Theme.tertiary)
                             .accessibilityHidden(true)
                         pendingBadge
                         #else

@@ -1,4 +1,3 @@
-// test: serial-defaults
 import XCTest
 import GiroCrabCore
 @testable import GiroCrabUI
@@ -44,5 +43,17 @@ final class DetailSheetTests: XCTestCase {
         XCTAssertFalse(model.showBookingSheet)
         XCTAssertNotNil(model.mandateDraft)
         XCTAssertEqual(model.selectedMandateID, mandate.id)
+    }
+
+    func testRuleEditorClosesDetailSheetAndKeepsSelection() throws {
+        let model = demoModel()
+        let booking = try XCTUnwrap(model.bookings.first)
+        model.selectedBookingID = booking.id
+        model.showBookingSheet = true
+        model.openRuleEditor(from: booking)
+        XCTAssertFalse(model.showBookingSheet)
+        XCTAssertTrue(model.showRuleEditor)
+        XCTAssertEqual(model.ruleDraft?.name, booking.merchant.name)
+        XCTAssertEqual(model.selectedBookingID, booking.id)
     }
 }

@@ -177,6 +177,9 @@ struct ConnectionEditSheet: View {
     @State private var advanziaSettings = AdvanziaConnectionSettingsState()
     @State private var storePin = false
     @State private var tanMedium = ""
+    @State private var customerID = ""
+    @State private var initialCustomerID = ""
+    private var customerIDKey: String { "fints.customer_id.\(connection.id)" }
     private var isFinTs: Bool { [.volksbankKasselGoettingen, .direkt1822, .finTsGeneric].contains(connection.connector) }
     private var tanMediumKey: String { "fints.tan_medium.\(connection.id)" }
     /// TAN method chosen for this login, "" = automatic (#2047), and the bank's methods to choose from.
@@ -260,7 +263,7 @@ struct ConnectionEditSheet: View {
         case .bunq: return ["bunq.environment"]
         case .bitcoinCore: return ["bitcoin_core.datadir", "bitcoin_core.rpc_url"]
         case .enableBanking: return ["enablebanking.application_id", "enablebanking.private_key_pem", "enablebanking.redirect_url"]
-        case .scalableCapital, .trading212, .amazonOrders, .fnz, .ibkr, .quirion, .sharinbox, .axaShareplan, .unionInvestment, .airPlus, .berghausCie, .raisin, .easybank, .alteLeipziger, .volkswagenBank, .uberspace, .schwaebischHall, .equatePlus, .ffb, .fordMoney, .opelDirektbank, .hanseaticBank, .bhw, .finpension, .monefit, .goAndGrow, .ayvensBank, .bwBankCard, .bitpanda: return []
+        case .scalableCapital, .trading212, .amazonOrders, .fnz, .ibkr, .dab, .quirion, .sharinbox, .axaShareplan, .unionInvestment, .airPlus, .commerzbankCards, .berghausCie, .raisin, .easybank, .alteLeipziger, .volkswagenBank, .uberspace, .schwaebischHall, .equatePlus, .ffb, .fordMoney, .opelDirektbank, .hanseaticBank, .bhw, .finpension, .monefit, .goAndGrow, .ayvensBank, .bwBankCard, .lbsSued, .bitpanda: return []
         }
     }
 
@@ -332,18 +335,22 @@ struct ConnectionEditSheet: View {
     private var isConsorsbankFinTS: Bool {
         connection.connector == .finTsGeneric && connection.bankCode == "76030080"
     }
+    /// ING via FinTS: documents from the Post-Box of the online banking as well (#1465).
+    private var isIngFinTS: Bool {
+        connection.connector == .finTsGeneric && connection.bankCode == "50010517"
+    }
     private var isComdirect: Bool {
         connection.connector == .comdirect
             || (connection.connector == .finTsGeneric && ["20041111", "20041133", "20041144", "20041155"].contains(connection.bankCode))
     }
     @State private var showAdvanced = false
 
-    private var usesPin: Bool { [.volksbankKasselGoettingen, .direkt1822, .finTsGeneric, .comdirect, .tradeRepublic, .trading212, .bunq, .ibkr, .easybank, .alteLeipziger, .volkswagenBank, .uberspace, .ffb, .fordMoney, .opelDirektbank, .hanseaticBank, .bhw, .kontist, .monefit, .finpension, .goAndGrow, .ayvensBank, .fnz, .bwBankCard, .bitpanda].contains(connection.connector) }
+    private var usesPin: Bool { [.volksbankKasselGoettingen, .direkt1822, .finTsGeneric, .comdirect, .tradeRepublic, .trading212, .bunq, .ibkr, .easybank, .alteLeipziger, .volkswagenBank, .uberspace, .ffb, .fordMoney, .opelDirektbank, .hanseaticBank, .bhw, .kontist, .monefit, .finpension, .goAndGrow, .ayvensBank, .fnz, .bwBankCard, .lbsSued, .bitpanda].contains(connection.connector) }
     /// Logins whose stored secret is a password, not a PIN.
     private var usesPassword: Bool { [.easybank, .alteLeipziger, .uberspace, .fordMoney, .opelDirektbank, .hanseaticBank, .kontist, .monefit, .finpension, .goAndGrow, .ayvensBank].contains(connection.connector) }
     private var isTR: Bool { connection.connector == .tradeRepublic }
-    /// Amex, Amazon Visa, Schwäbisch Hall and AirPlus: portal credentials are kept as vault
-    /// secrets and filled into the login form of the portal window.
+    /// Amex, Amazon Visa, Schwäbisch Hall, AirPlus and Commerzbank cards: portal credentials are
+    /// kept as vault secrets and filled into the login form of the portal window.
     private var savesPortalLogin: Bool { AppModel.supportsStoredPortalLogin(connection.connector) }
     @State private var storePortalLogin = false
     @State private var portalUser = ""
@@ -397,6 +404,12 @@ struct ConnectionEditSheet: View {
                         // (Deutsche Bank / Postbank BestSign, error 9210).
                         TextField("TAN-Medium", text: $tanMedium, prompt: Text("Optional"))
                             .autocorrectionDisabled()
+                    }
+                    // A key file brings its own customer ID.
+                    if isFinTs, !isRah10 {
+                        TextField("Kunden-ID", text: $customerID, prompt: Text("Optional"))
+                            .autocorrectionDisabled()
+                            .sensitive()
                     }
                     // The bank's methods are known after the first sync (#2047); a key file login has no TAN.
                     if isFinTs, !isRah10 {
@@ -525,7 +538,7 @@ struct ConnectionEditSheet: View {
                 // Browser-only portals keep their session cookies in the app's web
                 // store: offer to remove them like for the card portals above. For
                 // Edenred this revokes the remembered sign-in (SSO on edenred.io too).
-                if [.schwaebischHall, .edenred, .airPlus].contains(connection.connector) {
+                if [.schwaebischHall, .edenred, .airPlus, .commerzbankCards].contains(connection.connector) {
                     Section {
                         Button {
                             guard save() else { return }
@@ -629,6 +642,45 @@ struct ConnectionEditSheet: View {
                             .leadingFooter()
                     }
                 }
+                if isIngFinTS {
+                    Section {
+                        Toggle("Post-Box abrufen", isOn: Binding(
+                            get: { postbox },
+                            set: { on in
+                                model.setComdirectPostbox(connection.id, on)
+                                postbox = model.comdirectPostboxEnabled(connection.id)
+                            }))
+                            .disabled(documentsBlocked)
+                        if documentsBlocked {
+                            Label("Wird nicht abgerufen, solange „Dokumente abrufen“ oben ausgeschaltet ist.", systemImage: "info.circle")
+                                .appFont(.caption).foregroundStyle(Theme.secondary)
+                        }
+                        if postbox {
+                            Button {
+                                guard save() else { return }
+                                // a changed account selection first, as for the normal fetch
+                                let id = connection.id
+                                let draft = selection
+                                // the sheet stays open until it is saved: a failed save keeps the edits
+                                Task { @MainActor in
+                                    if await draft.saveIfChanged(model: model, connectionId: id) {
+                                        dismiss()
+                                        model.fetchComdirectPostbox(model.connections.first { $0.id == id } ?? connection)
+                                    } else if let message = draft.error {
+                                        model.showError(String(localized: "Kontenauswahl nicht gespeichert"), message)
+                                    }
+                                }
+                            } label: { Label("Post-Box jetzt abrufen", systemImage: "tray.and.arrow.down") }
+                                .disabled(model.syncingConnectionID != nil || documentsBlocked || selection.saving)
+                        }
+                    } header: {
+                        Text("Post-Box").appSectionHeader()
+                    } footer: {
+                        Text("Kontoauszüge, Abrechnungen und Steuerdokumente aus der Post-Box der ING, höchstens einmal pro Woche beim Abruf. Die ING bietet sie nicht per FinTS an. GiroCrab meldet sich dafür mit Zugangsnummer und PIN dieses Zugangs im Online-Banking an, die Anmeldung bestätigen Sie in der ING App. Die Schnittstelle ist inoffiziell. Gespeicherte Dokumente werden nicht erneut geladen, denn jeder Abruf markiert ein Dokument bei der Bank als gelesen.")
+                            .appFont(.caption).foregroundStyle(Theme.secondary)
+                            .leadingFooter()
+                    }
+                }
                 if model.supportsSyncSchedule(connection) {
                     Section {
                         Picker("Abrufintervall", selection: $syncSchedule) {
@@ -662,20 +714,23 @@ struct ConnectionEditSheet: View {
                             .leadingFooter()
                     }
                 }
-                Section {
-                    Picker("Beim nächsten Abruf", selection: $fullHistory) {
-                        Text("Ab dem neuesten Umsatz").tag("")
-                        ForEach(HistoryRange.pickerOptions, id: \.setting) { Text($0.title).tag($0.setting) }
-                        if !fullHistory.isEmpty, !HistoryRange.pickerOptions.contains(where: { $0.setting == fullHistory }) {
-                            Text("\(Int(fullHistory) ?? 90) Tage").tag(fullHistory)
+                // the portal window always asks for the longest range the bank answers
+                if connection.connector != .commerzbankCards {
+                    Section {
+                        Picker("Beim nächsten Abruf", selection: $fullHistory) {
+                            Text("Ab dem neuesten Umsatz").tag("")
+                            ForEach(HistoryRange.pickerOptions, id: \.setting) { Text($0.title).tag($0.setting) }
+                            if !fullHistory.isEmpty, !HistoryRange.pickerOptions.contains(where: { $0.setting == fullHistory }) {
+                                Text("\(Int(fullHistory) ?? 90) Tage").tag(fullHistory)
+                            }
                         }
+                    } header: {
+                        Text("Umsätze").appSectionHeader()
+                    } footer: {
+                        Text("Ein Zeitraum holt beim nächsten Abruf alle Umsätze daraus, auch für Konten, die schon Umsätze haben. Vorhandene Umsätze werden nicht doppelt angelegt. Für mehr als 90 Tage verlangen viele Banken eine TAN.")
+                            .appFont(.caption).foregroundStyle(Theme.secondary)
+                            .leadingFooter()
                     }
-                } header: {
-                    Text("Umsätze").appSectionHeader()
-                } footer: {
-                    Text("Ein Zeitraum holt beim nächsten Abruf alle Umsätze daraus, auch für Konten, die schon Umsätze haben. Vorhandene Umsätze werden nicht doppelt angelegt. Für mehr als 90 Tage verlangen viele Banken eine TAN.")
-                        .appFont(.caption).foregroundStyle(Theme.secondary)
-                        .leadingFooter()
                 }
                 Section {
                     // saved by the sheet's own Speichern, so there is a single place to confirm
@@ -786,7 +841,9 @@ struct ConnectionEditSheet: View {
                             titleVisibility: .visible, presenting: confirmClear) { kind in
             Button("Sitzung löschen", role: .destructive) {
                 switch kind {
-                case .portal: Task { await model.forgetPortalSession(connection) }
+                case .portal:
+                    let store = model.portalStoreID(connection.id)
+                    Task { await model.forgetPortalSession(connection, storeID: store) }
                 case .tradeRepublic:
                     model.clearSession(connection.id)
                     Task { await WebLoginSheet.clearAllTradeRepublicWebData() }
@@ -913,7 +970,7 @@ struct ConnectionEditSheet: View {
         Button("Speichern") { saveAll() }
             .disabled(connection.connector == .advanzia && (advanziaSettings.busy || !advanziaSettings.loaded))
             .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
-            .disabled(!hasChanges)
+            .disabled(!hasChanges || selection.saving)
     }
     /// Something in the sheet differs from what was loaded (name, login, PIN, settings, account selection).
     private var hasChanges: Bool {
@@ -922,6 +979,7 @@ struct ConnectionEditSheet: View {
         if usesPin, storePin != (status?.hasPin ?? false) || !pin.isEmpty { return true }
         if values != initialValues { return true }
         if isFinTs, tanMedium.trimmingCharacters(in: .whitespaces) != initialTanMedium { return true }
+        if isFinTs, customerID.trimmingCharacters(in: .whitespaces) != initialCustomerID { return true }
         if isFinTs, tanChoice.changed { return true }
         if documentsSupported, documentsFetch != initialDocumentsFetch { return true }
         if connection.connector == .sharinbox, rightsFetch != initialRightsFetch { return true }
@@ -1017,7 +1075,7 @@ struct ConnectionEditSheet: View {
         login = connection.loginName
         status = model.connectionStatus(connection.id)
         storePin = status?.hasPin ?? false
-        if isComdirect || isConsorsbankFinTS, connection.connector == .finTsGeneric { postbox = model.comdirectPostboxEnabled(connection.id) }
+        if isComdirect || isConsorsbankFinTS || isIngFinTS, connection.connector == .finTsGeneric { postbox = model.comdirectPostboxEnabled(connection.id) }
         documentsSupported = model.documentsFetchSupported(connection.id)
         documentsFetch = model.documentsFetchEnabled(connection.id)
         initialDocumentsFetch = documentsFetch
@@ -1035,6 +1093,7 @@ struct ConnectionEditSheet: View {
         initialFullHistory = fullHistory
         if isFinTs {
             tanMedium = model.revealSetting(tanMediumKey)
+            customerID = model.revealSetting(customerIDKey)
             tanFunctions = model.finTsTanFunctions(connection.id)
             tanChoice = TanChoiceDraft(model.finTsTanChoice(connection.id, offered: tanFunctions))
         }
@@ -1066,6 +1125,7 @@ struct ConnectionEditSheet: View {
         }
         initialValues = values
         initialTanMedium = tanMedium.trimmingCharacters(in: .whitespaces)
+        initialCustomerID = customerID.trimmingCharacters(in: .whitespaces)
     }
 
     private func saveSettings(_ keys: [String]) {
@@ -1174,11 +1234,27 @@ struct ConnectionEditSheet: View {
         if isFinTs {
             let medium = tanMedium.trimmingCharacters(in: .whitespaces)
             if medium != model.revealSetting(tanMediumKey) { model.saveSetting(tanMediumKey, medium) }
+            let customer = customerID.trimmingCharacters(in: .whitespaces)
+            // Changing the login can merge this connection into an older one.
+            let survivor = model.connections.contains { $0.id == connection.id }
+                ? connection.id
+                : model.connections.first {
+                    $0.connector == connection.connector && $0.bankCode == connection.bankCode
+                        && $0.loginName.caseInsensitiveCompare(l.trimmingCharacters(in: .whitespaces)) == .orderedSame
+                }?.id ?? connection.id
+            let key = "fints.customer_id.\(survivor)"
+            // An untouched field must not overwrite what the surviving login has.
+            let former = model.revealSetting(key)
+            if customer != initialCustomerID, customer != former {
+                if !model.saveSetting(key, customer) { return false }
+                if !former.isEmpty { BugReport.formerCustomerIDs.append(former) }
+            }
         }
         pin = ""
         // the sheet can stay open (Speichern): what was saved is the new "unchanged"
         initialValues = values
         initialTanMedium = tanMedium.trimmingCharacters(in: .whitespaces)
+        initialCustomerID = customerID.trimmingCharacters(in: .whitespaces)
         if connection.connector == .amazonVisa { portalUser = storePortalLogin ? (portalEmail ?? "") : "" }
         initialPortalUser = portalUser.trimmingCharacters(in: .whitespaces)
         initialStorePortalLogin = storePortalLogin

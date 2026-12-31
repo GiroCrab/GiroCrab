@@ -101,6 +101,37 @@ final class PaymentLinkTests: XCTestCase {
         XCTAssertTrue(model.transferDraft.fromLink)
     }
 
+    func testLinkWaitsForAnOpenCollection() async throws {
+        let model = demoModel()
+        try XCTSkipUnless(model.canTransfer, "demo vault without transfer accounts")
+        model.sidebarSelection = .directDebits
+        _ = await model.reloadMandates()
+        model.openCollection()
+        XCTAssertTrue(model.showCollectionSheet)
+        model.openLink(link)
+        XCTAssertFalse(model.showTransferSheet)
+        XCTAssertNotNil(model.pendingPaymentLink)
+        model.showCollectionSheet = false
+        for _ in 0..<20 where !model.showTransferSheet { await Task.yield() }
+        XCTAssertTrue(model.showTransferSheet)
+        XCTAssertTrue(model.transferDraft.fromLink)
+    }
+
+    /// The collection sheet leaves the screen with its page: the link must not wait for a sheet nobody sees.
+    func testLinkOpensWhenThePageOfTheCollectionIsLeft() async throws {
+        let model = demoModel()
+        try XCTSkipUnless(model.canTransfer, "demo vault without transfer accounts")
+        model.sidebarSelection = .directDebits
+        _ = await model.reloadMandates()
+        model.openCollection()
+        model.openLink(link)
+        XCTAssertFalse(model.showTransferSheet)
+        model.sidebarSelection = .documents
+        for _ in 0..<20 where !model.showTransferSheet { await Task.yield() }
+        XCTAssertTrue(model.showTransferSheet)
+        XCTAssertTrue(model.transferDraft.fromLink)
+    }
+
     func testLinkWaitsUntilTheAccountsAreLoaded() async throws {
         let model = demoModel()
         try XCTSkipUnless(model.canTransfer, "demo vault without transfer accounts")
