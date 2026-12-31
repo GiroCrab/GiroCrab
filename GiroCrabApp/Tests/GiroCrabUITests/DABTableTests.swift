@@ -122,7 +122,10 @@ final class DABTableTests: XCTestCase {
         const getComputedStyle=e=>({visibility:e.hidden?"hidden":"visible"});
         const show=(extra={})=>({...extra,getClientRects:()=>[1],hidden:false});
         const cell=innerText=>({innerText});
+        const hiddenHeading=show({cells:["previous heading"].map(cell)});
+        hiddenHeading.hidden=true;
         const cash=show({rows:[
+          hiddenHeading,
           show({cells:["Saldo per 01.03.2026","0,00","EUR"].map(cell)}),
           show({cells:["Buchungssaldo per 01.02.2026","0,00","EUR"].map(cell)})
         ]});
@@ -138,7 +141,10 @@ final class DABTableTests: XCTestCase {
             js.evaluateScript(DABTable.snapshotScript)?.toDictionary()
         }
         XCTAssertEqual(result()?["number"] as? String, "000000001234")
-        XCTAssertNotNil(result()?["cash"] as? [[String]])
+        XCTAssertEqual(result()?["cash"] as? [[String]], [
+            ["Saldo per 01.03.2026","0,00","EUR"],
+            ["Buchungssaldo per 01.02.2026","0,00","EUR"]
+        ])
         js.evaluateScript("depot.hidden=false")
         XCTAssertTrue(js.evaluateScript(DABTable.snapshotScript)!.isNull)
         js.evaluateScript("cash.hidden=true;cashSelector.hidden=true;depotSelector.hidden=false")
@@ -154,9 +160,9 @@ final class DABTableTests: XCTestCase {
         const location = {origin:"https://b2b.dab-bank.de", pathname:"/Tradingcenter/Depot/Depotuebersicht/index.xhtml"};
         const node = textContent => ({textContent});
         const cell = map => ({querySelectorAll:s=>(map[s]||[]).map(node),querySelector:s=>node((map[s]||[])[0])});
-        const pos = (id,amount,ccy) => ({classList:{contains:()=>false},cells:[
-         cell({".bestand_cols .link_pfeil":["Beispiel AG"],".bestand_cols .bez":[id,"10 Stück"]}),
-         cell({".inakt":[ccy,"01.01.2020","Aktie"],".betrag":["10,50","105,00"]}),
+        const pos = (id,amount,ccy,units="10 Stück",kind="Aktie") => ({classList:{contains:()=>false},cells:[
+         cell({".bestand_cols .link_pfeil":["Beispiel AG"],".bestand_cols .bez":[id,units]}),
+         cell({".inakt":[ccy,"01.01.2020",kind],".betrag":["10,50","105,00"]}),
          cell({".inakt":[ccy],".betrag strong":["14,00"]}),
          cell({".betrag":[amount,"+35,00","+33,33%"]}), {}]});
         const footer = {classList:{contains:s=>s==="saldo_btm"},cells:[node("Summe in Wertpapierart (Alle):")],querySelectorAll:s=>[node("240,00 EUR")]};
@@ -170,6 +176,27 @@ final class DABTableTests: XCTestCase {
         }
         let positions = snapshot()!
         XCTAssertTrue(positions.count == 2 && positions[1][9] == "CAD" && positions[1][10] == "100,00")
+
+        // The balances reconcile even with invalid quantities, so validate
+        // the holding itself, for shares as well as EUR nominal bonds.
+        for units in ["0 Stück","-10 Stück","0,000 Stück","-0,1 Stück"] {
+            depot.evaluateScript("rows[1]=pos('TEST01','140,00','EUR','\(units)')")
+            XCTAssertEqual(depot.evaluateScript(DABTable.depotScript)?.toDictionary()?["error"] as? String, "D09")
+        }
+        for units in ["0 EUR","-1.000 EUR","0,000 EUR","-0,1 EUR"] {
+            depot.evaluateScript("rows[1]=pos('TEST01','140,00','EUR','\(units)','Anleihe')")
+            XCTAssertEqual(depot.evaluateScript(DABTable.depotScript)?.toDictionary()?["error"] as? String, "D09")
+        }
+        depot.evaluateScript("rows[1]=pos('TEST01','140,00','EUR','0,00000001 Stück')")
+        XCTAssertEqual(snapshot()?[0][2], "0,00000001")
+
+        // A negative position value must not be offset by other holdings.
+        depot.evaluateScript("rows[1]=pos('TEST01','-1,00','EUR');footer.querySelectorAll=()=>[node('99,00 EUR')]")
+        XCTAssertEqual(depot.evaluateScript(DABTable.depotScript)?.toDictionary()?["error"] as? String, "D10")
+        depot.evaluateScript("rows[1]=pos('TEST01','0,00','EUR');footer.querySelectorAll=()=>[node('100,00 EUR')]")
+        XCTAssertEqual(snapshot()?[0][10], "0,00")
+        depot.evaluateScript("rows[1]=pos('TEST01','140,00','EUR');footer.querySelectorAll=()=>[node('240,00 EUR')]")
+
         for change in ["rows[2]=pos('TEST02','100,01','CAD')","rows[2]=pos('TEST01','100,00','CAD')","rows[2]=pos('TEST02','100,00','CAD');rows.pop()","rows.push(footer);location.origin='https://invalid.example'"] {
             depot.evaluateScript(change)
             XCTAssertTrue(snapshot() == nil)

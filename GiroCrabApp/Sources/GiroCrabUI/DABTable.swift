@@ -67,11 +67,12 @@ enum DABTable {
             const amountCents = cents(amount || "");
             if (!name || name.length > 512 || !/^[A-Z0-9]{6}$/.test(wkn || "")) return {error:"D07",line};
             if (seen.has(wkn)) return {error:"D08",line};
-            if (!holding || !number.test(holding[1])) return {error:"D09",line};
+            if (!holding || !number.test(holding[1]) ||
+                !(Number(holding[1].replace(/\./g,"").replace(",",".")) > 0)) return {error:"D09",line};
             const nominal = holding[2] === "EUR";
             if (nominal && (kind !== "Anleihe" || currency !== "EUR" || !number.test(price || ""))) return {error:"D09",line};
             const quantity = nominal ? units : holding[1];
-            if (amountCents === null) return {error:"D10",line};
+            if (amountCents === null || amountCents < 0) return {error:"D10",line};
             // Optional columns are display-only. Missing values are never converted to zero.
             const display = s => s && s.length <= 512 ? s : "—";
             seen.add(wkn);
@@ -92,7 +93,7 @@ enum DABTable {
           const visible = el => el.getClientRects().length && getComputedStyle(el).visibility === "visible";
           const depotTables = Array.from(document.querySelectorAll("table#depotOverviewTable")).filter(visible);
           const cashTables = Array.from(document.querySelectorAll("table")).filter(t=>visible(t) &&
-            /^Saldo\s+per\s/i.test(t.rows[0]?.cells?.[0]?.innerText?.trim() || ""));
+            /^Saldo\s+per\s/i.test(Array.from(t.rows).find(visible)?.cells?.[0]?.innerText?.trim() || ""));
           // A hidden table left by the bank's AJAX update proves no selection.
           if (depotTables.length + cashTables.length !== 1) return null;
           const depot = depotTables.length === 1;
