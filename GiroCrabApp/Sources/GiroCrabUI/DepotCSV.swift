@@ -31,11 +31,9 @@ enum DepotCSV {
         return (cents < 0 ? "-" : "") + "\(a / 100)," + String(format: "%02d", Int(a % 100))
     }
 
-    /// Quantities keep up to six decimals (savings plans buy fractions), without trailing zeros.
+    /// Quantities with every decimal that is stored (coins have eight and more), never as "1e-07".
     static func quantity(_ q: Double) -> String {
-        var s = String(format: "%.6f", q)
-        while s.hasSuffix("0") { s.removeLast() }
-        if s.hasSuffix(".") { s.removeLast() }
+        let s = Decimal(string: "\(q)").map { "\($0)" } ?? "\(q)"
         return s.replacingOccurrences(of: ".", with: ",")
     }
 

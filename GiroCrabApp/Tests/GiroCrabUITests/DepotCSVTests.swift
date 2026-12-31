@@ -15,6 +15,18 @@ final class DepotCSVTests: XCTestCase {
         XCTAssertEqual(DepotCSV.quantity(0.5), "0,5")
     }
 
+    func testQuantityIsNeverCutOrRounded() {
+        for (q, text) in [(0.00012345, "0,00012345"), (0.0000004, "0,0000004"), (0.00000001, "0,00000001"), (0.001234567890123456, "0,001234567890123456"),
+                          (1234.5678901, "1234,5678901"), (1e16, "10000000000000000"), (1e-18, "0,000000000000000001"), (-0.0000004, "-0,0000004"), (0, "0")] {
+            XCTAssertEqual(DepotCSV.quantity(q), text)
+        }
+        for _ in 0..<2_000 {
+            let q = Double.random(in: 0..<10) * pow(10, Double(Int.random(in: -12...12))), text = DepotCSV.quantity(q)
+            XCTAssertEqual(Double(text.replacingOccurrences(of: ",", with: ".")), q, text)
+            XCTAssertFalse(text.contains("e") || text.contains("."), text)
+        }
+    }
+
     func testFieldGuardsFormulasAndQuotesSeparators() {
         XCTAssertEqual(DepotCSV.field("=1+2"), "'=1+2")
         XCTAssertEqual(DepotCSV.field("a;b"), "\"a;b\"")
