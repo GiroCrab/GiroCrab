@@ -17,6 +17,7 @@
 - Eine andere Gruppierung gilt für alle Gruppen derselben Art: in jeder Kategorie mit Unterkategorien, in jeder ohne, unter jedem Empfänger.
 - Hat eine Auswahl nur Einnahmen, zeigt sie diese. Die nächste Auswahl zeigt wieder die gewünschte Richtung.
 - ‹ › gehen auch durch geöffnete Gruppen. Ein anderer Eintrag der Seitenleiste beginnt wieder oben.
+- Nach einem Neustart zeigt die Zeile wieder das zuletzt gewählte Diagramm und die gewählten Gruppierungen, aber keine geöffnete Gruppe. ‹ › ändern diese Wahl nicht.
 - „Kontostand“ zeigt die ganze Liste. „Aus“ blendet nur das Diagramm aus: Eine geöffnete Gruppe engt die Liste weiter ein, und ihr Pfad bleibt sichtbar.
 - Die Kennzahlen über der Liste zählen wie bei einer Kategorie die geöffnete Gruppe.
 - Ein geöffnetes Konto zeigt in Liste und Export seinen eigenen laufenden Saldo, nicht den der ganzen Auswahl. Kategorien und Empfänger ändern den Saldo nicht, wie jeder andere Filter.

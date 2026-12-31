@@ -22,9 +22,9 @@ extension AppModel {
         navigationHistory.visit(location)
     }
 
-    /// Another vault (unlock, lock, demo): nothing visited before belongs to it.
+    /// Another vault (unlock, lock, demo): nothing visited or opened before belongs to it.
     func resetNavigationHistory() {
-        grouping = BookingGrouping()
+        grouping = rememberedGrouping()
         groupedPage = nil
         navigationHistory = NavigationHistory(current: viewLocation)
         arrival = nil
