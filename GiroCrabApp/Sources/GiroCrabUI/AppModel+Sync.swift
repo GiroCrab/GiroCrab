@@ -549,7 +549,7 @@ extension AppModel {
             clearSyncTargets()  // every login whole, also when a click for one of them still waits
             syncRunActions = [:]
             if batch.count > 1 {
-                var run = SyncRun(logins: batch.map { ($0.id, $0.displayName) })
+                var run = SyncRun(logins: batch.map { ($0.id, $0.displayName) }, vaultRevision: vaultRevision)
                 for b in blocked { run.skip(b.id, reason: Self.skippedByLock) }
                 syncRun = run
             }
@@ -919,6 +919,7 @@ extension AppModel {
         let quiet = quietSyncConnectionID == connection.id
         syncingConnectionID = connection.id
         syncingAccountID = statementsFor ?? accountOnly
+        syncingTargets = statementsFor == nil && accountOnly == nil ? SyncTargets(postboxConnectionID: postboxConnectionID) : syncTargets
         syncVaultRevision = vaultRevision
         syncGeneration &+= 1
         let generation = syncGeneration
@@ -1318,11 +1319,11 @@ extension AppModel {
         if let flow = advanziaWorkflow, flow.usesBank { stopped.add(flow.pause(in: self)) }
         // the one a finished bank dialog completes; nil: a scheduled one, or none has begun
         let running = syncingConnectionID.flatMap { id in
-            quietSyncConnectionID == id ? nil : fetch(id, syncRunActive ? SyncTargets() : syncTargets, in: syncVaultRevision)
+            quietSyncConnectionID == id ? nil : fetch(id, syncingTargets, in: syncVaultRevision)
         }
         if let run = syncRun, syncRunActive {
             for e in run.entries where e.isOpen {
-                stopped.add(RequestedFetch(login: e.connectionID, targets: SyncTargets(), vaultRevision: vaultRevision, inRun: true) {
+                stopped.add(RequestedFetch(login: e.connectionID, targets: SyncTargets(), vaultRevision: run.vaultRevision, inRun: true) {
                     [weak self] in self?.retryInSyncRun(e.connectionID)
                 })
             }
@@ -1357,7 +1358,8 @@ extension AppModel {
     private func fetchPaused() {
         guard var stopped = stoppedFetch else { return }  // dropped meanwhile
         if let id = stopped.quiet { AppDefaults.store.removeObject(forKey: AutoSync.attemptKey(id)) }  // due again
-        // the window of a run would take the order's TAN prompt
+        // the window of a run would take the order's TAN prompt; that of another vault does not come back
+        if let run = syncRun, run.vaultRevision != vaultRevision { syncRun = nil }
         if !stopped.starts.isEmpty { stopped.run = syncRun ?? stopped.run; syncRun = nil }
         stoppedFetch = stopped.starts.isEmpty && stopped.quiet == nil ? nil : stopped
     }
@@ -1663,7 +1665,7 @@ extension AppModel {
     func presentDemoSyncRun(finished: Bool) {
         let logins = connections.filter { !$0.allAccountsArchived }
         guard logins.count >= 2 else { return }
-        var run = SyncRun(logins: logins.map { ($0.id, $0.displayName) })
+        var run = SyncRun(logins: logins.map { ($0.id, $0.displayName) }, vaultRevision: vaultRevision)
         // running: fetched, fetched, the running one, waiting …; over: fetched, failed, skipped, fetched …
         for (i, c) in logins.enumerated() {
             switch (finished, i) {

@@ -707,6 +707,55 @@ final class FetchOrOrderTests: XCTestCase {
         }
     }
 
+    /// "Alle abrufen" outlives a swap of the vault. Stopped afterwards, at the login it was fetching or at the next one,
+    /// it does not go on with the logins that have the same numbers here, nor does its window stay for the order's TAN.
+    func testARunOfAnotherVaultIsNotRepeatedHere() async throws {
+        for atTheNext in [false, true] {
+            let before = fetches.count + (atTheNext ? 1 : 0)
+            model.requestSyncAll()
+            try await waitUntil("the first login") { model.activeSession != nil }
+            try swapVault()
+            try await waitUntil("the accounts") { model.accountsLoaded && !model.transferAccounts.isEmpty }
+            XCTAssertTrue(model.syncRunActive, "control: the run goes on")
+            if atTheNext {
+                fetches[before - 1].answer.open(.success(.finished(summary: summary)))
+                try await waitUntil("the next login") { fetches.count == before + 1 && model.activeSession === fetches[before] }
+            }
+            try await refuseAndPause()
+            XCTAssertTrue(model.stoppedFetch == nil && model.syncRun == nil, "at the next: \(atTheNext)")
+            closeForm()
+            try await noRepeat("at the next: \(atTheNext)", fetches: before + 1)
+        }
+    }
+
+    /// One account is still being built when its whole login is asked for: each is what it was asked for when stopped.
+    func testAWholeLoginAskedForAfterAnAccountOutlivesIt() async throws {
+        let c = try login
+        let account = try XCTUnwrap(model.allAccounts.first { $0.connectionId == c.id && !$0.isArchived })
+        for stored in [true, false] {
+            let before = fetches.count
+            model.requestSyncAccount(account)
+            model.requestFullSync(c)
+            try await waitUntil("the account") { fetches.count == before + 1 && model.activeSession != nil }
+            XCTAssertTrue(fetches[before].account == account.id && model.syncQueue.map(\.id) == [c.id], "control")
+            if stored { fetches[before].kept = summary }
+            try await refuseAndPause()
+            closeForm()
+            if !stored {
+                try await waitUntil("the account again") { fetches.count == before + 2 }
+                XCTAssertEqual(fetches[before + 1].account, account.id)
+                try await end(fetches[before + 1], .finished)
+                model.toast = nil
+            }
+            let last = before + (stored ? 1 : 2)
+            try await waitUntil("the whole login (stored: \(stored))") { fetches.count == last + 1 }
+            XCTAssertEqual(fetches[last].login, c.id)
+            try await end(fetches[last], .finished)
+            model.toast = nil
+            try await noRepeat("again", fetches: last + 1)
+        }
+    }
+
     func testTheRepeatIsDropped() async throws {
         let other = try XCTUnwrap(model.syncAllConnections().last)
         let ways: [(String, () throws -> Void)] = [

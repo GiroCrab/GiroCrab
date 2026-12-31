@@ -27,8 +27,11 @@ struct SyncRunEntry: Identifiable, Equatable {
 /// until the user closes it.
 struct SyncRun: Equatable {
     private(set) var entries: [SyncRunEntry]
+    /// The `AppModel.vaultRevision` it began in. It outlives a swap of the vault, and ids repeat across vaults.
+    let vaultRevision: Int
 
-    init(logins: [(id: Int64, name: String)]) {
+    init(logins: [(id: Int64, name: String)], vaultRevision: Int) {
+        self.vaultRevision = vaultRevision
         var seen = Set<Int64>()
         entries = logins.filter { seen.insert($0.id).inserted }
             .map { SyncRunEntry(connectionID: $0.id, name: $0.name) }

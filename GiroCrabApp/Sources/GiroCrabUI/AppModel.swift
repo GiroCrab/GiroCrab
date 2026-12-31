@@ -1123,6 +1123,8 @@ public final class AppModel {
     /// `vaultRevision` when the running sync started: a result from another vault must not
     /// write this vault's per-connection state (`historyIncomplete`, #1660).
     @ObservationIgnored var syncVaultRevision = 0
+    /// What the running sync was started for; the targets in the model may be changed for another one meanwhile.
+    @ObservationIgnored var syncingTargets = SyncTargets()
     /// Any assignment other than `showToast` marks the text as unchecked again.
     var toast: String? { didSet { toastHiding = nil; toastIsNotice = false } }
     /// Names inside `toast` to mask while personal data is hidden; nil = not checked,
