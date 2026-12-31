@@ -550,12 +550,19 @@ extension AppModel {
         categoryAccountFilter = normalizedAccountFilter(next)
     }
 
-    /// Choosing every account means no filter. Hidden archived accounts do not count as "every": they are
-    /// offered only while chosen, and dropping the filter would drop their bookings (#4427).
+    /// Choosing every account means no filter, but only where "no filter" covers the same accounts (#4427):
+    /// „Alle Konten“ and „Ohne Kategorie“ leave hidden archived accounts out (`shownAccountScope`), the other
+    /// views without a sidebar restriction, such as categories and „Neue Umsätze“, include them.
     private func normalizedAccountFilter(_ chosen: Set<Int64>) -> Set<Int64> {
-        let hidesArchived = !showArchivedAccounts && !accountFilterIsRestrictedBySidebar
-        let every = accountFilterCandidates.filter { !hidesArchived || !$0.isArchived }.map(\.id)
-        return chosen == Set(every) ? [] : chosen
+        let every: [Account]
+        if accountFilterIsRestrictedBySidebar {
+            every = accountFilterCandidates
+        } else if !showArchivedAccounts, sidebarSelection == .allAccounts || sidebarSelection == .uncategorized {
+            every = allAccounts.filter { !$0.isArchived }
+        } else {
+            every = allAccounts
+        }
+        return chosen == Set(every.map(\.id)) ? [] : chosen
     }
 
     /// The account filter's choices grouped like the sidebar's account section (#357):

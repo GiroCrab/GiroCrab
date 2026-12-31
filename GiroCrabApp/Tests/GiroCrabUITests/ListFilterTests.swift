@@ -64,6 +64,26 @@ final class ListFilterTests: XCTestCase {
         XCTAssertEqual(model.accountFilterCandidates.map(\.id), active)
     }
 
+    /// #4427: categories and „Neue Umsätze“ list archived accounts without a filter, so choosing all
+    /// active ones there must stay a filter.
+    func testChoosingAllActiveAccountsKeepsArchivedOnesOut() throws {
+        let shownBefore = model.showArchivedAccounts
+        defer { model.showArchivedAccounts = shownBefore }
+        let archived = try XCTUnwrap(model.allAccounts.first?.id)
+        try XCTUnwrap(model.vault).setAccountArchived(accountId: archived, archived: true)
+        model.reloadAccounts()
+        model.showArchivedAccounts = false
+        let active = model.allAccounts.filter { !$0.isArchived }.map(\.id)
+        let category = try XCTUnwrap(model.categories.first?.id)
+
+        for selection in [SidebarItem.category(category), .newBookings] {
+            model.sidebarSelection = selection
+            model.categoryAccountFilter = []
+            for id in active { model.toggleCategoryAccount(id) }
+            XCTAssertEqual(Set(model.currentFilter.accountIds), Set(active), "\(selection)")
+        }
+    }
+
     /// #4427: with only archived accounts, hiding them leaves the chosen one; its filter must stay visible and clearable.
     func testAccountMenuStaysWhileAnAccountFilterIsActive() throws {
         let shownBefore = model.showArchivedAccounts
