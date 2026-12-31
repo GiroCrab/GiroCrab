@@ -1241,7 +1241,9 @@ impl EnableBankingConnector {
             let booked = booked_of(&again, &acc.ext_ref);
             let usable = open.iter().all(|s| {
                 count(&booked, s) >= count(&stored, s)
-                    || booked.iter().any(|t| t.booking_date < s.booking_date)
+                    || booked
+                        .iter()
+                        .any(|t| t.bank_day().is_some_and(|d| d < s.booking_date.as_str()))
             }) && first.iter().all(|t| count(&booked, t) >= count(&first, t));
             crate::depot_debug::log(&format!(
                 "enable_banking: listed again to count equal bookings, used={usable}"

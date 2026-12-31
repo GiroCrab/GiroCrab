@@ -38,7 +38,7 @@ enum Second {
 
 struct Bank {
     /// (account, day, reference, cents); `#text`: no reference but this text, `~…`: pending,
-    /// `?…`: listed without a day
+    /// `?…`: listed without a day, `!…`: with a date that is none
     bookings: Vec<(&'static str, i64, String, i64)>,
     second: Second,
     /// The limit of the day is reached at the second account.
@@ -115,9 +115,13 @@ impl Bank {
         }
         let entry = |b: &&(&str, i64, String, i64)| {
             json!({
-                "entry_reference": if b.2.starts_with('#') { "" } else { b.2.trim_start_matches('?') },
+                "entry_reference": if b.2.starts_with('#') { "" } else { b.2.trim_start_matches(['?', '!']) },
                 "remittance_information": [if b.2.starts_with('#') { &b.2 } else { "" }],
-                "booking_date": (!b.2.starts_with('?')).then(|| day(b.1)),
+                "booking_date": match b.2.chars().next() {
+                    Some('?') => None,
+                    Some('!') => Some("0000-00-00".to_string()),
+                    _ => Some(day(b.1)),
+                },
                 "status": if b.2.starts_with('~') { "PDNG" } else { "BOOK" },
                 "credit_debit_indicator": if b.3 < 0 { "DBIT" } else { "CRDT" },
                 "transaction_amount": { "amount": (b.3.abs() / 100).to_string(), "currency": "EUR" },
@@ -330,7 +334,7 @@ async fn a_refund_moved_back_is_not_taken_for_the_new_one() {
 /// A refund listed without a day, at first or later: one refund, and no second listing for it.
 #[tokio::test]
 async fn an_undated_refund_opens_no_question() {
-    for first in ["R", "?R"] {
+    for (first, later) in [("R", "?R"), ("?R", "?R"), ("R", "!R"), ("!R", "!R")] {
         let mut d = Device::new();
         d.book(3, "R", PURCHASE);
         d.book(5, first, REFUND);
@@ -338,10 +342,10 @@ async fn an_undated_refund_opens_no_question() {
         // the first fetch was a while ago, and the bank still lists it
         let sql = "UPDATE transactions SET booking_date = ?1 WHERE amount_cents = 10000";
         d.vault.db().unwrap().execute(sql, [day(5)]).unwrap();
-        d.bank.lock().unwrap().bookings[1] = ("giro", 40, "?R".into(), REFUND);
+        d.bank.lock().unwrap().bookings[1] = ("giro", 40, later.into(), REFUND);
         for _ in 0..3 {
-            assert_eq!(d.sync().await, 1, "{first}");
-            assert_eq!(amounts(&d.stored()), [PURCHASE, REFUND], "{first}");
+            assert_eq!(d.sync().await, 1, "{first}, {later}");
+            assert_eq!(amounts(&d.stored()), [PURCHASE, REFUND], "{first}, {later}");
         }
     }
 }
@@ -574,6 +578,20 @@ async fn a_listing_cut_off_unsaid_loses_no_refund() {
         d.bank.lock().unwrap().second = second;
         d.settles(&format!("{second:?}, {corrected}")).await;
     }
+}
+
+/// A date that is none says nothing about how far back the second listing reaches.
+#[tokio::test]
+async fn an_unreadable_date_does_not_make_a_cut_off_listing_count() {
+    let mut d = Device::new();
+    d.book(3, "R", PURCHASE);
+    d.book(5, "R", REFUND);
+    d.next_start(15).await;
+    d.book(14, "!S14", -300);
+    d.book(15, "R", REFUND);
+    // `S15`, the new refund and `S14`
+    d.bank.lock().unwrap().second = Second::Newest(3);
+    d.settles("unreadable").await;
 }
 
 /// Two refunds are stored and the second listing is cut off after one of them: the one it shows
