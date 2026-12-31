@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 
 use super::direct_debit_unclear::{after_a_kill, day, session_with, unclear, vault};
+use super::standing_order_unclear as standing;
 use super::*;
+use crate::models::StandingOrderAction;
 use crate::vault::Vault;
 
 /// One answer of the bank, in the order the session asks.
@@ -97,6 +99,13 @@ impl BankConnector for Bank {
         self.order().await
     }
     async fn send_direct_debit(&mut self, _: &ConnectContext, _: &DebitJob) -> CoreResult<Phase> {
+        self.order().await
+    }
+    async fn send_standing_order(
+        &mut self,
+        _: &ConnectContext,
+        _: &StandingOrderJob,
+    ) -> CoreResult<Phase> {
         self.order().await
     }
     fn order_submitted(&self) -> bool {
@@ -269,6 +278,31 @@ async fn a_note_that_cannot_be_stored_does_not_stop_the_questions_about_an_appro
         assert!(matches!(s.poll().await, Ok(TransferStep::Finished { .. })));
         assert_eq!((notes(&v), collected(&v)), (0, Some(day(5))));
     }
+}
+
+/// The same for a new standing order, whose note a restored backup can take away meanwhile.
+#[tokio::test]
+async fn the_lost_note_of_a_standing_order_is_stored_again_while_its_approval_is_open() {
+    let (v, _dir) = vault();
+    let bank = bank([Ready, PUSH, Waits, Waits, Ready]);
+    let s = standing::session(&v, StandingOrderAction::Create, bank);
+    s.start().await.unwrap();
+    let states = || -> Vec<_> {
+        let notes = standing::notes(&v).into_iter();
+        notes.map(|n| n["state"].clone()).collect()
+    };
+    let run = |sql: &str| v.db().unwrap().execute_batch(sql).unwrap();
+    assert_eq!(states(), ["sending"]);
+    run("DELETE FROM settings WHERE key LIKE 'standing_order.%'");
+    standing::fill(&v, "settings");
+    let step = s.poll().await;
+    assert!(matches!(step, Ok(TransferStep::StillWaiting { .. })));
+    assert_eq!(states().len(), 0, "control");
+    run("DROP TRIGGER full");
+    s.poll().await.unwrap();
+    assert_eq!(states(), ["sending"], "stored as soon as it can be");
+    assert!(matches!(s.poll().await, Ok(TransferStep::Finished { .. })));
+    assert_eq!(states(), ["settled"]);
 }
 
 /// An order on its way that the connector does not count as sent yet.

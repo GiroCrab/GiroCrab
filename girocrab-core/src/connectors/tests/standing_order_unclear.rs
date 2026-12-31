@@ -9,7 +9,11 @@ use crate::vault::Vault;
 
 const PURPOSE: &str = "Miete, Größe 60 m², „Süd“, \"Haus 5\", {ab}";
 
-fn session(v: &Arc<Vault>, action: Action, bank: Bank) -> TransferSession {
+pub(super) fn session(
+    v: &Arc<Vault>,
+    action: Action,
+    bank: impl BankConnector + 'static,
+) -> TransferSession {
     let ctx = ConnectContext {
         connection_id: 1,
         since: "2020-01-01".into(),
@@ -37,7 +41,7 @@ fn session(v: &Arc<Vault>, action: Action, bank: Bank) -> TransferSession {
 
 /// The notes as they are stored. Read from the settings, so this file compiles without them and the
 /// tests fail there for their reason (fix-proof).
-fn notes(v: &Vault) -> Vec<serde_json::Value> {
+pub(super) fn notes(v: &Vault) -> Vec<serde_json::Value> {
     v.db()
         .unwrap()
         .prepare("SELECT value FROM settings WHERE key LIKE 'standing_order.%'")
@@ -171,7 +175,7 @@ async fn an_accepted_order_is_stored_before_the_dialog_ends() {
 }
 
 /// From now on nothing can be written to `table`.
-fn fill(v: &Vault, table: &str) {
+pub(super) fn fill(v: &Vault, table: &str) {
     let full = format!(
         "CREATE TRIGGER full BEFORE INSERT ON {table} BEGIN SELECT RAISE(ABORT, 'disk full'); END;"
     );
