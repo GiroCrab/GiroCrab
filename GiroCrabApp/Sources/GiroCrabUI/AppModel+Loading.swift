@@ -483,9 +483,13 @@ extension AppModel {
     var showsAccountFilter: Bool { Self.offersAccountFilter(shownSelection) }
 
     /// The account menu needs a choice, or a filter in effect: hiding archived accounts can leave only the
-    /// chosen one, and the menu must still show and clear it (#4427).
+    /// chosen one, and the menu must still show and clear it. A sole account is a choice too where "no filter"
+    /// lists more than it, e.g. hidden archived accounts in a category (#4427).
     var offersAccountMenu: Bool {
-        showsAccountFilter && (accountFilterCandidates.count > 1 || !categoryAccountIDs.isEmpty)
+        guard showsAccountFilter else { return false }
+        let candidates = accountFilterCandidates
+        if candidates.count > 1 || !categoryAccountIDs.isEmpty { return true }
+        return candidates.contains { !normalizedAccountFilter([$0.id]).isEmpty }
     }
 
     /// The switch „Filter auch in den Kategorien anwenden“ (#1469) is offered wherever the sums do not follow the

@@ -84,6 +84,29 @@ final class ListFilterTests: XCTestCase {
         }
     }
 
+    /// #4427: one active account left: where "no filter" still lists the hidden ones, choosing it narrows the list.
+    func testAccountMenuStaysWhereTheSoleAccountNarrowsTheList() throws {
+        let shownBefore = model.showArchivedAccounts
+        defer { model.showArchivedAccounts = shownBefore }
+        let vault = try XCTUnwrap(model.vault)
+        for id in model.allAccounts.map(\.id).dropFirst() {
+            try vault.setAccountArchived(accountId: id, archived: true)
+        }
+        model.reloadAccounts()
+        model.showArchivedAccounts = false
+        let category = try XCTUnwrap(model.categories.first?.id)
+
+        for selection in [SidebarItem.category(category), .newBookings] {
+            model.sidebarSelection = selection
+            model.categoryAccountFilter = []
+            XCTAssertTrue(model.offersAccountMenu, "\(selection)")
+        }
+        // „Alle Konten“ leaves the hidden accounts out anyway: nothing to choose
+        model.sidebarSelection = .allAccounts
+        model.categoryAccountFilter = []
+        XCTAssertFalse(model.offersAccountMenu)
+    }
+
     /// #4427: with only archived accounts, hiding them leaves the chosen one; its filter must stay visible and clearable.
     func testAccountMenuStaysWhileAnAccountFilterIsActive() throws {
         let shownBefore = model.showArchivedAccounts
