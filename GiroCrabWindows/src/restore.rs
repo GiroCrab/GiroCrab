@@ -168,6 +168,13 @@ mod tests {
         vault.list_tags().unwrap().len()
     }
 
+    fn as_question(stop: Stop) -> Question {
+        match stop {
+            Stop::Question(question) => question,
+            Stop::Legacy { .. } => panic!("expected a replace question"),
+        }
+    }
+
     #[test]
     fn an_empty_vault_is_restored_without_a_question() {
         let (vault, backup) = vault("restore-empty");
@@ -178,7 +185,7 @@ mod tests {
     fn own_data_without_accounts_is_named_and_kept_until_confirmed() {
         let (vault, backup) = vault("restore-ask");
         vault.create_tag("Urlaub".into(), String::new()).unwrap();
-        let question = start(vault.clone(), backup, PASSWORD).unwrap().unwrap();
+        let question = as_question(start(vault.clone(), backup, PASSWORD).unwrap().unwrap());
         assert!(question.text.contains("\nTags: 1\n"), "{}", question.text);
         assert!(!question.text.contains("Konten"), "{}", question.text);
         assert_eq!(tags(&vault), 1);
@@ -190,9 +197,9 @@ mod tests {
     fn data_added_after_the_question_is_kept_and_asked_about() {
         let (vault, backup) = vault("restore-changed");
         vault.create_tag("Urlaub".into(), String::new()).unwrap();
-        let question = start(vault.clone(), backup, PASSWORD).unwrap().unwrap();
+        let question = as_question(start(vault.clone(), backup, PASSWORD).unwrap().unwrap());
         vault.create_tag("Steuer".into(), String::new()).unwrap();
-        let again = confirmed(question, PASSWORD).unwrap().unwrap();
+        let again = as_question(confirmed(question, PASSWORD).unwrap().unwrap());
         assert!(
             again
                 .text
@@ -208,7 +215,7 @@ mod tests {
     fn a_wrong_password_replaces_nothing() {
         let (vault, backup) = vault("restore-password");
         vault.create_tag("Urlaub".into(), String::new()).unwrap();
-        let question = start(vault.clone(), backup, PASSWORD).unwrap().unwrap();
+        let question = as_question(start(vault.clone(), backup, PASSWORD).unwrap().unwrap());
         assert!(confirmed(question, "falsch1234").is_err());
         assert_eq!(tags(&vault), 1);
     }
