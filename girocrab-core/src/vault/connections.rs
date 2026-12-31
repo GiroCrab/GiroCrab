@@ -224,6 +224,14 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
         )?;
         crate::refunds::fold_booking(conn, o, k, same_amount, source_had_splits)?;
         crate::offline::loan_payments::retire_source(conn, o, k)?;
+        // a link the rules made on `keep` gives way to one the user set or excluded on the
+        // duplicate: a loan folded earlier in this run may have derived it just now
+        conn.execute(
+            "DELETE FROM loan_links WHERE transaction_id = ?1 AND part_uuid = '' AND source = 'rule'
+                AND EXISTS (SELECT 1 FROM loan_links
+                             WHERE transaction_id = ?2 AND part_uuid = '' AND source != 'rule')",
+            params![k, o],
+        )?;
         // a loan link of `keep` wins ((transaction_id, part_uuid) is the key); part-level links
         // only move along with their parts (#2345)
         if splits_moved {
@@ -282,20 +290,10 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
         "UPDATE OR IGNORE loan_terms SET account_id = ?1 WHERE account_id = ?2",
         params![keep, dup],
     )?;
-    conn.execute(
-        "UPDATE OR IGNORE loan_conditions SET account_id = ?1 WHERE account_id = ?2",
-        params![keep, dup],
-    )?;
-    conn.execute(
-        "UPDATE OR IGNORE loan_match_rules SET account_id = ?1 WHERE account_id = ?2",
-        params![keep, dup],
-    )?;
-    if crate::schema::has_table(conn, "main", "loan_extra_repayments")? {
-        conn.execute(
-            "UPDATE OR IGNORE loan_extra_repayments SET account_id = ?1 WHERE account_id = ?2",
-            params![keep, dup],
-        )?;
-    }
+    // the newer terms, search expression and extra repayments win, whichever account held them
+    crate::loans::conditions::pass_on(conn, dup, keep)?;
+    crate::loans::match_rule::pass_on_and_relink(conn, dup, keep)?;
+    crate::loans::rate_history::pass_on(conn, dup, keep)?;
     let keep_has_holdings: bool = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM holdings WHERE account_id = ?1)",
         [keep],
@@ -1645,6 +1643,149 @@ mod tests {
     /// The kept account already has loan conditions and a search expression: they stay as
     /// they are, the duplicate's rows are gone.
     #[test]
+    fn dedup_derives_the_rule_links_anew_when_the_retired_accounts_expression_wins() {
+        let dir = crate::test_support::TempDir::new("girocrab-dedup-loan-links");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![5u8; 32],
+        )
+        .unwrap();
+        let keep_acc = {
+            let db = v.db().unwrap();
+            db.execute("INSERT INTO account_groups(name) VALUES ('G')", [])
+                .unwrap();
+            let g = db.last_insert_rowid();
+            let mut ids = Vec::new();
+            for n in [1, 2] {
+                db.execute(
+                    "INSERT INTO bank_connections(connector, display_name, login_name)
+                     VALUES ('fints:52090000', 'VB', '1234567890')",
+                    [],
+                )
+                .unwrap();
+                let c = db.last_insert_rowid();
+                db.execute(
+                    "INSERT INTO accounts(connection_id, group_id, external_ref, name, kind) VALUES (?1, ?2, 'DE1', ?3, 'loan')",
+                    params![c, g, format!("Darlehen {n}")],
+                )
+                .unwrap();
+                ids.push(db.last_insert_rowid());
+            }
+            db.execute(
+                "INSERT INTO accounts(group_id, external_ref, name, kind) VALUES (?1, 'giro', 'Giro', 'checking')",
+                [g],
+            )
+            .unwrap();
+            let giro = db.last_insert_rowid();
+            db.execute(
+                "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose)
+                 VALUES (?1, 'r1', '2026-11-30', -50000, 'Musterbank', 'Rate Kreditvertrag')",
+                [giro],
+            )
+            .unwrap();
+            let rate = db.last_insert_rowid();
+            // the kept account links the rate by its expression; the retired one cleared its own later
+            for (acc, expr, ms) in [(ids[0], "Kreditvertrag", 1), (ids[1], "", 9)] {
+                db.execute(
+                    "INSERT INTO loan_match_rules(account_id, match_expr, updated_ms) VALUES (?1, ?2, ?3)",
+                    params![acc, expr, ms],
+                )
+                .unwrap();
+            }
+            db.execute(
+                "INSERT INTO loan_links(transaction_id, part_uuid, loan_account_id, source) VALUES (?1, '', ?2, 'rule')",
+                params![rate, ids[0]],
+            )
+            .unwrap();
+            ids[0]
+        };
+        assert_eq!(v.deduplicate_bank_connections().unwrap(), 1);
+        let db = v.db().unwrap();
+        let expr: String = db
+            .query_row(
+                "SELECT match_expr FROM loan_match_rules WHERE account_id = ?1",
+                [keep_acc],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(expr, "");
+        // the link the cleared expression made is gone with it
+        let links: i64 = db
+            .query_row("SELECT COUNT(*) FROM loan_links", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(links, 0);
+    }
+
+    #[test]
+    fn dedup_keeps_an_exclusion_over_a_link_the_rules_just_derived() {
+        let dir = crate::test_support::TempDir::new("girocrab-dedup-loan-excluded");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![5u8; 32],
+        )
+        .unwrap();
+        {
+            let db = v.db().unwrap();
+            db.execute("INSERT INTO account_groups(name) VALUES ('G')", [])
+                .unwrap();
+            let g = db.last_insert_rowid();
+            let (mut loans, mut rates) = (Vec::new(), Vec::new());
+            for _ in [1, 2] {
+                db.execute(
+                    "INSERT INTO bank_connections(connector, display_name, login_name)
+                     VALUES ('fints:52090000', 'VB', '1234567890')",
+                    [],
+                )
+                .unwrap();
+                let c = db.last_insert_rowid();
+                // the loan account comes first, so it is folded before the paying one
+                db.execute(
+                    "INSERT INTO accounts(connection_id, group_id, external_ref, name, kind) VALUES (?1, ?2, 'DE1', 'Darlehen', 'loan')",
+                    params![c, g],
+                )
+                .unwrap();
+                loans.push(db.last_insert_rowid());
+                db.execute(
+                    "INSERT INTO accounts(connection_id, group_id, external_ref, name, kind) VALUES (?1, ?2, 'giro', 'Giro', 'checking')",
+                    params![c, g],
+                )
+                .unwrap();
+                let giro = db.last_insert_rowid();
+                db.execute(
+                    "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose)
+                     VALUES (?1, 'r1', '2026-11-30', -50000, 'Musterbank', 'Rate Kreditvertrag')",
+                    [giro],
+                )
+                .unwrap();
+                rates.push(db.last_insert_rowid());
+            }
+            // the retired login holds the newer expression and an exclusion of the rate
+            for (acc, expr, ms) in [(loans[0], "", 1), (loans[1], "Kreditvertrag", 9)] {
+                db.execute(
+                    "INSERT INTO loan_match_rules(account_id, match_expr, updated_ms) VALUES (?1, ?2, ?3)",
+                    params![acc, expr, ms],
+                )
+                .unwrap();
+            }
+            db.execute(
+                "INSERT INTO loan_links(transaction_id, part_uuid, loan_account_id, source) VALUES (?1, '', ?2, 'excluded')",
+                params![rates[1], loans[1]],
+            )
+            .unwrap();
+        }
+        assert_eq!(v.deduplicate_bank_connections().unwrap(), 1);
+        let db = v.db().unwrap();
+        let sources: Vec<String> = db
+            .prepare("SELECT source FROM loan_links")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(sources, vec!["excluded"]);
+    }
+
+    #[test]
     fn dedup_keeps_existing_loan_conditions_of_the_kept_account() {
         let dir = crate::test_support::TempDir::new("girocrab-dedup-loan");
         let v = Vault::open(
@@ -1692,6 +1833,12 @@ mod tests {
                 [ids[1]],
             )
             .unwrap();
+            // an older entry on the kept account: the retired one's newer edit wins
+            db.execute(
+                "INSERT INTO loan_extra_repayments(account_id, entries, updated_ms) VALUES (?1, '2026-02-28=5000', 1)",
+                [ids[0]],
+            )
+            .unwrap();
             (ids[0], ids[1])
         };
         assert_eq!(v.deduplicate_bank_connections().unwrap(), 1);
@@ -1722,6 +1869,63 @@ mod tests {
             .collect::<Result<_, _>>()
             .unwrap();
         assert_eq!(extras, vec![keep_acc]);
+        let entries: String = db
+            .query_row("SELECT entries FROM loan_extra_repayments", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(entries, "2026-01-31=100000");
+    }
+
+    #[test]
+    fn dedup_takes_the_newer_loan_conditions_of_the_retired_account() {
+        let dir = crate::test_support::TempDir::new("girocrab-dedup-loan-newer");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![5u8; 32],
+        )
+        .unwrap();
+        let keep_acc = {
+            let db = v.db().unwrap();
+            db.execute("INSERT INTO account_groups(name) VALUES ('G')", [])
+                .unwrap();
+            let g = db.last_insert_rowid();
+            let mut ids = Vec::new();
+            for n in [1, 2] {
+                db.execute(
+                    "INSERT INTO bank_connections(connector, display_name, login_name)
+                     VALUES ('fints:52090000', 'VB', '1234567890')",
+                    [],
+                )
+                .unwrap();
+                let c = db.last_insert_rowid();
+                db.execute(
+                    "INSERT INTO accounts(connection_id, group_id, external_ref, name) VALUES (?1, ?2, 'DE1', ?3)",
+                    params![c, g, format!("Darlehen {n}")],
+                )
+                .unwrap();
+                ids.push(db.last_insert_rowid());
+            }
+            // the retired account holds the later edit
+            for (acc, cents, ms) in [(ids[0], 70000, 2), (ids[1], 90000, 8)] {
+                db.execute(
+                    "INSERT INTO loan_conditions(account_id, payment_cents, updated_ms) VALUES (?1, ?2, ?3)",
+                    params![acc, cents, ms],
+                )
+                .unwrap();
+            }
+            ids[0]
+        };
+        assert_eq!(v.deduplicate_bank_connections().unwrap(), 1);
+        let db = v.db().unwrap();
+        let rows: Vec<(i64, i64, i64)> = db
+            .prepare("SELECT account_id, payment_cents, updated_ms FROM loan_conditions")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(rows, vec![(keep_acc, 90000, 8)]);
     }
 
     #[test]

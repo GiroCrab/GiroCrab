@@ -64,7 +64,8 @@
 //!   booking identity and content) and `position`.
 //! - 40: refund links (#714): `refund_links` between bookings or their split parts.
 //! - 41: `transactions.date_ms` (#714): edit stamp of the date of a manual booking, so a date
-//!   edit syncs on its own (neither with the text nor with amount and splits).
+//!   edit syncs on its own (neither with the text nor with amount and splits). For an Enable
+//!   Banking booking: the day the bank gave it when last listed (midnight UTC, #4051).
 //! - 42: last single-account fetch (#1716): `accounts.last_fetch_unix` (NULL =
 //!   none; the login's `last_sync_unix` still counts for every account).
 //! - 43: settled scheduled orders (#1900): `planned_transfers.settled_ms` (NULL = open), date
@@ -398,7 +399,8 @@ fn category_roles(conn: &Connection) -> CoreResult<()> {
     Ok(())
 }
 
-/// Step 41 (#714): `transactions.date_ms`, the edit stamp of a manual booking's date.
+/// Step 41 (#714): `transactions.date_ms`, the edit stamp of a manual booking's date
+/// (later also the bank's day of an Enable Banking booking, #4051).
 /// Idempotent (repair paths run steps again).
 fn manual_date_stamp(conn: &Connection) -> CoreResult<()> {
     if !has_column(conn, "main", "transactions", "date_ms")? {
