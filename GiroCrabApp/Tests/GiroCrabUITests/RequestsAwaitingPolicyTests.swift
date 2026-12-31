@@ -484,6 +484,37 @@ final class RequestsAwaitingPolicyTests: XCTestCase {
         }
     }
 
+    /// The same while a single fetch asks for its PIN in that window, or while a cancelled one still closes: the prompt
+    /// stays, nothing starts beside the closing session, and the retried login comes next.
+    func testARetryInTheWindowWaitsForAPromptAndAClosingSession() throws {
+        var run = SyncRun(logins: [(scheduled.id, ""), (login.id, "")])
+        for c in run.entries { run.fail(c.connectionID, message: "") }
+        model.syncRun = run
+        XCTAssertTrue(model.setConnectionPin(postboxLogin.id, nil))
+        clicks[1].click()
+        let prompt = try XCTUnwrap(model.pendingLogin?.id)
+        for closing in [false, true] {
+            if closing { model.fetchesEnding = 1 }
+            model.toast = nil
+            model.retryInSyncRun(scheduled.id)
+            XCTAssertEqual(model.pendingLogin?.id, closing ? nil : prompt)
+            XCTAssertNil(model.syncingConnectionID, "closing: \(closing)")
+            XCTAssertEqual(model.syncRun, run, "closing: \(closing)")
+            XCTAssertEqual(model.syncQueue.map(\.id), [scheduled.id], "closing: \(closing)")
+            XCTAssertEqual(model.toast?.contains(scheduled.displayName), true, "closing: \(closing)")
+            if closing {
+                model.fetchesEnding = 0
+                model.loginPromptDismissed()
+            } else {
+                model.startSync(postboxLogin, secret: "12345")
+                XCTAssertEqual(runningFetch, clicks[1].fetch)
+                end()
+            }
+            XCTAssertEqual(runningFetch, Fetch(login: scheduled.id, account: nil), "closing: \(closing)")
+            end()
+        }
+    }
+
     /// "Erneut versuchen" in the window of a finished run for the login whose Postbox is just being fetched: that fetch
     /// fails, and the PIN asked for then is for the whole login.
     func testAFailedFetchDoesNotChangeTheOneAfterIt() throws {

@@ -88,8 +88,9 @@ Weg: Einstellungen, „Speichern & abrufen“, Seitenleiste, neuer Bankzugang, �
   die Sitzung bei der Bank beendet ist, nach einem Fehler, sobald die Meldung geschlossen ist.
   „Eigene Registrierung eintragen …“ in dieser Meldung beendet auch die wartenden Abrufe.
 - „Erneut versuchen“ holt dasselbe noch einmal: auch Kontoauszüge, Postbox oder ein einzelnes Konto.
-  Warten solche Wünsche, während das Fenster eines beendeten Laufs offen ist, beginnt der Lauf dort nicht
-  neu: Der Zugang kommt einzeln nach ihnen, und der Hinweis von oben sagt es.
+  Im Fenster eines beendeten Laufs beginnt der Lauf nicht neu, solange ein solcher Wunsch wartet, ein
+  einzelner Abruf nach seiner PIN fragt oder die Sitzung eines abgebrochenen noch schließt: Der Zugang
+  kommt einzeln danach, und der Hinweis von oben sagt es.
 - Ein zweiter Klick auf den Zugang, der gerade abgerufen wird, startet keinen zweiten Abruf.
 - Eine TAN, eine Statusabfrage, „TAN auslassen“ und „Abbrechen“ gehen nur an den Abruf, der
   gefragt hat. Jede neue Frage beginnt mit einem leeren Feld.

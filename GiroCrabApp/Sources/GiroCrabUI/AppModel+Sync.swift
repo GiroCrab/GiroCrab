@@ -711,9 +711,11 @@ extension AppModel {
         let over = run.isFinished
         let idle = over && syncingConnectionID == nil
         guard run.retry(id) else { return }
-        // Like "Alle abrufen", a run does not start over a request for statements, the Postbox or one account that
-        // waits: it would fetch that login whole. This one comes after it, outside the run.
-        if over, syncQueue.contains(where: { queuedSyncTargets[$0.id]?.contains { $0 != SyncTargets() } == true }) {
+        // Like "Alle abrufen", a run does not start over a single fetch that asks for a PIN or still closes, nor over a
+        // request for statements, the Postbox or one account that waits: it would fetch that login whole. This one
+        // comes after it, outside the run.
+        if over, promptedLogin != nil || (idle && fetchesEnding > 0)
+            || syncQueue.contains(where: { queuedSyncTargets[$0.id]?.contains { $0 != SyncTargets() } == true }) {
             requestFullSync(c)
             return
         }
