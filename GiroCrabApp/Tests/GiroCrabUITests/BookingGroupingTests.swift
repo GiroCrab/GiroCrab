@@ -68,6 +68,18 @@ final class BookingGroupingRulesTests: XCTestCase {
         XCTAssertEqual(g.place.by, .counterparty, "bookings directly in a category have no subcategories")
     }
 
+    func testAVanishedGroupTakesOnlyTheOnesBelowItAlong() {
+        var g = groups(scope())
+        g.group(by: .account, in: scope())
+        g.open(.account(accountId: 1), of: .account, name: "Giro", in: scope())
+        g.group(by: .category, in: scope())
+        g.open(category(10), of: .category, name: "Freizeit", in: scope())
+        g.open(category(14), of: .category, name: "Kino", in: scope())
+        g.dropVanished(in: scope()) { $0.key != self.category(10) }
+        XCTAssertEqual(g.path.map(\.name), ["Giro"])
+        XCTAssertEqual(g.place.by, .category, "as it was divided there before")
+    }
+
     func testAnotherChartKeepsTheOpenedGroups() {
         var g = groups(scope())
         g.open(category(10), of: .category, name: "Freizeit", in: scope())
@@ -625,6 +637,36 @@ final class BookingGroupingModelTests: XCTestCase {
         await settle(model)
         XCTAssertFalse(model.grouping.path.contains { $0.key == group.key })
         XCTAssertTrue(model.currentFilter.categoryIds.isEmpty)
+    }
+
+    /// The list would stay empty under the name of the deleted category.
+    func testDeletingTheOpenedCategoryShowsTheWholeListAgain() async throws {
+        enum Way: CaseIterable { case shown, anotherChart, otherDevice }
+        for way in Way.allCases {
+            let model = demo()
+            await settle(model)
+            let whole = try XCTUnwrap(model.page?.totalCount)
+            let group = try await openLargest(.category, model)
+            guard case .category(let id, _) = group.key else { return XCTFail("\(group.key)") }
+            XCTAssertLessThan(try XCTUnwrap(model.page?.totalCount), whole)
+            switch way {
+            case .shown: model.deleteCategory(id)
+            case .anotherChart:
+                model.showGroups(false)
+                await settle(model)
+                model.deleteCategory(id)
+                await settle(model)
+                model.showGroups(true)
+            case .otherDevice:
+                try XCTUnwrap(model.vault).deleteCategory(id: id)
+                model.reloadAllInBackground()
+            }
+            await settle(model)
+            XCTAssertNil(model.categoryTree.node(id), "\(way)")
+            XCTAssertEqual(model.grouping.path, [], "\(way)")
+            XCTAssertEqual(model.page?.totalCount, whole, "\(way)")
+            XCTAssertEqual(model.viewLocation?.grouping, model.navigationHistory.current?.grouping, "\(way)")
+        }
     }
 
     func testBackDoesNotReopenASubcategoryThatIsSwitchedOff() async throws {

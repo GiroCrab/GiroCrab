@@ -130,6 +130,7 @@ extension AppModel {
             showAllAccountsBeforeReload()  // should the reload below fail
             sidebarSelection = .allAccounts
         }
+        dropVanishedGroups()
     }
 
     /// All categories picked together with their main categories, as the title names two or how many; nil for any other selection.
@@ -161,6 +162,7 @@ extension AppModel {
             sidebarSelection = .allAccounts
         }
         rebuildAccountIndex()
+        dropVanishedGroups()
         accountsLoaded = true
         // After unlocking or a sync: a transfer link that came meanwhile.
         resumePaymentLink()

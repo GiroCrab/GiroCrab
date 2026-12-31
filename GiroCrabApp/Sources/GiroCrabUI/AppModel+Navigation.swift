@@ -32,12 +32,14 @@ extension AppModel {
 
     /// Whether a visited view is still there: its account, group or category, and every group opened in it.
     func exists(_ location: ViewLocation) -> Bool {
-        exists(location.item) && location.grouping.path.allSatisfy { step in
-            switch step.key {
-            case .category(let id, _): categoryTree.node(id) != nil
-            case .account(let id): account(for: id) != nil
-            case .counterparty, .uncategorized: true
-            }
+        exists(location.item) && location.grouping.path.allSatisfy(exists)
+    }
+
+    func exists(_ step: BookingGrouping.Step) -> Bool {
+        switch step.key {
+        case .category(let id, _): categoryTree.node(id) != nil
+        case .account(let id): account(for: id) != nil
+        case .counterparty, .uncategorized: true
         }
     }
 
