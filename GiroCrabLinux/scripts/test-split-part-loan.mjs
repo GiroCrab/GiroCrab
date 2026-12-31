@@ -145,6 +145,43 @@ test("nothing is saved before the question about lost links and tags is answered
     }
 });
 
+/// Answers the open question with the dialog's own handlers, in ConfirmDialog's order: it closes, then confirms.
+function answer(s, confirm) {
+    const dialog = sheet.slice(sheet.indexOf("readonly property var request: sheet.confirmRemoval"));
+    const handler = name => dialog.match(new RegExp(`${name}: ([^{\\n]+)\\n`))?.[1] ?? bodyAfter(`${name}: {`, dialog);
+    s.sheet = s;
+    s.request = s.confirmRemoval;
+    vm.runInContext(`var current = null; ${handler("onAboutToShow")}; ${handler("onClosed")}`, s);
+    if (confirm) vm.runInContext(`(function () {${handler("onConfirmed")}})()`, s);
+}
+
+test("only „Teile entfernen“ or „Aufteilung aufheben“ saves, once and what was asked about (#4049)", () => {
+    for (const inputs of [left, []]) {
+        const before = structuredClone(inputs);
+        const question = () => ask(inputs, { ...NONE, tags: true });
+
+        const cancelled = question();
+        answer(cancelled.s, false);
+        assert.equal(cancelled.saved.length, 0);
+        assert.equal(cancelled.s.closed, false);
+        assert.equal(cancelled.s.confirmRemoval, null);
+        assert.deepEqual(inputs, before);
+
+        const confirmed = question();
+        confirmed.s.canWrite = true;
+        answer(confirmed.s, true);
+        assert.deepEqual(confirmed.saved, [[before, 7, "read"]]);
+        assert.equal(confirmed.s.closed, true);
+
+        // the booking went or its split changed while the question was open
+        const outdated = question();
+        outdated.s.canWrite = false;
+        answer(outdated.s, true);
+        assert.equal(outdated.saved.length, 0);
+        assert.equal(outdated.s.closed, false);
+    }
+});
+
 test("without losses the split is saved at once", () => {
     for (const inputs of [left, []]) {
         const { s, saved } = ask(inputs, NONE);
