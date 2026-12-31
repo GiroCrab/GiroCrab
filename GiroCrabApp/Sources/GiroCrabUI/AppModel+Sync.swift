@@ -11,7 +11,13 @@ extension AppModel {
     func requestSync(_ connection: BankConnection, selectedAccountID: Int64? = nil, targets: SyncTargets? = nil) {
         // kept here: another request may replace those in the model before this one starts,
         // and while a fetch runs they are that one's
-        let targets = targets ?? (syncingConnectionID == nil ? syncTargets : SyncTargets())
+        var asked = targets ?? (syncingConnectionID == nil ? syncTargets : SyncTargets())
+        if let selectedAccountID {
+            // Advanzia's own flow gets the account as an argument
+            let ownFlow = connection.connector == .advanzia && !isDemo && !Self.isMagicDemoLogin(connection.loginName)
+            asked = ownFlow ? SyncTargets() : SyncTargets(syncAccountID: selectedAccountID, strictConnectionID: connection.id)
+        }
+        let targets = asked
         // iOS: the main view presents what a sync asks or reports (PIN, TAN, setup form,
         // browser login, error), and none of it can appear over the Einstellungen sheet
         // (#1831). Close the sheet; the sync starts once it is gone.
@@ -77,13 +83,7 @@ extension AppModel {
                 }
                 return
             }
-            if let selectedAccountID {
-                clearSyncTargets()
-                if connection.connector != .advanzia || isDemo || Self.isMagicDemoLogin(connection.loginName) {
-                    syncAccountID = selectedAccountID
-                    strictAccountSyncConnectionID = connection.id
-                }
-            } else if syncingConnectionID == nil {  // a running sync still needs its own for its result
+            if syncingConnectionID == nil {  // a running sync still needs its own for its result
                 syncTargets = targets  // startSync drops one that is not of exactly this login
             }
             requestSyncChecked(connection, selectedAccountID: selectedAccountID)
@@ -524,9 +524,10 @@ extension AppModel {
 
     /// Runs `logins` one after another; read once the banking policy is fresh.
     private func requestSyncBatch(_ logins: @escaping @MainActor () -> [BankConnection]) {
-        // a batch waiting for its browser login keeps its queue: no second batch over it, and none over
-        // the prompt of a single fetch (⌘R works over a sheet), which would be lost
-        guard syncingConnectionID == nil, syncRun == nil, portalBatchConnectionID == nil, promptedLogin == nil else { return }
+        // a batch waiting for its browser login keeps its queue: no second batch over it, and none over the prompt
+        // of a single fetch (⌘R works over a sheet) or the requests that wait: they would be lost
+        guard syncingConnectionID == nil, syncRun == nil, portalBatchConnectionID == nil,
+              promptedLogin == nil, syncQueue.isEmpty else { return }
         // iOS: the sync window cannot appear over the Einstellungen sheet (#1831)
         if showSettings {
             afterSettingsDismiss = { [weak self] in self?.requestSyncBatch(logins) }
@@ -535,7 +536,7 @@ extension AppModel {
         }
         refreshAssetPrices()
         startFetch(nil) { [self] in
-            guard syncingConnectionID == nil, syncRun == nil, portalBatchConnectionID == nil else { return }
+            guard syncingConnectionID == nil, syncRun == nil, portalBatchConnectionID == nil, syncQueue.isEmpty else { return }
             let batch = logins()
             // Logins the banking policy blocks are skipped; the window names them.
             let blocked = batch.filter { bankingGate(for: $0) != nil }
@@ -546,14 +547,12 @@ extension AppModel {
                 }
                 return
             }
-            // asked for before and not among them: still wanted, so they come last
-            let waiting = syncQueue.filter { login in !batch.contains { $0.id == login.id } }
             syncBatchGeneration &+= 1
-            syncQueue = Array(allowed.dropFirst()) + waiting
+            syncQueue = Array(allowed.dropFirst())
             clearSyncTargets()  // every login whole, also when a click for one of them still waits
             syncRunActions = [:]
-            if batch.count + waiting.count > 1 {
-                var run = SyncRun(logins: (batch + waiting).map { ($0.id, $0.displayName) })
+            if batch.count > 1 {
+                var run = SyncRun(logins: batch.map { ($0.id, $0.displayName) })
                 for b in blocked { run.skip(b.id, reason: Self.skippedByLock) }
                 syncRun = run
             }
@@ -818,8 +817,9 @@ extension AppModel {
     private func syncNextInQueue() {
         guard syncQueue.isEmpty else {
             let next = syncQueue.removeFirst()
-            let targets = queuedSyncTargets.removeValue(forKey: next.id) ?? SyncTargets()
-            requestSync(next, targets: syncRunActive ? SyncTargets() : targets)
+            var targets = SyncTargets()  // in a run every login whole
+            if !syncRunActive, queuedSyncTargets[next.id]?.isEmpty == false { targets = queuedSyncTargets[next.id]!.removeFirst() }
+            requestSync(next, targets: targets)
             return
         }
         // run over: the window stays with its summary until "Fertig"
@@ -846,10 +846,15 @@ extension AppModel {
             if itsTurn { syncQueue.insert(connection, at: 0) }
             guard syncRun?.add(connection.id, name: connection.displayName) == true else { return true }
             syncRunActions[connection.id] = nil  // those of its failure
+            syncQueue.append(connection)
         } else {
-            queuedSyncTargets[connection.id] = targets
+            if syncQueue.isEmpty { queuedSyncTargets = [:] }  // of requests that were dropped
+            // the same button twice is one fetch, statements and the bookings are two
+            if queuedSyncTargets[connection.id]?.contains(targets) != true {
+                queuedSyncTargets[connection.id, default: []].append(targets)
+                syncQueue.append(connection)
+            }
         }
-        if !queued { syncQueue.append(connection) }
         showToast(String(localized: "\(connection.displayName) wird abgerufen, sobald der laufende Abruf fertig ist."),
                   hiding: [connection.displayName], notice: true)
         return true

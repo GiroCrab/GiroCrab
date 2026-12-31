@@ -459,9 +459,8 @@ final class OneFetchAtATimeTests: XCTestCase {
         XCTAssertEqual(try log().suffix(2), [logins[1], logins[0]].map { "\($0.id) ok" })
     }
 
-    /// "Alle abrufen" begins while a cancelled bank dialog still closes: the login that waits for its end and is not
-    /// among them comes last instead of being forgotten.
-    func testARunTakesAWaitingLoginAlong() async throws {
+    /// "Alle abrufen" while a cancelled bank dialog still closes: a login that waits for its end is not replaced by it.
+    func testARunDoesNotReplaceAWaitingLogin() async throws {
         let (a, c) = (try XCTUnwrap(easybank), try XCTUnwrap(monefit))
         XCTAssertTrue(model.setSyncAllIncludes(c.id, false))
         let session = RecordingSession()
@@ -472,11 +471,15 @@ final class OneFetchAtATimeTests: XCTestCase {
         try await settle()
         model.skipCurrentSync()
         model.requestSyncAll()
+        try await settle()
+        XCTAssertNil(model.syncRun)
+        XCTAssertEqual(model.syncQueue.map(\.id), [c.id])
         session.isClosing = false
-        try await answerTheRun()
-        XCTAssertEqual(model.syncRun?.doneCount, 3)
-        XCTAssertEqual(try log().last, "\(c.id) ok")
-        XCTAssertTrue(model.syncQueue.isEmpty)
+        try await waitForTheEnd()
+        XCTAssertEqual(try log(), ["\(a.id) cancelled", "\(c.id) ok"])
+
+        model.requestSyncAll()  // control: nothing waits any more
+        try await waitUntil("the run") { model.syncRun != nil }
     }
 
     /// The same while the run asks for a PIN: nothing is at a bank then.

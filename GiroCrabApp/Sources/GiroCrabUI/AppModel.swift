@@ -1299,8 +1299,9 @@ public final class AppModel {
     }
     var orderUsesBankDialog: Bool { activeTransfer != nil || waitingOrderStart != nil || orderEnding }
     var syncQueue: [BankConnection] = []
-    /// What the logins waiting in `syncQueue` outside a run were asked for (`waitsForBankDialog`).
-    @ObservationIgnored var queuedSyncTargets: [Int64: SyncTargets] = [:]
+    /// What the logins waiting in `syncQueue` outside a run were asked for, oldest first: a login stands there once
+    /// per request (`waitsForBankDialog`).
+    @ObservationIgnored var queuedSyncTargets: [Int64: [SyncTargets]] = [:]
     /// "Alle abrufen" over several logins: every login with its status. Non-nil keeps the
     /// sync window (`SyncRunSheet`) open, also after the run until the user closes it.
     var syncRun: SyncRun?

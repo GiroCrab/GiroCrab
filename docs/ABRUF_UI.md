@@ -79,9 +79,10 @@ Weg: Einstellungen, „Speichern & abrufen“, Seitenleiste, neuer Bankzugang, �
   der im Lauf noch wartet oder schon abgerufen ist, holt der Lauf nur einmal. Einen
   übersprungenen oder fehlgeschlagenen holt er am Ende noch einmal. „Alle abbrechen“ beendet
   auch diese Wünsche.
-- Beginnt „Alle abrufen“, während schon ein Zugang wartet, kommt dieser mit in die Liste.
-  Während eines einzelnen Abrufs und seiner PIN-Abfrage beginnt „Alle abrufen“ nicht.
-- Außerhalb eines Laufs können mehrere warten. Sie folgen in der Reihenfolge der Klicks.
+- „Alle abrufen“ beginnt nicht, solange ein einzelner Abruf läuft, nach seiner PIN fragt oder
+  ein weiterer wartet.
+- Außerhalb eines Laufs können mehrere warten. Sie folgen in der Reihenfolge der Klicks, auch
+  Umsätze und Kontoauszüge desselben Zugangs. Derselbe Knopf zweimal zählt einmal.
   „Abbrechen“ beendet nur den Abruf, dessen Fenster offen ist. Der nächste kommt, sobald
   die Sitzung bei der Bank beendet ist.
 - Ein zweiter Klick auf den Zugang, der gerade abgerufen wird, startet keinen zweiten Abruf.
