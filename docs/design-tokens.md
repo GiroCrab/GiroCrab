@@ -52,7 +52,10 @@ So könnte ein Token aussehen:
   "color": {
     "canvas": {
       "$type": "color",
-      "$value": "#F8FAFC",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [0.9725, 0.9804, 0.9882]
+      },
       "$description": "Hintergrund außerhalb der Hauptspalten (Theme.canvasSpec)"
     }
   }
@@ -62,9 +65,15 @@ So könnte ein Token aussehen:
 Die Werte liegen gruppiert wie in `Theme`: Farbe, Fläche, Deckkraft, Schrift,
 Abstand, Radius, Größe, Bewegung. Wie im Code hat jede Farbe vier
 Erscheinungsbilder (hell, dunkel, je mit „Kontrast erhöhen“); die Flächen der
-Hauptspalten kommen zusätzlich je Farbstil (`neutral`, `tinted`) hinzu. Die
-Tokens beschreiben damit genau, was `Theme` heute in Swift tut – nur an einer
-Stelle und plattformneutral.
+Hauptspalten kommen zusätzlich je Farbstil (`neutral`, `tinted`) hinzu.
+
+Nicht jede Farbe ist ein fester Wert je Erscheinungsbild: `Theme.accent` folgt
+dem vom Nutzer gewählten Systemakzent, und Systemflächen verwenden native
+Farben. Solche systemabhängigen Farben bleiben dynamisch und werden nicht als
+vier feste Erscheinungsbildwerte abgebildet. Außerdem gibt es Plattformvarianten:
+Bei `neutral` und dunklem Erscheinungsbild ist die Seitenleistenfläche auf macOS
+`#1E2024`, auf den anderen Apple-Plattformen dagegen `#18191C`; die Tokens
+brauchen dafür eine plattformspezifische Zuordnung.
 
 ## Was Style Dictionary übernimmt
 
