@@ -81,7 +81,6 @@ class AppViewModelDocumentsTest {
         override fun deleteVault(id: String): Unit =
             throw UnsupportedOperationException("Tresorverwaltung läuft hier nicht über den Kern")
         override fun writeBackup(destPath: String, password: String) = Unit
-        override fun restoreBackup(backupPath: String, password: String) = Unit
         override fun createOfflineAccount(name: String, kind: String, currency: String, openingCents: Long) = 0L
         override fun beginTransfer(request: TransferRequest, secret: String, demo: Boolean): TransferRun = notWired()
         override fun beginSync(connectionId: Long, secret: String, demo: Boolean): SyncRun = notWired()
@@ -150,6 +149,18 @@ class AppViewModelDocumentsTest {
             tagIds: List<Long>,
             untaggedOnly: Boolean,
         ): List<CoreCategory> = notWired()
+
+        override fun uncategorizedFilteredAmount(
+            dateFrom: String?,
+            dateTo: String?,
+            accountIds: List<Long>,
+            checked: Boolean?,
+            direction: CoreBookingDirection,
+            amountMinCents: Long?,
+            amountMaxCents: Long?,
+            tagIds: List<Long>,
+            untaggedOnly: Boolean,
+        ): Long = notWired()
 
         override fun listAllDocuments(filter: DocumentFilter): List<DocumentInfo> {
             filterCalls += filter

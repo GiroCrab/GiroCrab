@@ -96,6 +96,12 @@ Anything not marked as confirmed is unverified.
 4. **KTI must be complete** (IBAN, BIC, account number, sub-account, country and BLZ);
    the IBAN:BIC-only form is answered with `9050` + `9010` on the segment (confirmed live).
 5. **`9075` on HKKAZ without HKTAN**, see above.
+6. **The date of the balance (HISAL) can lag behind its amount** (#3770; a user saw today's
+   balance dated the day before, no raw reply seen): it already contains today's bookings.
+   GiroCrab moves the date forward to the newest booking listed if the amount equals the last
+   closing balance (`:62F:`), the first opening balance plus all bookings adds up to it, every
+   booking lies between the two balances of its statement, and the oldest statement comes first.
+   Not for depots.
 
 ---
 
@@ -162,7 +168,10 @@ portal's Online-Archiv. `connectors/consorsbank_archive.rs` fetches them next to
 FinTS login, through the same wrapper as the comdirect Postbox
 (`comdirect_postbox::FintsWithPostbox`, #838): switch "Online-Archiv abrufen" in the
 connection, at most once a week during a manual sync, plus "Online-Archiv jetzt
-abrufen". It never creates accounts or bookings; a failure only skips the documents.
+abrufen". FinTS runs first; the portal login follows only once it is done, so a PIN that
+FinTS refuses is not sent a second time (#3718). It never creates accounts or bookings; a
+failure, an app approval that does not come within five minutes, or a skipped approval or
+TAN only skips the documents.
 
 The interface is the portal's internal JSON API, observed in the browser (not
 documented by the bank, may change at any time):

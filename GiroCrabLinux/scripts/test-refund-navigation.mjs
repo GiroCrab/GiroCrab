@@ -176,6 +176,7 @@ function fixture() {
     let publish;
     const s = {
         isUnlocked: true, vaultGeneration: 1, listGeneration: 1, listLimit: 200,
+        printJob: null,
         bookings: [], sidebarSelection: "account:42", period: "month",
         directionFilter: "Income", statusFilter: "checked", scope: "Investments", searchText: "hidden",
         TagFilter: { clear() { s.tagsCleared = true; } },
@@ -187,7 +188,7 @@ function fixture() {
         searchTimer: { stop() {} },
         revealTimer: { request: 0, restart() {}, stop() { s.stopped = true; } },
         cancelLoad(channel) { cancelled.push(channel); },
-        dropPendingPage() { s.listGeneration++; }, endSelectionLoad() {}, vaultReplaced() {},
+        dropPendingPage() { s.listGeneration++; }, endSelectionLoad() {}, vaultReplaced() {}, cancelOrderStart() {},
         isLoadPending() { return false; }, restart() { s.waiting = true; },
         core() { throw new Error("UI-thread core read"); },
         run() { throw new Error("UI-thread read"); },
@@ -310,7 +311,7 @@ test("lock, vault swap, newer jump and changed list reject stale work", () => {
 
 test("failed backup restore refreshes the refund card", () => {
     const backup = readFileSync(new URL("../qml/BackupModel.qml", import.meta.url), "utf8");
-    const restore = backup.slice(backup.indexOf('AppModel.coreAsync("restore_backup"'));
+    const restore = backup.slice(backup.indexOf('AppModel.coreAsync("restore_confirmed_backup"'));
     const failure = restore.slice(restore.indexOf("err => {"));
     const handler = failure.slice(0, failure.indexOf("})"));
     assert.match(handler, /AppModel\.refundBookingID = null/);

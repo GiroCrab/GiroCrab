@@ -24,6 +24,8 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -37,18 +39,19 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import de.girocrab.app.model.AppUiState
+import de.girocrab.app.model.CryptoPositionRow
+import de.girocrab.app.model.DepotValuePoint
 import de.girocrab.app.model.Holding
 import de.girocrab.app.model.AccountKind
 import de.girocrab.app.model.ManualLoan
 import de.girocrab.app.model.TangibleAsset
+import de.girocrab.app.ui.theme.LocalGiroColors
 import java.text.NumberFormat
 import java.time.LocalDate
 import java.util.Currency
 import java.util.Locale
 import kotlin.math.abs
 
-private val GainGreen = Color(0xFF15803D)
-private val LossRed = Color(0xFFB91C1C)
 private const val MASK = "•••••"
 
 private fun money(cents: Long, currency: String = "EUR", masked: Boolean = false): String {
@@ -62,6 +65,13 @@ private fun pct(value: Double, masked: Boolean): String =
     if (masked) MASK else String.format(Locale.GERMANY, "%+.2f %%", value)
 
 private fun parseDecimal(s: String): Double? = s.trim().replace(".", "").replace(',', '.').toDoubleOrNull()
+
+/** Purchase-price input: German grouped comma values and dot-decimal values both work. */
+private fun parsePurchasePrice(s: String): Double? {
+    val t = s.trim()
+    if (t.isEmpty()) return null
+    return if (',' in t) t.replace(".", "").replace(',', '.').toDoubleOrNull() else t.toDoubleOrNull()
+}
 
 private fun parsePortfolioCents(s: String): Long? = parseDecimal(s)?.let { Math.round(it * 100) }
 
@@ -82,6 +92,12 @@ fun PortfolioAndAssetsScreen(
     onDeleteAsset: (String) -> Unit,
     /** Wechselt den Depot-Scope; null = alle Konten (CodeRabbit #3458 review). */
     onScope: (String?) -> Unit = {},
+    /** Meldet das sichtbare Depot-Zeitfenster; null = Karte nicht sichtbar (kein Kern-Abruf). */
+    onDepotHistoryDays: (Int?) -> Unit = {},
+    onLoadCrypto: () -> Unit = {},
+    onRefreshCrypto: () -> Unit = {},
+    onSaveCrypto: (CryptoPositionRow?, String, Double, Double?) -> Unit = { _, _, _, _ -> },
+    onDeleteCrypto: (CryptoPositionRow) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var tab by rememberSaveable { mutableStateOf(0) }
@@ -93,9 +109,9 @@ fun PortfolioAndAssetsScreen(
             }
         }
         when (tab) {
-            0 -> DepotTab(state, onScope)
+            0 -> DepotTab(state, onScope, onDepotHistoryDays)
             1 -> LoansTab(state, onUpsertLoan, onDeleteLoan)
-            else -> AssetsTab(state, onUpsertAsset, onDeleteAsset)
+            else -> AssetsTab(state, onUpsertAsset, onDeleteAsset, onLoadCrypto, onRefreshCrypto, onSaveCrypto, onDeleteCrypto)
         }
     }
 }
@@ -103,15 +119,24 @@ fun PortfolioAndAssetsScreen(
 // ---------------------------------------------------------------- Depot
 
 @Composable
-private fun DepotTab(state: AppUiState, onScope: (String?) -> Unit = {}) {
+private fun DepotTab(
+    state: AppUiState,
+    onScope: (String?) -> Unit = {},
+    onDepotHistoryDays: (Int?) -> Unit = {},
+) {
     val m = state.privacyMode
+    var range by rememberSaveable { mutableStateOf(2) }
+    val days = DepotRanges[range].second
+    LaunchedEffect(days, state.vaultSession) { onDepotHistoryDays(days) }
+    DisposableEffect(Unit) { onDispose { onDepotHistoryDays(null) } }
     val wealth = remember(state.data) { wealthBreakdown(state) }
     val holdings = state.data.holdings.filter { it.accountId in state.scopedAccountIds }
     val value = holdings.sumOf { it.valueCents }
     val cost = holdings.sumOf { it.costBasisCents }
     val gain = value - cost
     val gainPct = if (cost > 0) gain * 100.0 / cost else 0.0
-    val gainColor = if (gain >= 0) GainGreen else LossRed
+    val colors = LocalGiroColors.current
+    val gainColor = if (gain >= 0) colors.positive else colors.negative
 
     LazyColumn(
         Modifier.fillMaxWidth(),
@@ -129,6 +154,12 @@ private fun DepotTab(state: AppUiState, onScope: (String?) -> Unit = {}) {
             }
         }
         item { WealthOverview(wealth, m) }
+        item {
+            DepotValueHistoryCard(
+                state.depotHistory, m, range, { range = it },
+                currency = state.depotHistoryCurrency,
+            )
+        }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -160,7 +191,8 @@ private fun Kpi(title: String, value: String, modifier: Modifier = Modifier, val
 
 @Composable
 private fun HoldingRow(h: Holding, masked: Boolean) {
-    val color = if (h.gainCents >= 0) GainGreen else LossRed
+    val colors = LocalGiroColors.current
+    val color = if (h.gainCents >= 0) colors.positive else colors.negative
     val ids = listOf(h.isin, h.wkn).filter { it.isNotBlank() }.joinToString(" · ")
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -224,7 +256,7 @@ private fun LoansTab(state: AppUiState, onUpsert: (ManualLoan) -> Unit, onDelete
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(l.name, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(money(-l.remainingCents, masked = m), color = LossRed, fontWeight = FontWeight.SemiBold)
+                        Text(money(-l.remainingCents, masked = m), color = LocalGiroColors.current.negative, fontWeight = FontWeight.SemiBold)
                     }
                     val repaid = l.repaid
                     if (repaid != null) {
@@ -407,10 +439,23 @@ private fun LoanEditorDialog(
 // ---------------------------------------------------------------- Assets
 
 @Composable
-private fun AssetsTab(state: AppUiState, onUpsert: (TangibleAsset) -> Unit, onDelete: (String) -> Unit) {
+private fun AssetsTab(
+    state: AppUiState,
+    onUpsert: (TangibleAsset) -> Unit,
+    onDelete: (String) -> Unit,
+    onLoadCrypto: () -> Unit,
+    onRefreshCrypto: () -> Unit,
+    onSaveCrypto: (CryptoPositionRow?, String, Double, Double?) -> Unit,
+    onDeleteCrypto: (CryptoPositionRow) -> Unit,
+) {
     val m = state.privacyMode
     var editing by remember { mutableStateOf<TangibleAsset?>(null) }
     var creating by remember { mutableStateOf(false) }
+    var cryptoEditing by remember { mutableStateOf<CryptoPositionRow?>(null) }
+    var cryptoCreating by remember { mutableStateOf(false) }
+    LaunchedEffect(state.vaultState, state.vaultSession) {
+        if (state.vaultState == de.girocrab.app.model.VaultState.Own) onLoadCrypto()
+    }
     val assets = state.data.assets
     // Nur der Demo-Tresor ändert Sachwerte lokal; ein eigener Tresor hat keinen Schreibpfad im Kern.
     val editable = state.demoActive
@@ -448,6 +493,58 @@ private fun AssetsTab(state: AppUiState, onUpsert: (TangibleAsset) -> Unit, onDe
                 }
             }
         }
+        if (state.vaultState == de.girocrab.app.model.VaultState.Own) {
+            item {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("Krypto-Positionen", style = MaterialTheme.typography.titleMedium)
+                Row {
+                    TextButton(
+                        onClick = onRefreshCrypto,
+                        enabled = !state.cryptoRefreshing,
+                    ) { Text(if (state.cryptoRefreshing) "Lade Kurse …" else "Kurse") }
+                    TextButton(enabled = !m, onClick = { cryptoCreating = true }) { Text("Anlegen") }
+                }
+            }
+        }
+        when {
+            state.cryptoLoading -> item { Text("Krypto-Positionen werden geladen …") }
+            state.cryptoError != null -> item {
+                Text(state.cryptoError, color = MaterialTheme.colorScheme.error)
+            }
+            state.cryptoPositions.isEmpty() -> item {
+                Text("Keine Krypto-Positionen.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            else -> items(
+                state.cryptoPositions,
+                key = { "crypto-${it.accountId}-${it.symbol}" },
+            ) { p ->
+                Card(Modifier.fillMaxWidth().clickable(enabled = !m) { cryptoEditing = p }) {
+                    Row(
+                        Modifier.padding(12.dp).fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(p.symbol, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "${if (m) MASK else qtyText(p.quantity)} ${p.symbol}" +
+                                    (p.priceEur?.let {
+                                        " · ${if (m) MASK else if (it >= 0.005) money(Math.round(it * 100)) else String.format(java.util.Locale.GERMANY, "%.6f", it) + " €"}/Stk."
+                                    } ?: ""),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Text(money(p.valueCents, masked = m), fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+    }
     }
     if (editable && (creating || editing != null)) {
         AssetEditorDialog(
@@ -455,6 +552,23 @@ private fun AssetsTab(state: AppUiState, onUpsert: (TangibleAsset) -> Unit, onDe
             onDismiss = { creating = false; editing = null },
             onSave = { onUpsert(it); creating = false; editing = null },
             onDelete = editing?.let { e -> { onDelete(e.id); editing = null } },
+        )
+    }
+    if (state.vaultState == de.girocrab.app.model.VaultState.Own && !m && cryptoCreating) {
+        CryptoEditorDialog(
+            initial = null,
+            onSave = { sym, qty, price -> onSaveCrypto(null, sym, qty, price); cryptoCreating = false },
+            onDismiss = { cryptoCreating = false },
+            onDelete = null,
+        )
+    }
+    if (state.vaultState == de.girocrab.app.model.VaultState.Own && !m && cryptoEditing != null) {
+        val current = cryptoEditing
+        CryptoEditorDialog(
+            initial = current,
+            onSave = { sym, qty, price -> onSaveCrypto(current, sym, qty, price); cryptoEditing = null },
+            onDismiss = { cryptoEditing = null },
+            onDelete = { if (current != null) onDeleteCrypto(current); cryptoEditing = null },
         )
     }
 }
@@ -513,6 +627,62 @@ private fun AssetEditorDialog(
                 onDelete?.let { d ->
                     IconButton(onClick = d) { Icon(Icons.Filled.Delete, contentDescription = "Löschen", tint = MaterialTheme.colorScheme.error) }
                 }
+                TextButton(onClick = onDismiss) { Text("Abbrechen") }
+            }
+        },
+    )
+}
+
+@Composable
+private fun CryptoEditorDialog(
+    initial: CryptoPositionRow?,
+    onSave: (String, Double, Double?) -> Unit,
+    onDismiss: () -> Unit,
+    onDelete: (() -> Unit)?,
+) {
+    var symbol by remember(initial?.symbol) { mutableStateOf(initial?.symbol ?: "") }
+    var quantity by remember(initial?.quantity) {
+        mutableStateOf(initial?.quantity?.toString()?.replace('.', ',') ?: "")
+    }
+    var purchase by remember(initial?.purchasePriceEur) {
+        mutableStateOf(initial?.purchasePriceEur?.toString()?.replace('.', ',') ?: "")
+    }
+    val qty = quantity.trim().replace(',', '.').toDoubleOrNull()
+    val price = if (purchase.isBlank()) null else parsePurchasePrice(purchase)
+    val error = when {
+        symbol.isBlank() -> "Symbol eingeben."
+        qty == null || qty <= 0.0 -> "Menge größer 0 eingeben."
+        purchase.isNotBlank() && price == null -> "Kaufpreis als Zahl eingeben."
+        else -> null
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initial == null) "Krypto-Position anlegen" else "Krypto-Position bearbeiten") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Field("Symbol", symbol, { symbol = it.uppercase() }, "z. B. BTC", KeyboardType.Text)
+                Field("Menge", quantity, { quantity = it }, "z. B. 0,25", KeyboardType.Decimal)
+                Field(
+                    "Kaufpreis je Stück (€, optional)",
+                    purchase,
+                    { purchase = it },
+                    "leer = unbekannt",
+                    KeyboardType.Decimal,
+                )
+                error?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = error == null,
+                onClick = { onSave(symbol.trim().uppercase(), qty!!, price) },
+            ) { Text(if (initial == null) "Anlegen" else "Speichern") }
+        },
+        dismissButton = {
+            Row {
+                onDelete?.let { d -> IconButton(onClick = d) { Icon(Icons.Filled.Delete, contentDescription = "Löschen", tint = MaterialTheme.colorScheme.error) } }
                 TextButton(onClick = onDismiss) { Text("Abbrechen") }
             }
         },

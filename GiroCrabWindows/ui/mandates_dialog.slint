@@ -4,7 +4,7 @@
 // and runs every vault call on a worker thread.
 import { Button, ListView, LineEdit, ComboBox, CheckBox, ScrollView } from "std-widgets.slint";
 
-export struct MdRow { title: string, detail: string, amount: string, checked: bool, negative: bool }
+export struct MdRow { title: string, detail: string, amount: string, checked: bool, negative: bool, hint: string }
 
 export global MandatesState {
     in-out property <bool> open: false;
@@ -87,8 +87,12 @@ export global MandatesState {
 
 component Frame inherits Rectangle {
     in property <length> list-height: 150px;
+    /// Lower than `list-height`: the list gives way in a low window, so that what is below it stays visible.
+    in property <length> least-height: list-height;
     in property <color> line;
-    height: list-height;
+    min-height: least-height;
+    preferred-height: list-height;
+    max-height: list-height;
     border-width: 1px;
     border-color: line;
     border-radius: 8px;
@@ -129,7 +133,7 @@ component Rows inherits Frame {
     if root.rows.length == 0: Text { text: root.empty; color: root.muted; horizontal-alignment: center; vertical-alignment: center; }
     ListView {
         for r[i] in root.rows: Rectangle {
-            height: 44px;
+            height: r.hint == "" ? 44px : 58px;
             background: root.selected == i ? root.accent.with-alpha(0.18) : transparent;
             TouchArea { clicked => { root.pick(i); } }
             HorizontalLayout {
@@ -143,6 +147,7 @@ component Rows inherits Frame {
                     spacing: 2px;
                     Text { text: r.title; color: root.ink; font-size: 13px; font-weight: 600; overflow: elide; }
                     Text { text: r.detail; color: root.muted; font-size: 11px; overflow: elide; }
+                    if r.hint != "": Text { text: r.hint; color: root.negative; font-size: 11px; overflow: elide; }
                 }
                 Text { text: r.amount; color: r.negative ? root.negative : root.ink; font-size: 13px; vertical-alignment: center; }
             }
@@ -242,6 +247,7 @@ export component MandatesPanel inherits VerticalLayout {
         Text { text: MandatesState.coll-summary; color: root.muted; font-size: 11px; wrap: word-wrap; }
         Rows {
             list-height: 170px;
+            least-height: 64px;
             checks: true;
             line: root.line; ink: root.ink; muted: root.muted; accent: root.accent; negative: root.negative;
             rows: MandatesState.coll-rows; empty: "Keine aktiven Mandate"; selected: MandatesState.sel-coll;
@@ -267,6 +273,7 @@ export component MandatesPanel inherits VerticalLayout {
         Text { text: MandatesState.files-summary; color: root.muted; font-size: 11px; wrap: word-wrap; }
         if MandatesState.files.length > 0: Rows {
             list-height: 80px;
+            least-height: 64px;
             line: root.line; ink: root.ink; muted: root.muted; accent: root.accent; negative: root.negative;
             rows: MandatesState.files; empty: "";
         }

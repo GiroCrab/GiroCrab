@@ -38,7 +38,8 @@ gleich anfühlen:
    Sparrate · Ø je Monat im Zeitraum (eingezahlt ÷ Monate des Zeitraums) · Kalendermonaten mit mindestens einer
    Ausführung („12 von 12 Monaten“) · ausgesetzten Ausführungen (Monate zwischen zwei Ausführungen eines Plans, je
    Plan gezählt) · aktiven Plänen (`DepotPlanFigures`), die Zeitraum-Chips und die eingezahlten Beträge je Monat,
-   gestapelt je Plan. Die Monate folgen dem App-Zeitraum (`DepotPlans.window`: offener Beginn = erste Aktivität,
+   gestapelt je Plan (`PeriodColumns`); die Karte am Zeiger, auf iPhone und iPad nach einem Tipp, nennt, was jeder Plan in dem
+   Monat eingezahlt hat. Die Monate folgen dem App-Zeitraum (`DepotPlans.window`: offener Beginn = erste Aktivität,
    höchstens 120 Monate). Ein vergangener Zeitraum wird zu seinem letzten Monat gerechnet: nur was bis dahin lief, zählt
    für Rate und „aktiv“. Die monatliche Sparrate ist die Summe der Ausführungen des letzten Monats (zwei Ausführungen zu
    50 € sind 100 €); ein laufender Monat mit weniger Ausführungen als der Monat davor zählt noch nicht. Läuft ein
@@ -87,9 +88,9 @@ gleich anfühlen:
    Der Einstandskurs eines Crypto-Bestands nimmt beliebig viele Nachkommastellen an und wird ungerundet
    gespeichert; der Core rechnet Gewinn und Verlust mit diesem Wert.
 
-**Reihenfolge:** Kopf → Kennzahlen → Zusammensetzung → Tabelle gilt für Einzeldepot und Sachwerte-Konto. Auf allen vier Seiten von `Vermögen` (Alles, Cash, Wertpapiere, Sachwerte) gilt: Kopf → Zusammensetzung (nicht auf Sachwerte) → Inhaber- und Schalterleiste → Verlauf → Kennzahlen (wo es welche gibt) → Liste (#3728; der Verlauf steht unter der Zusammensetzung, wie der bisherige Cash-Verlauf); bei Wertpapieren kommt vor der Tabelle die Depotübersicht (Karte „Wertpapiere“, jede Zeile öffnet das Depot, Chevron `›`). Im Kopf von `Wertpapiere` wählt ein Zeitraum-Picker den Zeitraum von Ausschüttungen sowie Gebühren & Steuern.
+**Reihenfolge:** Kopf → Kennzahlen → Zusammensetzung → Tabelle gilt für Einzeldepot und Sachwerte-Konto. Auf allen vier Seiten von `Vermögen` (Alles, Cash, Wertpapiere, Sachwerte) gilt: Kopf → Zusammensetzung → Inhaber- und Schalterleiste → Verlauf → Kennzahlen (wo es welche gibt) → Liste (#3728; der Verlauf steht unter der Zusammensetzung, wie der bisherige Cash-Verlauf); bei Wertpapieren kommt vor der Tabelle die Depotübersicht (Karte „Wertpapiere“, jede Zeile öffnet das Depot, Chevron `›`). Im Kopf von `Wertpapiere` wählt ein Zeitraum-Picker den Zeitraum von Ausschüttungen sowie Gebühren & Steuern.
 
-**Gesamtverlauf (`Vermögen › Alles`, `WealthHistoryChart.swift`):** gestapelte Flächen Cash, Wertpapiere, Sachwerte und (wo vorhanden) Kartenguthaben, Verbindlichkeiten als Fläche unter der Nulllinie, darüber die Linie Nettovermögen. Alle Beträge kommen fertig aus `Vault.wealthHistory`. Ohne „Kredite und Karten abziehen“ entfällt die Schuldenfläche und die Linie zeigt die Vermögenswerte (`grossCents`); „Immobilien ausblenden“ lässt die Gegenstände der direkt gehaltenen Immobilien weg. Ein Klick auf eine Reihe in der Legende zeigt nur diese Reihe und filtert die Liste wie ein Klick in die Zusammensetzung; ein erneuter Klick oder Esc hebt das auf. Ein Klick auf einen Tag wählt den Stichtag. Der Umschalter im Fuß der Karte wählt „Nur Summe“ (Standard: nur die Linie mit Fläche, ohne Reihenauswahl) oder „Aufgeteilt“ (die gestapelten Klassen), gemerkt unter `wealth.historyStyle`. Unter dem Diagramm steht „Zusätzlich: …“ mit dem Wert je anderer Währung am Stichtag oder am letzten Tag (`Vault.wealthHistoryOtherCurrencies`, #569). Die Sachwerte-Seite zeigt den Verlauf ihrer Gegenstände (`Vault.assetItemsHistory`).
+**Gesamtverlauf (`Vermögen › Alles`, `WealthHistoryChart.swift`):** gestapelte Flächen Cash, Wertpapiere, Sachwerte und (wo vorhanden) Kartenguthaben, Verbindlichkeiten als Fläche unter der Nulllinie, darüber die Linie Nettovermögen. Alle Beträge kommen fertig aus `Vault.wealthHistory`. Ohne „Kredite und Karten abziehen“ entfällt die Schuldenfläche und die Linie zeigt die Vermögenswerte (`grossCents`); „Immobilien ausblenden“ lässt die Gegenstände der direkt gehaltenen Immobilien weg. Ein Klick auf eine Reihe in der Legende zeigt nur diese Reihe und filtert die Liste wie ein Klick in die Zusammensetzung; ein erneuter Klick oder Esc hebt das auf. Ein Klick auf einen Tag wählt den Stichtag. Der Umschalter im Fuß der Karte wählt „Nur Summe“ (Standard: nur die Linie mit Fläche, ohne Reihenauswahl) oder „Aufgeteilt“ (die gestapelten Klassen), gemerkt unter `wealth.historyStyle`. Unter dem Diagramm steht „Zusätzlich: …“ mit dem Wert je anderer Währung am Stichtag oder am letzten Tag (`Vault.wealthHistoryOtherCurrencies`, #569). Die Sachwerte-Seite zeigt den Verlauf ihrer Gegenstände (`Vault.assetItemsHistory`) als Linie oder Balken, ohne Kreis: Die Anteile zeigt die Zusammensetzung. Ist das Diagramm ausgeblendet, steht ihre Gruppierung in der Filterzeile.
 
 Der Seitenrahmen (`AssetAccountFrame`) gibt die Slots vor (Kopf, Kennzahlen, Analyse, Inhalt) und entscheidet
 anhand der verfügbaren Breite zwischen breitem und kompaktem Layout – nicht anhand der Plattform.
@@ -131,17 +132,23 @@ Regeln:
   (Name, Marktwert, Anteil, Anzahl der Positionen).
 - **Filter**: Klick/Tipp auf ein Segment, einen Balken, eine Legendenzeile oder eine Kachel filtert die darunter
   stehende Positionstabelle auf die Positionen dieses Segments (`DepotSlice.memberKeys`). Nochmaliges Klicken
-  oder „Alle anzeigen“ hebt den Filter auf. Wechsel von Gruppierung oder Darstellung setzt ihn zurück.
-  Ein veralteter Filter (Schlüssel existieren nicht mehr) wird ignoriert, die Liste wird nie leer.
+  oder „Filter aufheben“ in der Titelzeile (bei wenig Platz nur das Symbol) der Karte hebt den Filter auf; die Karte ändert dabei ihre Größe nicht. Wechsel von Gruppierung oder Darstellung setzt ihn zurück.
+  Der Filter gilt nur, solange die Karte das gewählte Segment zeichnet: Ist die Position verkauft, ohne positiven Wert oder in keinem
+  gezeigten Depot, sind Tabelle, „Verkaufte Positionen“ und CSV-Export ungefiltert, ebenso die Karten der Anlageklassen, wenn ihre Klasse
+  keinen positiven Wert hat.
 - Die Auswahl der Darstellung wird je Ansicht gemerkt (`@AppStorage`: `depotCompositionDisplay`,
   `tangibleCompositionDisplay`, `wealthSecuritiesCompositionDisplay`, `wealthTangiblesCompositionDisplay`).
 - Dieselbe Karte (`SliceCompositionCard`) zeigen auch „Alles“ und „Cash“ in Vermögen, mit Kreis/Balken/Kacheln
   und Klickfilter (dort: ein Bereich bzw. ein Konto). Der Umschalter ist wie am Kontodiagramm (#634) ein kleines
-  Icon-Segment. Der Cash-Verlauf nutzt ebenfalls das Diagramm des Konto-Headers (Ausblenden, Linie, Balken,
-  Kreis als Anteile der Konten).
+  Icon-Segment. Der Cash-Verlauf nutzt ebenfalls das Diagramm des Konto-Headers (Ausblenden, Linie, Balken),
+  ohne Kreis: Die Anteile der Konten zeigt schon die Zusammensetzung. Eine gespeicherte Einstellung „Kreis“
+  zeigt hier die Linie und bleibt für die anderen Ansichten.
 
-- **Alle anzeigen**: Bei einer langen Legende faltet die Karte den Rest zu „Weitere (n)“; „Alle n anzeigen“ klappt ihn
-  in seine Positionen auf („Weniger anzeigen“ faltet wieder).
+- **Weitere aufklappen**: Bei einer langen Legende faltet die Karte den Rest zu „Weitere (n)“; „Weitere aufklappen“ unter dem
+  letzten Eintrag klappt ihn in seine Positionen auf, „Weitere zusammenfassen“ faltet wieder.
+- **Legende des Kreises**: neben dem Kreis so breit wie ihre Einträge, damit die Beträge nahe bei den Namen stehen; unter dem
+  Kreis (iPhone) füllt sie die Breite. Unter dem Mauszeiger treten die anderen Einträge zurück. Eine Auswahl zeigen nur die
+  Punkte, der Kreis und die fettere Zeile: Alle Texte bleiben lesbar.
 - **Teilen** (`CompositionShare.swift`): Ein Knopf neben dem Umschalter gibt die Darstellung als Bild an das
   System-Teilen (`ShareLink`, PNG). Das Bild wird erst gezeichnet, wenn jemand ein Ziel wählt, mit
   derselben Zeichnung (`CompositionDrawing`) wie die Karte, im aktuellen Erscheinungsbild und in der Textgröße der App.
@@ -256,8 +263,8 @@ Vorhandene Buchungen stehen weiter darunter; „Keine Buchungen“ erscheint dor
 
 - **Schrift**: `.appFont(...)` statt `.font(...)` (`scripts/lint-fonts.sh`). Feste Breiten/Höhen mit Text mit
   `@Environment(\.textScale)` multiplizieren; kein `minimumScaleFactor` als Notlösung.
-- **Datenschutz** (Problem-melden-Screenshot): Beträge, Salden, IBANs, Namen, Gegenparteien, Notizen und
-  Diagramme mit `.sensitive()`; Kategorie-, Wertpapier- und Klassennamen mit `.sensitive(.labels)`; eigene
+- **Datenschutz** (Problem-melden-Screenshot, Datenschutzmodus): Beträge, Salden, Anteile und Diagramme mit
+  `.sensitive(.amounts)`; IBANs, Namen, Gegenparteien und Notizen mit `.sensitive()`; Kategorie-, Wertpapier- und Klassennamen mit `.sensitive(.labels)`; eigene
   Sachwert-Namen als `.personal`. Das gilt auch für Treemap und Detailkarte. Datumsangaben, Banknamen und
   Fehlertexte bleiben sichtbar.
 - **Performance**: Kernaufrufe über 16 ms laufen über `model.vaultOffMain`; kein `list_transactions` für Zählungen

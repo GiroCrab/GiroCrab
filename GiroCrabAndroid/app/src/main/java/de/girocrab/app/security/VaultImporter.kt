@@ -20,6 +20,9 @@ sealed interface ImportResult {
     /** No biometric hardware, no enrollment or no native core — importing cannot work here. */
     data object Unavailable : ImportResult
 
+    /** See [UnlockResult.BiometricsMissing]; key and vault file are untouched. */
+    data class BiometricsMissing(val canEnroll: Boolean) : ImportResult
+
     /** Anything that ends without a usable vault; the message is meant for the lock screen. */
     data class Failed(val message: String) : ImportResult
 }
@@ -29,7 +32,7 @@ sealed interface ImportResult {
  *
  * Android never learns the desktop's vault key: the backup is password-encrypted and this device
  * creates its own key, wraps it with the Keystore and then lets the core replace the vault's
- * contents (`Vault::restore_backup`). The password therefore has to be right, and the device key
+ * contents (`Vault::restore_confirmed_backup`). The password therefore has to be right, and the device key
  * still needs a biometric prompt before it is stored.
  *
  * Order matters. The wrapped key is written **last**, only after the restore succeeded: if the
@@ -107,6 +110,7 @@ class VaultImporter(
                 ),
             )
         }
+        prompt.missingBiometrics()?.let { return giveUp(ImportResult.BiometricsMissing(it.canEnroll)) }
         // Anything else is unusable: a key the Keystore no longer honours, a vault file nobody can
         // open — or an alias left behind by a cancelled setup. Resetting discards nothing as long
         // as no wrapped key exists.
@@ -219,7 +223,10 @@ class VaultImporter(
             vault = opened
 
             try {
-                opened.restoreBackup(backupPath, password)
+                // The vault is new: there is nothing to ask about.
+                check(opened.restoreConfirmedBackup(backupPath, password, opened.restorePreview().state)) {
+                    "der neue Tresor ist nicht leer"
+                }
             } catch (e: Throwable) {
                 // Includes `UnsatisfiedLinkError`: the core would otherwise leave no result behind.
                 throw ImportFailed(

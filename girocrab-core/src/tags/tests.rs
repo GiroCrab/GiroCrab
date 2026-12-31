@@ -828,6 +828,42 @@ fn rule_tags_follow_rename_merge_and_delete() {
     assert!(v.list_rules().unwrap().is_empty());
 }
 
+/// #4049: "remove unused" deletes only what is unused at that moment, however old the list
+/// it was given is: not a tag of a booking or of a rule, a paused one included.
+#[test]
+fn deleting_unused_tags_keeps_those_in_use() {
+    let dir = TempDir::new("tags-unused");
+    let v = open(&dir, "a.db");
+    let ids = seed(&v, 2);
+    let new = |name: &str| v.create_tag(name.into(), String::new()).unwrap().id;
+    let (free, used, active, paused) = (new("frei"), new("Buchung"), new("Regel"), new("Pause"));
+    let (gone, trashed, unlisted) = (new("weg"), new("gelöscht"), new("ungenannt"));
+    v.set_booking_tags(ids[0], vec![used]).unwrap();
+    v.set_booking_tags(ids[1], vec![trashed]).unwrap();
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET deleted_ms = 1 WHERE id = ?1",
+            [ids[1]],
+        )
+        .unwrap();
+    v.save_rule(rule("aktiv", "Nirgends", 0, vec![active]))
+        .unwrap();
+    let mut off = rule("pausiert", "Nirgends", 0, vec![paused]);
+    off.enabled = false;
+    v.save_rule(off).unwrap();
+    v.delete_tag(gone).unwrap();
+
+    let kept = v
+        .delete_unused_tags(vec![free, used, active, paused, gone, trashed])
+        .unwrap();
+    assert_eq!(kept, [used, active, paused]);
+    let left: Vec<i64> = v.list_tags().unwrap().iter().map(|t| t.id).collect();
+    assert_eq!(left, [used, active, paused, unlisted]);
+    assert_eq!(names(&v, "T1"), ["Buchung"]);
+    assert_eq!(v.list_rules().unwrap().len(), 2, "no rule lost its tag");
+}
+
 /// #580: rules with tags and without a category reach the other device.
 #[test]
 fn rule_tags_merge_to_the_other_vault() {
@@ -1007,6 +1043,27 @@ fn tag_totals_keeps_count_and_skips_other_currencies_in_sum() {
     v.set_booking_tags(eur_tx, vec![trip]).unwrap();
     v.set_booking_tags(usd_whole, vec![trip, only_usd]).unwrap();
 
+    let rows = v.tag_totals(BookingFilter::default()).unwrap();
+    for (tag, cents) in [(trip, -70_00), (only_usd, -40_00)] {
+        let row = rows.iter().find(|r| r.tag_id == Some(tag)).unwrap();
+        assert_eq!(
+            row.other_currencies,
+            [crate::models::CurrencyAmount {
+                currency: "USD".into(),
+                cents
+            }]
+        );
+    }
+    assert!(
+        v.tag_totals(BookingFilter {
+            account_ids: vec![usd],
+            ..Default::default()
+        })
+        .unwrap()
+        .iter()
+        .all(|r| r.other_currencies.is_empty())
+    );
+
     // SQL path (BookingScope::All): booking_count stays complete, sum_cents is EUR only
     assert_eq!(
         totals(&v, BookingFilter::default()),
@@ -1058,4 +1115,15 @@ fn tag_totals_keeps_count_and_skips_other_currencies_in_sum() {
         ),
         vec![(Some(trip), 3, -10_00), (Some(only_usd), 1, 0)]
     );
+    // nothing left in the other currency: the tag names none
+    let even = v
+        .create_tag("Ausgeglichen".into(), String::new())
+        .unwrap()
+        .id;
+    for cents in [-5_00, 5_00] {
+        v.set_booking_tags(book(usd, cents), vec![even]).unwrap();
+    }
+    let rows = v.tag_totals(BookingFilter::default()).unwrap();
+    let row = rows.iter().find(|r| r.tag_id == Some(even)).unwrap();
+    assert_eq!((row.booking_count, row.other_currencies.len()), (2, 0));
 }

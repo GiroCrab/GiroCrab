@@ -13,6 +13,7 @@ allowlist = {
     "consorsbank_archive",  # Dokumentquelle neben FinTS (#1024), kein eigener Konnektor
     "ing_postbox",  # Post-Box-Quelle neben FinTS (#1465), kein eigener Konnektor
     "norisbank_postbox",  # Postfach-Downloads neben FinTS (#2379), kein eigener Konnektor
+    "c24_postbox",  # Kontoauszüge aus dem C24 Web-Banking neben Enable Banking, kein eigener Konnektor
     "capabilities_export",  # Export von Bank-Faehigkeiten fuer GitHub-Issues, kein eigener Konnektor
     "sparkasse_postfach",  # e-Postfach-Fallback neben FinTS (#2633), kein eigener Konnektor
     "depot_split",  # Trennung von Verrechnungskonto und Depot beim Speichern (#2997), kein eigener Konnektor
@@ -67,6 +68,7 @@ STORES = re.compile(r"RemoteDocument\s*\{|insert_doc\(|store_statement_pdf\(")
 # Document sources next to a connector that have no `ConnectorKind` of their own:
 # module -> the BANK_MATRIX row that stands for what they store.
 DOCUMENT_SOURCE = {
+    "c24_postbox": "C24 (Web-Banking, inoffiziell)",  # statements next to a C24 Enable Banking login
     "consorsbank_archive": "Consorsbank (Online-Archiv, inoffiziell)",  # its row has kind: None
     "ing_postbox": "ING (Post-Box, inoffiziell)",  # Post-Box next to an ING FinTS login (#1465)
     "norisbank_postbox": "norisbank (Postfach, inoffiziell)",  # Postfach next to a norisbank FinTS login (#2379)
@@ -152,4 +154,23 @@ if errors:
     sys.exit(1)
 
 print("OK: Jeder Konnektor, der Dokumente speichert, hat eine BANK_MATRIX-Zeile mit Capability::Documents.")
+PY
+
+python3 - <<'PY'
+import pathlib, re, sys
+
+# "Alle Konten abrufen" shows a login fetched in its browser window as skipped unless the window
+# reports the import: every sheet of `WebLoginContent` calls `webLoginImportedInSyncRun`.
+STARTS_A_SYNC = {"WebLoginSheet"}  # Trade Republic: hands over the session, the sync itself reports
+ui = pathlib.Path("GiroCrabApp/Sources/GiroCrabUI")
+files = {p: p.read_text() for p in ui.rglob("*.swift")}
+content = next(t for t in files.values() if "struct WebLoginContent: View" in t)
+content = content[content.index("struct WebLoginContent: View"):].split("\n}\n")[0]
+sheets = set(re.findall(r"(\w+Sheet)\(connection: c\)", content)) - STARTS_A_SYNC
+silent = sorted(s for s in sheets if not any(
+    f"struct {s}: View" in t and "webLoginImportedInSyncRun(" in t for t in files.values()))
+if not sheets or silent:
+    print("FEHLER: Portal-Fenster melden ihren Import nicht (webLoginImportedInSyncRun):", ", ".join(silent) or "keine gefunden")
+    sys.exit(1)
+print(f"OK: Alle {len(sheets)} Portal-Fenster melden ihren Import an den Sammelabruf.")
 PY

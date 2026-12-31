@@ -30,7 +30,8 @@ enum UsedCreditDisplay {
 
     // A restore can reuse account IDs. Flush both preferences before Core can
     // replace the database, even if the app never returns from the restore.
-    static func withVaultReplacement(defaults: UserDefaults, restore: () throws -> Void) throws {
+    // `restore` returns whether it replaced the vault.
+    static func withVaultReplacement(defaults: UserDefaults, restore: () throws -> Bool) throws -> Bool {
         let cards = ViewLayout.usedCreditAccountsKey
         let legacy = ViewLayout.legacyAmazonVisaUsedCreditKey
         let previous = defaults.object(forKey: cards)
@@ -47,7 +48,9 @@ enum UsedCreditDisplay {
             throw CocoaError(.fileWriteUnknown)
         }
         do {
-            try restore()
+            let replaced = try restore()
+            if !replaced { undo() }
+            return replaced
         } catch {
             // Invalid input and unsupported schemas are rejected before the copy.
             // A database error can occur after replacement, so leave IDs cleared.
@@ -394,6 +397,10 @@ enum AccountSidebarMode: String, CaseIterable, Identifiable {
     case byGroup
     case byBank
     case byKind
+    static let defaultsKey = "sidebar.accountView"
+    static func loadChoice() -> AccountSidebarMode? {
+        AppDefaults.store.string(forKey: defaultsKey).flatMap(AccountSidebarMode.init)
+    }
     var id: String { rawValue }
     var title: LocalizedStringKey {
         switch self {
@@ -641,6 +648,19 @@ extension AppModel {
         let accounts = userGroupBalanceAccounts(group.uuid)
         return totals.map { CurrencyAmount(currency: $0.currency,
             cents: UsedCreditDisplay.adjust($0.cents, currency: $0.currency, accounts: accounts, enabled: enabled)) }
+    }
+
+    /// The sums of a section by kind or bank, one per currency, EUR last like the group sums. The accounts in the
+    /// total count; order accounts with their evidence value even outside of it, in a section of nothing else (#337).
+    static func displaySectionBalances(_ accounts: [Account], enabled: Set<Int64>) -> [CurrencyAmount] {
+        let evidence = accounts.allSatisfy { $0.kind == .order }
+        let counted = accounts.filter { $0.inTotal || (evidence && !$0.isArchived) }
+        let sums = Dictionary(counted.map { ($0.currency.isEmpty ? "EUR" : $0.currency.uppercased(), $0.balanceCents) }, uniquingKeysWith: +)
+        guard !sums.isEmpty else { return [CurrencyAmount(currency: "EUR", cents: 0)] }
+        return sums.sorted { ($0.key == "EUR" ? 1 : 0, $0.key) < ($1.key == "EUR" ? 1 : 0, $1.key) }.map {
+            CurrencyAmount(currency: $0.key,
+                           cents: UsedCreditDisplay.adjust($0.value, currency: $0.key, accounts: accounts.filter(\.inTotal), enabled: enabled))
+        }
     }
 
     /// Accounts behind the group's balance history chart (#2781): like
@@ -946,8 +966,20 @@ extension AppModel {
         do {
             try vault.moveAccountToGroup(accountId: accountID, groupUuid: target, index: index.map { UInt32(max(0, $0)) })
             afterGroupChange()
+            confirmUnseenMove(of: accountID, to: target)
         } catch {
             errorMessage = describe(error)
+        }
+    }
+
+    /// „Nach Bank“ and „Nach Kontoart“ show no groups: without a message the move looks as if nothing happened (#4278).
+    /// „Nach Gruppe“ and the group editor show the move themselves.
+    private func confirmUnseenMove(of accountID: Int64, to uuid: String?) {
+        guard accountView != .byGroup, !showGroupManager, let name = account(for: accountID)?.name else { return }
+        if let group = userGroups.first(where: { $0.uuid == uuid })?.name {
+            showToast(String(localized: "„\(name)“ liegt jetzt in der Gruppe „\(group)“"), hiding: [name, group])
+        } else {
+            showToast(String(localized: "„\(name)“ liegt jetzt in keiner Gruppe"), hiding: [name])
         }
     }
 

@@ -97,7 +97,9 @@ export global SettingsImportState {
     // ---- Sicherung
     in-out property <string> backup-password;
     in-out property <string> backup-repeat;
-    in property <bool> restore-armed: false;
+    // what a restore replaces; empty = no question open
+    in property <string> restore-question;
+    callback answer-restore(bool);
     callback write-backup();
     callback restore-backup();
     // ---- Einstellungen
@@ -126,6 +128,9 @@ export global SettingsImportState {
     // ---- Abrufprotokoll
     in property <[SiRow]> log;
     in property <string> log-summary;
+    // what privacy mode shows instead: names and messages covered, nothing while a search is set
+    in property <[SiRow]> log-masked;
+    in property <string> log-masked-summary;
     in-out property <string> log-search;
     in-out property <bool> log-errors: false;
     in property <bool> clear-armed: false;
@@ -432,7 +437,18 @@ export component SettingsImportPanel inherits VerticalLayout {
     }
 
     // ---- 2: backup
-    if SettingsImportState.tab == 2: VerticalLayout {
+    if SettingsImportState.tab == 2 && SettingsImportState.restore-question != "": VerticalLayout {
+        spacing: 10px;
+        Text { text: "Tresor ersetzen?"; color: root.ink; font-size: 15px; font-weight: 700; }
+        Text { text: SettingsImportState.restore-question; color: root.ink; font-size: 13px; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+            Button { text: "Abbrechen"; clicked => { SettingsImportState.answer-restore(false); } }
+            Button { text: "Ersetzen"; clicked => { SettingsImportState.answer-restore(true); } }
+        }
+    }
+    if SettingsImportState.tab == 2 && SettingsImportState.restore-question == "": VerticalLayout {
         spacing: 6px;
         Info { text: "Die Sicherung ist eine Kopie des Tresors, verschlüsselt mit einem eigenen Passwort. Beim Wiederherstellen werden die aktuellen Daten ersetzt."; ink: root.muted; }
         HorizontalLayout {
@@ -449,7 +465,7 @@ export component SettingsImportPanel inherits VerticalLayout {
             spacing: 8px;
             alignment: end;
             Button { text: "Sicherung schreiben …"; primary: true; enabled: !SettingsImportState.busy; clicked => { SettingsImportState.write-backup(); } }
-            Button { text: SettingsImportState.restore-armed ? "Wirklich ersetzen …" : "Wiederherstellen …"; enabled: !SettingsImportState.busy; clicked => { SettingsImportState.restore-backup(); } }
+            Button { text: "Wiederherstellen …"; enabled: !SettingsImportState.busy; clicked => { SettingsImportState.restore-backup(); } }
         }
     }
 
@@ -541,16 +557,16 @@ export component SettingsImportPanel inherits VerticalLayout {
             CheckBox { text: "Nur Fehler und Teilweise"; checked <=> SettingsImportState.log-errors; toggled => { SettingsImportState.log-reload(); } }
             Button { text: "Suchen"; clicked => { SettingsImportState.log-reload(); } }
         }
-        Info { text: SettingsImportState.log-summary; ink: root.muted; }
+        Info { text: root.privacy ? SettingsImportState.log-masked-summary : SettingsImportState.log-summary; ink: root.muted; }
         Rows {
             list-height: 200px;
             line: root.line; ink: root.ink; muted: root.muted; accent: root.accent;
-            rows: SettingsImportState.log; empty: "Noch keine Abrufe protokolliert";
+            rows: root.privacy ? SettingsImportState.log-masked : SettingsImportState.log; empty: "Noch keine Abrufe protokolliert";
         }
         HorizontalLayout {
             spacing: 8px;
             alignment: end;
-            Button { text: "Als XML speichern …"; enabled: !SettingsImportState.busy; clicked => { SettingsImportState.log-export(); } }
+            Button { text: "Als XML speichern …"; enabled: !SettingsImportState.busy && !root.privacy; clicked => { SettingsImportState.log-export(); } }
             Button { text: SettingsImportState.clear-armed ? "Wirklich leeren" : "Protokoll leeren"; enabled: !SettingsImportState.busy; clicked => { SettingsImportState.log-clear(); } }
         }
     }

@@ -3,7 +3,7 @@ import QtQuick
 
 // VaultBackupUI.swift › VaultBackup + AppModel+Backup.swift: „Tresor sichern …“ /
 // „Tresor wiederherstellen …“ (Einstellungen › Sicherheit, and „Vorhandene Daten importieren“
-// › Datenbank › GiroCrab). Always the own vault (core `write_backup` / `restore_backup` in
+// › Datenbank › GiroCrab). Always the own vault (core `write_backup` / `restore_confirmed_backup` in
 // src/dispatch.rs), also while the demo is shown.
 QtObject {
     id: backup
@@ -42,10 +42,21 @@ QtObject {
         })
     }
 
+    /// AppModel.restorePreview: what a restore would replace in the own vault, or null and why not.
+    function restorePreview(done) {
+        if (busy) { done(null, qsTr("Eine Sicherung läuft gerade. Bitte warten Sie, bis sie fertig ist.")); return }
+        if (!AppModel.hasOwnVault) { done(null, qsTr("Bitte zuerst Ihren eigenen Tresor öffnen, dann die Sicherung wiederherstellen.")); return }
+        busy = true
+        AppModel.coreAsync("restore_preview", {}, preview => { busy = false; done(preview, "") },
+                           err => { busy = false; done(null, AppModel.parseCoreError(err).message) })
+    }
+
     /// AppModel.restoreBackup: replaces the own vault's contents with the backup and shows
-    /// it. `done(ok, error)`; on failure nothing changed and `error` says why (the Mac shows
-    /// it as a toast, the import assistant below its form).
-    function restoreBackup(path, password, done) {
+    /// it; call it through RestoreQuestion.qml. `state`: of the preview the user confirmed, the core
+    /// replaces nothing else (#4049). `done(ok, error, changed)`; on failure `error` says why (the Mac
+    /// shows it as a toast, the import assistant below its form). `changed`: the vault holds other
+    /// data by now, nothing was replaced, ask again.
+    function restoreBackup(path, password, state, done) {
         if (busy) { if (done) done(false, qsTr("Eine Sicherung läuft gerade. Bitte warten Sie, bis sie fertig ist.")); return }
         if (!AppModel.hasOwnVault) {
             const msg = qsTr("Bitte zuerst Ihren eigenen Tresor öffnen, dann die Sicherung wiederherstellen.")
@@ -53,13 +64,14 @@ QtObject {
             return
         }
         busy = true
-        AppModel.coreAsync("restore_backup", { backup_path: path, password: password }, logWarning => {
+        AppModel.coreAsync("restore_confirmed_backup", { backup_path: path, password: password, expected_state: state }, replaced => {
             busy = false
+            if (!replaced) { if (done) done(false, "", true); return }
             // also from the demo an empty vault shows on a new device. The Mac then calls
             // syncNow() (iCloud merge); Linux has no folder sync yet, so nothing follows.
             if (AppModel.hasOwnVault) AppModel.useVault(false)
             // the restore stands also when the old app log could not be deleted (ADR 0007)
-            AppModel.toast = qsTr("Tresor aus der Sicherung wiederhergestellt") + (logWarning ? "\n" + logWarning : "")
+            AppModel.toast = qsTr("Tresor aus der Sicherung wiederhergestellt") + (typeof replaced === "string" ? "\n" + replaced : "")
             if (done) done(true, "")
         }, err => {
             busy = false

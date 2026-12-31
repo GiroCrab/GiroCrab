@@ -212,6 +212,7 @@ struct AxaShareplanWebSheet: View {
                 progress = String(localized: "Bestand abrufen …")
                 let snapshot = try await run("return await window.__gcAxaShareplan.collect();")
                 let summary = try await pin.run { try $0.importAxashareplanSnapshot(connectionId: connectionId, snapshotJson: snapshot) }
+                model.webLoginImportedInSyncRun(connection, summary)
                 if model.isCurrent(pin) {
                     model.toast = String(localized: "AXA Shareplan: \(summary.accountsUpdated) Depot aktualisiert.")
                     close()

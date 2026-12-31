@@ -3,6 +3,7 @@
 use super::{FetchResult, RemoteAccount, RemoteHolding, SyncSummary};
 use crate::i18n::{tr, trf};
 use crate::{
+    depot_debug,
     error::{CoreError, CoreResult},
     models::{AccountKind, ConnectorKind, Holding},
     sync_log::{SyncLogOutcome, SyncLogSource},
@@ -318,6 +319,13 @@ fn collect(
         .or(security);
     if !node["entries"].is_null() && !entries(node)?.is_empty() {
         for child in entries(node)? {
+            // innermost row first, then the rows around it
+            let stopped = |_: &CoreError| {
+                if depot_debug::enabled() {
+                    let row = depot_debug::row_shape(child);
+                    depot_debug::log(&format!("equateplus: stopped at {row}"));
+                }
+            };
             collect(
                 child,
                 price,
@@ -327,7 +335,8 @@ fn collect(
                 security.clone(),
                 out,
                 depth + 1,
-            )?;
+            )
+            .inspect_err(stopped)?;
         }
         return Ok(());
     }
@@ -399,6 +408,7 @@ fn collect(
 
 fn net_holdings(lots: Vec<Lot>, account_ref: &str) -> CoreResult<Vec<RemoteHolding>> {
     struct Net {
+        lots: usize,
         quantity: f64,
         cost: Option<f64>,
     }
@@ -407,9 +417,11 @@ fn net_holdings(lots: Vec<Lot>, account_ref: &str) -> CoreResult<Vec<RemoteHoldi
         let net = nets
             .entry((lot.name, lot.state, lot.price.to_bits()))
             .or_insert(Net {
+                lots: 0,
                 quantity: 0.0,
                 cost: Some(0.0),
             });
+        net.lots += 1;
         net.quantity += lot.quantity;
         // A historical disposal price is not the cost of the remaining shares.
         net.cost = if lot.quantity < 0.0 {
@@ -429,11 +441,18 @@ fn net_holdings(lots: Vec<Lot>, account_ref: &str) -> CoreResult<Vec<RemoteHoldi
             return Err(Rejection::NegativeHolding.into());
         }
         let price = f64::from_bits(bits);
+        // 100.1 - 99.9 is not exactly 0.2. Much finer than the 1e-7 `reconcile` accepts for the sum.
+        // A single lot was not calculated and stays as the portal sent it.
+        let quantity = if net.lots > 1 {
+            (net.quantity * 1e10).round() / 1e10
+        } else {
+            net.quantity
+        };
         result.push(RemoteHolding {
             account_ref: account_ref.into(),
             holding: Holding {
                 name: format!("{name} · {state}"),
-                quantity: net.quantity,
+                quantity,
                 current_price_cents: cents(price, "marketPrice")?,
                 purchase_price_cents: net
                     .cost
@@ -501,6 +520,47 @@ fn reconcile(details: &Value, currency: &str, holdings: &[RemoteHolding]) -> Cor
     balance.ok_or_else(|| Rejection::TotalMissing.into())
 }
 
+/// Structure of all programs for the debug log, before the first check: names and kinds of
+/// fields, no content. A rejection ends the import at the first program it concerns.
+fn log_layouts(plans: &[Value]) {
+    if !depot_debug::enabled() {
+        return;
+    }
+    for (n, plan) in plans.iter().enumerate().take(20) {
+        let details = &plan["details"];
+        let kinds: Vec<String> = depot_debug::rows(&details["totals"])
+            .map(|total| match label(&total["type"]).unwrap_or_default() {
+                kind @ ("TOTAL" | "AVAILABLE" | "LOCKED") => kind.into(),
+                // a value, not a field name: only a technical constant, never the display text
+                _ => match total["type"].as_str() {
+                    Some(kind)
+                        if (1..=32).contains(&kind.len())
+                            && kind.bytes().all(|c| c.is_ascii_uppercase() || c == b'_') =>
+                    {
+                        format!("?{kind}")
+                    }
+                    _ => "?<other>".into(),
+                },
+            })
+            .collect();
+        let program = format!("equateplus: program {}", n + 1);
+        depot_debug::log(&format!("{program}: totals [{}]", kinds.join(",")));
+        depot_debug::log(&format!("{program}: {}", depot_debug::row_shape(details)));
+        let mut level: Vec<&Value> = depot_debug::rows(&details["entries"]).collect();
+        for depth in 1..=12 {
+            if level.is_empty() {
+                break;
+            }
+            let step = format!("{program}: level {depth}");
+            depot_debug::layouts(&step, level.iter().copied());
+            level = level
+                .iter()
+                .flat_map(|row| depot_debug::rows(&row["entries"]))
+                .collect();
+        }
+    }
+}
+
 fn snapshot(json: &str) -> CoreResult<FetchResult> {
     let v: Value = serde_json::from_str(json).map_err(|_| Rejection::Layout("snapshot"))?;
     if v["version"].as_u64() != Some(2) {
@@ -523,7 +583,9 @@ fn snapshot(json: &str) -> CoreResult<FetchResult> {
         bank_name: Some("EquatePlus".into()),
         ..Default::default()
     };
-    for plan in plans {
+    log_layouts(plans);
+    for (n, plan) in plans.iter().enumerate() {
+        depot_debug::log(&format!("equateplus: checking program {}", n + 1));
         let id = identifier(&plan["id"], "id")?;
         let module = identifier(&plan["moduleId"], "moduleId")?;
         if !seen.insert(module.clone()) || !session_ids.insert(id.clone()) {
@@ -629,7 +691,7 @@ impl Vault {
             return Err(invalid());
         }
         crate::banking_gate::check_connector("equateplus")?;
-        let result = snapshot(&snapshot_json)
+        let result = depot_debug::outcome("equateplus", snapshot(&snapshot_json))
             .and_then(|data| {
                 super::store_fetch(&self, ConnectorKind::EquatePlus, connection_id, data)
             })
@@ -1461,6 +1523,50 @@ mod tests {
         assert!(r.transactions.is_empty());
     }
     #[test]
+    fn sold_shares_leave_no_rounding_rest() {
+        let lot = |quantity| Lot {
+            name: "Own SAP".into(),
+            state: "Verfügbar",
+            quantity,
+            price: 100.0,
+            purchase: None,
+        };
+        let held = net_holdings(vec![lot(100.1), lot(-99.9)], "x").unwrap();
+        assert_eq!(held[0].holding.quantity, 0.2);
+    }
+
+    #[test]
+    fn a_single_quantity_stays_as_the_portal_sent_it() {
+        let lot = Lot {
+            name: "Own SAP".into(),
+            state: "Verfügbar",
+            quantity: 0.000000123456789,
+            price: 100.0,
+            purchase: None,
+        };
+        let held = net_holdings(vec![lot], "x").unwrap();
+        assert_eq!(held[0].holding.quantity, 0.000000123456789);
+    }
+
+    #[test]
+    fn many_holdings_with_nine_decimals_still_match_the_total() {
+        // two lots each: only a calculated quantity is rounded
+        let lots = (0..52)
+            .map(|i| Lot {
+                name: format!("Plan {}", i / 2),
+                state: "Verfügbar",
+                quantity: 0.500000002,
+                price: 100.0,
+                purchase: None,
+            })
+            .collect();
+        let held = net_holdings(lots, "x").unwrap();
+        assert_eq!(held.len(), 26);
+        let total: f64 = held.iter().map(|h| h.holding.quantity).sum();
+        assert!((total - 26.000000104).abs() < 1e-9, "{total}");
+    }
+
+    #[test]
     fn live_schema_nets_disposals_and_skips_empty_and_contribution_rows() {
         let mut data = fixture();
         data["plans"][0]["details"] = json!({
@@ -1764,6 +1870,70 @@ mod tests {
                 crate::report_sanitizer::sanitize_report_text(line.clone(), vec![]),
                 line
             );
+        }
+    }
+
+    /// As the page script sends it with `GIROCRAB_DEPOT_DEBUG=1`; every value is conspicuous.
+    #[test]
+    fn the_debug_log_shows_layout_and_failing_row_but_no_value() {
+        let mut v = fixture();
+        v["plans"][0]["name"] = json!("Geheimplan");
+        let details = &mut v["plans"][0]["details"];
+        details["shape"] = json!({"entries":[],"totals":[],"?<id>":0});
+        for kind in [
+            json!("TEST_KIND"),
+            json!("Schmidt"),
+            json!({"displayValue":"SCHMIDT"}),
+        ] {
+            let total = json!({"type":kind,"quantity":{"amount":7777},"value":{"amount":7777}});
+            details["totals"].as_array_mut().unwrap().push(total);
+        }
+        let market = &mut details["entries"][0]["entries"][0];
+        market["shape"] = json!({"marketPrice":{"amount":0,"unit":{"code":""}},"entries":[],
+            "?entriesConfig":{"?TEST_QTY":{"?sortable":false},"?DE0007777777":{"?sortable":false}}});
+        let rows = market["entries"].as_array_mut().unwrap();
+        for row in rows.iter_mut() {
+            row["shape"] = json!({"VEHICLE":"","LOCKED_QTY":{"amount":0}});
+        }
+        rows.push(json!({"name":"Geheimname","shape":{"name":"","?TEST_QTY":{"amount":0}}}));
+        let lines = crate::depot_debug::captured(|| {
+            assert!(depot_debug::outcome("equateplus", snapshot(&v.to_string())).is_err());
+        });
+        let around =
+            "{?entriesConfig:[<id>,?TEST_QTY],entries:[],marketPrice:{amount:num,unit:{code:str}}}";
+        for expected in [
+            "equateplus: program 1: totals [TOTAL,?TEST_KIND,?<other>,?<other>]",
+            "equateplus: program 1: {<id>:num,entries:[],totals:[]}",
+            &format!("equateplus: program 1: level 2: 1x {around}"),
+            "equateplus: program 1: level 3: 3 rows",
+            "equateplus: program 1: level 3: 2x {LOCKED_QTY:{amount:num},VEHICLE:str}",
+            "equateplus: program 1: level 3: 1x {?TEST_QTY:{amount:num},name:str}",
+        ] {
+            assert!(
+                lines.contains(&expected.to_string()),
+                "{expected}\n{lines:#?}"
+            );
+        }
+        let end = lines
+            .iter()
+            .position(|l| l == "equateplus: checking program 1");
+        let end = &lines[end.unwrap() + 1..];
+        assert_eq!(
+            end[0],
+            "equateplus: stopped at {?TEST_QTY:{amount:num},name:str}"
+        );
+        assert_eq!(end[1], format!("equateplus: stopped at {around}"));
+        assert_eq!(
+            end.last().unwrap(),
+            "equateplus: rejected: EQUATEPLUS_NO_QUANTITY"
+        );
+        for line in &lines {
+            let lower = line.to_lowercase();
+            assert!(
+                !lower.contains("geheim") && !lower.contains("schmidt"),
+                "{line}"
+            );
+            assert!(!line.contains("777") && !line.contains("6.875"), "{line}");
         }
     }
 

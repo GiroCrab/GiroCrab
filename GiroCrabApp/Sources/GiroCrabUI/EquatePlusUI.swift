@@ -106,10 +106,16 @@ enum EquatePlusScripts {
       const keys = ['totals','type','quantity','value','vehicle','productType','archived','entries','name','displayValue','canTrade','marketPrice','amount','unit','code','currency',
         'VEHICLE','VEHICLE_DESCRIPTION','SECURITY','VEHICLE_NAME','QUANTITY','AVAIL_QTY','AVAILABLE_UNITS',
         'LOCKED_QTY','LOCKED_PERF_QTY','TOTAL_UNITS','NET_UNITS','UNITS','SELL_PURCHASE_PRICE','COST_BASIS','PURCHASE_PRICE'];
-      const clean = value => {
-        if (Array.isArray(value)) return value.map(clean);
-        if (value && typeof value === 'object') return Object.fromEntries(keys.filter(k => value[k] !== undefined).map(k => [k,clean(value[k])]));
-        return value;
+      // GIROCRAB_DEPOT_DEBUG=1 only: a row's field names ('?' = not in `keys`) with every value blanked.
+      const blank = v => Array.isArray(v) ? [] : v && typeof v === 'object'
+        ? Object.fromEntries(Object.entries(v).map(([k,x]) =>
+            [(keys.includes(k) ? '' : '?') + (/^[A-Za-z_]{1,39}[0-9]?$/.test(k) ? k : '<id>'), blank(x)]))
+        : {number:0,string:'',boolean:false}[typeof v] ?? null;
+      const clean = (value, debug) => {
+        if (Array.isArray(value)) return value.map(v => clean(v,debug));
+        if (!value || typeof value !== 'object') return value;
+        const known = Object.fromEntries(keys.filter(k => value[k] !== undefined).map(k => [k,clean(value[k],debug && k === 'entries')]));
+        return debug ? {...known,shape:blank(value)} : known;
       };
       // The portal can bootstrap its user in the HTML instead of issuing an
       // observable user/get request. Verify that session explicitly; passive
@@ -184,8 +190,8 @@ enum EquatePlusScripts {
         },
         pdf: download,
         lastAttempts: () => String(stats.attempts),
-        collect: () => window.__gcEquatePlus.snapshot().catch(error => 'failure:' + (error?.failure || 'unknown')),
-        snapshot: async () => {
+        collect: debug => window.__gcEquatePlus.snapshot(debug === true).catch(error => 'failure:' + (error?.failure || 'unknown')),
+        snapshot: async debug => {
           const user = await get('user/get');
           let summary;
           try { summary = await get('planSummary/get',{$type:'Object'}); }
@@ -207,7 +213,7 @@ enum EquatePlusScripts {
             if (!['string','number'].includes(typeof module) || !String(module).trim() ||
                 !['string','number'].includes(typeof details.planModuleId) || String(module) !== String(details.planModuleId))
               throw failure('plan-id');
-            plans.push({id:plan.id,moduleId:module,name:clean(plan.name),details:clean(details)});
+            plans.push({id:plan.id,moduleId:module,name:clean(plan.name),details:clean(details,debug)});
           }
           const now = new Date();
           return JSON.stringify({version:2,date:new Date(now.getTime()-now.getTimezoneOffset()*60000).toISOString().slice(0,10),
@@ -287,8 +293,8 @@ struct EquatePlusWebSheet: View {
             do {
                 try Task.checkCancellation()
                 let result = try await browser.webView.callAsyncJavaScript(
-                    "if (!window.__gcEquatePlus?.ready()) return 'failure:signed-out'; return await window.__gcEquatePlus.collect();",
-                    arguments: [:], in: nil, contentWorld: .page)
+                    "if (!window.__gcEquatePlus?.ready()) return 'failure:signed-out'; return await window.__gcEquatePlus.collect(debug);",
+                    arguments: ["debug": AppModel.debugLogEnabled], in: nil, contentWorld: .page)
                 try Task.checkCancellation()
                 guard let snapshot = result as? String, !snapshot.hasPrefix("failure:") else {
                     failure = result as? String
@@ -296,6 +302,7 @@ struct EquatePlusWebSheet: View {
                 }
                 stage = "import"
                 let summary = try await pin.run { try $0.importEquateplusSnapshot(connectionId: connectionId, snapshotJson: snapshot) }
+                model.webLoginImportedInSyncRun(connection, summary)
                 model.toast = String(localized: "EquatePlus: \(summary.accountsUpdated) Programme aktualisiert.")
                 close()
             } catch is CancellationError {

@@ -190,7 +190,10 @@ extension AppModel {
         guard let initialVault = vault, canStartScheduledBankSync else { return }
         // Preserve the legacy periodic refresh of gold prices.
         if inheritedAutoSyncHours > 0 || hasScheduledBankSync { refreshAssetPrices() }
-        guard let due = connections.first(where: { isScheduledSyncDue($0, now: now, beforePolicyCheck: true) }) else { return }
+        // The longest waiting one first: with more logins due than one interval has
+        // ticks, the list order would leave the last ones out for good (#1997).
+        let waiting = connections.sorted { (lastScheduledTouch($0), $0.id) < (lastScheduledTouch($1), $1.id) }
+        guard let due = waiting.first(where: { isScheduledSyncDue($0, now: now, beforePolicyCheck: true) }) else { return }
         withFreshBankingPolicy { [self] in
             // The vault or the settings may have changed while the policy refreshed.
             guard vault === initialVault, canStartScheduledBankSync,
@@ -205,10 +208,19 @@ extension AppModel {
 
     private var canStartScheduledBankSync: Bool {
         vault != nil && !isDemo && syncingConnectionID == nil && activeChallenge == nil
-            && !transferBusy && pendingLogin == nil && webLoginConnection == nil
-            && setupRequest == nil && syncQueue.isEmpty && syncRun == nil
+            && !transferBusy && !orderUsesBankDialog && pendingLogin == nil && webLoginConnection == nil
+            // a finished sync window waits for "Fertig" and only shows its result (#1997)
+            && setupRequest == nil && syncQueue.isEmpty && !syncRunActive
             // a sync asked for in the closing Einstellungen sheet comes first (#1831)
             && afterSettingsDismiss == nil
+            // so does one that waits for the banking policy: after this fetch started, "Alle Konten
+            // abrufen" and "Ausgewähltes Konto abrufen" would do nothing
+            && requestsAwaitingPolicy == 0
+    }
+
+    /// Last fetch or scheduled attempt (Unix seconds, 0 = neither), as `AutoSync.isDue` counts it.
+    private func lastScheduledTouch(_ connection: BankConnection) -> Int64 {
+        max(connection.lastSyncUnix ?? 0, Int64(AppDefaults.store.double(forKey: AutoSync.attemptKey(connection.id))))
     }
 
     /// `beforePolicyCheck`: a block for want of an online check does not count yet, since

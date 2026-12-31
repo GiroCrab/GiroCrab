@@ -1,5 +1,4 @@
 import SwiftUI
-import Charts
 import GiroCrabCore
 
 /// "Sparpläne & Investitionen": savings-plan execution grid and consumption
@@ -62,13 +61,13 @@ struct PlanGrid: View {
                     Divider().gridCellUnsizedAxes(.horizontal)
                     GridRow {
                         HStack(spacing: 8) {
-                            // names, ISINs and initials of securities: hidden when the report asks for labels
+                            // names and initials of securities: hidden when the report asks for labels; the ISIN is personal
                             MerchantSignet(merchant: plan.merchant, size: 28).sensitive(.labels)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(plan.merchant.name).appFont(compact ? .footnote : .callout, weight: .medium).lineLimit(compact ? 2 : 1).minimumScaleFactor(0.85)
                                     .sensitive(.labels)
-                                Text(planSubtitle(plan)).appFont(.caption2, design: .monospaced).foregroundStyle(Theme.secondary).lineLimit(1)
-                                    .sensitive(.labels)
+                                Text(planSubtitle(plan)).appFont(.caption2, monospacedDigit: true).foregroundStyle(Theme.secondary).lineLimit(1)
+                                    .sensitive([.personal, .labels])
                             }
                         }
                         ForEach(plan.executions.filter { shownMonths.contains($0.month) }, id: \.month) { e in
@@ -122,59 +121,56 @@ struct PlanGrid: View {
 }
 
 struct InvestmentFlowChart: View {
-    @Environment(\.chartAreaHeight) private var chartAreaHeight
     let dashboard: InvestmentDashboard
-
-    private struct Bar: Identifiable {
-        let id = UUID()
-        let month: String
-        let kind: String
-        let euros: Double
-    }
+    @State private var pointer = ColumnPointer()
 
     var body: some View {
-        let consumption = String(localized: "Konsum")
-        let invested = String(localized: "Investiert")
-        let bars = dashboard.monthly.flatMap { m in
-            [Bar(month: DateText.monthLabel(m.month), kind: consumption, euros: Double(m.consumptionCents) / 100),
-             Bar(month: DateText.monthLabel(m.month), kind: invested, euros: Double(m.investmentCents) / 100)]
-        }
+        let consumption = String(localized: "Konsum"), invested = String(localized: "Investiert")
+        let currency = "EUR" // the dashboard sums EUR only
+        let running = String(DateText.iso(Date()).prefix(7))
         VStack(alignment: .leading, spacing: 8) {
             Text("Konsum vs. Investition").appFont(.subheadline, weight: .semibold)
-            Chart(bars) { b in
-                BarMark(x: .value("Monat", b.month), y: .value("€", b.euros))
-                    .foregroundStyle(by: .value("Art", b.kind))
-                    .position(by: .value("Art", b.kind))
-            }
-            .chartForegroundStyleScale([consumption: Theme.tertiary, invested: Theme.invest])
-            .chartYAxis {
-                AxisMarks(position: .leading) { v in
-                    AxisGridLine().foregroundStyle(Theme.border)
-                    AxisValueLabel {
-                        if let d = v.as(Double.self) { Text(d, format: .number.precision(.fractionLength(0))).appFont(.caption2).fixedSize().sensitive(.amounts) }
-                    }
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 14) {
+                    ColumnLegendItem(color: Theme.tertiary) { Text(consumption) }
+                    ColumnLegendItem(color: Theme.invest) { Text(invested) }
                 }
+                .foregroundStyle(Theme.secondary)
+                .accessibilityHidden(true)   // the chart names both series
+                PeriodColumns(
+                    periods: dashboard.monthly.map { .init(key: $0.month, title: DateText.monthLabel($0.month), isRunning: $0.month == running) },
+                    pieces: dashboard.monthly.flatMap { m -> [PeriodColumns.Piece] in
+                        [.init(period: m.month, lane: 0, name: consumption, cents: m.consumptionCents, color: Theme.tertiary),
+                         .init(period: m.month, lane: 1, name: invested, cents: m.investmentCents, color: Theme.invest)]
+                    },
+                    lanes: 2, currency: currency, pointer: pointer
+                )
+                .columnChartHeight()
+                .accessibilityLabel("Konsum vs. Investition")
+                .accessibilityChartDescriptor(BarChartDescriptor(
+                    title: String(localized: "Konsum vs. Investition"),
+                    summary: String(localized: "Monatliche Ausgaben für Konsum und Investitionen"),
+                    categoryTitle: String(localized: "Monat"),
+                    categories: dashboard.monthly.map { DateText.monthLabel($0.month) },
+                    valueTitle: String(localized: "Betrag"),
+                    currency: currency,
+                    series: [
+                        .init(name: consumption, values: dashboard.monthly.map { Double($0.consumptionCents) / 100 }),
+                        .init(name: invested, values: dashboard.monthly.map { Double($0.investmentCents) / 100 }),
+                    ]
+                ))
             }
-            .chartXAxis {
-                AxisMarks { v in
-                    AxisGridLine().foregroundStyle(Theme.border)
-                    AxisValueLabel { Text(verbatim: v.as(String.self) ?? "").appFont(.caption2).fixedSize() }
-                }
-            }
-            .frame(height: chartAreaHeight)
             .chartArea()
-            .accessibilityLabel("Konsum vs. Investition")
-            .accessibilityChartDescriptor(BarChartDescriptor(
-                title: String(localized: "Konsum vs. Investition"),
-                summary: String(localized: "Monatliche Ausgaben für Konsum und Investitionen"),
-                categoryTitle: String(localized: "Monat"),
-                categories: dashboard.monthly.map { DateText.monthLabel($0.month) },
-                valueTitle: String(localized: "Betrag"),
-                series: [
-                    .init(name: consumption, values: dashboard.monthly.map { Double($0.consumptionCents) / 100 }),
-                    .init(name: invested, values: dashboard.monthly.map { Double($0.investmentCents) / 100 }),
-                ]
-            ))
+            // the height of the columns gives the amounts away; hidden, VoiceOver does not read them either
+            .sensitive(.amounts)
+        }
+        .columnCard(pointer) { month in
+            if let m = dashboard.monthly.first(where: { $0.month == month }) {
+                DistributionHintCard(hint: .init(title: DateText.monthYear(month), lines: [
+                    .init(label: consumption, value: Money.format(m.consumptionCents, currency: currency), color: Theme.tertiary),
+                    .init(label: invested, value: Money.format(m.investmentCents, currency: currency), color: Theme.invest),
+                ]))
+            }
         }
         .card()
     }

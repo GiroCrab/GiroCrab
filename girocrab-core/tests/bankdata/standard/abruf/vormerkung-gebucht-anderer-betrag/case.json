@@ -1,0 +1,80 @@
+{
+  "connector": "enablebanking",
+  "description": "Vormerkung wird mit anderem Betrag gebucht, z. B. an der Tankstelle: Reserviert sind 100,00 EUR, gebucht werden unter derselben Bankreferenz 68,43 EUR. Eine zweite Vormerkung ist beim zweiten Abruf noch offen. Erwartet: Nach dem zweiten Abruf ist die Reservierung weg, die Buchung steht mit ihrem eigenen Betrag da, die andere Vormerkung bleibt. Die Übernahme einer von Hand gesetzten Kategorie oder Notiz (#4045) prüft der Fall nicht. Keine echten Daten.",
+  "fetches": [
+    {
+      "accounts": [
+        {
+          "external_ref": "ACC",
+          "name": "Giro",
+          "currency": "EUR",
+          "kind": "checking",
+          "balance_cents": 154210,
+          "balance_date": "2026-12-03"
+        }
+      ],
+      "hold_prefix": "pending-hold-eb-",
+      "transactions": [
+        {
+          "account_ref": "ACC",
+          "external_id": "pending-hold-eb-R1",
+          "booking_date": "2026-12-02",
+          "value_date": "2026-12-02",
+          "amount_cents": -10000,
+          "currency": "EUR",
+          "counterparty": "ARAL Station 4711",
+          "purpose": "Kartenzahlung 2026-12-02",
+          "booking_text": "Vormerkung"
+        },
+        {
+          "account_ref": "ACC",
+          "external_id": "pending-hold-eb-R2",
+          "booking_date": "2026-12-03",
+          "value_date": "2026-12-03",
+          "amount_cents": -2475,
+          "currency": "EUR",
+          "counterparty": "REWE Markt GmbH",
+          "purpose": "Kartenzahlung 2026-12-03",
+          "booking_text": "Vormerkung"
+        }
+      ]
+    },
+    {
+      "accounts": [
+        {
+          "external_ref": "ACC",
+          "name": "Giro",
+          "currency": "EUR",
+          "kind": "checking",
+          "balance_cents": 147367,
+          "balance_date": "2026-12-04"
+        }
+      ],
+      "hold_prefix": "pending-hold-eb-",
+      "transactions": [
+        {
+          "account_ref": "ACC",
+          "external_id": "R1",
+          "booking_date": "2026-12-04",
+          "value_date": "2026-12-04",
+          "amount_cents": -6843,
+          "currency": "EUR",
+          "counterparty": "ARAL Station 4711",
+          "purpose": "Kartenzahlung 2026-12-02",
+          "booking_text": "Kartenzahlung"
+        },
+        {
+          "account_ref": "ACC",
+          "external_id": "pending-hold-eb-R2",
+          "booking_date": "2026-12-03",
+          "value_date": "2026-12-03",
+          "amount_cents": -2475,
+          "currency": "EUR",
+          "counterparty": "REWE Markt GmbH",
+          "purpose": "Kartenzahlung 2026-12-03",
+          "booking_text": "Vormerkung"
+        }
+      ]
+    }
+  ]
+}

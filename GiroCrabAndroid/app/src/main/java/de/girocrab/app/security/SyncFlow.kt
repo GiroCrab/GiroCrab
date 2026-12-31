@@ -26,6 +26,8 @@ data class SyncSummary(
     val transactionsCategorized: Int = 0,
     val transactionsSkippedArchived: Int = 0,
     val documentsImported: Int = 0,
+    /** Dokumente, deren Inhalt schon im Tresor lag: nicht noch einmal gespeichert (#4111). */
+    val documentsDuplicate: Int = 0,
     val securityTransactions: Int = 0,
     val holdings: Int = 0,
     val newAccounts: List<String> = emptyList(),
@@ -62,6 +64,9 @@ data class SyncSummary(
             if (documentsImported > 0) {
                 add("$documentsImported ${if (documentsImported == 1) "Dokument" else "Dokumente"}")
             }
+            if (documentsDuplicate > 0) {
+                add("$documentsDuplicate ${if (documentsDuplicate == 1) "Dublette" else "Dubletten"} übersprungen")
+            }
             if (securityTransactions > 0) add("$securityTransactions Wertpapier-Umsätze")
             if (holdings > 0) add("$holdings Depotpositionen")
             postboxDocuments?.takeIf { it > 0 }?.let { add("$it Postfach-Dokumente") }
@@ -79,6 +84,9 @@ data class SyncSummary(
 
     /** Die Zeile für die Meldung auch dann, wenn nichts kam — die Oberfläche braucht immer Text. */
     fun notice(): String = describe() ?: "Abruf beendet, ohne dass sich etwas geändert hat."
+
+    /** Der Protokolleintrag: „Teilweise“ braucht auch den Grund und was der Nutzer tun kann (#1788). */
+    fun logMessage(): String = (listOf(notice()) + warnings + hints).joinToString(" · ")
 }
 
 /** Fortschritt des Abrufs, ein Typ je `SyncStep` des Kerns. */

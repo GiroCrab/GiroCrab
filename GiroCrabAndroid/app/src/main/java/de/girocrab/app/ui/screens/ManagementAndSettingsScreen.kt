@@ -440,9 +440,6 @@ fun AddBankDialog(
 // Rule editor (#759)
 // ---------------------------------------------------------------------------------------------
 
-private fun parseRuleCents(s: String): Long? =
-    s.trim().replace(',', '.').toDoubleOrNull()?.let { Math.round(it * 100) }
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RuleEditorDialog(
@@ -464,8 +461,8 @@ fun RuleEditorDialog(
     var pattern by remember { mutableStateOf(initial?.pattern.orEmpty()) }
     var categoryId by remember { mutableStateOf(initial?.categoryId) }
     var tagIds by remember { mutableStateOf(initial?.tagIds ?: emptySet()) }
-    var minText by remember { mutableStateOf(initial?.minCents?.let { "%.2f".format(it / 100.0) }.orEmpty()) }
-    var maxText by remember { mutableStateOf(initial?.maxCents?.let { "%.2f".format(it / 100.0) }.orEmpty()) }
+    var minText by remember { mutableStateOf(initial?.minCents?.let(::centsInput).orEmpty()) }
+    var maxText by remember { mutableStateOf(initial?.maxCents?.let(::centsInput).orEmpty()) }
 
     // A new rule is id 0 in the core's own convention; the ViewModel gives it the next priority.
     // Once the core has saved the draft, its id (and the priority it stored) replace both — a
@@ -486,8 +483,8 @@ fun RuleEditorDialog(
         categoryId = categoryId,
         tagIds = tagIds,
         enabled = initial?.enabled ?: true,
-        minCents = parseRuleCents(minText),
-        maxCents = parseRuleCents(maxText),
+        minCents = parseBalanceCents(minText),
+        maxCents = parseBalanceCents(maxText),
         // Keep what the dialog does not edit, or saving would widen the rule to all accounts.
         caseSensitive = initial?.caseSensitive ?: false,
         accountIds = initial?.accountIds ?: emptySet(),
@@ -496,8 +493,12 @@ fun RuleEditorDialog(
     )
     // The demo snapshot has no core to ask, so it can neither preview nor apply.
     val hasCore = !state.demoActive
-    LaunchedEffect(rule, hasCore) { if (hasCore) onPreview(rule) }
-    val valid = rule.hasAction && rule.hasCondition && rule.name.isNotBlank()
+    // An unreadable bound must not count as "no bound": the rule would match more than intended.
+    val minInvalid = minText.isNotBlank() && rule.minCents == null
+    val maxInvalid = maxText.isNotBlank() && rule.maxCents == null
+    val boundsInvalid = minInvalid || maxInvalid
+    LaunchedEffect(rule, hasCore, boundsInvalid) { if (hasCore && !boundsInvalid) onPreview(rule) }
+    val valid = rule.hasAction && rule.hasCondition && rule.name.isNotBlank() && !boundsInvalid
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -527,12 +528,19 @@ fun RuleEditorDialog(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
-                        minText, { minText = it }, label = { Text("Betrag ab") }, singleLine = true,
+                        minText, { minText = it }, label = { Text("Betrag ab") }, singleLine = true, isError = minInvalid,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f),
                     )
                     OutlinedTextField(
-                        maxText, { maxText = it }, label = { Text("Betrag bis") }, singleLine = true,
+                        maxText, { maxText = it }, label = { Text("Betrag bis") }, singleLine = true, isError = maxInvalid,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f),
+                    )
+                }
+                if (boundsInvalid) {
+                    Text(
+                        "Bitte einen gültigen Betrag eingeben, z. B. -45,50, oder das Feld leer lassen.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
                     )
                 }
                 // The range is signed like in the core: expenses need negative bounds.
@@ -566,6 +574,7 @@ fun RuleEditorDialog(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    boundsInvalid -> Text("Keine Vorschau, solange ein Betrag ungültig ist.", style = MaterialTheme.typography.bodySmall)
                     state.rulePreviewLoading -> Text("Vorschau läuft …", style = MaterialTheme.typography.bodySmall)
                     state.rulePreviewError != null -> Text(
                         // A half-typed regex is not an app failure: say it here, not in a snackbar.
@@ -578,7 +587,7 @@ fun RuleEditorDialog(
                         style = MaterialTheme.typography.titleSmall,
                     )
                 }
-                state.rulePreview.take(5).forEach {
+                if (!boundsInvalid) state.rulePreview.take(5).forEach {
                     Text(
                         // The rows carry their own currency: a USD booking must not read as "10,00 €"
                         // (#2311 review). The euro sign stays only for EUR.
@@ -1330,6 +1339,8 @@ fun SettingsScreen(
     onDeleteBank: (Long) -> Unit = {},
     /** Name, Anmeldename und optional PIN eines Zugangs über den Kern ändern (Stufe 3). */
     onSaveBankEdit: (Long, String, String, String?, Boolean) -> Unit = { _, _, _, _, _ -> },
+    /** 4.1: per-connection automatic document fetching (iOS ConnectionEditSheet). */
+    onSaveBankDocumentsFetch: (Long, Boolean) -> Unit = { _, _ -> },
     onSyncBank: (BankConnection) -> Unit = {},
     /** „TAN-Verfahren" eines FinTS-Zugangs öffnen, speichern ("" = automatisch), schließen (#2047). */
     onTanChoice: (BankConnection) -> Unit = {},
@@ -1427,6 +1438,7 @@ fun SettingsScreen(
         var editLogin by remember { mutableStateOf("") }
         var editPin by remember { mutableStateOf("") }
         var editClearPin by remember { mutableStateOf(false) }
+        var editDocumentsFetch by remember { mutableStateOf(true) }
 
         // Einstellungen als Tabs, wie iOS SettingsView.swift (Allgemein/Banken/Darstellung/Sicherheit).
         // Der Zustand liegt beim Aufrufer (MainActivity), damit ein Wechsel des Haupt-Tabs den
@@ -1559,6 +1571,7 @@ fun SettingsScreen(
                                     editLogin = conn.loginName
                                     editPin = ""
                                     editClearPin = false
+                                    editDocumentsFetch = conn.documentsFetchEnabled
                                 }) {
                                     Icon(
                                         Icons.Default.Edit,
@@ -1694,6 +1707,9 @@ fun SettingsScreen(
                     )
                 }
             }
+            // Mit eingebauter offizieller Registrierung bleibt die eigene Produkt-ID unsichtbar,
+            // solange GiroCrabs Registrierung aktiv ist (iOS `fintsRegistrationSection`).
+            if (!(state.fintsBuiltinAvailable && !state.useOwnFintsId)) {
             SettingsSection("FinTS-Produkt-ID") {
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                     listOf(false to "GiroCrab (integriert)", true to "Eigene ID").forEachIndexed { i, (own, label) ->
@@ -1734,6 +1750,7 @@ fun SettingsScreen(
                 }
             }
             }
+            }
             3 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             var showAllMerchants by remember { mutableStateOf(false) }
             SettingsSection("Händlererkennung") {
@@ -1765,8 +1782,16 @@ fun SettingsScreen(
                 )
                 val shown = if (showAllMerchants) merchantBuiltin else merchantBuiltin.take(100)
                 shown.forEach { m ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                        Text(m.name.ifBlank { m.key }, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            m.name.ifBlank { m.key },
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                        )
                         Switch(
                             checked = m.enabled,
                             enabled = merchantEnabled && !state.demoActive && !state.saving,
@@ -2055,6 +2080,26 @@ fun SettingsScreen(
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                             modifier = Modifier.fillMaxWidth(),
                         )
+                        if (editing.documentsFetchSupported) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("Dokumente abrufen")
+                                    Text(
+                                        "Aktiviert den automatischen Abruf von Kontoauszügen/Postfachdokumenten beim Sync für diesen Zugang.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = editDocumentsFetch,
+                                    onCheckedChange = { editDocumentsFetch = it },
+                                )
+                            }
+                        }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(
                                 checked = editClearPin,
@@ -2073,13 +2118,21 @@ fun SettingsScreen(
                     }
                 },
                 confirmButton = {
+                    val detailsValid = editName.isNotBlank() && editLogin.isNotBlank()
+                    val fetchChanged = editing.documentsFetchSupported &&
+                        editDocumentsFetch != editing.documentsFetchEnabled
                     Button(
                         onClick = {
-                            onSaveBankEdit(editing.id, editName, editLogin, editPin, editClearPin)
+                            if (detailsValid) {
+                                onSaveBankEdit(editing.id, editName, editLogin, editPin, editClearPin)
+                            }
+                            if (fetchChanged) {
+                                onSaveBankDocumentsFetch(editing.id, editDocumentsFetch)
+                            }
                             editPin = ""
                             bankToEdit = null
                         },
-                        enabled = editName.isNotBlank() && editLogin.isNotBlank(),
+                        enabled = detailsValid || fetchChanged,
                     ) { Text("Speichern") }
                 },
                 dismissButton = {

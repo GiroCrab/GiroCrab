@@ -15,13 +15,14 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rusqlite::{OptionalExtension, params, params_from_iter};
+use rusqlite::{OptionalExtension, params_from_iter};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{
     ApiError, ApiErrorCode, ApiResult, ApiTransaction, MAX_PAGE, ShareScope, api_transaction,
     shared_account_ids, shared_text,
 };
+use crate::booking_category::{Assignment, Stamp, write_category};
 use crate::error::CoreError;
 use crate::models::TransactionSplitInput;
 use crate::vault::Vault;
@@ -116,7 +117,8 @@ struct SplitPartParam {
     #[serde(default)]
     uuid: Option<String>,
     amount_cents: i64,
-    /// Omitted = inherit the booking's category before splitting; `null` = uncategorized.
+    /// Omitted = keep the category of a retained `uuid`, or when first splitting inherit the
+    /// booking's category (a new part of a split booking gets none); `null` = uncategorized.
     #[serde(default, deserialize_with = "deserialize_tri_state")]
     category_id: Option<Option<i64>>,
     /// Omitted = preserve the existing note on a retained `uuid` (empty on a new part);
@@ -136,6 +138,9 @@ pub(super) struct SetSplitsParams {
     transaction_id: Option<i64>,
     #[serde(default)]
     parts: Option<Vec<SplitPartParam>>,
+    /// `split_state` of the booking as the client read it; omitted for a booking without parts.
+    #[serde(default)]
+    expected_split_state: Option<String>,
     /// Also replace a whole-booking category the user set by hand (`category_source == "manual"`).
     #[serde(default)]
     overwrite_manual: bool,
@@ -277,15 +282,6 @@ impl Vault {
         };
         let targets = targets(&db, scope, &ids)?;
         let tx = db.unchecked_transaction().map_err(CoreError::from)?;
-        let now = crate::dates::now_ms();
-        let mut update = tx
-            .prepare(
-                "UPDATE transactions SET category_id = ?1, rule_id = NULL,
-                        category_source = CASE WHEN ?1 IS NULL THEN 'none' ELSE 'manual' END,
-                        category_ms = ?3
-                  WHERE id = ?2",
-            )
-            .map_err(CoreError::from)?;
         let mut results = Vec::with_capacity(ids.len());
         for id in ids {
             let Some(t) = targets.get(&id) else {
@@ -302,9 +298,7 @@ impl Vault {
             } else if t.source == "manual" && !p.overwrite_manual {
                 "skipped_manual"
             } else {
-                update
-                    .execute(params![p.category_id, id, now])
-                    .map_err(CoreError::from)?;
+                write_category(&tx, id, Assignment::by_hand(p.category_id), Stamp::Edit)?;
                 "changed"
             };
             results.push(ApiEditResult {
@@ -314,7 +308,6 @@ impl Vault {
                 previous_source: Some(t.source),
             });
         }
-        drop(update);
         tx.commit().map_err(CoreError::from)?;
         Ok(ApiCategoryEdit {
             category_id: p.category_id,
@@ -422,18 +415,28 @@ impl Vault {
                 format!("transaction {transaction_id} is not shared"),
             ));
         };
+        // The edit replaces every part, so a client that has not seen the current split would
+        // discard parts, notes, tags or links nobody asked it to (#4049).
+        let current = crate::planning::split_state::of(&db, transaction_id)?;
+        if p.expected_split_state.unwrap_or_default() != current {
+            return Err(ApiError::new(
+                ApiErrorCode::Conflict,
+                "the split is not the one this edit is based on; read the booking again and pass its split_state as expected_split_state",
+            ));
+        }
         if !was_split && !parts.is_empty() && category_source == "manual" && !p.overwrite_manual {
             return Err(ApiError::invalid(
                 "booking has a manually set category; pass overwrite_manual: true to replace it with a split",
             ));
         }
-        // Existing part notes keyed by uuid so retained parts preserve withheld or masked notes.
-        let existing_notes: HashMap<String, String> = if was_split {
+        // Existing notes and categories keyed by uuid: retained parts keep what the client omits
+        // (#4096), also withheld or masked notes.
+        let existing_parts: HashMap<String, (String, Option<i64>)> = if was_split {
             let mut stmt = db
-                .prepare("SELECT uuid, note FROM transaction_splits WHERE transaction_id = ?1")
+                .prepare("SELECT uuid, note, category_id FROM transaction_splits WHERE transaction_id = ?1")
                 .map_err(CoreError::from)?;
             stmt.query_map([transaction_id], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                Ok((r.get(0)?, (r.get(1)?, r.get(2)?)))
             })
             .map_err(CoreError::from)?
             .collect::<Result<HashMap<_, _>, _>>()
@@ -470,16 +473,16 @@ impl Vault {
         }
         let mut splits = Vec::with_capacity(parts.len());
         for part in parts {
-            let existing = part.uuid.as_deref().and_then(|u| existing_notes.get(u));
+            let existing = part.uuid.as_deref().and_then(|u| existing_parts.get(u));
             let note = match part.note {
                 // Omitted: keep the stored note on a retained part (never wipe a withheld note).
-                None => existing.cloned().unwrap_or_default(),
+                None => existing.map(|(note, _)| note.clone()).unwrap_or_default(),
                 // Explicit `null`: clear.
                 Some(None) => String::new(),
                 // Explicit string: if the client echoed back the masked form of a retained part's
                 // note, keep the unmasked stored note instead of storing `[IBAN]` / `[number]`.
                 Some(Some(s)) => {
-                    if let Some(orig) = existing
+                    if let Some((orig, _)) = existing
                         && !scope.share_account_numbers
                         && shared_text(scope, scope.share_notes, orig).as_deref()
                             == Some(s.as_str())
@@ -498,7 +501,7 @@ impl Vault {
             splits.push(TransactionSplitInput {
                 uuid: part.uuid,
                 category_id: match part.category_id {
-                    None => inherited_category,
+                    None => existing.map_or(inherited_category, |(_, category)| *category),
                     Some(cat) => cat,
                 },
                 amount_cents: part.amount_cents,
@@ -513,13 +516,22 @@ impl Vault {
                     CoreError::NotFound { what } => ApiError::invalid(format!("unknown {what}")),
                     other => ApiError::from(other),
                 })?;
+            // Every save gives a new `split_state`, also one that changes nothing: an unchanged
+            // state would confirm a guessed note that is not shared.
+            db.execute(
+                "UPDATE transactions SET splits_ms = next_version_stamp(splits_ms) WHERE id = ?1",
+                [transaction_id],
+            )
+            .map_err(CoreError::from)?;
         }
         let booking = self
             .booking_by_id_visible(&db, transaction_id, &shared)?
             .ok_or_else(|| ApiError::new(ApiErrorCode::Internal, "internal error"))?;
         let flows = self.entry_flows(&db, std::slice::from_ref(&booking), Some(&shared))?;
+        let state =
+            crate::planning::split_state::load(&db, &[transaction_id])?.remove(&transaction_id);
         Ok((
-            api_transaction(scope, &booking, flows.get(&booking.id)),
+            api_transaction(scope, &booking, flows.get(&booking.id), state),
             changed,
         ))
     }

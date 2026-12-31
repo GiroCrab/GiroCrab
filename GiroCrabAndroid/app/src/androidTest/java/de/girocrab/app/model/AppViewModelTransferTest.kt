@@ -257,6 +257,43 @@ class AppViewModelTransferTest {
         assertEquals(2, vault.cancelCalls)
     }
 
+    /**
+     * The name check with the approval already open in the bank's app (#4464): the order may be out.
+     * It ends like an unknown outcome, and the next payment can start.
+     */
+    @Test
+    fun anUnclearCancelOfTheNameCheckEndsTheRun() {
+        val vm = AppViewModel()
+        val vault = TransferVault(
+            steps = listOf(
+                TransferStep.NeedsPayeeConfirmation(
+                    PayeeCheck(PayeeMatch.NO_MATCH, "Max Muster", "DE02120300000000202051", null, null, null),
+                ),
+                TransferStep.NeedsChallenge(challenge(ChallengeKind.CODE)),
+            ),
+            cancels = listOf(TransferCancel.Unknown("Ausgang unklar")),
+        )
+        vm.adoptOwnVault(snapshotWithAccount(), vault)
+
+        vm.startTransfer(draft())
+        await(vm)
+        assertNotNull("control: the name is asked", vm.state.value.transferPayee)
+        vm.cancelTransfer()
+        await(vm)
+
+        assertEquals("Ausgang unklar", vm.state.value.transferUnknown?.reason)
+        assertNull("no question left to send it after all", vm.state.value.transferPayee)
+        assertNull("asking again tells no more", vm.state.value.transferCancelNotice)
+        assertNull("and it is not a done deal", vm.state.value.transferDone)
+        assertEquals("the session is released", 1, vault.closes)
+
+        vm.dismissTransfer()
+        vm.startTransfer(draft())
+        await(vm)
+        assertNull("the next payment starts", vm.state.value.error)
+        assertEquals(2, vault.begins.size)
+    }
+
     /** A refusal from the core is the message the user sees — IBAN, amount, purpose, date. */
     @Test
     fun theCoresOwnRefusalIsShown() {
@@ -748,7 +785,6 @@ class AppViewModelTransferTest {
         override val accountNames: List<String> get() = listOf("Girokonto")
         override fun writeBackup(destPath: String, password: String) = unused("writeBackup")
 
-        override fun restoreBackup(backupPath: String, password: String) = unused("restoreBackup")
         override fun createOfflineAccount(name: String, kind: String, currency: String, openingCents: Long): Long =
             unused("createOfflineAccount")
         override fun checkpoint() = Unit
@@ -787,12 +823,14 @@ class AppViewModelTransferTest {
         override fun deleteCategory(categoryId: Long) = unused("deleteCategory")
 
         // 3.4 (#3148): die Auswertung hat ihren eigenen Test (`AppViewModelWriteTest`).
+        // Die Tresorübernahme lädt jedoch auch Monatskopf/Top-Kategorien; harmlos leer statt
+        // Exception, damit der Test nicht vom Abfangen einer nicht verdrahteten Methode abhängt.
         override fun cashflowByPeriod(
             granularity: CorePeriodGranularity,
             count: Int,
             accountIds: List<Long>?,
             respectInTotal: Boolean,
-        ): List<CorePeriodCashflow> = unused("cashflowByPeriod")
+        ): List<CorePeriodCashflow> = emptyList()
 
         override fun listCategoriesFilteredAmount(
             dateFrom: String?,
@@ -804,7 +842,19 @@ class AppViewModelTransferTest {
             amountMaxCents: Long?,
             tagIds: List<Long>,
             untaggedOnly: Boolean,
-        ): List<CoreCategory> = unused("listCategoriesFilteredAmount")
+        ): List<CoreCategory> = emptyList()
+
+        override fun uncategorizedFilteredAmount(
+            dateFrom: String?,
+            dateTo: String?,
+            accountIds: List<Long>,
+            checked: Boolean?,
+            direction: CoreBookingDirection,
+            amountMinCents: Long?,
+            amountMaxCents: Long?,
+            tagIds: List<Long>,
+            untaggedOnly: Boolean,
+        ): Long = 0L
 
         override fun setCategoryBudget(categoryId: Long, budgetCents: Long?) = unused("setCategoryBudget")
 
@@ -994,6 +1044,11 @@ class AppViewModelTransferTest {
                 recurringEpoch = before.recurringEpoch + 1,
                 vaultSession = before.vaultSession + 1,
                 flowTotalsLoading = true,
+                // #3148: die Übernahme startet auch die Kernabfrage für Monatskopf/Top-Kategorien.
+                // Sie ist noch nicht abgeschlossen (der Empfänger-Read blockiert den einen
+                // IO-Thread), deshalb ist das alte Ergebnis geleert und das Lade-Flag gesetzt.
+                streamCoreTotals = null,
+                streamCoreTotalsLoading = true,
             ),
             vm.state.value,
         )

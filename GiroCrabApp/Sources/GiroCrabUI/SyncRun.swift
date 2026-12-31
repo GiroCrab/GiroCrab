@@ -80,6 +80,11 @@ struct SyncRun: Equatable {
         updateOpen(id) { $0 = .failed(message: message) }
     }
 
+    /// Given up while its finished fetch was being stored (#4114): it is fetched, not skipped.
+    mutating func storedAfterAll(_ id: Int64, imported: Int?, detail: String?) {
+        update(id) { if case .skipped = $0 { $0 = .done(imported: imported, detail: detail) } }
+    }
+
     /// "Erneut versuchen" of a failed or skipped login: it waits again.
     /// False when it is open, fetched or not in this run.
     @discardableResult
@@ -91,6 +96,14 @@ struct SyncRun: Equatable {
         default:
             return false
         }
+    }
+
+    /// A login asked for by hand while the run goes on: it comes last, again after a failure or skip.
+    /// False when the run fetches or fetched it anyway.
+    mutating func add(_ id: Int64, name: String) -> Bool {
+        guard !contains(id) else { return retry(id) }
+        entries.append(SyncRunEntry(connectionID: id, name: name))
+        return true
     }
 
     /// "Alle abbrechen" or a lock for all logins: whatever is still open is skipped.

@@ -127,7 +127,7 @@ extension AppModel {
 
     func startBatch() {
         let draft = batchDraft.snapshot
-        startOrder(approving: { _ = batchDraft.rows }) { [self] in
+        startOrder(errorIn: \.transferError, approving: { _ = batchDraft.rows }) { [self] in
             if let gate = bankingGate(forAccount: draft.accountID) {
                 transferError = gate.message
                 return
@@ -162,13 +162,7 @@ extension AppModel {
             activeTransferIsBatch = true
             activeBatchRows = Set(draft.rows.map(\.id))
             activeTransfer = session
-            Task {
-                do {
-                    self.handleTransfer(try await session.start(), connection: connection)
-                } catch {
-                    self.finishTransfer(error: error)
-                }
-            }
+            sendOrder(session, connection: connection)
         } catch {
             transferError = describe(error)
         }

@@ -1,5 +1,6 @@
 package de.girocrab.app.model
 
+import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -43,20 +44,26 @@ import de.girocrab.app.ui.screens.CollectionLineDraft
 import de.girocrab.app.ui.screens.MAX_FILE_IMPORT_BYTES
 import de.girocrab.app.ui.screens.SepaTransferDraft
 import de.girocrab.app.ui.screens.StandingOrderDraft
+import de.girocrab.app.ui.screens.StreamCoreTotals
+import de.girocrab.app.ui.screens.depotHistoryCurrency
 import de.girocrab.app.ui.screens.formatFileImportNotice
 import de.girocrab.app.ui.screens.isValidIban
 import de.girocrab.app.ui.screens.resolveInitialImportTarget
 import de.girocrab.app.ui.screens.validateFileImportSize
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.Locale
 import java.time.LocalDate
+import java.time.YearMonth
+import java.time.temporal.ChronoUnit
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import uniffi.girocrab_core.CoreException
+import uniffi.girocrab_core.CategoryRole as CoreCategoryRole
 import uniffi.girocrab_core.fintsBuiltinProductIdAvailable
 import uniffi.girocrab_core.TransactionSplitInput as CoreSplitInput
 import uniffi.girocrab_core.ManualBookingSetup as CoreManualBookingSetup
@@ -170,6 +177,8 @@ data class AppUiState(
     val scope: Scope = Scope.All,
     val search: String = "",
     val filter: BookingFilter = BookingFilter(),
+    /** Category that the current search text itself selected; cleared again when the text stops naming it. */
+    val searchAppliedCategoryId: String? = null,
     /** Ausdrücklich gewählte Buchungs-Ids der Mehrfachauswahl (Long-Press in der Liste). */
     val selectedBookingIds: Set<String> = emptySet(),
     val error: String? = null,
@@ -353,6 +362,14 @@ data class AppUiState(
     val analyticsMonths: Int = 6,
     /** Wahr, solange ein eigener-Tresor-Reload läuft — der Screen zeigt Ladezustand statt Nullen. */
     val analyticsLoading: Boolean = false,
+    /**
+     * Monatskopf und Top-Kategorien der Buchungsansicht aus dem Kern (#3148): Monatssummen aus
+     * `cashflow_by_period` und Kategoriebeträge aus `list_categories_filtered_amount`.
+     * `null` = keine Kernantwort (auch im Demo-Modus) — nie Ersatzsummen aus Rohbeträgen.
+     */
+    val streamCoreTotals: StreamCoreTotals? = null,
+    /** Wahr, solange die Kernabfrage für [streamCoreTotals] läuft. */
+    val streamCoreTotalsLoading: Boolean = false,
     /** Steigt bei jeder Übernahme eines eigenen Tresor-Handles; UI-Drafts werden daran gebunden. */
     val vaultSession: Int = 0,
     /**
@@ -363,6 +380,19 @@ data class AppUiState(
     val currentVaultKey: String? = null,
     /** Steigt bei Tresorübernahme und nach jedem Bank-Schreibzugriff; der Screen-Effekt lädt neu. */
     val analyticsEpoch: Int = 0,
+    /** Echter Depot-Wertverlauf aus dem Kern (`depot_value_history_aggregate`, #3927). */
+    val depotHistory: List<DepotValuePoint> = emptyList(),
+    /** Gewähltes Zeitfenster in Tagen; `null` = Depotkarte nicht sichtbar, kein Kern-Abruf. */
+    val depotHistoryDays: Int? = null,
+    /** Scope, für den die angezeigte Depot-Historie geladen wurde; Wechsel leert sie sofort. */
+    val depotHistoryScopeKey: String? = null,
+    /** Währung der geladenen Depot-Historie (EUR bei Aggregaten gemischter Währungen). */
+    val depotHistoryCurrency: String = "EUR",
+    /** 4.7: crypto positions loaded from the core's crypto accounts. */
+    val cryptoPositions: List<CryptoPositionRow> = emptyList(),
+    val cryptoLoading: Boolean = false,
+    val cryptoRefreshing: Boolean = false,
+    val cryptoError: String? = null,
     /** What the last `apply_rule` from the editor changed; null until one ran. */
     val ruleApplied: Int? = null,
     /** Why that apply left matching bookings alone ("3 gesplittet, …", #2376); null = nothing or not asked. */
@@ -594,6 +624,8 @@ data class BackupUiState(
     val busy: Boolean = false,
     val problem: String? = null,
     val restoreFileName: String? = null,
+    /** Asked before a restore replaces the user's data (#4049); [AppViewModel.confirmRestore] answers. */
+    val restoreQuestion: RestoreQuestion? = null,
 )
 
 /**
@@ -727,6 +759,14 @@ class AppViewModel(
     private var awaitingRestoreDocument = false
     private var pendingRestoreFile: File? = null
 
+    /** A restore that waits for the answer to [BackupUiState.restoreQuestion]. */
+    private var pendingRestore: PendingRestore? = null
+
+    /** Counts background locks: one during the check drops the question, also once unlocked again. */
+    private var backgroundLockCount = 0
+
+    private class PendingRestore(val file: File, val password: String, val state: String?)
+
     /** Zwischenkopie der ausgewählten Tresordatei; der Kern migriert sie beim Öffnen in place. */
     private var pendingMergeFile: File? = null
     private var awaitingMergeDocument = false
@@ -837,10 +877,16 @@ class AppViewModel(
      * überschreiben (# CodeRabbit #3189 review).
      */
     @Volatile private var flowTotalsGen = 0
+    @Volatile private var streamTotalsGen = 0
+    var streamTotalsLoad: Job? = null
     @Volatile private var analyticsGen = 0
     @Volatile private var selectionKpiGen = 0
     /** Zählt die Händler-Historie-Reads: eine späte Antwort darf keine neuere Buchung überschreiben. */
     @Volatile private var merchantHistoryGen = 0
+    /** #3927: Zählt die Depotverlauf-Reads; eine späte Antwort gehört nicht in den neuen Tresor. */
+    @Volatile private var depotHistoryGen = 0
+    @Volatile private var cryptoPositionsGen = 0
+    @Volatile private var cryptoRefreshGen = 0
     /** 4.1a: Generation der Dokumentliste; ein älterer Filter darf keinen neueren Stand überschreiben. */
     @Volatile private var documentsGen = 0
     /** 4.1a: zuletzt angeforderter Filter, mit dem auch nach einem Write neu gelesen wird. */
@@ -994,6 +1040,8 @@ class AppViewModel(
             cancelOfflineAccountCreation()
             // Eine laufende Händler-Historie gehört zur vorherigen Buchung/Tresor.
             ++merchantHistoryGen
+            ++depotHistoryGen
+            ++cryptoRefreshGen
             // 4.8b: dasselbe für das Händler-Logo.
             invalidateMerchantLogoLocked()
             // Ein anderer Tresor heißt: der alte Abruf gehört niemandem mehr (#2660 review). Ohne
@@ -1035,7 +1083,7 @@ class AppViewModel(
             _state.update {
                 it.copy(
                     vaultState = VaultState.Own, vaultMayHoldRealData = true, loading = false,
-                    data = snapshot, scope = Scope.All, filter = BookingFilter(), search = "", error = null,
+                    data = snapshot, scope = Scope.All, filter = BookingFilter(), search = "", searchAppliedCategoryId = null, error = null,
                     selectedBookingIds = emptySet(),
                     currentVaultKey = vaultKey,
                     // Ein anderer Tresor-Handle beginnt mit leerem Belegzustand; entschlüsselte
@@ -1047,6 +1095,10 @@ class AppViewModel(
                     documentConnectionAccountIds = if (sameHandle) it.documentConnectionAccountIds else emptyList(),
                     documentConnectionAccountIdsFor = if (sameHandle) it.documentConnectionAccountIdsFor else null,
                     documentsLoadedGen = if (sameHandle) it.documentsLoadedGen else 0,
+                    cryptoPositions = if (sameHandle) it.cryptoPositions else emptyList(),
+                    cryptoLoading = if (sameHandle) it.cryptoLoading else false,
+                    cryptoRefreshing = if (sameHandle) it.cryptoRefreshing else false,
+                    cryptoError = if (sameHandle) it.cryptoError else null,
                     // Ein anderer Tresor-Handle beginnt mit einem leeren Beleg-Abzeichen.
                     unseenDocuments = if (sameHandle) it.unseenDocuments else 0,
                     backgroundLocked = locked || it.backgroundLocked,
@@ -1066,7 +1118,12 @@ class AppViewModel(
                     analyticsBudgetProgress = emptyList(),
                     selectionKpi = null,
                     flowTotals = null,
+                    streamCoreTotals = null, streamCoreTotalsLoading = false,
                     merchantHistory = null,
+                    depotHistory = emptyList(),
+                    depotHistoryDays = null,
+                    depotHistoryScopeKey = null,
+                    depotHistoryCurrency = "EUR",
                     merchantLogo = null,
                     splitShownCents = null,
                     categorySuggestions = emptyMap(),
@@ -1092,6 +1149,7 @@ class AppViewModel(
         reloadSplitShownCents()
         reloadCategorySuggestions()
         loadKnownRecipients(vault)
+        loadDepotHistory()
         if (vault != null) reloadOfflineAccountIds(vault)
         else _state.update { it.copy(offlineAccountIds = emptySet()) }
     }
@@ -1236,7 +1294,12 @@ class AppViewModel(
                 // der Kern kennt keinen Konto-Scope, iOS zeigt die Budgetkarte bewusst ungescoped.
                 val budgetProgress = vault.listCategoryBudgetProgress(today.year, today.monthValue)
                 val categoryAmounts = categories.map(::categoryAmount).toMutableList()
-                val uncategorizedRow = vault.listCategoriesFilteredAmount(
+                // „Ohne Kategorie“ direkt aus dem Kern mit denselben Regeln (Filter,
+                // Richtung, Fenster, Erstattungen) wie die Kategorie-Summen — nicht als
+                // Differenz zum Cashflow (# CodeRabbit #3189 review). Der Kern liefert diese
+                // NULL-Kategorie-Summe nicht als ID-0-Zeile von list_categories_filtered_amount,
+                // sondern über das eigene Aggregat uncategorized_filtered_amount (#4102 review).
+                val uncategorized = abs(vault.uncategorizedFilteredAmount(
                     dateFrom = periodStart.toString(),
                     // Dieselbe Obergrenze wie die Kategorie-Query (Monatsende).
                     dateTo = today.withDayOfMonth(today.lengthOfMonth()).toString(),
@@ -1246,14 +1309,8 @@ class AppViewModel(
                     amountMinCents = null,
                     amountMaxCents = null,
                     tagIds = emptyList(),
-                    // „Ohne Kategorie" direkt aus dem Kern mit denselben Regeln (Filter,
-                    // Richtung, Fenster, Erstattungen) wie die Kategorie-Summen — nicht als
-                    // Differenz zum Cashflow (# CodeRabbit #3189 review).
-                    untaggedOnly = true,
-                )
-                val uncategorized =
-                    uncategorizedRow.filter { it.id == 0L }
-                        .sumOf { abs(it.ownTotalCents) }
+                    untaggedOnly = false,
+                ))
                 if (uncategorized > 0) {
                     categoryAmounts += CategoryAmount(
                         id = "", name = "Ohne Kategorie", colorHex = 0xFF607D8B,
@@ -1414,7 +1471,10 @@ class AppViewModel(
             val discard = onlyWhileNoRealData && _state.value.vaultMayHoldRealData
             if (!discard) {
                 ++flowTotalsGen
+                ++streamTotalsGen
                 ++merchantHistoryGen
+                ++depotHistoryGen
+                ++cryptoRefreshGen
                 ++documentsGen
                 clearPreviewFilesLocked()
                 ++splitShownGen
@@ -1473,11 +1533,17 @@ class AppViewModel(
                     analyticsBudgetProgress = emptyList(),
                     selectionKpi = null,
                     flowTotals = null, flowTotalsLoading = false,
+                    streamCoreTotals = null, streamCoreTotalsLoading = false,
                     merchantHistory = null,
                     merchantLogo = null,
+                    depotHistory = emptyList(),
+                    cryptoPositions = emptyList(),
+                    cryptoLoading = false,
+                    cryptoRefreshing = false,
+                    cryptoError = null,
                     splitShownCents = null,
                     categorySuggestions = demoSuggestions,
-                    scope = Scope.All, filter = BookingFilter(), search = "", error = null,
+                    scope = Scope.All, filter = BookingFilter(), search = "", searchAppliedCategoryId = null, error = null,
                     selectedBookingIds = emptySet(),
                     transferBusy = false, transferChallenge = null, transferPayee = null,
                     transferInstantDeclined = null, transferUnknown = null,
@@ -1562,6 +1628,9 @@ class AppViewModel(
             pendingBackgroundLock = true
             return
         }
+        // The question would stay usable above the lock screen (#4478 review).
+        if (pendingRestore != null) cancelBackupRestore()
+        ++backgroundLockCount
         _state.update { it.copy(backgroundLocked = true) }
     }
 
@@ -1580,6 +1649,7 @@ class AppViewModel(
         // cancellation — the bank is told nothing here.
         retireTransfer()
         retireSync()
+        if (pendingRestore != null) cancelBackupRestore()
         // Order matters: the handle has to go before the state, because closing fails when the
         // core no longer answers and the lock must not depend on it. The vault file is replaced by
         // "Wiederherstellen" right after this call — an open handle would still hold it.
@@ -2263,8 +2333,9 @@ class AppViewModel(
 
     @MainThread
     fun cancelBackupRestore() {
-        val staged = pendingRestoreFile ?: return
+        val staged = pendingRestoreFile ?: pendingRestore?.file ?: return
         pendingRestoreFile = null
+        pendingRestore = null
         staged.delete()
         finishBackup()
     }
@@ -2274,24 +2345,47 @@ class AppViewModel(
         val staged = pendingRestoreFile ?: return null
         pendingRestoreFile = null
         _backup.update { it.copy(restoreFileName = null) }
+        return runRestore(PendingRestore(staged, password, state = null))
+    }
 
-        return runBackup("Sicherung ließ sich nicht einspielen") {
-            val vault = ownVault
+    /** The user confirmed [BackupUiState.restoreQuestion]. */
+    @MainThread
+    fun confirmRestore(): Job? {
+        val request = pendingRestore ?: return null
+        pendingRestore = null
+        _backup.update { it.copy(restoreQuestion = null) }
+        return runRestore(request)
+    }
+
+    private fun runRestore(request: PendingRestore): Job = runBackup("Sicherung ließ sich nicht einspielen") {
+        val vault = ownVault
+        val locksBefore = backgroundLockCount
+        try {
+            if (vault == null) return@runBackup "Kein Tresor geöffnet — Wiederherstellen nicht möglich."
+            var question: RestoreQuestion? = null
             try {
-                if (vault == null) return@runBackup "Kein Tresor geöffnet — Wiederherstellen nicht möglich."
-                try {
-                    writeLock.withLock {
-                        withContext(ioDispatcher) { vault.restoreBackup(staged.path, password) }
+                question = writeLock.withLock {
+                    withContext(ioDispatcher) {
+                        restoreOrAsk(request.state, vault::restorePreview) { state ->
+                            vault.restoreConfirmedBackup(request.file.path, request.password, state)
+                        }
                     }
-                } finally {
-                    // Der Kern kann die Datenbank bereits verändert haben, wenn er einen Fehler
-                    // meldet (#2706). Den betroffenen Tresor schließen und beim Entsperren neu lesen.
-                    if (ownVault === vault) lock()
                 }
-                null
             } finally {
-                staged.delete()
+                // Der Kern kann die Datenbank bereits verändert haben, wenn er einen Fehler
+                // meldet (#2706). Den betroffenen Tresor schließen und beim Entsperren neu lesen.
+                if (question == null && ownVault === vault) lock()
             }
+            // Locked meanwhile, also in the background: the restore has to be started again.
+            if (question != null && ownVault === vault && !_state.value.backgroundLocked &&
+                backgroundLockCount == locksBefore
+            ) {
+                pendingRestore = PendingRestore(request.file, request.password, question.preview.state)
+                _backup.update { it.copy(restoreQuestion = question) }
+            }
+            null
+        } finally {
+            if (pendingRestore == null) request.file.delete()
         }
     }
 
@@ -2749,6 +2843,7 @@ class AppViewModel(
                     pruneSelection()
                     reloadOfflineAccountIds(vault)
                     loadKnownRecipients(vault)
+                    loadDepotHistory()
                     if (_state.value.analyticsCashflow.isNotEmpty() && _state.value.vaultState == VaultState.Own) {
                         reloadAnalytics(_state.value.analyticsMonths)
                     }
@@ -2835,7 +2930,7 @@ class AppViewModel(
     }
 
     private fun finishBackup(problem: String? = null) {
-        _backup.update { it.copy(busy = false, problem = problem ?: it.problem, restoreFileName = null) }
+        _backup.update { it.copy(busy = false, problem = problem ?: it.problem, restoreFileName = null, restoreQuestion = null) }
     }
 
     private fun reportInterruptedPicker(uri: Uri?) {
@@ -2853,7 +2948,8 @@ class AppViewModel(
         } catch (e: Exception) {
             problem = "$failure (${e.javaClass.simpleName}: ${e.message})."
         } finally {
-            finishBackup(problem)
+            // An open question keeps the restore going, no other backup may start meanwhile.
+            if (pendingRestore == null) finishBackup(problem)
         }
     }
 
@@ -2892,6 +2988,7 @@ class AppViewModel(
             // Die Empfänger gehören zum geschlossenen Tresor (#2401) - nicht in den nächsten zeigen.
             // Dasselbe für wiederkehrende Zahlungen: ein anderer Tresor darf keine Serien erben.
             ++merchantHistoryGen
+            ++depotHistoryGen
             invalidateMerchantLogoLocked()
             // Das Logo gehört zur Sitzung des Tresors, nicht in den nächsten.
             merchantLogoCache.clear()
@@ -2904,6 +3001,8 @@ class AppViewModel(
                 it.copy(
                     knownRecipients = emptyList(),
                     merchantHistory = null,
+                    depotHistory = emptyList(),
+                    depotHistoryDays = null,
                     merchantLogo = null,
                     recurring = emptyList(),
                     recoveryKey = null,
@@ -2936,6 +3035,8 @@ class AppViewModel(
         pendingCollectionExport = null
         pendingRestoreFile?.delete()
         pendingRestoreFile = null
+        pendingRestore?.file?.delete()
+        pendingRestore = null
         pendingMergeFile?.delete()
         pendingMergeFile = null
         synchronized(recipientLock) { discardActiveMergeStage() }
@@ -2974,22 +3075,51 @@ class AppViewModel(
     }
 
     fun setSearch(text: String) {
-        _state.update { it.copy(search = text, selectedBookingIds = emptySet()) }
+        val state = _state.value
+        val derived = SearchQueryParser.analyze(text, state.data.categories).categoryId
+        val applied = state.searchAppliedCategoryId
+        val userCategory = applied == null &&
+            (state.filter.categoryId != null || state.filter.uncategorizedOnly)
+        val nextCategory = when {
+            userCategory -> state.filter.categoryId
+            else -> derived
+        }
+        val nextApplied = if (!userCategory && nextCategory != null && nextCategory == derived) derived else null
+        _state.update { s ->
+            s.copy(
+                search = text,
+                filter = if (nextCategory != s.filter.categoryId) s.filter.copy(categoryId = nextCategory) else s.filter,
+                searchAppliedCategoryId = nextApplied,
+                selectedBookingIds = emptySet(),
+            )
+        }
         refreshSelectionKpi()
+        if (nextCategory != state.filter.categoryId) {
+            reloadFlowTotals()
+            reloadSplitShownCents()
+        }
     }
 
     fun setRecoveryKey(key: String?) = _state.update { it.copy(recoveryKey = key) }
 
     /** Wie iOS: selection_flow hängt an Konten und Zeitraum, nicht an der lokalen Suche. */
     fun setFilter(filter: BookingFilter) {
-        _state.update { it.copy(filter = filter, selectedBookingIds = emptySet()) }
+        _state.update { s ->
+            val categoryChanged = filter.categoryId != s.filter.categoryId ||
+                filter.uncategorizedOnly != s.filter.uncategorizedOnly
+            s.copy(
+                filter = filter,
+                searchAppliedCategoryId = if (categoryChanged) null else s.searchAppliedCategoryId,
+                selectedBookingIds = emptySet(),
+            )
+        }
         refreshSelectionKpi()
         reloadFlowTotals()
         reloadSplitShownCents()
     }
 
     fun resetFilter() {
-        _state.update { it.copy(filter = BookingFilter(), search = "", selectedBookingIds = emptySet()) }
+        _state.update { it.copy(filter = BookingFilter(), search = "", searchAppliedCategoryId = null, selectedBookingIds = emptySet()) }
         refreshSelectionKpi()
         reloadFlowTotals()
         reloadSplitShownCents()
@@ -3000,6 +3130,7 @@ class AppViewModel(
         refreshSelectionKpi()
         reloadFlowTotals()
         reloadSplitShownCents()
+        loadDepotHistory()
     }
 
     fun selectGroup(groupId: String) {
@@ -3007,6 +3138,7 @@ class AppViewModel(
         refreshSelectionKpi()
         reloadFlowTotals()
         reloadSplitShownCents()
+        loadDepotHistory()
     }
 
     fun selectAccount(accountId: String) {
@@ -3014,6 +3146,7 @@ class AppViewModel(
         refreshSelectionKpi()
         reloadFlowTotals()
         reloadSplitShownCents()
+        loadDepotHistory()
     }
 
     /** Long-Press/erkannter Tap: die Buchung kommt zur Auswahl hinzu oder fällt heraus. */
@@ -3072,6 +3205,10 @@ class AppViewModel(
      * gewechselt haben —iOS hält die Flow einer Ansicht ebenfalls an deren Kontext.
      */
     fun reloadFlowTotals() {
+        // Monatskopf und Top-Kategorien hängen an denselben Hook-Punkten wie die Panel-Summen:
+        // Tresorübernahme, Filter-/Kontoauswahl und Buchungsänderungen (Write/Import) müssen alle
+        // die Kernwerte nachziehen, damit kein veralteter Monatskopf neben neuen Zeilen steht.
+        reloadStreamTotals()
         val vault = ownVault
         val state = _state.value
         val own = vault != null && state.vaultState == VaultState.Own
@@ -3102,7 +3239,7 @@ class AppViewModel(
             val flow = try {
                 vault.selectionFlow(ids, from, to)
             } catch (e: Exception) {
-                // Kein Fehlerbanner: die Ansicht fällt auf die lokale Summe zurück; ein
+                // Kein Fehlerbanner: die Ansicht sagt, dass die Summen fehlen; ein
                 // abgebrochener/alternativer Handle darf keine alten Werte publizieren.
                 null
             }
@@ -3112,6 +3249,148 @@ class AppViewModel(
                 if (current) _state.update { it.copy(flowTotals = flow, flowTotalsLoading = false) }
             }
         }
+    }
+
+    /**
+     * Monatskopf und Top-Kategorien der Buchungsansicht aus dem Kern (#3148), wie die
+     * Auswertungsseite: `cashflow_by_period` für die Monatssummen und
+     * `list_categories_filtered_amount` für die Kategoriebeträge. Der Kern berücksichtigt
+     * Splitteile, Umbuchungen zwischen eigenen Konten und Kategorierollen. Eine fehlgeschlagene
+     * Kernabfrage lässt [AppUiState.streamCoreTotals] auf `null` statt Ersatzsummen zu zeigen.
+     */
+    fun reloadStreamTotals() {
+        val vault = ownVault
+        val state = _state.value
+        val own = vault != null && state.vaultState == VaultState.Own
+        val gen = synchronized(recipientLock) {
+            ++streamTotalsGen
+            _state.update { it.copy(streamCoreTotals = null, streamCoreTotalsLoading = own) }
+            streamTotalsGen
+        }
+        if (!own || vault == null) return
+        val ids = state.scopedAccountIds.map(::coreId)
+        // Eine leere Auswahl heißt im Kern „alle Konten“; für eine leere Gruppe gilt 0.
+        if (ids.isEmpty()) {
+            synchronized(recipientLock) {
+                val current = gen == streamTotalsGen &&
+                    _state.value.vaultState == VaultState.Own && ownVault === vault
+                if (current) _state.update {
+                    it.copy(
+                        streamCoreTotals = StreamCoreTotals(emptyMap(), emptyList()),
+                        streamCoreTotalsLoading = false,
+                    )
+                }
+            }
+            return
+        }
+        val filter = state.filter
+        // `cashflow_by_period` liefert nur die letzten `count` Monate bis zum laufenden Monat
+        // (Kern begrenzt count auf 1..60); ältere Monate bleiben ohne Kernantwort.
+        val earliest = filterBookings(state.copy(search = ""))
+            .minOfOrNull { YearMonth.from(it.bookingDate) }
+        val count = (earliest?.let { ChronoUnit.MONTHS.between(it, YearMonth.now()).toInt() + 1 } ?: 1)
+            .coerceIn(1, 60)
+        streamTotalsLoad?.cancel()
+        streamTotalsLoad = viewModelScope.launch(ioDispatcher) {
+            val outcome = try {
+                val cashflow = vault.cashflowByPeriod(
+                    granularity = CorePeriodGranularity.MONTH,
+                    count = count,
+                    accountIds = ids,
+                    respectInTotal = false,
+                )
+                // `untaggedOnly` ist ein Tag-Filter und darf nie für `filter.uncategorizedOnly`
+                // (fehlende Kategorie) benutzt werden (#4102 review): der Tag-Filter bleibt
+                // unabhängig über `tagIds` erhalten.
+                val tagIds = filter.tagId?.let { listOf(coreId(it)) } ?: emptyList()
+                // „Ohne Kategorie“ nur ohne ausgewählte Kategorie abfragen; bei gewählter
+                // Kategorie würde das Aggregat sonst unabhängig von `coreStreamCategories`
+                // fremde unkategorisierte Beträge anhängen (# CodeRabbit #4102 review).
+                // Der unabhängige Tag-Filter bleibt über `tagIds` erhalten.
+                val includeUncategorized = filter.direction != Direction.Income && filter.categoryId == null
+                val uncategorized = if (includeUncategorized) {
+                    abs(vault.uncategorizedFilteredAmount(
+                        dateFrom = filter.from?.toString(),
+                        dateTo = filter.to?.toString(),
+                        accountIds = ids,
+                        checked = null,
+                        direction = CoreBookingDirection.EXPENSE,
+                        amountMinCents = filter.minCents,
+                        amountMaxCents = filter.maxCents,
+                        tagIds = tagIds,
+                        untaggedOnly = false,
+                    ))
+                } else 0L
+                val categories = when {
+                    filter.direction == Direction.Income -> mutableListOf()
+                    // Bei „ohne Kategorie“ gehören keine kategorisierten Zeilen in die
+                    // Top-Kategorien; nur der unkategorisierte Betrag aus dem Kern wird gezeigt.
+                    filter.uncategorizedOnly -> mutableListOf()
+                    else -> coreStreamCategories(
+                        vault.listCategoriesFilteredAmount(
+                            dateFrom = filter.from?.toString(),
+                            dateTo = filter.to?.toString(),
+                            accountIds = ids,
+                            checked = null,
+                            direction = CoreBookingDirection.EXPENSE,
+                            amountMinCents = filter.minCents,
+                            amountMaxCents = filter.maxCents,
+                            tagIds = tagIds,
+                            untaggedOnly = false,
+                        ),
+                        filter,
+                    )
+                }
+                if (includeUncategorized && uncategorized > 0) {
+                    // „Ohne Kategorie“ aus dem unterstützten Kern-Aggregat mit denselben
+                    // Filtern wie die Auswertungsseite (#3189, #4102 review), nicht als
+                    // Differenz zum Cashflow und nicht über eine nie gelieferte ID-0-Zeile.
+                    categories += CategoryAmount(
+                        id = "", name = "Ohne Kategorie", colorHex = 0xFF607D8B,
+                        monthlyBudgetCents = null, amountCents = uncategorized,
+                    )
+                }
+                Result.success(
+                    StreamCoreTotals(
+                        monthlyFlows = cashflow.mapNotNull { row ->
+                            runCatching { YearMonth.parse(row.key) }.getOrNull()
+                                ?.let { it to FlowTotals(row.incomeCents, row.expenseCents) }
+                        }.toMap(),
+                        topCategories = categories,
+                    ),
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+            synchronized(recipientLock) {
+                if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own ||
+                    gen != streamTotalsGen
+                ) {
+                    return@launch
+                }
+                _state.update {
+                    it.copy(
+                        streamCoreTotals = outcome.getOrNull(),
+                        streamCoreTotalsLoading = false,
+                    )
+                }
+            }
+        }
+    }
+
+    /** Filtert die Kern-Kategoriezeilen nur nach den für `list_categories_filtered_amount` nicht
+     * unterstützten App-Filtern; Beträge und Rollen bleiben unverändert vom Kern. */
+    private fun coreStreamCategories(rows: List<CoreCategory>, filter: BookingFilter): MutableList<CategoryAmount> {
+        val categoryId = filter.categoryId?.toLongOrNull()
+        return rows.asSequence()
+            // Neutral-Rolle ist im Kern eine Umbuchung (FlowKind::Transfer) und keine Ausgabe.
+            .filter { it.effectiveRole != CoreCategoryRole.NEUTRAL }
+            .filter { categoryId == null || it.id == categoryId }
+            .map(::categoryAmount)
+            .filter { it.amountCents > 0 }
+            .toMutableList()
     }
 
     // ---- Dokumente lesen (Block 4.1a) ----
@@ -3559,6 +3838,60 @@ class AppViewModel(
         return job
     }
 
+    /**
+     * 4.1: Export stored documents into a folder tree chosen through SAF. The core writes the
+     * year/document structure into a private cache directory; the cache is then copied into the
+     * chosen tree and deleted. Links/references are skipped by the core because they have no file.
+     */
+    fun exportDocuments(app: Context, treeUri: Uri, docIds: List<Long>, subfolder: String): Job? {
+        val state = _state.value
+        if (state.vaultState != VaultState.Own) return null
+        val vault = ownVault ?: return null
+        if (state.privacyMode || state.backgroundLocked) {
+            _state.update { it.copy(notice = "Belege werden im Datenschutzmodus nicht exportiert.") }
+            return null
+        }
+        val label = subfolder.trim()
+        val job = viewModelScope.launch {
+            val dir = File(app.cacheDir, "document-export").let { root ->
+                File(root, java.util.UUID.randomUUID().toString()).apply { mkdirs() }
+            }
+            try {
+                val exported = withContext(ioDispatcher) {
+                    val current = _state.value
+                    if (
+                        ownVault !== vault || current.vaultState != VaultState.Own ||
+                        current.privacyMode || current.backgroundLocked
+                    ) {
+                        throw IllegalStateException("Export nicht mehr erlaubt.")
+                    }
+                    val count = vault.exportDocuments(dir.absolutePath, docIds, label)
+                    val copied = copyDocumentTree(app.contentResolver, treeUri, dir)
+                    if (copied.toLong() != count) {
+                        throw IOException("Export unvollständig: $copied von $count Dateien kopiert.")
+                    }
+                    count
+                }
+                val target = if (label.isEmpty()) "" else " nach „$label“"
+                _state.update { it.copy(notice = "$exported Belege$target exportiert.") }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val current = _state.value
+                if (ownVault === vault && current.vaultState == VaultState.Own) {
+                    _state.update { it.copy(notice = errorText("Belege exportieren", e)) }
+                }
+            } finally {
+                runCatching { dir.deleteRecursively() }
+                dir.parentFile?.let { parent ->
+                    if (parent.list().isNullOrEmpty()) runCatching { parent.delete() }
+                }
+            }
+        }
+        lastWrite = job
+        return job
+    }
+
     /** Merkt eine Vorschau; über [MAX_RETAINED_PREVIEWS] hinaus fliegt die älteste freie Datei. */
     private fun rememberPreviewFileLocked(file: File) {
         previewFiles.remove(file)
@@ -3771,6 +4104,221 @@ class AppViewModel(
                         it.copy(splitShownCents = cents?.mapKeys { (id, _) -> id.toString() })
                     }
                 }
+            }
+        }
+    }
+
+    /** Setzt das Zeitfenster der Depotkarte; `null` = Karte nicht sichtbar (kein Kern-Abruf). */
+    fun setDepotHistoryDays(days: Int?) {
+        var changed = false
+        synchronized(recipientLock) {
+            if (_state.value.depotHistoryDays != days) {
+                changed = true
+                ++depotHistoryGen
+                _state.update {
+                    it.copy(
+                        depotHistoryDays = days, depotHistory = emptyList(),
+                        depotHistoryScopeKey = null,
+                    )
+                }
+            }
+        }
+        if (changed && days != null) loadDepotHistory()
+    }
+
+    /** 4.7: loads all crypto positions from the core's crypto accounts. */
+    fun loadCryptoPositions() {
+        val vault = ownVault?.takeIf { _state.value.vaultState == VaultState.Own }
+        val gen = synchronized(recipientLock) {
+            ++cryptoPositionsGen
+            cryptoPositionsGen
+        }
+        if (vault == null) {
+            _state.update { it.copy(cryptoPositions = emptyList(), cryptoLoading = false, cryptoError = null) }
+            return
+        }
+        _state.update { it.copy(cryptoLoading = true, cryptoError = null) }
+        lastWrite = viewModelScope.launch(ioDispatcher) {
+            val outcome = runCatching {
+                vault.listCryptoAccountIds().flatMap { vault.listCryptoPositions(it) }
+            }
+            synchronized(recipientLock) {
+                if (cleared || gen != cryptoPositionsGen || ownVault !== vault ||
+                    _state.value.vaultState != VaultState.Own
+                ) {
+                    return@launch
+                }
+                outcome.fold(
+                    onSuccess = { rows ->
+                        _state.update { it.copy(cryptoPositions = rows, cryptoLoading = false) }
+                    },
+                    onFailure = { e ->
+                        _state.update {
+                            it.copy(
+                                cryptoPositions = emptyList(),
+                                cryptoLoading = false,
+                                cryptoError = errorText("Krypto-Positionen", e),
+                            )
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    /** 4.7: creates or updates a crypto position, creating a crypto account if needed. */
+    fun saveCryptoPosition(
+        initial: CryptoPositionRow?,
+        symbol: String,
+        quantity: Double,
+        purchasePriceEur: Double?,
+    ) {
+        val cleanSymbol = symbol.trim().uppercase()
+        if (cleanSymbol.isEmpty() || quantity <= 0.0) {
+            _state.update { it.copy(error = "Krypto-Position braucht Symbol und Menge größer 0.") }
+            return
+        }
+        writeThrough(
+            "Krypto-Position speichern",
+            { it },
+            onResult = { if (it) loadCryptoPositions() },
+        ) { v ->
+            val accountId = initial?.accountId?.toLongOrNull()
+                ?: v.listCryptoAccountIds().firstOrNull()
+                ?: v.createCryptoAccount("Krypto")
+            v.saveCryptoPosition(accountId, initial?.symbol, cleanSymbol, quantity, purchasePriceEur)
+        }
+    }
+
+    /** 4.7: deletes one crypto position from its crypto account. */
+    fun deleteCryptoPosition(position: CryptoPositionRow) {
+        val accountId = position.accountId.toLongOrNull() ?: return
+        writeThrough(
+            "Krypto-Position löschen",
+            { it },
+            onResult = { if (it) loadCryptoPositions() },
+        ) { v -> v.deleteCryptoPosition(accountId, position.symbol) }
+    }
+
+    /** 4.7: refreshes crypto prices and reloads the positions afterwards. */
+    fun refreshCryptoPrices() {
+        val vault = ownVault?.takeIf { _state.value.vaultState == VaultState.Own } ?: return
+        val gen = synchronized(recipientLock) {
+            val g = ++cryptoRefreshGen
+            _state.update { it.copy(cryptoRefreshing = true) }
+            g
+        }
+        lastWrite = viewModelScope.launch(ioDispatcher) {
+            val outcome = runCatching { vault.refreshCryptoPrices() }
+            val refreshed = if (outcome.isSuccess) runCatching { vault.snapshot() }.getOrNull() else null
+            synchronized(recipientLock) {
+                if (refreshed != null && ownVault === vault) {
+                    ownSnapshot = refreshed
+                }
+                if (cleared || gen != cryptoRefreshGen || ownVault !== vault ||
+                    _state.value.vaultState != VaultState.Own
+                ) {
+                    return@launch
+                }
+                outcome.fold(
+                    onSuccess = { result ->
+                        val notice = when {
+                            result.error != null -> "Krypto-Kurse: ${result.error}"
+                            result.unknown.isNotEmpty() -> {
+                                val unknown = result.unknown.joinToString(", ")
+                                "${result.updated} Krypto-Kurse aktualisiert; unbekannt: $unknown"
+                            }
+                            else -> "${result.updated} Krypto-Kurse aktualisiert."
+                        }
+                        _state.update {
+                            it.copy(
+                                cryptoRefreshing = false,
+                                notice = notice,
+                                data = refreshed ?: it.data,
+                            )
+                        }
+                    },
+                    onFailure = { e ->
+                        _state.update {
+                            it.copy(
+                                cryptoRefreshing = false,
+                                notice = errorText("Krypto-Kurse", e),
+                            )
+                        }
+                    },
+                )
+            }
+            if (!cleared && ownVault === vault && _state.value.vaultState == VaultState.Own) {
+                loadCryptoPositions()
+            }
+        }
+    }
+
+    /**
+     * #3927: echter Depotwertverlauf aus dem Kern (`Vault::depot_value_history_aggregate`).
+     * Nur für das sichtbare Zeitfenster der Depotkarte; ohne ausdrücklichen Konto-Scope zählt
+     * der Kern alle Depots des Gesamtstands (inklusive Archiv-Abschneidung), bei einem
+     * Gruppen-Scope die Konten dieser Gruppe und bei einem Konto nur dieses. Ein Scope ohne
+     * auflösbare Depot-Konten löscht die Kurve statt auf alle Depots zurückzufallen. Handle,
+     * Modus, Generation und Veröffentlichung laufen gemeinsam unter [recipientLock], damit ein
+     * Tresorwechsel zwischen Prüfung und Update keine Kurve des vorherigen Tresors stehen lässt.
+     */
+    fun loadDepotHistory() {
+        var gen = 0
+        var current: OwnVault? = null
+        val state = synchronized(recipientLock) {
+            val s = _state.value
+            val own = ownVault != null && s.vaultState == VaultState.Own
+            gen = ++depotHistoryGen
+            current = ownVault.takeIf { own }
+            s
+        }
+        if (current == null) {
+            _state.update { it.copy(depotHistory = emptyList(), depotHistoryScopeKey = null) }
+            return
+        }
+        val days = state.depotHistoryDays
+        if (days == null) {
+            _state.update { it.copy(depotHistory = emptyList(), depotHistoryScopeKey = null) }
+            return
+        }
+        val scopeIds = state.scopedAccountIds
+        val accountIds = when (val scope = state.scope) {
+            Scope.All -> emptyList()
+            is Scope.Group -> scopeIds.mapNotNull(String::toLongOrNull)
+            is Scope.OneAccount -> listOfNotNull(scope.accountId.toLongOrNull())
+        }
+        if (state.scope != Scope.All && (accountIds.size != scopeIds.size || accountIds.isEmpty())) {
+            _state.update { it.copy(depotHistory = emptyList(), depotHistoryScopeKey = null) }
+            return
+        }
+        val currency = depotHistoryCurrency(state.data, state.scope)
+        val scopeKey = when (val sc = state.scope) {
+            Scope.All -> "all"
+            is Scope.Group -> "group:${sc.groupId}"
+            is Scope.OneAccount -> "account:${sc.accountId}"
+        }
+        if (state.depotHistoryScopeKey != scopeKey) {
+            _state.update {
+                it.copy(
+                    depotHistory = emptyList(), depotHistoryScopeKey = scopeKey,
+                    depotHistoryCurrency = currency,
+                )
+            }
+        }
+        val owner = current ?: return
+        viewModelScope.launch(ioDispatcher) {
+            val outcome = runCatching { owner.depotValueHistory(accountIds, days.coerceAtLeast(0)) }
+            synchronized(recipientLock) {
+                if (cleared || gen != depotHistoryGen || ownVault !== owner ||
+                    _state.value.vaultState != VaultState.Own
+                ) {
+                    return@synchronized
+                }
+                outcome.fold(
+                    onSuccess = { rows -> _state.update { it.copy(depotHistory = rows, depotHistoryScopeKey = scopeKey, depotHistoryCurrency = currency) } },
+                    onFailure = { e -> _state.update { it.copy(depotHistory = emptyList(), depotHistoryScopeKey = null, error = errorText("Depotverlauf", e)) } },
+                )
             }
         }
     }
@@ -4212,11 +4760,20 @@ class AppViewModel(
 
     // ---- Editing (categories, tags, notes, rules) ----
 
+    private fun reconcileSearchCategory(s: AppUiState): AppUiState {
+        val applied = s.searchAppliedCategoryId ?: return s
+        if (s.data.categories.any { it.id == applied }) return s
+        return s.copy(
+            filter = if (s.filter.categoryId == applied) s.filter.copy(categoryId = null) else s.filter,
+            searchAppliedCategoryId = null,
+        )
+    }
+
     private fun editData(f: (VaultSnapshot) -> VaultSnapshot) {
         _state.update { s ->
             val next = f(s.data)
             if (s.vaultState == VaultState.Own) ownSnapshot = next
-            s.copy(data = next)
+            reconcileSearchCategory(s.copy(data = next))
         }
         pruneSelection()
     }
@@ -4342,10 +4899,12 @@ class AppViewModel(
                             // own data must not land under the demo banner.
                             _state.update {
                                 if (it.vaultState == VaultState.Own) {
-                                    it.copy(
-                                        data = snapshot,
-                                        merchantLogo = null,
-                                        merchantSettingsRevision = it.merchantSettingsRevision + 1,
+                                    reconcileSearchCategory(
+                                        it.copy(
+                                            data = snapshot,
+                                            merchantLogo = null,
+                                            merchantSettingsRevision = it.merchantSettingsRevision + 1,
+                                        ),
                                     )
                                 } else it
                             }
@@ -4359,6 +4918,7 @@ class AppViewModel(
                         reloadFlowTotals()
                         reloadSplitShownCents()
                         reloadCategorySuggestions()
+                        loadDepotHistory()
                         WriteOutcome.Written
                     },
                     onFailure = { e ->
@@ -4396,6 +4956,12 @@ class AppViewModel(
                                             } else st.copy(error = errorText(what, e))
                                         }
                                     }
+                                    // Ein teilweise erfolgreicher Batch hat den Kern bereits
+                                    // geändert: die Monatskopf-/Top-Kategorien-Summen müssen
+                                    // mit dem neuen Snapshot nachziehen, ohne den ursprünglichen
+                                    // Schreibfehler zu überschreiben (#4102 review).
+                                    reloadStreamTotals()
+                                    loadDepotHistory()
                                 } else {
                                     _state.update { it.copy(error = errorText(what, e)) }
                                 }
@@ -5444,8 +6010,14 @@ class AppViewModel(
                             }
                         }
                     }
-                    else -> _state.update {
-                        it.copy(transferBusy = false, transferCancelNotice = outcome, transferChallenge = null)
+                    else -> if (outcome is TransferCancel.Unknown && _state.value.transferPayee != null) {
+                        // Only FinTS checks the name. With the approval already open in the bank's app
+                        // the order may be out, and asking again tells no more (#4464).
+                        endUnclearOrder(outcome.reason, "", ownVault)
+                    } else {
+                        _state.update {
+                            it.copy(transferBusy = false, transferCancelNotice = outcome, transferChallenge = null)
+                        }
                     }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -5538,32 +6110,38 @@ class AppViewModel(
                     return
                 }
                 is TransferStep.OutcomeUnknown -> {
-                    val standing = activeTransferIsStanding || _state.value.transferIsStanding
                     if (activeTransferKind == ActiveTransferKind.Debit) {
                         debitOutcomeUnknown(current.reason, current.endToEndId, vault)
-                        return
+                    } else {
+                        endUnclearOrder(current.reason, current.endToEndId, vault)
                     }
-                    // A batch the bank may have accepted must not keep its rows in memory: a
-                    // reopened sheet plus a fresh begin would create new end-to-end ids and could
-                    // send the same payments again. Failures that confirm nothing was sent keep it.
-                    val wasBatch = activeTransferKind == ActiveTransferKind.Batch
-                    closeTransfer()
-                    activeTransferKind = ActiveTransferKind.Single
-                    _state.update {
-                        it.copy(
-                            transferBusy = false,
-                            transferChallenge = null,
-                            transferUnknown = TransferUnknown(current.reason, current.endToEndId),
-                            transferIsStanding = standing,
-                            batchDraft = if (wasBatch) null else it.batchDraft,
-                        )
-                    }
-                    // The core stored a booking marked "Status unklar" unless that write failed too.
-                    if (vault != null) runWrite(if (standing) "Dauerauftrag laden" else "Überweisung laden", vault) { }
                     return
                 }
             }
         }
+    }
+
+    /** The bank may have the order: ends the run, and nothing of it stays to be sent again. */
+    private suspend fun endUnclearOrder(reason: String, endToEndId: String, vault: OwnVault?) {
+        val standing = activeTransferIsStanding || _state.value.transferIsStanding
+        // A batch the bank may have accepted must not keep its rows in memory: a
+        // reopened sheet plus a fresh begin would create new end-to-end ids and could
+        // send the same payments again. Failures that confirm nothing was sent keep it.
+        val wasBatch = activeTransferKind == ActiveTransferKind.Batch
+        closeTransfer()
+        activeTransferKind = ActiveTransferKind.Single
+        _state.update {
+            it.copy(
+                transferBusy = false,
+                transferChallenge = null,
+                transferPayee = null,
+                transferUnknown = TransferUnknown(reason, endToEndId),
+                transferIsStanding = standing,
+                batchDraft = if (wasBatch) null else it.batchDraft,
+            )
+        }
+        // The core stored a booking marked "Status unklar" unless that write failed too.
+        if (vault != null) runWrite(if (standing) "Dauerauftrag laden" else "Überweisung laden", vault) { }
     }
 
     /** Waits the interval the bank asked for, then polls until the answer is not "still waiting". */
@@ -6446,7 +7024,7 @@ class AppViewModel(
         if (vault != null) runWrite("Lastschriften laden", vault) { }
     }
 
-    /** Marks the built files' mandates as collected after an external submission (`mark_collected`). */
+    /** Marks the built files' mandates as collected after an external submission (`mark_files_collected`). */
     fun markCollectedFiles(dueDate: String) {
         val vault = ownVault
         val files = _state.value.collectionFiles
@@ -6463,14 +7041,13 @@ class AppViewModel(
             return
         }
         if (_state.value.transferBusy || debitRun != null || _state.value.collectionBusy) return
-        val ids = files.flatMap { it.mandateIds }.distinct()
         val gen = synchronized(recipientLock) {
             _state.update { it.copy(collectionBusy = true, collectionError = null) }
             collectionGen
         }
         lastWrite = viewModelScope.launch {
             val outcome = runWrite("Mandate markieren", vault, blockInPrivacy = true) {
-                it.markCollected(ids, dueDate)
+                it.markFilesCollected(files, dueDate)
             }
             synchronized(recipientLock) {
                 if (gen != collectionGen) return@launch
@@ -7327,6 +7904,18 @@ class AppViewModel(
      * Öffnet „TAN-Verfahren" eines FinTS-Zugangs (#2047): liest die Verfahren aus dem letzten Abruf
      * und die gespeicherte Wahl. Eine Wahl, die die Bank nicht mehr anbietet, zeigt „Automatisch".
      */
+    /** Enables/disables automatic document fetching for one bank connection. */
+    fun setBankDocumentsFetch(connectionId: Long, enabled: Boolean) {
+        val vault = bankVault()
+        if (vault == null) {
+            _state.update { it.copy(error = "Ein Bankzugang braucht einen geöffneten Tresor.") }
+            return
+        }
+        lastWrite = viewModelScope.launch {
+            runBankWrite("Dokumente abrufen", vault) { it.setDocumentsFetch(connectionId, enabled) }
+        }
+    }
+
     fun openTanChoice(conn: BankConnection) {
         val vault = bankVault()
         if (vault == null) {
@@ -7505,14 +8094,26 @@ class AppViewModel(
      * überschreiben. Veröffentlicht wird nur in den eigenen Modus: der Demo-Modus darf keine
      * echten Zugänge zeigen, auch wenn das Lesen vor dem Umschalten begann.
      */
+    /** Reads bank connections plus each connection's document-fetch support/preference. */
+    private fun mapBankConnections(vault: OwnVault): List<BankConnection> =
+        vault.listBankConnections().map { row ->
+            val base = VaultSnapshotMapper.bankConnection(row)
+            base.copy(
+                documentsFetchSupported = runCatching {
+                    vault.documentsFetchSupported(row.id)
+                }.getOrDefault(false),
+                documentsFetchEnabled = runCatching {
+                    vault.documentsFetchEnabled(row.id)
+                }.getOrDefault(false),
+            )
+        }
+
     private fun reloadBankConnections(vault: OwnVault) {
         banksLoad = viewModelScope.launch {
             writeLock.withLock {
                 val rows = withContext(Dispatchers.IO) {
                     try {
-                        Result.success(
-                            vault.listBankConnections().map(VaultSnapshotMapper::bankConnection),
-                        )
+                        Result.success(mapBankConnections(vault))
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -7613,8 +8214,7 @@ class AppViewModel(
                     Result.success(
                         BankLists(
                             snapshot = vault.snapshot(),
-                            connections = vault.listBankConnections()
-                                .map(VaultSnapshotMapper::bankConnection),
+                            connections = mapBankConnections(vault),
                         ),
                     )
                 } catch (e: kotlinx.coroutines.CancellationException) {
@@ -7632,6 +8232,7 @@ class AppViewModel(
                         // Eine laufende Händler-Historie gehört zu den alten Daten; der Effekt lädt
                         // sie über `analyticsEpoch` neu, sobald eine Buchung offen ist.
                         ++merchantHistoryGen
+                        ++depotHistoryGen
                         // Auch dieser volle Snapshot-Reload kann Einstellungen wie die
                         // Online-Logos mitgebracht haben; der Sitzungs-Cache darf die Kernprüfung
                         // nicht umgehen (#1013).
@@ -7660,6 +8261,7 @@ class AppViewModel(
                     if (_state.value.vaultState == VaultState.Own) loadDocuments(documentFilter, silent = true)
                     reloadFlowTotals()
                     reloadSplitShownCents()
+                    loadDepotHistory()
                     WriteOutcome.Written
                 },
                 onFailure = { e ->
@@ -8049,7 +8651,7 @@ class AppViewModel(
                             vault, connection.id,
                             if (markScaBlock) CoreSyncLogSource.AUTOMATIC else CoreSyncLogSource.MANUAL,
                             if (summary.warnings.isEmpty()) CoreSyncLogOutcome.OK else CoreSyncLogOutcome.PARTIAL,
-                            summary.notice(), summary.transactionsImported,
+                            summary.logMessage(), summary.transactionsImported,
                         )
                         summary.describe()?.let { lines += "${connection.displayName}: $it" }
                         // Teilausfälle des Kerns (nicht geladene Konten, ungeöffnete Postfächer)
@@ -8436,7 +9038,7 @@ class AppViewModel(
         recordSyncLog(
             vault, connectionId, source,
             if (summary.warnings.isEmpty()) CoreSyncLogOutcome.OK else CoreSyncLogOutcome.PARTIAL,
-            summary.notice(), summary.transactionsImported,
+            summary.logMessage(), summary.transactionsImported,
         )
         _state.update {
             it.copy(
@@ -9047,7 +9649,14 @@ class AppViewModel(
         fun filterBookings(s: AppUiState): List<Booking> {
             val ids = s.scopedAccountIds
             val f = s.filter
-            val q = s.search.trim()
+            val intent = SearchQueryParser.analyze(s.search, s.data.categories)
+            val keyword = if (intent.categoryId != null && f.categoryId != intent.categoryId) {
+                SearchQueryParser.literalSearchTerm(s.search)
+            } else {
+                intent.keyword
+            }
+            val q = keyword.trim()
+            val categoryId = f.categoryId
             return s.data.bookings.asSequence()
                 .filter { it.accountId in ids }
                 .filter { b ->
@@ -9060,21 +9669,24 @@ class AppViewModel(
                 .filter { f.minCents == null || kotlin.math.abs(it.amountCents) >= f.minCents }
                 .filter { f.maxCents == null || kotlin.math.abs(it.amountCents) <= f.maxCents }
                 .filter {
-                    f.categoryId == null || it.categoryId == f.categoryId ||
+                    categoryId == null || it.categoryId == categoryId ||
                         // Der Kern nullt die Kategorie der Buchung, sobald sie Splitteile hat
                         // (#3148); der Filter muss wie der Kern einen passenden Teil zählen lassen.
-                        it.splits.any { part -> part.categoryId == f.categoryId }
+                        it.splits.any { part -> part.categoryId == categoryId }
                 }
                 .filter { f.tagId == null || f.tagId in it.tagIds }
                 .filter { !f.uncategorizedOnly || it.categoryId == null }
                 .filter { f.from == null || !it.bookingDate.isBefore(f.from) }
                 .filter { f.to == null || !it.bookingDate.isAfter(f.to) }
                 .filter { b ->
-                    q.isEmpty() || listOf(
-                        b.counterparty, b.purpose, b.note, b.reference.orEmpty(),
-                        b.merchantName, b.bookingText,
+                    SearchQueryParser.matches(
+                        q,
+                        listOf(
+                            b.counterparty, b.purpose, b.note, b.reference.orEmpty(),
+                            b.merchantName, b.bookingText, b.paymentMethod, b.counterpartyIban,
+                            b.merchantDomain,
+                        ),
                     )
-                        .any { it.contains(q, ignoreCase = true) }
                 }
                 .map { b ->
                     // Der Kernwert der gefilterten Abfrage ersetzt den Snapshot-Wert, solange ein
@@ -9331,4 +9943,70 @@ internal fun applyBatchCategoryOutcome(
         categorySuggestions
     }
     return remainingSelected to updatedSuggestions
+}
+
+/** Copies the directory structure written by the core into a SAF document tree. */
+private fun copyDocumentTree(resolver: ContentResolver, treeUri: Uri, source: File): Int {
+    val rootId = DocumentsContract.getTreeDocumentId(treeUri)
+    val rootUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootId)
+    return copyTreeDirectory(resolver, treeUri, rootUri, source)
+}
+
+private fun copyTreeDirectory(
+    resolver: ContentResolver,
+    treeUri: Uri,
+    parentUri: Uri,
+    source: File,
+): Int {
+    var count = 0
+    val children = source.listFiles()?.sortedBy { it.name } ?: return 0
+    for (child in children) {
+        if (child.isDirectory) {
+            val target = findTreeChild(
+                resolver, treeUri, parentUri, child.name, DocumentsContract.Document.MIME_TYPE_DIR,
+            ) ?: DocumentsContract.createDocument(
+                resolver, parentUri, DocumentsContract.Document.MIME_TYPE_DIR, child.name,
+            ) ?: throw IOException("Ordner ${child.name} konnte nicht angelegt werden")
+            count += copyTreeDirectory(resolver, treeUri, target, child)
+        } else if (child.isFile) {
+            val mime = java.net.URLConnection.guessContentTypeFromName(child.name)
+                ?: "application/octet-stream"
+            val target = findTreeChild(resolver, treeUri, parentUri, child.name, mime)
+                ?: DocumentsContract.createDocument(resolver, parentUri, mime, child.name)
+                ?: throw IOException("Datei ${child.name} konnte nicht angelegt werden")
+            resolver.openOutputStream(target, "wt")?.use { output ->
+                child.inputStream().use { it.copyTo(output) }
+            } ?: throw IOException("Datei ${child.name} konnte nicht geschrieben werden")
+            count++
+        }
+    }
+    return count
+}
+
+private fun findTreeChild(
+    resolver: ContentResolver,
+    treeUri: Uri,
+    parentUri: Uri,
+    name: String,
+    mime: String,
+): Uri? {
+    val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+        treeUri, DocumentsContract.getDocumentId(parentUri),
+    )
+    val projection = arrayOf(
+        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+        DocumentsContract.Document.COLUMN_MIME_TYPE,
+    )
+    resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+        while (cursor.moveToNext()) {
+            if (cursor.getString(1) != name) continue
+            val foundMime = cursor.getString(2)
+            if (foundMime != mime) {
+                throw IOException("Ziel enthält bereits „$name“ mit anderem Typ")
+            }
+            return DocumentsContract.buildDocumentUriUsingTree(treeUri, cursor.getString(0))
+        }
+    }
+    return null
 }

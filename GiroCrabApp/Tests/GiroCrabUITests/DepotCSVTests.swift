@@ -15,6 +15,25 @@ final class DepotCSVTests: XCTestCase {
         XCTAssertEqual(DepotCSV.quantity(0.5), "0,5")
     }
 
+    func testQuantityKeepsItsDecimals() throws {
+        for (q, text) in [(0.00012345, "0,00012345"), (0.0000004, "0,0000004"), (0.00000001, "0,00000001"), (0.00123456789012345, "0,00123456789012345"),
+                          (1234.5678901, "1234,5678901"), (1e16, "10000000000000000"), (1e-18, "0,000000000000000001"), (-0.0000004, "-0,0000004"), (0, "0")] {
+            XCTAssertEqual(DepotCSV.quantity(q), text)
+        }
+        for _ in 0..<2_000 {
+            let q = Double.random(in: 0..<10) * pow(10, Double(Int.random(in: -12...12))), text = DepotCSV.quantity(q)
+            XCTAssertEqual(try XCTUnwrap(Double(text.replacingOccurrences(of: ",", with: "."))), q, accuracy: abs(q) * 1e-14, text)
+            XCTAssertFalse(text.contains("e") || text.contains("."), text)
+        }
+    }
+
+    /// "Positionen aller Depots" adds the quantities of the depots.
+    func testAddedQuantitiesShowNoRest() {
+        for (a, b, text) in [(0.1, 0.2, "0,3"), (0.7, 0.1, "0,8"), (12.000001, 3.4, "15,400001"), (0.00000001, 0.00000002, "0,00000003")] {
+            XCTAssertEqual(DepotCSV.quantity(a + b), text)
+        }
+    }
+
     func testFieldGuardsFormulasAndQuotesSeparators() {
         XCTAssertEqual(DepotCSV.field("=1+2"), "'=1+2")
         XCTAssertEqual(DepotCSV.field("a;b"), "\"a;b\"")

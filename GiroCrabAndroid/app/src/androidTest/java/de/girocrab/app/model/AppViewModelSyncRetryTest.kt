@@ -201,7 +201,6 @@ class AppViewModelSyncRetryTest {
         override val accountNames: List<String> get() = emptyList()
         override fun writeBackup(destPath: String, password: String) = Unit
 
-        override fun restoreBackup(backupPath: String, password: String) = Unit
         override fun createOfflineAccount(name: String, kind: String, currency: String, openingCents: Long): Long = 0L
         override fun snapshot(): VaultSnapshot = VaultSnapshot()
 
@@ -238,7 +237,6 @@ class AppViewModelSyncRetryTest {
         override fun beginQuietSync(connectionId: Long, secret: String, demo: Boolean): SyncRun = run
 
         override fun beginAccountSync(accountId: Long, secret: String, demo: Boolean): SyncRun = run
-
 
         override fun checkpoint() = Unit
         override fun close() = Unit
@@ -299,6 +297,18 @@ class AppViewModelSyncRetryTest {
             tagIds: List<Long>,
             untaggedOnly: Boolean,
         ): List<CoreCategory> = notWired("listCategoriesFilteredAmount")
+
+        override fun uncategorizedFilteredAmount(
+            dateFrom: String?,
+            dateTo: String?,
+            accountIds: List<Long>,
+            checked: Boolean?,
+            direction: CoreBookingDirection,
+            amountMinCents: Long?,
+            amountMaxCents: Long?,
+            tagIds: List<Long>,
+            untaggedOnly: Boolean,
+        ): Long = notWired("uncategorizedFilteredAmount")
 
         override fun setCategoryBudget(categoryId: Long, budgetCents: Long?) = notWired("setCategoryBudget")
 

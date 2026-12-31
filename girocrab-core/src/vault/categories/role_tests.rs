@@ -759,7 +759,8 @@ fn role_inheritance_matches_list_and_booking_at_depth_32() {
 /// seeded demo vault and an upgraded v47 fixture vault, `categories.role`
 /// produces the exact same category classification, per-booking `FlowKind`,
 /// `BookingPage` / `SelectionFlow` KPIs, and monthly cashflow as the legacy
-/// `builtin_role`-based logic.
+/// `builtin_role`-based logic, whose text and merchant signals only count without a
+/// category (#3667).
 #[test]
 fn category_roles_preserve_legacy_builtin_classification_and_kpis() {
     use crate::merchants::{FlowKind, MerchantKind, normalise};
@@ -929,14 +930,24 @@ fn category_roles_preserve_legacy_builtin_classification_and_kpis() {
                     .map(|(r, t)| (r.as_str(), *t))
                     .unwrap_or(("", false));
                 let bundled = merchants.bundled(&b.counterparty, &b.purpose);
+                // since #3667 the signals only count without a category
+                let signals = (
+                    [&*b.counterparty, &*b.purpose, &*b.booking_text],
+                    bundled.kind,
+                    b.account_kind,
+                );
+                let ([counterparty, purpose, text], kind, account_kind) = match cat_id {
+                    Some(_) => ([""; 3], MerchantKind::Unknown, AccountKind::Checking),
+                    None => signals,
+                };
                 let mut legacy = legacy_classify(
                     amount_cents,
-                    &b.counterparty,
-                    &b.purpose,
-                    &b.booking_text,
-                    bundled.kind,
+                    counterparty,
+                    purpose,
+                    text,
+                    kind,
                     top_role,
-                    b.account_kind,
+                    account_kind,
                 );
                 if b.is_salary && legacy == FlowKind::Transfer {
                     legacy = FlowKind::Income;
@@ -1093,42 +1104,7 @@ fn category_roles_preserve_legacy_builtin_classification_and_kpis() {
     let demo_dir = crate::test_support::TempDir::new("roles-regression-demo");
     let demo_vault = vault(&demo_dir);
     demo_vault.seed_demo_data().unwrap();
-    // one purchase that only the name of its imported securities category makes an investment
-    let securities = demo_vault
-        .create_category("Sparen & Anlegen".into(), None, "tag".into(), "".into())
-        .and_then(|root| {
-            demo_vault.create_category(
-                "Wertpapieranlage".into(),
-                Some(root),
-                "tag".into(),
-                "".into(),
-            )
-        })
-        .unwrap();
-    let purchase = demo_vault
-        .list_transactions(BookingFilter::default())
-        .unwrap()
-        .transactions
-        .into_iter()
-        .find(|t| t.amount_cents < 0 && t.flow == FlowKind::Consumption && t.category_id.is_some())
-        .unwrap();
-    demo_vault
-        .set_transaction_category(purchase.id, Some(securities))
-        .unwrap();
     verify_vault("fresh-demo", &demo_vault);
-    let flow = demo_vault
-        .list_transactions(BookingFilter::default())
-        .unwrap()
-        .transactions
-        .into_iter()
-        .find(|t| t.id == purchase.id)
-        .unwrap()
-        .flow;
-    assert_eq!(
-        flow,
-        FlowKind::Investment,
-        "name fallback still applies without a chosen role"
-    );
 
     // 2. Real v47 fixture vault migrated to v48
     let mig_dir = crate::test_support::TempDir::new("roles-regression-v47");
@@ -1834,4 +1810,154 @@ fn card_payment_with_saveback_note_and_saveback_bookings_follow_normal_rules() {
         crate::models::kpi_side(find(credit).flow, find(credit).amount_cents),
         crate::models::KpiSide::Income
     );
+}
+
+/// ADR 0003 (#3667): with amount and role fixed, neither text, merchant, account kind, own
+/// IBAN nor the salary mark changes how a booking or a split part counts.
+#[test]
+fn role_decides_over_text_merchant_and_account_kind() {
+    use crate::merchants::FlowKind;
+
+    let dir = crate::test_support::TempDir::new("roles-decide");
+    let v = vault(&dir);
+    v.db()
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO account_groups(id, name) VALUES (900, 'G');
+             INSERT INTO accounts(id, group_id, external_ref, name, kind, iban) VALUES
+                 (901, 900, 'giro', 'Giro', 'checking', 'DE89370400440532013000'),
+                 (902, 900, 'loan', 'Kredit', 'loan', '');",
+        )
+        .unwrap();
+    // (account, counterparty, purpose, counterparty IBAN, salary mark)
+    let signals = [
+        (901, "Muster", "Einkauf", "", None),
+        (901, "Muster", "Sparplan", "", None),
+        (901, "Muster", "Wertpapierkauf", "", None),
+        (901, "Core MSCI World USD (Acc)", "Order", "", None),
+        (901, "Trade Republic", "Saveback", "", None),
+        (901, "Muster", "Darlehen Tilgung", "", None),
+        (901, "Muster", "Umbuchung", "", None),
+        (901, "Muster", "Einkauf", "DE89370400440532013000", None),
+        (901, "Muster", "Einkauf", "", Some(true)),
+        (902, "Muster", "Einkauf", "", None),
+    ];
+    let mut expected = HashMap::new();
+    for (role, flow) in [
+        (CategoryRole::Consumption, FlowKind::Consumption),
+        (CategoryRole::Income, FlowKind::Income),
+        (CategoryRole::Salary, FlowKind::Income),
+        (CategoryRole::Investment, FlowKind::Investment),
+        (CategoryRole::Loan, FlowKind::Loan),
+        (CategoryRole::Neutral, FlowKind::Transfer),
+    ] {
+        let parent = v
+            .create_category(role.as_str().into(), None, "tag".into(), "".into())
+            .unwrap();
+        // Consumption is the default and needs no choice; the sub-category inherits
+        if role != CategoryRole::Consumption {
+            v.set_category_role(parent, Some(role)).unwrap();
+        }
+        let category = v
+            .create_category("Unter".into(), Some(parent), "tag".into(), "".into())
+            .unwrap();
+        for signal in &signals {
+            for (cents, split) in [
+                (100_00, false),
+                (-300_00, false),
+                (100_00, true),
+                (-300_00, true),
+            ] {
+                let case = format!("{role:?}, {signal:?}, {cents}, split={split}");
+                let (account, counterparty, purpose, iban, salary) = signal;
+                let db = v.db().unwrap();
+                db.execute(
+                    "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents,
+                         currency, counterparty, purpose, counterparty_iban, salary_flag, category_id)
+                     VALUES (?1, ?2, '2026-01-01', ?3, 'EUR', ?4, ?5, ?6, ?7, ?8)",
+                    rusqlite::params![
+                        account,
+                        case,
+                        cents,
+                        counterparty,
+                        purpose,
+                        iban,
+                        salary,
+                        category
+                    ],
+                )
+                .unwrap();
+                let id = db.last_insert_rowid();
+                drop(db);
+                if split {
+                    let part = |amount_cents| TransactionSplitInput {
+                        uuid: None,
+                        category_id: Some(category),
+                        amount_cents,
+                        note: String::new(),
+                    };
+                    v.set_transaction_splits(id, vec![part(cents / 4), part(cents / 4 * 3)])
+                        .unwrap();
+                }
+                expected.insert(id, (flow, case));
+            }
+        }
+    }
+
+    let page = v.list_transactions(BookingFilter::default()).unwrap();
+    let entries = v
+        .entry_flows(&v.db().unwrap(), &page.transactions, None)
+        .unwrap();
+    assert_eq!(entries.len(), expected.len());
+    for (id, (flow, case)) in &expected {
+        assert!(entries[id].iter().all(|(_, f, _)| f == flow), "{case}");
+    }
+    // the sums read the class cache: 100 in and 300 out, whole and split, per signal
+    let net = -200_00 * 2 * signals.len() as i64;
+    assert_eq!(page.consumption_cents, net);
+    assert_eq!(page.investment_cents, net);
+    assert_eq!(page.income_cents, 2 * net);
+}
+
+/// Only one of two devices sees investment bookings during the upgrade (#3667).
+/// A category that did not move takes the automatic role in either direction.
+/// Explicit user choices (including returning to inheritance) still win.
+#[test]
+fn automatic_investment_role_on_one_device() {
+    for (other, stamp, expected) in [
+        (None, 0, CategoryRole::Investment),
+        (Some("consumption"), 0, CategoryRole::Investment),
+        (Some("consumption"), 7, CategoryRole::Consumption),
+        (None, 7, CategoryRole::Consumption),
+    ] {
+        for reverse in [false, true] {
+            let a_dir = crate::test_support::TempDir::new("auto-invest-a");
+            let b_dir = crate::test_support::TempDir::new("auto-invest-b");
+            let a = vault(&a_dir);
+            let b = vault(&b_dir);
+            for (v, role, ms) in [(&a, Some("investment"), 0), (&b, other, stamp)] {
+                v.db()
+                    .unwrap()
+                    .execute(
+                        "INSERT INTO categories(name, uuid, role, role_ms, name_ms, parent_ms)
+                     VALUES ('Depot', 'u-depot', ?1, ?2, 1, 1)",
+                        rusqlite::params![role, ms],
+                    )
+                    .unwrap();
+            }
+            let (dst, src) = if reverse { (&b, &a_dir) } else { (&a, &b_dir) };
+            for _ in 0..2 {
+                dst.merge_other_vault(src.join("v.db").to_string_lossy().into(), vec![7; 32])
+                    .unwrap();
+                let categories = dst.list_categories(None, None).unwrap();
+                let depot = categories.iter().find(|c| c.name == "Depot").unwrap();
+                assert_eq!(
+                    depot.effective_role, expected,
+                    "{other:?}, {stamp}, {reverse}"
+                );
+                let roles = Vault::explicit_roles(&dst.db().unwrap()).unwrap();
+                assert_eq!(roles[&depot.id].1, stamp);
+            }
+        }
+    }
 }

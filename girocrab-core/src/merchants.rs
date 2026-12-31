@@ -241,6 +241,8 @@ struct Entry {
     name: &'static str,
     /// Lower-case needles matched against the normalised text.
     needles: Vec<&'static str>,
+    /// Names added later ("+name" in the table), see [`MerchantRules::joined`].
+    joined: Vec<&'static str>,
     domain: &'static str,
     color: &'static str,
     symbol: &'static str,
@@ -295,7 +297,10 @@ fn entries() -> &'static [Entry] {
         crate::data_tables::rows(MERCHANTS_TSV)
             .filter_map(
                 |[key, name, needles, kind, symbol, color, domain, isin, wkn]| {
-                    let needles: Vec<_> = needles.split('|').filter(|n| !n.is_empty()).collect();
+                    let (joined, needles): (Vec<_>, Vec<_>) = needles
+                        .split('|')
+                        .filter(|n| !n.is_empty())
+                        .partition(|n| n.starts_with('+'));
                     // `resolve` looks behind `needles[0]` of payment processors
                     if needles.is_empty() {
                         return None;
@@ -304,6 +309,7 @@ fn entries() -> &'static [Entry] {
                         key,
                         name,
                         needles,
+                        joined: joined.iter().map(|n| &n[1..]).collect(),
                         domain,
                         color,
                         symbol,
@@ -442,8 +448,14 @@ fn legal_form_at(text: &str, end: usize) -> bool {
 
 /// True when `needle` occurs in `text` at the start of a word. "Bausparkasse"
 /// must not match the needle "sparkasse"; "telekoms" still matches "telekom"
-/// (the right edge stays open for plurals and genitives).
+/// (the right edge stays open for plurals and genitives). A needle "=zurich" counts
+/// only when it is the whole text, "Zurich AG" included: a brand named like a place ("Hotel Zurich Tower"
+/// is not the insurer, #3704).
 fn needle_in(text: &str, needle: &str) -> bool {
+    if let Some(name) = needle.strip_prefix('=') {
+        let text = text.trim().trim_end_matches('.');
+        return text.strip_suffix(" ag").unwrap_or(text) == name;
+    }
     text.match_indices(needle).any(|(i, _)| {
         needle.starts_with(|c: char| !c.is_alphanumeric())
             || text[..i]
@@ -552,6 +564,17 @@ pub(crate) fn security_domain_by_id(isin: &str, wkn: &str) -> Option<&'static st
         .map(|e| e.domain)
 }
 
+/// Short forms in which banks deliver ETF names (#3774), as in the Xetra instrument list. They
+/// count only at the start of a position's name and never for a booking text.
+const SECURITY_NAME_PREFIXES: &[(&str, &[&str])] = &[
+    ("ishares.com", &["ishsiii-", "ishsiv-", "ishsv-"]),
+    ("deutsche-am.com", &["x(ie)", "x(i)-"]),
+    ("amundi.com", &["ais-a", "mul amu", "mul-amu", "ame-m"]),
+    ("de.vanguard", &["vang.ftse"]),
+    ("franklintempleton.de", &["ft icav-"]),
+    ("ubs.com", &["ubs(i)etf-", "ubs(lux)", "ubsmsci"]),
+];
+
 /// Domain of the ETF or issuer a position is named after, matched like a booking text
 /// ("iShares Core MSCI World UCITS ETF (Acc)" finds the ETF row, "Xtrackers …" the issuer). A
 /// more exact ETF row stands before its issuer. `None` when the dictionary does not know it:
@@ -559,6 +582,14 @@ pub(crate) fn security_domain_by_id(isin: &str, wkn: &str) -> Option<&'static st
 /// word, so a short issuer abbreviation would also hit longer words: only long, clear names
 /// belong in the issuer rows.
 pub(crate) fn security_domain_by_name(name: &str) -> Option<&'static str> {
+    let lower = name.trim_start().to_lowercase();
+    // first: "AIS-… MSCI World USD" must not take the logo of an ETF row of another issuer
+    if let Some((domain, _)) = SECURITY_NAME_PREFIXES
+        .iter()
+        .find(|(_, prefixes)| prefixes.iter().any(|p| lower.starts_with(p)))
+    {
+        return Some(domain);
+    }
     let text = normalise(name);
     security_entries()
         .find(|e| e.needles.iter().any(|n| needle_in(&text, n)))
@@ -1182,6 +1213,12 @@ impl CustomEntry {
             })
             .max_by_key(|n| n.chars().count())
             .map(String::as_str)
+            // the listed words lack "=zurich": the copy replaces its original there too
+            .or_else(|| {
+                let whole = |n: &&&str| n.starts_with('=') && needle_in(text, n);
+                let name = self.base?.needles.iter().find(whole)?.strip_prefix('=')?;
+                (name.chars().count() >= min_len).then_some(name)
+            })
     }
 
     /// Length of [`matched_in`](Self::matched_in), the measure among own merchants.
@@ -1357,6 +1394,8 @@ impl MerchantRules {
             // reload after a change costs one cold resolve per booking, not two
             Self::builtin().bundled(counterparty, purpose)
         };
+        // after `bundled`: the analysis and the stored series keep the key without the join
+        let info = self.joined(counterparty, &info).unwrap_or(info);
         let hit = Resolved {
             info: Arc::new(info),
             bundled,
@@ -1378,6 +1417,33 @@ impl MerchantRules {
             }
         }
         hit
+    }
+
+    /// The merchant that shows a booking the table does not know (`info`) because its
+    /// counterparty carries a "+name" of that row; the user's copy stands in for the row.
+    /// Only the shown merchant changes: [`BundledMerchant`] (flow, savings plans,
+    /// suggestions, the key of hidden and marked series) stays what it was before the name
+    /// was added.
+    fn joined(&self, counterparty: &str, info: &MerchantInfo) -> Option<MerchantInfo> {
+        if !self.settings.enabled || !info.key.starts_with("x:") {
+            return None;
+        }
+        let cp = Texts::new(without_card_issuer(counterparty), "", false).cp;
+        // "PAYPAL *APPLE 35314369001": without the reference number
+        let cp = cp.trim_end_matches(|c: char| c == ' ' || c.is_ascii_digit());
+        let row = entries()
+            .iter()
+            .find(|e| e.joined.iter().any(|n| needle_in(cp, n)))?;
+        let copy = |c: &&CustomEntry| c.base.is_some_and(|b| b.key == row.key);
+        if let Some(c) = self.custom.iter().find(copy) {
+            return Some(c.info());
+        }
+        self.bundled_entry(row.key).map(|e| MerchantInfo {
+            // a rule made from the booking takes its pattern from the counterparty, as before:
+            // the short name would also catch other merchants ("Apple Store")
+            known: false,
+            ..to_info(e)
+        })
     }
 
     /// The first bundled entry with a needle in `text` that the user did not switch
@@ -1772,6 +1838,26 @@ pub(crate) fn classify_with_reason(
     )
 }
 
+/// Whether a booking reads as an investment by its text and bundled merchant alone, as one
+/// without a category does.
+pub(crate) fn reads_as_investment(
+    amount_cents: i64,
+    counterparty: &str,
+    purpose: &str,
+    booking_text: &str,
+) -> bool {
+    let merchant = MerchantRules::builtin().bundled(counterparty, purpose);
+    classify_by_kind(
+        amount_cents,
+        counterparty,
+        purpose,
+        booking_text,
+        merchant.kind,
+        None,
+        AccountKind::Checking,
+    ) == FlowKind::Investment
+}
+
 /// Facts shared by all parts of a booking, independent of amounts and categories.
 #[derive(Clone, Copy)]
 pub(crate) struct TextSignals {
@@ -1860,6 +1946,9 @@ pub(crate) fn text_signals(counterparty: &str, purpose: &str, booking_text: &str
 }
 
 impl TextSignals {
+    /// The role of the category decides alone (ADR 0003, #3667): money into a `Consumption`
+    /// category is a refund, money out of an `Income` or `Salary` category lowers the income.
+    /// Merchant, text, account kind and the direction only count without a category.
     pub(crate) fn decide(
         self,
         amount_cents: i64,
@@ -1868,43 +1957,26 @@ impl TextSignals {
         account_kind: AccountKind,
     ) -> (FlowKind, Option<TransferReason>) {
         use crate::models::CategoryRole;
-        if category_role == Some(CategoryRole::Investment)
-            || matches!(merchant_kind, K::Etf | K::Crypto | K::Stock)
-            || self.investment
-            || (self.saveback_roundup_execution && amount_cents < 0)
-        {
-            return (FlowKind::Investment, None);
-        }
-        if category_role == Some(CategoryRole::Loan)
-            || account_kind == AccountKind::Loan
-            || self.loan
-        {
-            return (FlowKind::Loan, None);
-        }
-        if category_role == Some(CategoryRole::Neutral) {
-            return (FlowKind::Transfer, Some(TransferReason::NeutralCategory));
-        }
-        if self.transfer.is_some() {
-            return (FlowKind::Transfer, self.transfer);
-        }
-        (flow_by_role(category_role, amount_cents), None)
-    }
-}
-
-/// Income or consumption for a booking no other signal claimed (ADR 0003, #931): money into
-/// a `Consumption` category is a refund (consumption with a positive amount), money out of an
-/// `Income` or `Salary` category is income with a negative amount. Without a category, or
-/// with any other role, the direction of the money decides.
-pub(crate) fn flow_by_role(
-    category_role: Option<crate::models::CategoryRole>,
-    amount_cents: i64,
-) -> FlowKind {
-    use crate::models::CategoryRole;
-    match category_role {
-        Some(CategoryRole::Income | CategoryRole::Salary) => FlowKind::Income,
-        Some(CategoryRole::Consumption) => FlowKind::Consumption,
-        _ if amount_cents > 0 => FlowKind::Income,
-        _ => FlowKind::Consumption,
+        let flow = match category_role {
+            Some(CategoryRole::Investment) => FlowKind::Investment,
+            Some(CategoryRole::Loan) => FlowKind::Loan,
+            Some(CategoryRole::Neutral) => {
+                return (FlowKind::Transfer, Some(TransferReason::NeutralCategory));
+            }
+            Some(CategoryRole::Income | CategoryRole::Salary) => FlowKind::Income,
+            Some(CategoryRole::Consumption) => FlowKind::Consumption,
+            None if matches!(merchant_kind, K::Etf | K::Crypto | K::Stock)
+                || self.investment
+                || (self.saveback_roundup_execution && amount_cents < 0) =>
+            {
+                FlowKind::Investment
+            }
+            None if account_kind == AccountKind::Loan || self.loan => FlowKind::Loan,
+            None if self.transfer.is_some() => return (FlowKind::Transfer, self.transfer),
+            None if amount_cents > 0 => FlowKind::Income,
+            None => FlowKind::Consumption,
+        };
+        (flow, None)
     }
 }
 
@@ -2075,7 +2147,9 @@ pub fn clean_purpose(raw: &str) -> String {
 /// Exposed for tests / tooling: resolve without a vault. Bypasses the cache,
 /// which only the last vault to close clears.
 pub fn resolve_merchant(counterparty: String, purpose: String) -> MerchantInfo {
-    MerchantResolver::resolve_uncached(&counterparty, &purpose)
+    let info = MerchantResolver::resolve_uncached(&counterparty, &purpose);
+    let joined = MerchantRules::builtin().joined(&counterparty, &info);
+    joined.unwrap_or(info)
 }
 
 #[cfg(test)]
@@ -2444,6 +2518,133 @@ mod tests {
         assert_eq!(key("Stadtsparkasse Muenchen"), "sparkasse");
         assert_eq!(key("Kreissparkasse Koeln"), "sparkasse");
         assert_eq!(key("Sparkasse Hannover"), "sparkasse");
+    }
+
+    /// (key, counterparty): spellings of insurers named after a place (#3704).
+    pub(super) const PLACE_NAMED_INSURERS: &[(&str, &str)] = &[
+        ("zurich", "Zurich"),
+        ("zurich", "ZURICH AG"),
+        ("zurich", "Zurich AG."),
+        ("zurich", "Zürich"),
+        ("zurich", "Zurich Versicherung AG"),
+        ("zurich", "ZURICH VERS.-AG"),
+        ("zurich", "Zurich Insurance Europe AG"),
+        ("zurich", "Zürich Beteiligungs-AG"),
+        ("zurich", "Zurich Deutscher Herold Lebensversicherung AG"),
+        ("zurich", "Zurich Gruppe Deutschland"),
+        ("nuernberger", "NUERNBERGER"),
+        ("nuernberger", "NÜRNBERGER Lebensversicherung AG"),
+        ("nuernberger", "Nuernberger Allgemeine Versicherungs-AG"),
+        ("nuernberger", "NUERNBERGER BEAMTEN LEBENSVERS."),
+        ("nuernberger", "Nürnberger Krankenversicherung AG"),
+        ("gothaer", "Gothaer"),
+        ("gothaer", "Gothaer Allgemeine Versicherung AG"),
+        ("gothaer", "GOTHAER LEBENSVERSICHERUNG"),
+        ("gothaer", "Gothaer Krankenversicherung AG"),
+        ("zurich", "Zurich Vers."),
+        ("zurich", "Zurich Life"),
+        ("nuernberger", "NUERNBERGER AG"),
+        ("gothaer", "Gothaer AG"),
+        ("wuerttembergische", "Württembergische"),
+        ("wuerttembergische", "Württembergische Versicherung AG"),
+        ("wuerttembergische", "WUERTTEMBERGISCHE LEBENSVERS. AG"),
+    ];
+
+    #[test]
+    fn a_place_name_alone_is_not_the_insurer() {
+        // #3704: the city in a hotel's name is not the insurer.
+        for (key, cp) in [
+            ("zurich", "BEISPIELHOTEL ZURICH TOWER"),
+            ("zurich", "ZURICH AIRPORT PARKING"),
+            ("nuernberger", "NUERNBERGER BRATWURSTSTUBE"),
+            ("nuernberger", "Nürnberger Christkindlesmarkt"),
+            ("gothaer", "GOTHAER HOF HOTEL"),
+            ("wuerttembergische", "Württembergische Weinstube"),
+            ("zurich", "ZURICH LIFESTYLE HOTEL"),
+            ("zurich", "ZURICH VERSAND SHOP"),
+            ("nuernberger", "NUERNBERGER LEBENSMITTEL"),
+            ("nuernberger", "Nürnberger Krankenhaus"),
+            ("nuernberger", "Nürnberger Allgemeine Zeitung"),
+            ("gothaer", "Gothaer Lebensart"),
+        ] {
+            let m = MerchantResolver::resolve(cp, "ZURICH 12,5 CHF, Kurs 0,930000");
+            assert_ne!(m.key, key, "{cp}");
+        }
+    }
+
+    #[test]
+    fn insurers_named_after_a_place_are_still_recognised() {
+        for (key, cp) in PLACE_NAMED_INSURERS {
+            assert_eq!(MerchantResolver::resolve(cp, "Beitrag").key, *key, "{cp}");
+        }
+    }
+
+    #[test]
+    fn a_name_added_later_only_changes_the_shown_merchant() {
+        for (cp, before) in [
+            ("Apple.com/bill", "x:apple-com-bill"),
+            ("APPLE.COM/BILL CORK", "x:apple-com-bill-cork"),
+            ("PAYPAL *APPLE.COM/BILL", "x:apple-com-bill"),
+            ("PAYPAL *APPLE 35314369001", "x:apple"),
+            (
+                "Apple Distribution International",
+                "x:apple-distribution-international",
+            ),
+            (
+                "Apple Distribution International Ltd.",
+                "x:apple-distribution-international-ltd",
+            ),
+        ] {
+            // the purpose names Apple too: the stored key never came from there
+            for purpose in ["", "Apple Services Rechnung"] {
+                let (shown, bundled) = MerchantRules::builtin().resolve_with_bundled(cp, purpose);
+                let row = cp.starts_with("PAYPAL") && !purpose.is_empty();
+                assert_eq!((&*shown.key, &*shown.name), ("apple", "Apple"), "{cp}");
+                assert_eq!(resolve_merchant(cp.into(), purpose.into()).key, "apple");
+                assert!(!shown.svg_path.is_empty(), "{cp}");
+                let key = if row { "apple" } else { before };
+                assert_eq!(&*bundled.key, key, "{cp} / {purpose}");
+                // a rule draft takes the counterparty, not "Apple"
+                assert_eq!(shown.known, row, "{cp}");
+            }
+        }
+        assert_eq!(MerchantResolver::resolve("Apple Services", "").key, "apple");
+    }
+
+    #[test]
+    fn a_name_added_later_joins_nothing_else() {
+        for (cp, purpose, key) in [
+            // brokers write the share like this, whatever the purpose says
+            ("Apple", "", "x:apple"),
+            ("Apple", "Saveback", "x:apple"),
+            ("Apple", "Verkauf", "x:apple"),
+            ("Apple Inc.", "Dividend AAPL", "x:apple-inc"),
+            // only the counterparty counts, and a later table row keeps its booking
+            ("Muster Laden", "APPLE.COM/BILL", "x:muster-laden"),
+            ("Muster Laden", "PAYPAL APPLE.COM/BILL", "paypal"),
+            (
+                "Lastschrift",
+                "Apple Distribution International PayPal",
+                "paypal",
+            ),
+            ("PAYPAL *APPLE TREE CAFE", "", "x:apple-tree-cafe"),
+            ("Apple Store Berlin", "", "apple-store"),
+        ] {
+            assert_eq!(
+                MerchantResolver::resolve(cp, purpose).key,
+                key,
+                "{cp} / {purpose}"
+            );
+        }
+    }
+
+    #[test]
+    fn names_added_later_can_match() {
+        for e in entries() {
+            for n in e.joined.iter().map(|n| n.trim_start_matches('=')) {
+                assert_eq!(normalise(n).trim(), n, "{}", e.key);
+            }
+        }
     }
 
     #[test]

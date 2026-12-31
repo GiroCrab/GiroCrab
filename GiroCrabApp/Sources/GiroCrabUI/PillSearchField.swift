@@ -15,12 +15,20 @@ struct PillSearchField: View {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(Theme.tertiary)
                 .accessibilityHidden(true)
+            #if os(macOS)
+            // A text line sets the height, not the AppKit field: once another font size was measured
+            // in the process, SwiftUI now and then lays a new 17 pt field out at the 13 pt height,
+            // and everything below moved by 1 pt (#4046).
+            Text(verbatim: " ")
+                .frame(maxWidth: .infinity)
+                .hidden()
+                .overlay { field.textFieldStyle(.plain) }
+            #else
             field
                 .textFieldStyle(.plain)
-                #if os(iOS)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
-                #endif
+            #endif
             if !text.isEmpty {
                 Button {
                     text = ""

@@ -14,15 +14,59 @@ fn env_flag(name: &str) -> bool {
     std::env::var(name).is_ok_and(|v| ["1", "true", "yes"].contains(&v.to_lowercase().as_str()))
 }
 
-/// Developer switch (`GIROCRAB_NO_KEYCHAIN=1`, also with `GIROCRAB_DEMO_SEED`):
-/// fixed throw-away key and a separate vault file, the keyring is never touched.
-pub fn keychain_bypassed() -> bool {
-    env_flag("GIROCRAB_NO_KEYCHAIN") || env_flag("GIROCRAB_DEMO_SEED")
+/// CLI switches that start a demo run (`AppModel.qml` `optionDemoSeed`, `LaunchOptions.swift`):
+/// `--demo-seed`, `--demo-sync`, or `--screenshot` / `--demo-sheet` / `--demo-settings` with a
+/// non-empty value.
+pub(crate) fn demo_seed_in_args<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> bool {
+    args.iter().enumerate().any(|(i, a)| {
+        let a = a.as_ref();
+        a == "--demo-seed"
+            || a == "--demo-sync"
+            || ((a == "--screenshot" || a == "--demo-sheet" || a == "--demo-settings")
+                && args.get(i + 1).is_some_and(|v| !v.as_ref().is_empty()))
+    })
 }
 
-/// `GIROCRAB_DEMO_SEED=1|true|yes` (LaunchOptions.swift): start with the demo vault, like `--demo-seed`.
+#[cfg(test)]
+static TEST_ARGS: std::sync::Mutex<Option<Vec<std::ffi::OsString>>> = std::sync::Mutex::new(None);
+
+/// Replaces the process arguments read by [`demo_seed_requested`] for one test (under `SERIAL`).
+#[cfg(test)]
+pub fn set_test_args(args: Option<&[&str]>) {
+    *TEST_ARGS.lock().unwrap_or_else(|e| e.into_inner()) =
+        args.map(|a| a.iter().map(std::ffi::OsString::from).collect());
+}
+
+fn demo_seed_from_args() -> bool {
+    #[cfg(test)]
+    {
+        let args = TEST_ARGS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .unwrap_or_else(|| std::env::args_os().skip(1).collect());
+        demo_seed_in_args(&args)
+    }
+    #[cfg(not(test))]
+    {
+        static CACHED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *CACHED.get_or_init(|| {
+            let args: Vec<_> = std::env::args_os().skip(1).collect();
+            demo_seed_in_args(&args)
+        })
+    }
+}
+
+/// Developer switch (`GIROCRAB_NO_KEYCHAIN=1`) or any demo run (`demo_seed_requested()`):
+/// fixed throw-away key and a separate vault file, the keyring is never touched.
+pub fn keychain_bypassed() -> bool {
+    env_flag("GIROCRAB_NO_KEYCHAIN") || demo_seed_requested()
+}
+
+/// Demo run (`GIROCRAB_DEMO_SEED=1|true|yes`, `--demo-seed`, or a launch option that implies it):
+/// never touches the user's vault, keyring entry or settings (`VaultKeyManager.isThrowAwayRun`).
 pub fn demo_seed_requested() -> bool {
-    env_flag("GIROCRAB_DEMO_SEED")
+    env_flag("GIROCRAB_DEMO_SEED") || demo_seed_from_args()
 }
 
 const DEV_KEY: [u8; 32] = [0x42; 32];
@@ -217,6 +261,27 @@ fn stored_key_encoding() {
     let mangled = String::from_utf8_lossy(&key).into_owned();
     assert_eq!(decode_stored(mangled.into_bytes()), None);
     assert_eq!(decode_stored(encode_stored(&[1u8; 16]).into_bytes()), None);
+}
+
+// Tests the pure argument parser only (does not touch `TEST_ARGS`, so no `SERIAL` needed).
+#[cfg(test)]
+#[test]
+fn demo_seed_launch_arguments() {
+    assert!(!demo_seed_in_args::<&str>(&[]));
+    assert!(!demo_seed_in_args(&["--dark"]));
+    assert!(!demo_seed_in_args(&["girocrab://transfer?iban=DE89"]));
+    assert!(demo_seed_in_args(&["--demo-seed"]));
+    assert!(demo_seed_in_args(&["--dark", "--demo-seed"]));
+    assert!(demo_seed_in_args(&["--demo-sync"]));
+    assert!(demo_seed_in_args(&["--screenshot", "/tmp/a.png"]));
+    assert!(!demo_seed_in_args(&["--screenshot"]));
+    assert!(!demo_seed_in_args(&["--screenshot", ""]));
+    assert!(demo_seed_in_args(&["--demo-sheet", "transfer"]));
+    assert!(!demo_seed_in_args(&["--demo-sheet"]));
+    assert!(!demo_seed_in_args(&["--demo-sheet", ""]));
+    assert!(demo_seed_in_args(&["--demo-settings", "security"]));
+    assert!(!demo_seed_in_args(&["--demo-settings"]));
+    assert!(!demo_seed_in_args(&["--demo-settings", ""]));
 }
 
 /// Round trip through the real Secret Service with a throw-away entry

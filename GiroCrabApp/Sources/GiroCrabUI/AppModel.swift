@@ -29,10 +29,12 @@ public final class AppModel {
             if vault !== oldValue { visaPortalWriteGate = VisaPortalWriteGate() }
             vaultRevision &+= 1
             cancelOrderStart()  // a click that waits for the policy check was made for the vault before (also a restore)
+            dropWaitingSync()   // so was one that waits for a sync
             selectionKpiTask?.cancel()
             selectionKpiTask = nil
             selectionShares = [:]
             if vault !== oldValue { dropVaultUndoSteps() }
+            if vault !== oldValue { transferCancelNotice?.leaveVault() }  // every way to another vault, also to the demo
             // a load of daily prices keeps its vault open: locked or swapped, it ends (a restore ends it in the core)
             // and its flag goes with it, also when the lock screen has replaced the views
             if vault !== oldValue { oldValue?.cancelPriceLoad(); cryptoStore.priceLoad = nil }
@@ -48,10 +50,16 @@ public final class AppModel {
                 savingsStore.accounts = []
                 savingsStore.loaded = false
                 savingsStore.editor = nil
+                ruleSaveError = nil
                 reloadSecuritySymbols()
             }
             showRuleEditor = false
             ruleDraft = nil
+            // an unlock opens the same file again
+            if let file = vault?.filePath(), file != formsFile {
+                if formsFile != nil { dropForms() }
+                formsFile = file
+            }
             advanziaWorkflow?.cancel()
             // connection ids belong to one vault: the demo must not show the own vault's progress
             historyIncomplete = [:]
@@ -61,11 +69,15 @@ public final class AppModel {
             if vault != nil { refreshSidebarCounts() }
         }
     }
+    /// The vault file whose accounts, orders and mandates the open forms name (`dropForms`).
+    @ObservationIgnored private var formsFile: String?
     /// Counts vault swaps (unlock, lock, demo ↔ own): views that cache vault data reload when it changes.
     private(set) var vaultRevision = 0
     @ObservationIgnored var visaPortalWriteGate = VisaPortalWriteGate()
     /// Securities depot view: inventory or activities (toolbar on macOS, header on iOS).
     var depotTab: DepotTab = .positions { didSet { if oldValue != depotTab { noteNavigation() } } }
+    /// What a jump or „Zurück“ still has to show in the view it opened; gone as soon as another view opens.
+    var arrival: ViewArrival?
     /// Manual loans (GitHub #36), see ManualLoansUI.swift.
     @ObservationIgnored let loanStore = ManualLoanStore()
     /// Automatic interest for offline savings accounts (#1785), see SavingsInterestUI.swift.
@@ -97,9 +109,12 @@ public final class AppModel {
         // Dock badge: unchecked bookings of the own vault; locking (ownVault
         // is gone before the lists are emptied) keeps the last known count.
         didSet {
+            accountGroupsVersion &+= 1
             if dockBadge.record(newCount, ownVaultOpen: holdsRealData) { dockBadge.show() }
         }
     }
+    /// Counts every write of `groups`, like `selectionFlowVersion`.
+    @ObservationIgnored private(set) var accountGroupsVersion = 0
     @ObservationIgnored private let dockBadge = DockBadge()
     /// "Nach Gruppe" sidebar view (user groups, then "Ohne Gruppe").
     var userGroups: [UserGroup] = []
@@ -112,13 +127,25 @@ public final class AppModel {
     var accountMarkers: [Int64: AccountMarker] = [:] { didSet { refreshAccountMarkerVisibility() } }
     /// Custom label for „Ohne Kategorie“ (vault setting `ui.uncategorized_name`, #597); empty = default.
     var uncategorizedName = ""
-    var categories: [GiroCrabCore.Category] = [] {
+    private(set) var categories: [GiroCrabCore.Category] = [] {
         didSet {
+            categorySumsVersion &+= 1
             categoriesRequest = categorySumsRequest
             categoriesAwaitRefresh = false
             refreshOtherCurrencies()
         }
     }
+    /// Counts every write of `categories`, like `selectionFlowVersion`.
+    @ObservationIgnored private(set) var categorySumsVersion = 0
+    /// Every category by the filters of the shown view, a pinned one (#1469) too: parts of one whole, all in `currency`.
+    /// Nil until the shown view has its own.
+    private(set) var categoryShares: (rows: [GiroCrabCore.Category], currency: String)?
+    /// Sets the sidebar's rows and the pie's parts from one load.
+    func publish(_ sums: CategorySums) {
+        categories = sums.rows
+        categoryShares = (sums.base, sumCurrency(forAccounts: sums.baseAccounts))
+    }
+    func dropCategoryShares() { categoryShares = nil }
     /// What `categories` were loaded for: a column without a booking list reloads them only
     /// when it needs other sums (#1413).
     @ObservationIgnored var categoriesRequest: CategorySumsRequest?
@@ -161,9 +188,9 @@ public final class AppModel {
     @ObservationIgnored var bookingIndexByID: [Booking.ID: Int] = [:]
     var page: BookingPage?
     /// Balance after each loaded booking and per loaded day (#577); empty unless
-    /// Ansicht › Saldo anzeigen and the selection is accounts (`listHasBalances`).
+    /// „Saldo anzeigen“ and the selection is accounts (`listHasBalances`).
     var listBalances = ListBalances()
-    /// Watches Ansicht › Saldo anzeigen, which the settings window can change too.
+    /// Watches „Saldo anzeigen“, which the settings window can change too.
     @ObservationIgnored private var runningBalanceObserver: NSKeyValueObservation?
     /// Order evidence of the current selection, one entry per booking currency
     /// (never added up), primary currency first (#337); the tiles and the
@@ -174,7 +201,11 @@ public final class AppModel {
     /// it — the booking list count alone does not move, it is a proof view.
     var totalsVersion = 0
     /// Flows of the selected account/group in the selected period; nil = not loaded yet.
-    var selectionFlow: (consumption: Int64, invested: Int64, income: Int64)? { didSet { refreshOtherCurrencies() } }
+    var selectionFlow: (consumption: Int64, invested: Int64, income: Int64)? {
+        didSet { selectionFlowVersion &+= 1; refreshOtherCurrencies() }
+    }
+    /// Counts what was published in `selectionFlow`: a load that started before the latest one drops its own figures.
+    @ObservationIgnored private(set) var selectionFlowVersion = 0
     /// „Ohne Kategorie“ badge while list filters narrow the sums; nil = the accounts' own counts (#357).
     /// Any count published here is newer than the one `reloadUncategorizedCount` may still be loading (#2479).
     var uncategorizedFilteredCount: Int? { didSet { uncategorizedCountTask?.cancel() } }
@@ -198,9 +229,13 @@ public final class AppModel {
     /// Display-only issuer data from the request that produced the current history.
     var historyCreditSnapshot: UsedCreditDisplay.HistoryProjection?
     /// Monthly sums of the selected category incl. subcategories (chart above its bookings, #502).
-    var categoryHistory: [CategoryPeriodSum] = []
+    var categoryHistory: [CategoryPeriodSum] = [] { didSet { categoryChartVersion &+= 1 } }
+    /// Currency of `categoryHistory`, set with it: that of the one account the category is narrowed to, else EUR.
+    var categoryHistoryCurrency = "EUR"
     /// What the selected category holds in currencies other than EUR (#1049): "Zusätzlich: …" in the header.
-    var categoryOtherCurrencies: [CurrencyAmount] = []
+    var categoryOtherCurrencies: [CurrencyAmount] = [] { didSet { categoryChartVersion &+= 1 } }
+    /// Counts every write of these two, like `selectionFlowVersion`.
+    @ObservationIgnored private(set) var categoryChartVersion = 0
     /// Bar width of the category chart (#557); `.automatic` follows the global setting (months if that is automatic too).
     var categoryBarUnit: BalanceBarUnit = .automatic
     var advanziaWorkflow: AdvanziaWorkflow?
@@ -253,6 +288,7 @@ public final class AppModel {
             // Without a background load the column follows at once; otherwise when the load publishes.
             defer { if selectionLoadTask == nil { showSelection() } }
             if oldValue != sidebarSelection {
+                if !isNavigatingHistory { grouping.enter(groupingScope) }
                 noteNavigation()
                 refreshSelectedAccountEligibility()
                 for row in oldValue?.rows ?? [] { sidebarRowSelections[row]?.isSelected = false }
@@ -315,7 +351,15 @@ public final class AppModel {
     /// and other window-level views read this instead of the selection: assigning an equal
     /// value does not notify, so a switch between accounts or categories leaves them alone
     /// (re-running them re-created and re-laid out every column of the window).
-    private(set) var mainColumn: MainColumn = .bookings
+    private(set) var mainColumn: MainColumn = .bookings {
+        // leaving „Lastschriften“ takes its collection form off the screen (`showsOrderSheet`), and with it what a
+        // click there approved
+        didSet {
+            guard oldValue == .directDebits, mainColumn != oldValue else { return }
+            cancelOrderStart()
+            resumePaymentLink()
+        }
+    }
     /// The column shows „Alle Konten“ / „Neue Umsätze“: flags instead of `shownSelection`, so a
     /// switch between categories leaves the views reading them alone.
     private(set) var showsOverview = true
@@ -341,12 +385,14 @@ public final class AppModel {
     var untrackedSidebarSelection: SidebarItem? { _sidebarSelection }
     /// Bumped when the booking stream should scroll back to its top for a new selection
     /// (`requestStreamTop`).
-    var streamTopRequest = 0
+    var streamTopRequest = StreamTopRequest()
     /// Bumped when the booking stream should scroll to its end: the rest of the list arrived
     /// after a jump to the end (`loadRestOfStream`, #2372).
     var streamEndRequest = 0
     /// A background selection load still has to bring the stream to the top when it publishes.
     @ObservationIgnored var streamTopPending = false
+    /// Whether the waiting request is for a new period only (`StreamTopRequest.selections`).
+    @ObservationIgnored var streamTopKeepsFilters = false
     /// Set while a vault is adopted: `reloadAll()` follows at once, so the selection's own
     /// reload (the same queries again, on the main thread) is skipped.
     @ObservationIgnored var resetsSelectionBeforeReloadAll = false
@@ -364,6 +410,10 @@ public final class AppModel {
     /// only the period still applies. Set by `focusMerchant(of:)`, ended by
     /// `leaveMerchantFocus()` or any sidebar selection.
     var merchantFocus: MerchantFocus?
+    /// Grouping of the booking list and the opened groups (`AppModel+Grouping`).
+    var grouping = BookingGrouping()
+    /// The figures of the shown level; the previous ones until they are loaded.
+    var groupedPage: GroupedPage?
     /// Sidebar selection and list filters to return to when the merchant list is left.
     @ObservationIgnored var merchantFocusReturn: MerchantFocusReturn?
     /// The selection the „Ohne Kategorie“ pill of the stream header returns to (#1866).
@@ -389,13 +439,14 @@ public final class AppModel {
             loadScopeCategories()
             listLimit = Self.defaultListLimit
             if scope == .investments, dashboardStale { loadDashboard() }
-            // A selection still loading in the background has to pick up the new scope.
-            reloadListInBackground()
+            // A selection still loading in the background has to pick up the new scope. The investments know
+            // no opened group: the tiles change with it between the group and the whole selection.
+            reloadListInBackground(withTiles: !grouping.path.isEmpty && (scope == .investments || oldValue == .investments))
         }
     }
     var period: Period = .all {
         didSet {
-            if oldValue != period { requestStreamTop(); dropMultiSelection() }
+            if oldValue != period { requestStreamTop(keepsFilters: true); dropMultiSelection() }
             guard !suspendsPeriodReload else { return }
             persistCategorySet()
             periodDidChange()
@@ -501,15 +552,18 @@ public final class AppModel {
     var includeSubcategories = true {
         didSet {
             guard includeSubcategories != oldValue, !suspendsFilterReloads,
-                  case .category? = sidebarSelection else { return }
+                  sidebarSelection?.categoryIDs.isEmpty == false else { return }
+            if !includeSubcategories {
+                grouping.leaveCategories(in: groupingScope)
+                navigationHistory.note(grouping.place)
+            }
             listLimit = Self.defaultListLimit
             reloadAfterFilterChange()
         }
     }
 
     var showsSubcategoryFilter: Bool {
-        if case .category? = shownSelection { return true }
-        return false
+        shownSelection?.categoryIDs.isEmpty == false
     }
 
     private var excludesSubcategories: Bool {
@@ -546,9 +600,11 @@ public final class AppModel {
     @ObservationIgnored var suspendsPeriodReload = false
 
     /// Label of the header filter menu: "Status: Alle" or the active filters.
-    var filterTitle: String {
-        guard directionFilter != .all else { return String(localized: "Status: \(statusFilter.title)") }
-        let kind = directionFilter == .income ? String(localized: "Einnahmen") : String(localized: "Ausgaben")
+    var filterTitle: String { filterTitle(direction: directionFilter) }
+
+    func filterTitle(direction: BookingDirection) -> String {
+        guard direction != .all else { return String(localized: "Status: \(statusFilter.title)") }
+        let kind = direction == .income ? String(localized: "Einnahmen") : String(localized: "Ausgaben")
         return statusFilter == .all ? kind : "\(statusFilter.title) · \(kind)"
     }
 
@@ -749,15 +805,13 @@ public final class AppModel {
     /// The individual filters of the pinned categories, saved (#1469).
     @ObservationIgnored var categorySets: [String: ListFilterSet] = AppModel.loadCategorySets()
     /// The sidebar's category tree, „Ohne Kategorie“ included, folded away under its header.
-    var categoriesCollapsed: Bool = AppDefaults.store.bool(forKey: "sidebar.categoriesCollapsed") {
-        didSet { AppDefaults.store.set(categoriesCollapsed, forKey: "sidebar.categoriesCollapsed") }
+    var categoriesCollapsed: Bool = AppDefaults.store.bool(forKey: SidebarPart.categoriesCollapsedKey) {
+        didSet { AppDefaults.store.set(categoriesCollapsed, forKey: SidebarPart.categoriesCollapsedKey) }
     }
     /// Parts of the sidebar switched off (`SidebarPart`).
     var hiddenSidebarParts: Set<SidebarPart> = SidebarPart.loadHidden() {
         didSet {
             SidebarPart.saveHidden(hiddenSidebarParts)
-            // without its field a search would keep accounts out of the list unseen
-            if hiddenSidebarParts.contains(.accountTools) { sidebarAccountSearch = "" }
         }
     }
     var collapsedUserGroups: Set<String> = Set(AppDefaults.store.stringArray(forKey: "sidebar.collapsedUserGroups") ?? []) {
@@ -777,9 +831,17 @@ public final class AppModel {
         }
     }
     /// Explicit per-device choice; `nil` = "Nach Gruppe" once groups exist.
-    var accountViewChoice: AccountSidebarMode? = AppDefaults.store.string(forKey: "sidebar.accountView").flatMap(AccountSidebarMode.init) {
-        didSet { AppDefaults.store.set(accountViewChoice?.rawValue, forKey: "sidebar.accountView") }
+    var accountViewChoice: AccountSidebarMode? = AccountSidebarMode.loadChoice() {
+        didSet { AppDefaults.store.set(accountViewChoice?.rawValue, forKey: AccountSidebarMode.defaultsKey) }
     }
+    #if os(macOS)
+    /// „Einfach“ or „Erweitert“; changed by `switchView(to:)`.
+    var viewMode: ViewMode = .advanced
+    /// The tab „Ansicht anpassen“ shows.
+    var viewTab: ViewTab = .sidebar
+    /// Counted up by „Abschnitte ordnen …“ there: the inspector starts its edit mode.
+    var inspectorLayoutRequest = 0
+    #endif
     /// Settings tab on screen (set to `.groups` by "Gruppen bearbeiten …").
     var settingsTab: SettingsTab = .general
     /// macOS: the main window opens Settings when this is set (see `openSettings(_:)`).
@@ -842,10 +904,16 @@ public final class AppModel {
     var mandateError: String?
     var mandateNote: String?
     var mandatesVersion = 0 { didSet { refreshSidebarCounts() } }
+    /// Number of the last mandate load started and of the one shown: loads run side by side (page, sync),
+    /// and an older one that ends later must not bring back its list.
+    @ObservationIgnored var mandatesLoad = 0
+    @ObservationIgnored var mandatesShown = 0
     var creditorID = ""
     var suggestedCreditorID = ""
     var collectionLines: [CollectionLine] = []
-    var showCollectionSheet = false { didSet { if showCollectionSheet != oldValue { cancelOrderStart() } } }
+    var showCollectionSheet = false {
+        didSet { if showCollectionSheet != oldValue { cancelOrderStart() }; if !showCollectionSheet { resumePaymentLink() } }
+    }
     /// Returned collections (Rücklastschriften) not yet marked as seen, and the bookings of the selected mandate (#143).
     var openMandateReturns: [MandateBooking] = []
     var mandateBookings: [MandateBooking] = []
@@ -853,7 +921,16 @@ public final class AppModel {
     var debitRun: DebitRun?
     var activeTransferIsDebit = false
     /// Replacing the built files ends a submit click that still waits (`cancelOrderStart`): they are what it approved.
-    var collectionFiles: [DebitFile] = [] { didSet { cancelOrderStart() } }
+    var collectionFiles: [DebitFile] = [] { didSet { collectionBuild &+= 1; cancelOrderStart() } }
+    /// The mandates the files were built from (`whatChanged`).
+    @ObservationIgnored var collectionFileMandates: [Int64: Mandate] = [:]
+    /// Files the form had offered were dropped: they may be at the bank already (`collectionFilesHandedIn`). Said next to
+    /// `mandateError`, not in it, so that no error takes its place while files can be submitted. Ends with this collection.
+    var droppedFilesMayBeHandedIn = false
+    /// Newest state of the files: a build that started before it (other date, a file accepted meanwhile) comes too late.
+    @ObservationIgnored var collectionBuild = 0
+    /// Due date of the collection being prepared. Not state of its sheet: that closes for the TAN and comes back after a cancel.
+    var collectionDue = Date()
     var mandateExport = CSVFileDocument(data: Data())
     var showMandateExport = false
     /// Sidebar categories whose sub-categories are shown, kept across launches (#633).
@@ -864,19 +941,32 @@ public final class AppModel {
         didSet { AppDefaults.store.set(Array(expandedCategories), forKey: Self.expandedCategoriesKey(demo: demoActive)) }
     }
     var showRuleEditor = false {
-        didSet { if showRuleEditor, rulesStale { reloadRules() } }
+        didSet {
+            if showRuleEditor, rulesStale { reloadRules() }
+            // an error that came while the editor was closing: its alert went down with it
+            if !showRuleEditor, let error = ruleSaveError {
+                ruleSaveError = nil
+                showError(error.title, error.message)
+            }
+        }
     }
     /// Rule match counts / investment dashboard are out of date (category change);
     /// reloaded when the rule editor opens or the Investments scope is shown.
     @ObservationIgnored var rulesStale = false
     @ObservationIgnored var dashboardStale = false
     var ruleDraft: Rule?
+    /// A failed save the rule editor still has to show; cleared by its „OK“ (`ruleSaveFailed`).
+    var ruleSaveError: (title: String, message: String)?
     #if os(macOS)
     // Opening commands also raise an editor that is already open.
     var ruleEditorRequest = 0
     #endif
     /// iOS: Einstellungen as a sheet over the main view (macOS opens its own window, `openSettings`).
     var showSettings = false
+    #if os(iOS)
+    /// That sheet shows „Ansicht anpassen“ (`openViewCustomize`) instead, with these pages open, until it is closed.
+    var settingsCustomizePath: [ViewCustomizeSubpage]?
+    #endif
     /// A sync started in the Einstellungen sheet, run once the sheet is gone (#1831).
     @ObservationIgnored var afterSettingsDismiss: (@MainActor () -> Void)?
     var showCommandPalette = false
@@ -947,30 +1037,27 @@ public final class AppModel {
                 let inBatch = portalBatchConnectionID == c.id
                 if inBatch { portalBatchConnectionID = nil }
                 webLoginConnection = nil
-                if inBatch { skipPortalInSyncBatch(c) } else { showError(gate.title, gate.detail) }
+                if inBatch {
+                    skipPortalInSyncBatch(c)
+                } else {
+                    showError(gate.title, gate.detail)
+                    resumeOnceErrorIsClosed()
+                }
                 return
             }
-            // a portal login of "Alle Konten abrufen" closed: on with the next login once
-            // its sheet is gone (RootView's onDismiss), so the next window is not opened
-            // while this one is still being dismissed
-            if webLoginConnection == nil, let id = portalBatchConnectionID, let closed = oldValue, closed.id == id {
-                portalBatchConnectionID = nil
-                let generation = syncBatchGeneration
-                let openedAt = portalBatchOpenedAt
-                afterWebLoginDismiss = { [weak self] in
-                    self?.continueSyncBatchAfterPortal(generation: generation, connection: closed, openedAt: openedAt)
-                }
+            if let c = webLoginConnection, orderUsesBankDialog {
+                webLoginConnection = nil
+                _ = refusesFetch(c)
+                return
             }
-            if webLoginConnection == nil, let closed = oldValue { webLoginClosedInSyncRun(closed) }
+            if webLoginConnection == nil, let closed = oldValue {
+                if portalBatchConnectionID == closed.id { portalBatchConnectionID = nil }
+                webLoginClosedInSyncRun(closed)
+            }
         }
     }
     /// The portal login "Alle Konten abrufen" opened and waits for (`webLoginConnection`).
     var portalBatchConnectionID: Int64?
-    /// When that window opened (Unix seconds): a login not fetched since then was closed
-    /// without an import and is named as skipped.
-    @ObservationIgnored var portalBatchOpenedAt: Int64 = 0
-    /// Run after the browser login sheet has been dismissed (goes on with "Alle Konten abrufen").
-    @ObservationIgnored var afterWebLoginDismiss: (@MainActor () -> Void)?
     /// Bumped whenever a sync batch starts or ends: a continuation scheduled for an
     /// earlier batch must not resume a later one.
     @ObservationIgnored var syncBatchGeneration = 0
@@ -998,8 +1085,13 @@ public final class AppModel {
     /// Logins whose application was changed here and on another device (#962).
     /// Observed: the bank login sheet enables "Speichern" for them.
     var enableBankingLoginConflicts: Set<Int64> = []
+    /// The logins' keys in the store as of the last sync: a login can be forgotten there even
+    /// when the vault cannot list them while it is deleted.
+    @ObservationIgnored var enableBankingSyncKeys: [Int64: String] = [:]
     /// Closed on lock/reset so no running upload writes after it (#962).
     @ObservationIgnored var enableBankingUploadGate = EnableBankingUploadGate()
+    /// How often each login (sync key) was deleted here since the app started (`forgetEnableBankingLogin`).
+    @ObservationIgnored var enableBankingForgetRequests: [String: Int] = [:]
     /// The personal vault while demo data is shown (nil if never unlocked).
     private(set) var ownVault: Vault? {
         didSet { if oldValue !== ownVault { reconcileLocalApiServer() } }
@@ -1038,16 +1130,19 @@ public final class AppModel {
     var toastHiding: [String]?
     /// The toast says that something was left unchanged: no success checkmark.
     var toastIsNotice = false
-    /// Text of the error alert. Clearing it also clears title and retry.
+    /// Text of the error alert. Setting it is a new error, so title, retry and alternatives come after it.
     var errorMessage: String? {
         didSet {
-            guard errorMessage == nil else { return }
-            let onClose = errorOnClose
             errorTitle = nil; errorRetry = nil; errorAlternatives = []
-            errorCloseTitle = nil; errorOnClose = nil
+            errorCloseTitle = nil
+            guard errorMessage == nil else { errorNumber += 1; return }
+            let onClose = errorOnClose
+            errorOnClose = nil
             onClose?()
         }
     }
+    /// Tells two errors with the same text apart (`ModelErrorAlert`).
+    private(set) var errorNumber = 0
     /// Title of the closing button (nil = "OK").
     var errorCloseTitle: String?
     /// Runs when the alert is closed with that button (not with retry or an alternative):
@@ -1062,8 +1157,8 @@ public final class AppModel {
     @ObservationIgnored var errorAlternatives: [(title: String, action: @MainActor () -> Void)] = []
 
     // MARK: FinTS product registration (GiroCrab's own vs. the user's)
-    /// This build carries GiroCrab's own registration (release builds only).
-    let fintsBuiltinAvailable = fintsBuiltinProductIdAvailable()
+    /// This build carries GiroCrab's own registration (release builds only). Changed by tests only.
+    var fintsBuiltinAvailable = fintsBuiltinProductIdAvailable()
     /// Stored choice: "builtin", "own" or "" (not decided yet).
     var fintsProductIDMode = ""
     /// Registration that would be sent now: "builtin", "own" or "" (none).
@@ -1089,6 +1184,13 @@ public final class AppModel {
             if activeTransfer == nil { resumePaymentLink() }
         }
     }
+    /// A cancelled order may still go out: its `cancel()` has not returned (`endOrder`). Outlives a lock.
+    var orderEnding = false
+    /// The last order given up during its start whose outcome is unclear, and its EndToEnd ID (`sendOrder`).
+    @ObservationIgnored var unclearOrder: (session: ObjectIdentifier, reference: String)?
+    /// When an unread `transferCancelNotice` was last told in a form (`startOrder`), on the clock `uptime`.
+    @ObservationIgnored var noticeToldAt = -TimeInterval.infinity
+    @ObservationIgnored var uptime: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     /// Recipient IBAN and amount of the single transfer as handed to the bank (#949), frozen when it
     /// starts: the TAN card never follows later edits of `transferDraft`. Nil for batch, standing order, debit.
     var activeTransferComparison: TanComparison?
@@ -1145,7 +1247,7 @@ public final class AppModel {
     @ObservationIgnored var accountsLoaded = false
     /// A transfer form is being swapped for the batch form or back: closing the one must not let a
     /// waiting link take the form before the other opens (`switchToBatchTransfer`, `switchToSingleTransfer`).
-    @ObservationIgnored var transferKindSwitching = false
+    var transferKindSwitching = false
     /// Opt-in clipboard check (#663): pasteboard `changeCount` last looked at, so the same
     /// content is offered once. Never the content itself; in memory only.
     var clipboardChangeCountHandled: Int?
@@ -1156,7 +1258,9 @@ public final class AppModel {
     /// The order reached the bank but its result is unclear.
     var transferUnknown: TransferUnknownNotice?
     /// The user cancelled, but the bank did not confirm it (re-check or retry).
-    var transferCancelNotice: UnconfirmedTransferCancel?
+    var transferCancelNotice: UnconfirmedTransferCancel? {
+        didSet { if transferCancelNotice == nil { resumePaymentLink() } }
+    }
     /// Split bookings that are to get a category (#1662): RootView asks before their split goes.
     var splitCategoryRequest: SplitCategoryRequest?
     /// The booking whose SplitSheet is open (its id; `splitBooking`, #2710); closing it drops the preset share.
@@ -1185,20 +1289,41 @@ public final class AppModel {
     var netRefundsWriteGeneration = 0
     var transferBusy = false
     @ObservationIgnored var waitingOrderStart: (id: UUID, action: @MainActor () -> Void)?
+    /// Fetches waiting for the banking policy (`startFetch`).
+    @ObservationIgnored var fetchesStarting = 0
+    /// Cancelled ones outside a run that may still store what the bank sent (`cancelSync`).
+    @ObservationIgnored var fetchesEnding = 0
+    /// A fetch and an order share one bank dialog (`activeChallenge`, `pollTask`), so only one of them runs.
+    /// `startOrder` asks the first, `refusesFetch` the second: every start goes through one of the two.
+    /// Advanzia has a dialog of its own; it counts all the same.
+    var fetchUsesBankDialog: Bool {
+        syncingConnectionID != nil || fetchesStarting > 0 || syncRunActive || advanziaWorkflow?.usesBank == true
+    }
+    var orderUsesBankDialog: Bool { activeTransfer != nil || waitingOrderStart != nil || orderEnding }
     var syncQueue: [BankConnection] = []
+    /// What the logins waiting in `syncQueue` outside a run were asked for, oldest first: a login stands there once
+    /// per request (`waitsForBankDialog`).
+    @ObservationIgnored var queuedSyncTargets: [Int64: [SyncTargets]] = [:]
     /// "Alle abrufen" over several logins: every login with its status. Non-nil keeps the
     /// sync window (`SyncRunSheet`) open, also after the run until the user closes it.
     var syncRun: SyncRun?
     /// What a failed login of the run offers besides "Erneut versuchen" (another FinTS
     /// registration …). Shown once the run is over; using one closes the window first.
     @ObservationIgnored var syncRunActions: [Int64: [(title: String, action: @MainActor () -> Void)]] = [:]
-    /// Bookings a browser window of the run imported itself (FNZ), counted when it closes.
-    @ObservationIgnored var syncRunBrowserImports: [Int64: Int] = [:]
+    /// What a browser window of the run imported itself: new bookings and what it left out.
+    /// Counted when it closes.
+    @ObservationIgnored var syncRunBrowserImports: [Int64: (imported: Int, notes: [String])] = [:]
     /// Bumped by every sync start, cancel, skip and lock: a deferred step of
     /// an older one (e.g. the end of "Überspringen") checks it before acting.
     @ObservationIgnored var syncGeneration = 0
+    /// `syncGeneration` of the last fetch that started: another value means that it was given up.
+    @ObservationIgnored var fetchGeneration = 0
+    /// How often a fetch of each login told the state of its history (`rememberHistory`).
+    @ObservationIgnored var historyReports: [Int64: Int] = [:]
     /// Security lock for bank connections; tests swap in their own instance.
     @ObservationIgnored var bankingPolicy: BankingPolicy = .shared
+    /// Requests in `withFreshBankingPolicy` that have not started yet.
+    @ObservationIgnored var requestsAwaitingPolicy = 0
     /// Scheduled PSD2 sync loop (see PSD2Consent.swift).
     @ObservationIgnored var autoSyncTask: Task<Void, Never>?
     /// The Mac's screen is locked (#3641): no scheduled fetch starts, so no bank
@@ -1282,7 +1407,7 @@ public final class AppModel {
     // MARK: State used by AppModel+Documents.swift
 
     /// Folder that receives a copy of every document (nil = off). Per Mac, not per vault.
-    var documentMirrorPath: String? = AppDefaults.store.string(forKey: "documents.mirrorDir")
+    var documentMirrorPath: String? = VaultKeyManager.isThrowAwayRun ? nil : AppDefaults.store.string(forKey: "documents.mirrorDir")
     /// Result of the latest mirror run, for the settings.
     var documentMirrorStatus: String?
     var mirrorRunning = false
@@ -1347,9 +1472,15 @@ public final class AppModel {
     public init(options: LaunchOptions = .current) {
         self.options = options
         StartupClock.mark("AppModel.init begin")
+        #if os(macOS)
+        startSimpleIfNew() // before anything is written
+        #endif
         ViewLayout.migrateDiagramSwitch()
         HeaderBandOptions.migrate()
         InspectorDetail.migrate()
+        #if os(macOS)
+        prepareViewSets()
+        #endif
         if let level = options.inspectorDetail { AppDefaults.store.set(level.rawValue, forKey: InspectorDetail.defaultsKey) }
         runningBalanceObserver = AppDefaults.store.observe(\.showRunningBalance, options: [.old, .new]) { [weak self] _, change in
             guard let on = change.newValue, on != change.oldValue else { return }
@@ -1360,7 +1491,8 @@ public final class AppModel {
             GiroCrabCore.setLanguage(code: options.simulateSystemLanguage ?? AppLanguage.coreCode)
         }
         if options.freshVault {
-            openFreshVault()
+            // refused: the demo, never on to the normal start with the user's own vault
+            if let refusal = Self.ownVaultRefusal { openDemoVault(); showOwnVaultRefusal(refusal) } else { openFreshVault() }
             return
         }
         if !options.demoSeed {
@@ -1467,6 +1599,7 @@ public final class AppModel {
             }
             // the start view of the launch arguments is where the history begins
             resetNavigationHistory()
+            if let groups = options.demoGroups { showDemoGroups(opening: groups) }
         }
     }
 
@@ -1506,10 +1639,6 @@ public final class AppModel {
                     if name == "collection-files" { self.buildCollection(dueDate: Date().addingTimeInterval(5 * 86_400)) }
                 }
             }
-        #if os(macOS)
-        case "toolbar":
-            ToolbarLayoutStore.shared.isCustomizing = true // Ansicht › Symbolleiste anpassen … (#2049)
-        #endif
         case "tags", "tags-accounts":
             // Konten › Tags verwalten … (#228); `tags-accounts`: the first tag's bookings per account
             showTagManager = true
@@ -1597,6 +1726,10 @@ public final class AppModel {
             openRuleEditor(draft: rules.first { $0.categoryId == 0 } ?? rules.first)
         case "palette":
             showCommandPalette = true
+        #if os(iOS)
+        case "customize":
+            openViewCustomize()
+        #endif
         case "categorizer":
             if selectedBookingID == nil { selectedBookingID = bookings.first?.id }
             showCategorizer = true
@@ -1635,7 +1768,7 @@ public final class AppModel {
     /// Opens the MoneyMoney import. An import belongs in the own vault, so the
     /// demo data an empty vault starts with is left first.
     func openMoneyMoneyImport() {
-        if options.demoSeed { showMoneyMoneyImport = true; return }
+        if options.demoSeed, Self.ownVaultRefusal == nil { showMoneyMoneyImport = true; return }
         runInOwnVault { [self] in showMoneyMoneyImport = true }
     }
 
@@ -1655,6 +1788,7 @@ public final class AppModel {
     /// Loads (or reloads) the throw-away demo vault with fictitious data for all banks,
     /// including the simulated sync / TAN / transfer flows. Own data stays untouched.
     func loadDemoData() {
+        guard demoActive || !waitsForOpenForm() else { return }
         openDemoVault()
     }
     var hasOwnVault: Bool { ownVault != nil }
@@ -1663,6 +1797,8 @@ public final class AppModel {
     /// Bumped by „Abbrechen“ in the paste sheet: a folder check still running
     /// for an earlier attempt sets nothing afterwards (#1503).
     @ObservationIgnored private var keyAdoptionAttempt = 0
+    /// Also dropped ones that still hold a vault file: the reset waits for them.
+    @ObservationIgnored private(set) var keyAdoptionsRunning = 0
 
     // MARK: - Vault lifecycle
 
@@ -1696,12 +1832,13 @@ public final class AppModel {
     @ObservationIgnored var bootstrapped = false
 
     /// Create + seed the throw-away demo vault on a background thread; only the finished
-    /// vault is handed back to the main actor.
-    private func openDemoVaultAsync(emptyVaultFallback: Bool = false) async {
+    /// vault is handed back to the main actor, and shown if `stillWanted` says so by then.
+    private func openDemoVaultAsync(emptyVaultFallback: Bool = false, stillWanted: () -> Bool = { true }) async {
         let result: Result<Vault, Error> = await Task.detached(priority: .userInitiated) {
             Result { try Self.makeDemoVault() }
         }.value
         StartupClock.mark("demo vault opened+seeded (background)")
+        guard stillWanted() else { return }
         switch result {
         case .success(let v): adoptDemoVault(v, emptyVaultFallback: emptyVaultFallback)
         case .failure(let error): vaultState = .failed(describe(error))
@@ -1848,7 +1985,7 @@ public final class AppModel {
             prepared = try Self.preparedDemoVaultPath(ProcessInfo.processInfo.environment)
         } catch {
             // refused before anything is touched: the own vault stays as it was
-            vaultState = .failed(describe(error))
+            leaveMainView(to: .failed(describe(error)))
             return
         }
         if prepared == nil {
@@ -1892,7 +2029,7 @@ public final class AppModel {
             selectedBookingID = (bookings.first(where: { $0.flow == .consumption && $0.documentCount > 0 }) ?? bookings.first(where: { $0.flow == .consumption }))?.id
             #endif
         } catch {
-            vaultState = .failed(describe(error))
+            leaveMainView(to: .failed(describe(error)))
         }
     }
 
@@ -1900,11 +2037,14 @@ public final class AppModel {
     private static var freshVaultWiped = false
 
     /// Developer switch --fresh-vault: empty personal vault without Keychain.
-    /// Wiped only once per launch: SwiftUI may build further `AppModel`s
+    /// Unit tests get a file per model: pending work of an earlier test's model can
+    /// still hold its vault, and with it the vault lock (#3872).
+    /// The app wipes its file only once per launch: SwiftUI may build further `AppModel`s
     /// (`State(initialValue:)` runs on every `RootView` init), and wiping again
     /// would delete the file the live model is still writing to.
     private func openFreshVault() {
-        let url = Self.tempVaultURL("GiroCrab-Fresh")
+        let ownFile = Self.runningUnitTests && !options.keepFreshVault
+        let url = Self.tempVaultURL(ownFile ? "GiroCrab-Fresh-\(UUID().uuidString)" : "GiroCrab-Fresh")
         // --keep-fresh-vault reopens the file as it is (e.g. a restored copy).
         if !Self.freshVaultWiped, !options.keepFreshVault {
             Self.freshVaultWiped = true
@@ -1963,6 +2103,8 @@ public final class AppModel {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
             .appendingPathComponent(AppVariant.folderName, isDirectory: true)
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        // The file `openFreshVault` made, also after locking it.
+        if VaultKeyManager.launchOptions.freshVault { return tempVaultURL("GiroCrab-Fresh") }
         // Keychain bypass (dev): separate file, so the real vault is never opened with the throw-away key.
         return base.appendingPathComponent(VaultKeyManager.keychainBypassed ? "tresor-dev.girocrab" : "tresor.girocrab")
     }
@@ -1970,9 +2112,18 @@ public final class AppModel {
     /// In-flight backup/restore task holding an `ownVault` reference, awaited before
     /// `unlock()` opens the vault file again so the exclusive lock is released first.
     @ObservationIgnored private var pendingBackupTask: Task<Void, Never>?
+    var hasBackupWork: Bool { pendingBackupTask != nil }
     @ObservationIgnored private var pendingBackupID = 0
+    /// The vault just locked whose file is being made smaller (`freeUnusedSpace`).
+    @ObservationIgnored weak var freeingVault: Vault?
 
     func trackBackupWork<T: Sendable>(_ body: @escaping @MainActor () async throws -> T) async throws -> T {
+        try await startBackupWork(body).value.get()
+    }
+
+    /// `trackBackupWork` without waiting: `unlock()` knows of the work as soon as this returns.
+    @discardableResult
+    func startBackupWork<T: Sendable>(_ body: @escaping @MainActor () async throws -> T) -> Task<Result<T, Error>, Never> {
         let previous = pendingBackupTask
         pendingBackupID &+= 1
         let id = pendingBackupID
@@ -1984,39 +2135,66 @@ public final class AppModel {
             return result
         }
         pendingBackupTask = Task { _ = await job.value }
-        return try await job.value.get()
+        return job
+    }
+
+    /// Waits until backup work has let go of the vault file. Making it smaller may go on for
+    /// `patience`, then it is broken off: the next lock tries again.
+    func waitForBackupWork(patience: Duration) async {
+        let impatient = Task { [weak self] in
+            try await Task.sleep(for: patience)
+            self?.freeingVault?.stopFreeingSpace()
+        }
+        while let work = pendingBackupTask { await work.value }
+        impatient.cancel()
+        // reads that queued up behind it let go of the vault, and with it the file, a moment later
+        for _ in 0..<300 where freeingVault != nil { try? await Task.sleep(for: .milliseconds(10)) }
+    }
+
+    /// A demo run has no vault for the user's own accounts: it would be locked with a key that is in the
+    /// source code, and be missing at the next normal start. Development builds may open one.
+    static var ownVaultRefusal: String? {
+        guard VaultKeyManager.isThrowAwayRun, !VaultKeyManager.allowsDeveloperVault else { return nil }
+        return String(localized: "Das ist ein Demo-Lauf. Um eigene Konten anzulegen, starten Sie GiroCrab ohne Startoptionen oder Umgebungsvariablen für Demo oder Entwicklung.")
+    }
+
+    func showOwnVaultRefusal(_ text: String) {
+        showToast(text, notice: true)
+        ownVaultRefusals += 1
+    }
+    /// Counts them: a second refusal has the same text and changes `toast` no more.
+    private(set) var ownVaultRefusals = 0
+
+    /// Development builds only: a release build refuses that vault. Never in a picture.
+    private func warnAboutDeveloperVault() {
+        guard VaultKeyManager.keychainBypassed, !demoActive, options.screenshotPath == nil else { return }
+        showToast(String(localized: "Entwickler-Tresor: Sein Schlüssel ist öffentlich bekannt. Bitte keine echten Zugangsdaten eintragen."), notice: true)
     }
 
     func unlock() {
-        guard vaultState != .unlocking else { return }
+        // a reset waits for the vault file before it deletes it: nothing may open it meanwhile
+        guard vaultState != .unlocking, !isResettingApp else { return }
         demoDismissedLock = false
         lockPreview = false
+        if Self.ownVaultRefusal != nil { openDemoVault(); return } // e.g. „Sperrbildschirm testen“
         vaultState = .unlocking
         Task {
             do {
                 // Wait for any lock-time cloud flush or backup/restore still holding the
                 // previous `Vault` handle before opening the locked file again.
                 await CloudSyncManager.shared.waitForPendingFlush()
-                while let backup = self.pendingBackupTask { await backup.value }
+                await self.waitForBackupWork(patience: .seconds(3))
                 // A new key only while no vault file exists: with a file, a missing
                 // key (e.g. iCloud Keychain not synced yet) is an error, never a
                 // fresh key that would shadow the real one.
                 let existingSize = (try? FileManager.default.attributesOfItem(atPath: Self.vaultURL.path)[.size] as? Int) ?? 0
-                var key = try await VaultKeyManager.shared.unlock(allowCreate: existingSize == 0)
-                defer { key.resetBytes(in: 0..<key.count) }
+                var keys = try await keyManager.unlockCandidates(allowCreate: existingSize == 0)
+                defer { for i in keys.indices { keys[i].resetBytes(in: 0..<keys[i].count) } }
                 let fileSize = (try? FileManager.default.attributesOfItem(atPath: Self.vaultURL.path)[.size] as? Int) ?? -1
-                Self.debugLog("unlock: vault=\(Self.vaultURL.lastPathComponent) size=\(fileSize) key_created_new=\(VaultKeyManager.shared.lastUnlockCreatedKey)")
-                // Opening (key derivation, migrations) and the emptiness check run off the
-                // main thread: the lock screen's crab keeps moving meanwhile.
-                let path = Self.vaultURL.path
-                let (v, isEmpty) = try await Self.offMain { [key] () throws -> (Vault, Bool) in
-                    let v = try Vault.open(path: path, key: key)
-                    _ = try v.seedStarterCategories()
-                    let connections = (try? v.listBankConnections()) ?? []
-                    return (v, try v.accountCount() == 0 && connections.isEmpty)
-                }
-                StartupClock.mark("own vault opened (background)")
-                await self.adoptOpenedOwnVault(v, isEmpty: isEmpty)
+                Self.debugLog("unlock: vault=\(Self.vaultURL.lastPathComponent) size=\(fileSize) key_created_new=\(keyManager.lastUnlockCreatedKey)")
+                self.vaultKeyRead(created: keyManager.lastUnlockCreatedKey, vaultExists: existingSize > 0)
+                guard let v = try await self.openOwnVault(path: Self.vaultURL.path, key: keys[0], others: Array(keys.dropFirst())) else { return }
+                self.warnAboutDeveloperVault()
                 if CloudSyncManager.shared.isEnabled {
                     await self.performSyncOrAutoAdopt(vault: v)
                 }
@@ -2034,6 +2212,68 @@ public final class AppModel {
         }
     }
 
+    /// Opens the vault with the first of `keys` that fits. A wrong key changes nothing in the file.
+    nonisolated private static func openVault(path: String, keys: [Data], keyManager: VaultKeyManager) throws -> Vault {
+        for (index, key) in keys.enumerated() {
+            do {
+                let vault = try Vault.open(path: path, key: key)
+                keyManager.vaultOpened(with: key)
+                return vault
+            } catch CoreError.WrongKey where index < keys.count - 1 {}
+        }
+        throw CoreError.WrongKey
+    }
+
+    /// Opens and shows the own vault once the owner was authenticated (`unlock()`).
+    /// Nil when `lock()` came while the file was being opened: nothing is shown then
+    /// and the vault, with its file lock, is released.
+    /// `others`: stored keys to try when `key` does not open it (`unlockCandidates`).
+    func openOwnVault(path: String, key: Data, others: [Data] = []) async throws -> Vault? {
+        lockAfterOpening = false
+        isOpeningOwnVault = true
+        let mayHoldRealData = Self.vaultMayHoldRealData // asked before the file exists
+        onOpeningOwnVault?()
+        // Opening (key derivation, migrations) and the emptiness check run off the
+        // main thread: the lock screen's crab keeps moving meanwhile.
+        let (v, isEmpty): (Vault, Bool)
+        let keyManager = keyManager
+        do {
+            (v, isEmpty) = try await Self.offMain { () throws -> (Vault, Bool) in
+                let v = try Self.openVault(path: path, keys: [key] + others, keyManager: keyManager)
+                _ = try v.seedStarterCategories()
+                let connections = (try? v.listBankConnections()) ?? []
+                return (v, try v.accountCount() == 0 && connections.isEmpty)
+            }
+        } catch {
+            isOpeningOwnVault = false
+            throw error
+        }
+        // only here, not when this returns: by then the flag can belong to the next unlock
+        isOpeningOwnVault = false
+        noteSharing()
+        StartupClock.mark("own vault opened (background)")
+        // A first start or a vault known to be empty (demo) has nothing to lock.
+        if lockAfterOpening, !isEmpty || mayHoldRealData {
+            if !isEmpty { Self.rememberRealData(true) }
+            // Unlocked from the demo: that goes as well. Not otherwise, it would forget a paused sync.
+            if demoActive { releaseVaultState() }
+            // as after `lock()`: no automatic prompt, a waiting add or import is dropped
+            demoDismissedLock = true
+            pendingOwnVaultAction = nil
+            vaultState = .locked
+            return nil
+        }
+        await adoptOpenedOwnVault(v, isEmpty: isEmpty)
+        return v
+    }
+
+    /// The owner was authenticated and the vault file is being opened; `ownVault` is still nil.
+    @ObservationIgnored private(set) var isOpeningOwnVault = false
+    /// Test hook: called right before the file is opened.
+    @ObservationIgnored var onOpeningOwnVault: (() -> Void)?
+    /// `lock()` came meanwhile: the vault is not shown once it is open.
+    @ObservationIgnored private var lockAfterOpening = false
+
     /// The own vault is open after `unlock()`. An empty vault normally shows demo
     /// data, except when an add/import asked for the own vault (`runInOwnVault`):
     /// then the empty vault is shown and that action runs in it (#487).
@@ -2047,13 +2287,16 @@ public final class AppModel {
         pendingOwnVaultAction = nil
         if isEmpty && pending == nil {
             // Nothing synced yet: show demo bookings so the UI can be judged.
-            AppDefaults.store.set(false, forKey: Self.realDataKey)
+            Self.rememberRealData(false)
             await hop.value
-            await openDemoVaultAsync(emptyVaultFallback: true)
-            toast = String(localized: "Ihr Tresor ist noch leer – Sie sehen Demo-Daten")
+            await openDemoVaultAsync(emptyVaultFallback: true) { self.ownVault === v && self.vaultState == .unlocking }
+            // locked meanwhile: the lock screen stays
+            if demoActive, ownVault === v {
+                toast = String(localized: "Ihr Tresor ist noch leer – Sie sehen Demo-Daten")
+            }
         } else {
             await useOwnVaultAfterUnlock(v, hop: hop)
-            if vault === v, !demoActive { pending?() }
+            if vault === v, !demoActive, let pending { pending(); warnAboutDeveloperVault() }
         }
     }
 
@@ -2068,18 +2311,25 @@ public final class AppModel {
     /// (fresh install): the unlock / key creation comes first, and the empty vault is
     /// kept instead of falling back to the demo; `action` runs after it opened.
     /// `allowDemo`: the explicit demo bank may stay in the demo while no own vault exists.
-    func runInOwnVault(allowDemo: Bool = false, _ action: @escaping () -> Void) {
-        guard demoActive else { action(); return }
+    /// False: refused (`ownVaultRefusal`), `action` never runs.
+    @discardableResult
+    func runInOwnVault(allowDemo: Bool = false, _ action: @escaping () -> Void) -> Bool {
+        guard demoActive else { action(); return true }
         if let ov = ownVault {
             useVault(ov, demo: false)
             action()
+            warnAboutDeveloperVault()  // again: `action` may have shown a notice of its own
         } else if allowDemo {
             action()
+        } else if let refusal = Self.ownVaultRefusal {
+            showOwnVaultRefusal(refusal)
+            return false
         } else {
             pendingOwnVaultAction = action
-            vaultState = .locked
+            leaveMainView(to: .locked)
             if let request = requestOwnVaultUnlock { request() } else { unlock() }
         }
+        return true
     }
 
     /// Merges the other devices' snapshots and writes this device's one.
@@ -2099,13 +2349,15 @@ public final class AppModel {
     /// Progress and failure are published in `keyAdoption`, so the sheet stays open
     /// and shows the reason instead of vanishing (#646).
     func adoptSyncKey(_ text: String) {
-        guard keyAdoption != .working else { return }
+        guard keyAdoption != .working, !isResettingApp else { return }
         let pasted: Data
         do { pasted = try VaultKeyManager.parseKey(text) } catch {
             keyAdoption = .failed(describe(error)); return
         }
         guard let v = ownVault else {
-            if demoActive {
+            if let refusal = Self.ownVaultRefusal {
+                keyAdoption = .failed(refusal)
+            } else if demoActive {
                 // Fresh install showing the demo: open (create) the own, empty vault first, then adopt.
                 keyAdoption = .working
                 pendingOwnVaultAction = { [weak self] in
@@ -2113,7 +2365,7 @@ public final class AppModel {
                     self.keyAdoption = .idle
                     self.adoptSyncKey(text)
                 }
-                vaultState = .locked
+                leaveMainView(to: .locked)
                 if let request = requestOwnVaultUnlock { request() } else { unlock() }
             } else if isMissingKeyRecoveryAllowed {
                 adoptSyncKeyWhileLocked(pasted)
@@ -2123,14 +2375,25 @@ public final class AppModel {
             return
         }
         keyAdoption = .working
+        let attempt = keyAdoptionAttempt
+        keyAdoptionsRunning += 1
         Task {
+            defer { keyAdoptionsRunning -= 1 }
             do {
-                let current = try await VaultKeyManager.shared.unlock()
+                // Nil: an earlier try could not store the key of the open vault (`keyNotRestored`).
+                let current: Data?
+                do { current = try await readCurrentKey() } catch VaultKeyManager.KeyError.keyMissing { current = nil }
+                // Already the vault's key, only this device's copy of it is missing or old: that needs no other device.
+                if keyManager.isVaultKey(pasted), keyManager.needsOwnCopy {
+                    try keyManager.importKey(pasted, replacing: current)
+                    noteSharing()
+                }
                 let cloud = CloudSyncManager.shared
                 // A sync already running would make this one return at once and leave
                 // the previous run's result behind (#1503): wait for it first.
                 await cloud.waitUntilIdle()
                 await cloud.sync(vault: v, remoteKey: pasted, mergeOnly: true)
+                guard attempt == self.keyAdoptionAttempt else { return }
                 if let e = cloud.lastError { self.keyAdoption = .failed(e); self.toast = e; return }
                 // Also with the device's own key (#1503): nothing found and nothing here
                 // means the other device syncs elsewhere, not „done“.
@@ -2140,21 +2403,36 @@ public final class AppModel {
                     self.keyAdoption = .notFound(KeyAdoptionState.notFoundMessage(location: cloud.location), searched: cloud.folderName)
                     return
                 }
-                if pasted != current {
+                if pasted != current, !keyManager.isVaultKey(pasted) {
+                    // `--fresh-vault`: `current` belongs to the user's real vault, not to this one.
+                    if options.freshVault { throw VaultKeyManager.KeyError.throwAwayKey }
+                    // First, so that quitting halfway never hides the reminder.
+                    let backedUp = AppDefaults.store.bool(forKey: Self.vaultBackedUpKey)
+                    self.vaultKeyChanged()
                     try v.rekey(newKey: pasted)
                     do {
                         // On failure importKey writes `current` back into the keychain.
-                        try VaultKeyManager.shared.importKey(pasted, replacing: current)
+                        try keyManager.importKey(pasted, replacing: current)
+                    } catch VaultKeyManager.KeyError.keyNotRestored(let status) {
+                        // `current` may be stored nowhere any more; the user still has the pasted key
+                        self.vaultRekeyed()
+                        throw VaultKeyManager.KeyError.keyNotRestored(status)
                     } catch {
                         // keep vault and keychain consistent: both on `current` again
-                        try? v.rekey(newKey: current)
+                        if let current, (try? v.rekey(newKey: current)) != nil, backedUp {
+                            AppDefaults.store.set(true, forKey: Self.vaultBackedUpKey) // the backup still is of this key
+                        }
                         throw error
                     }
+                    self.vaultRekeyed()
+                    noteSharing()
                 }
                 await cloud.sync(vault: v)
+                // Locked (or swapped) during the awaits: a released vault is never shown again.
+                guard self.ownVault === v else { self.keyAdoption = .idle; return }
                 self.finishKeyAdoption(vault: v)
                 self.keyAdoption = .done
-                self.toast = String(localized: "Tresor-Schlüssel übernommen – Abgleich aktiv")
+                self.toast = [String(localized: "Tresor-Schlüssel übernommen – Abgleich aktiv"), self.keySharingNotice].compactMap { $0 }.joined(separator: "\n")
             } catch {
                 self.keyAdoption = .failed(describe(error)); self.toast = describe(error)
             }
@@ -2162,24 +2440,47 @@ public final class AppModel {
     }
 
 
+    /// Copying the vault key (`AppModel+KeyCopy`): one copy at a time, and when the copied
+    /// key leaves the clipboard; the buttons count down to it (#909).
+    var isCopyingVaultKey = false
+    var vaultKeyCopiedUntil: Date?
+    /// Counts key changes: a copy that waited for Touch ID meanwhile is dropped.
+    @ObservationIgnored var vaultKeyGeneration = 0
+    /// The key generation of the last backup made with accounts in it, see `backupSaved()`.
+    @ObservationIgnored var backupGeneration: Int?
+    /// Tests replace both: no Keychain, no real clipboard.
+    @ObservationIgnored var exportVaultKey: () async throws -> String = { try await VaultKeyManager.shared.exportKeyBase64() }
+    @ObservationIgnored var putVaultKeyOnClipboard: (String) -> Bool = { VaultKeyManager.copyKeyToPasteboard($0) }
+
     /// Test hooks so recovery tests never touch the user's real vault or Keychain.
     @ObservationIgnored var recoveryVaultURLOverride: URL?
-    @ObservationIgnored var storeRecoveredKeyHandler: (Data) throws -> Void = { try VaultKeyManager.shared.storeRecoveredKey($0) }
+    @ObservationIgnored var keyManager = VaultKeyManager.shared
+    @ObservationIgnored lazy var readCurrentKey: () async throws -> Data = { [keyManager] in try await keyManager.unlock() }
+    @ObservationIgnored lazy var storeRecoveredKeyHandler: (Data) throws -> Void = { [keyManager] in try keyManager.storeRecoveredKey($0) }
 
-    /// True when the last unlock failed because the keychain entry for an existing vault is missing.
+    /// Shown below the switch, and in the toast after pasting a key.
+    var keySharingNotice: String?
+
+    func noteSharing() { keySharingNotice = keyManager.sharingNote?.text }
+
+    /// True when the last unlock failed because no stored key opens the existing vault: the
+    /// keychain entry is missing or belongs to another key. (A damaged file looks like a wrong
+    /// key as well; a pasted key is stored only if it opens the vault.)
     public var isMissingKeyRecoveryAllowed: Bool {
         guard ownVault == nil, !demoActive, case .failed(let msg) = vaultState else { return false }
-        return msg == VaultKeyManager.KeyError.keyMissing.errorDescription
+        return msg == VaultKeyManager.KeyError.keyMissing.errorDescription || msg == describe(CoreError.WrongKey)
     }
 
-    /// Recovery when `tresor.girocrab` exists on disk (or in iCloud) while the keychain lost its entry (`KeyError.keyMissing`).
+    /// Recovery when `tresor.girocrab` exists on disk (or in iCloud) while no stored key opens it (`isMissingKeyRecoveryAllowed`).
     private func adoptSyncKeyWhileLocked(_ pasted: Data) {
         keyAdoption = .working
         let path = (recoveryVaultURLOverride ?? Self.vaultURL).path
         let storeKey = storeRecoveredKeyHandler
         // „Abbrechen“ bumps the counter: a dropped attempt never stores a key or opens the vault.
         let attempt = keyAdoptionAttempt
+        keyAdoptionsRunning += 1
         Task {
+            defer { keyAdoptionsRunning -= 1 }
             do {
                 let exists = ((try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int) ?? 0) > 0
                 if exists {
@@ -2190,7 +2491,9 @@ public final class AppModel {
                         return (v, try v.accountCount() == 0 && connections.isEmpty)
                     }
                     guard attempt == self.keyAdoptionAttempt else { return }
+                    self.vaultKeyChanged() // before the key: quitting in between must not hide the reminder
                     try storeKey(pasted)
+                    noteSharing()
                     // like `unlock()`: `useOwnVaultAfterUnlock` opens the UI only from `.unlocking`
                     self.vaultState = .unlocking
                     await self.adoptOpenedOwnVault(opened, isEmpty: isEmpty)
@@ -2203,7 +2506,7 @@ public final class AppModel {
                     guard self.ownVault === opened else { self.keyAdoption = .idle; return }
                     self.finishKeyAdoption(vault: opened)
                     self.keyAdoption = .done
-                    self.toast = String(localized: "Tresor-Schlüssel übernommen – Abgleich aktiv")
+                    self.toast = [String(localized: "Tresor-Schlüssel übernommen – Abgleich aktiv"), self.keySharingNotice].compactMap { $0 }.joined(separator: "\n")
                 } else {
                     // The provisional vault at the final path goes away unless its key was stored.
                     var keepFile = false
@@ -2226,7 +2529,9 @@ public final class AppModel {
                         return
                     }
                     guard attempt == self.keyAdoptionAttempt else { return }
+                    self.vaultKeyChanged() // before the key: quitting in between must not hide the reminder
                     try storeKey(pasted)
+                    noteSharing()
                     keepFile = true
                     self.vaultState = .unlocking
                     await self.adoptOpenedOwnVault(opened, isEmpty: !hasData)
@@ -2235,7 +2540,7 @@ public final class AppModel {
                     guard self.ownVault === opened else { self.keyAdoption = .idle; return }
                     self.finishKeyAdoption(vault: opened)
                     self.keyAdoption = .done
-                    self.toast = String(localized: "Tresor-Schlüssel übernommen – Abgleich aktiv")
+                    self.toast = [String(localized: "Tresor-Schlüssel übernommen – Abgleich aktiv"), self.keySharingNotice].compactMap { $0 }.joined(separator: "\n")
                 }
             } catch {
                 self.keyAdoption = .failed(describe(error)); self.toast = describe(error)
@@ -2279,11 +2584,11 @@ public final class AppModel {
     /// Active sheet, form draft or bank dialog that an automatic vault switch must not discard.
     private var hasActiveModalOrDraft: Bool {
         showSettings || showRuleEditor || showTagManager || showTransferSheet
-            || showBatchSheet || showStandingSheet || refundPickerBookingID != nil || refundGroupIDs != nil
+            || showBatchSheet || showStandingSheet || showCollectionSheet || mandateDraft != nil || refundPickerBookingID != nil || refundGroupIDs != nil
             || splitBookingID != nil || customRecurringBookingID != nil
             || webLoginConnection != nil || activeChallenge != nil || pendingLogin != nil
             || setupRequest != nil || payeeCheck != nil || advanziaWorkflow != nil
-            || newCategoryRequest != nil || splitCategoryRequest != nil || transferBusy || showCategoryManager
+            || newCategoryRequest != nil || splitCategoryRequest != nil || transferBusy || orderEnding || showCategoryManager
     }
 
     private func hasRealVaultData(_ v: Vault) -> Bool {
@@ -2378,9 +2683,12 @@ public final class AppModel {
         #if os(macOS)
         // The vault swap below changes the menu bar's menus: not while one is open (#3055).
         if MenuBarTracking.isMenuOpen {
+            let own = ownVault
+            isLeavingDemo = true
             await MenuBarTracking.closeOpenMenu()
-            // locked, or switched to the demo, meanwhile
-            guard vaultState == .unlocking else { return }
+            isLeavingDemo = false
+            // locked (maybe unlocking again), or switched to the demo, meanwhile
+            guard vaultState == .unlocking, ownVault === own else { return }
         }
         #endif
         demoIsEmptyVaultFallback = false
@@ -2393,7 +2701,7 @@ public final class AppModel {
         resetNavigationHistory()
         vault = v
         demoActive = false
-        AppDefaults.store.set(true, forKey: Self.realDataKey)
+        Self.rememberRealData(true)
         logoCache = [:]; institutionLogoCache = [:]
         // nothing of the vault shown before (demo) may appear under the new one
         page = nil; bookings = []; history = []; historyCreditSnapshot = nil; categoryOtherCurrencies = []; listBalances = ListBalances()
@@ -2447,7 +2755,7 @@ public final class AppModel {
         // The accounts loaded so far are the previous vault's (demo ↔ own): a waiting link
         // waits for this vault's (`applyAccountGroups`).
         accountsLoaded = false
-        if !demo { AppDefaults.store.set(true, forKey: Self.realDataKey) }
+        if !demo { Self.rememberRealData(true) }
         vaultState = .open
         selectedBookingID = nil
         selectAllAccountsForReloadAll()
@@ -2455,6 +2763,7 @@ public final class AppModel {
         reloadAll()
         selectedBookingID = bookings.first?.id
         if demo { stopAutoSync() } else { startAutoSync() }
+        if !demo { warnAboutDeveloperVault() }
         if !demo { reconcileEnableBankingKey() }
         if !demo { writeSuggestionEvalIfAsked() }
         // portal sessions of logins deleted while locked or not yet removed (#3001)
@@ -2476,15 +2785,17 @@ public final class AppModel {
     /// Switch to the demo data (own vault stays unlocked in the background).
     func showDemo() {
         guard !demoActive else { return }
-        openDemoVault()
+        loadDemoData()
     }
 
     /// Switch back to the personal vault (unlocks it first if needed).
     func showOwnVault() {
         if let ov = ownVault {
             useVault(ov, demo: false)
+        } else if let refusal = Self.ownVaultRefusal {
+            showOwnVaultRefusal(refusal)
         } else {
-            vaultState = .locked
+            leaveMainView(to: .locked)
             unlock()
         }
     }
@@ -2496,15 +2807,22 @@ public final class AppModel {
 
     nonisolated private static let realDataKey = "girocrab.hasRealData"
 
+    /// The stored answer is about the user's own vault, not about a throw-away run's.
+    private static func rememberRealData(_ holds: Bool) {
+        if !VaultKeyManager.isThrowAwayRun { AppDefaults.store.set(holds, forKey: realDataKey) }
+    }
+
     /// Real data may exist in the (encrypted, hence unreadable while locked) vault.
     /// Without a stored answer, an existing vault file counts as real data.
     nonisolated static var vaultMayHoldRealData: Bool {
-        if let v = AppDefaults.store.object(forKey: realDataKey) as? Bool { return v }
+        if !VaultKeyManager.isThrowAwayRun, let v = AppDefaults.store.object(forKey: realDataKey) as? Bool { return v }
         return FileManager.default.fileExists(atPath: vaultURL.path)
     }
 
     /// The personal vault is what is shown (not the demo): must be locked in the background.
-    var holdsRealData: Bool { ownVault != nil && !demoActive }
+    var holdsRealData: Bool { ownVault != nil && (!demoActive || isLeavingDemo) }
+    /// The own vault is open and shown as soon as the menu bar's menu is closed; the demo stays until then.
+    @ObservationIgnored private var isLeavingDemo = false
 
     /// Demo only: shows the lock screen once so the protection can be tried out.
     /// Unlocking afterwards opens the personal vault (or comes back to the demo while it is empty).
@@ -2513,7 +2831,7 @@ public final class AppModel {
         guard demoActive, ownVault == nil, !Self.vaultMayHoldRealData else { return }
         lockPreview = true
         demoDismissedLock = true
-        vaultState = .locked
+        leaveMainView(to: .locked)
     }
 
     /// Leaves the lock-screen preview back to the demo (never offered with real data).
@@ -2523,15 +2841,35 @@ public final class AppModel {
         openDemoVault()
     }
 
-    func lock() {
-        guard holdsRealData else { return }
+    /// `freeingSpace`: makes the file smaller afterwards (`freeUnusedSpace`). Not where someone is
+    /// likely to unlock again at once: that would have to wait.
+    func lock(freeingSpace: Bool = false) {
+        guard holdsRealData else {
+            // The file is just being opened: `openOwnVault` locks as soon as that is done.
+            // While Touch ID still asks there is nothing to do: the vault stays closed without it.
+            if isOpeningOwnVault { lockAfterOpening = true }
+            return
+        }
         // an open tag sheet keeps what it changed
         if showTagManager { applyTagDraft() }
         demoDismissedLock = true
         let hadSchedule = hasScheduledBankSync
+        let idleVault = freeingSpace && activeSession == nil && fetchesEnding == 0 && !fetchUsesBankDialog && !orderUsesBankDialog
+            ? ownVault : nil
         releaseVaultState()
+        if let idleVault { freeUnusedSpace(of: idleVault) }
         scheduledBankSyncPaused = hadSchedule
         vaultState = .locked
+    }
+
+    /// Shows the lock screen in place of the main view without releasing a vault (leaving the demo,
+    /// or a demo that does not open).
+    /// `lock()` and the reset end the text editing in `releaseVaultState()`.
+    private func leaveMainView(to state: VaultState) {
+        #if os(macOS)
+        ToolbarSearch.endEditing()
+        #endif
+        vaultState = state
     }
 
     /// Cancels every task, drops the vault and clears what it loaded (shared by `lock()` and the app reset).
@@ -2581,8 +2919,10 @@ public final class AppModel {
         vault = nil
         resetSubscriptionState()
         resetNavigationHistory()
+        // may name an account or a merchant; its own timer ends with the main view
+        toast = nil
         accountsLoaded = false
-        groups = []; userGroups = []; accountsByID = [:]; accountMarkers = [:]; bookings = []; categories = []; categoryTree = []; rules = []; tags = []; suspendsFilterReloads = true; tagFilter = BookingTagFilter(); suspendsFilterReloads = false; showTagFilter = false; showTagManager = false; tagDraft = TagDraft(); connections = []; settings = []
+        groups = []; userGroups = []; accountsByID = [:]; accountMarkers = [:]; bookings = []; publish(CategorySums()); categoryTree = []; rules = []; tags = []; suspendsFilterReloads = true; tagFilter = BookingTagFilter(); suspendsFilterReloads = false; showTagFilter = false; showTagManager = false; tagDraft = TagDraft(); connections = []; settings = []
         stickyBookingID = nil; heldBookings = [:]
         historyCreditSnapshot = nil
         page = nil; listBalances = ListBalances(); dashboard = nil; merchantStats = nil; merchantAccountStats = nil; categorySuggestion = nil; listSuggestions = [:]; logoCache = [:]; institutionLogoCache = [:]
@@ -2595,9 +2935,9 @@ public final class AppModel {
         pollTask?.cancel()
         pollTask = nil
         let session = activeSession
-        let transfer = activeTransfer
         activeSession = nil
-        activeTransfer = nil
+        closeOrders(ranIn: vault)
+        transferCancelNotice?.leaveVault()
         activeChallenge = nil
         payeeCheck = nil
         pendingLogin = nil
@@ -2614,22 +2954,42 @@ public final class AppModel {
         syncGeneration &+= 1
         resetSyncBatch()
         transferBusy = false
+        debitRun = nil
+        Task { await session?.cancel() }
+    }
+
+    /// Ends the running order and closes the order forms. `ranIn`: the vault in which its form may come back.
+    private func closeOrders(ranIn: Vault?) {
+        if let activeTransfer {
+            pollTask?.cancel()  // its next poll would find a fetch of the other vault
+            endOrder(activeTransfer, ranIn: ranIn)
+        }
         showTransferSheet = false
         showBatchSheet = false
         showStandingSheet = false
-        activeTransferIsBatch = false
-        activeTransferIsDebit = false
-        activeTransferIsStanding = false
-        debitRun = nil
         // the whole draft: name, IBAN and amount are personal too (#881)
         transferDraft = TransferDraft()
         batchDraft.pin = ""
         standingDraft = StandingDraft()
         standingOrders = []
-        Task {
-            await session?.cancel()
-            _ = await transfer?.cancel()  // result cannot be shown once locked
-        }
+    }
+
+    /// Another vault, or other contents of this one: ids of accounts, standing orders and mandates repeat, so a form
+    /// that stays open would act on others here. After a lock the collection form stays: its files may be at the bank.
+    func dropForms() {
+        closeOrders(ranIn: nil)
+        batchDraft = BatchDraft()
+        dropMandateForms()
+    }
+
+    /// The own vault is not replaced while a form or an order is open: its files may be at the bank already, and the
+    /// order's outcome belongs to it. Says so. (⇧⌘D and the settings window work over a sheet.)
+    func waitsForOpenForm() -> Bool {
+        guard orderFormOpen || mandateDraft != nil || activeTransfer != nil || orderEnding else { return false }
+        showToast(String(localized: "Bitte zuerst das offene Formular schließen, auch unter „Lastschriften“, oder den laufenden Auftrag beenden."),
+                  notice: true)
+        showSettings = false  // iPhone: the sheet with the button would cover the notice
+        return true
     }
 
     // MARK: - Off-main vault access

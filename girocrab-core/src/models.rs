@@ -104,6 +104,9 @@ pub enum ConnectorKind {
     /// AirPlus Corporate Card (#1143): booked card bookings via the business travel portal,
     /// authenticated inside the embedded browser (SMS TAN).
     AirPlus,
+    /// Commerzbank Business Card / Corporate Card: booked card bookings via the
+    /// "Firmenkartenportal", authenticated inside the embedded browser (unofficial).
+    CommerzbankCards,
     /// BW-Bank credit cards via "Kartenservice online", the card portal's JSON API
     /// (card number + PIN, unofficial; #2084).
     BwBankCard,
@@ -112,6 +115,7 @@ pub enum ConnectorKind {
     LbsSued,
     /// Bitpanda depot and fiat wallets via the official Bitpanda Public API (read-only API key).
     Bitpanda,
+    Dab,
     /// Ethereum addresses, watch-only: ETH balance via a node's JSON-RPC
     /// interface (PublicNode or the user's own node).
     Ethereum,
@@ -135,6 +139,7 @@ impl ConnectorKind {
             ConnectorKind::AmazonOrders => "amazon-orders",
             ConnectorKind::Fnz => "fnz",
             ConnectorKind::Ibkr => "ibkr",
+            ConnectorKind::Dab => "dab",
             ConnectorKind::Quirion => "quirion",
             ConnectorKind::Sharinbox => "sharinbox",
             ConnectorKind::AxaShareplan => "axashareplan",
@@ -161,6 +166,7 @@ impl ConnectorKind {
             ConnectorKind::Monefit => "monefit",
             ConnectorKind::GoAndGrow => "goandgrow",
             ConnectorKind::AirPlus => "airplus",
+            ConnectorKind::CommerzbankCards => "commerzbankcards",
             ConnectorKind::AyvensBank => "ayvens",
             ConnectorKind::BwBankCard => "bwbank",
             ConnectorKind::LbsSued => "lbssued",
@@ -168,12 +174,20 @@ impl ConnectorKind {
             ConnectorKind::Ethereum => "ethereum",
         }
     }
+    /// Connector key of an Advanzia login at mein.gebuhrenfrei.com. Its own key keeps it
+    /// apart from a mein.advanzia.com login with the same user name (setup, deduplication,
+    /// device merge), and versions that do not know the portal ignore the login instead
+    /// of opening the other bank site for it.
+    pub const ADVANZIA_GEBUHRENFREI: &'static str = "advanzia:gebuhrenfrei";
     pub fn from_str(s: &str) -> Option<Self> {
         if let Some(k) = Self::all().into_iter().find(|k| k.as_str() == s) {
             return Some(k);
         }
         if Self::fints_blz(s).is_some() {
             return Some(ConnectorKind::FinTsGeneric);
+        }
+        if s == Self::ADVANZIA_GEBUHRENFREI {
+            return Some(ConnectorKind::Advanzia);
         }
         Self::enable_banking_target(s).map(|_| ConnectorKind::EnableBanking)
     }
@@ -215,6 +229,7 @@ impl ConnectorKind {
             ConnectorKind::AmazonOrders,
             ConnectorKind::Fnz,
             ConnectorKind::Ibkr,
+            ConnectorKind::Dab,
             ConnectorKind::Quirion,
             ConnectorKind::Sharinbox,
             ConnectorKind::AxaShareplan,
@@ -241,6 +256,7 @@ impl ConnectorKind {
             ConnectorKind::Bitcoin,
             ConnectorKind::GoAndGrow,
             ConnectorKind::AirPlus,
+            ConnectorKind::CommerzbankCards,
             ConnectorKind::AyvensBank,
             ConnectorKind::BwBankCard,
             ConnectorKind::LbsSued,
@@ -1023,11 +1039,51 @@ pub struct BookingFilter {
     #[uniffi(default)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub exclude_archived_accounts: bool,
+    /// Only what the sums count as expenses (refunds included) or as income. Unlike
+    /// `direction`, which goes by the sign of the amount and so drops refunds.
+    #[uniffi(default = None)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub side: Option<FlowSide>,
+    /// Only the bookings of this account itself, an opened group (`open_booking_group`). Unlike
+    /// `account_ids` it leaves the rules of the selection alone: which refunds are netted, which
+    /// currency is added up and which payments a loan lists.
+    #[uniffi(default = None)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub opened_account: Option<i64>,
     /// Keyset position of the last row of the previous page (`BookingPage::next_cursor`).
     /// Mutually exclusive with `offset > 0`; `offset` must be 0 when a cursor is set.
     #[uniffi(default = None)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub cursor: Option<BookingCursor>,
+    /// Several categories at once: entries in any of them or in `category_id`, with
+    /// `include_subcategories` also below them. A parent next to its child counts once.
+    /// Empty: no such filter. `uncategorized_only` wins over both.
+    #[uniffi(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub category_ids: Vec<i64>,
+    /// The `category_ids` a category group was opened in (`open_booking_group`): the list keeps
+    /// only entries that are in one of these, too.
+    #[uniffi(default = None)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub opened_in: Option<CategorySelection>,
+}
+
+/// Several categories, with `include_subcategories` also what is below them.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct CategorySelection {
+    pub category_ids: Vec<i64>,
+    pub include_subcategories: bool,
+}
+
+impl BookingFilter {
+    /// The accounts whose balance the listed bookings lead to: an opened account shows its own.
+    pub(crate) fn balance_accounts(&self) -> &[i64] {
+        match &self.opened_account {
+            Some(id) => std::slice::from_ref(id),
+            None => &self.account_ids,
+        }
+    }
 }
 
 /// Serde default of [`Account::include_in_total`].
@@ -1069,6 +1125,19 @@ pub struct BookingPage {
     #[uniffi(default = None)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub next_cursor: Option<BookingCursor>,
+    /// Net sum of the matching bookings, transfers included, for any selection. In the account's
+    /// currency if exactly one is chosen, else in EUR, and only bookings in it: the sums above and
+    /// the category sums of the sidebar also take other currencies booked on that one account. As
+    /// the sums above, counts the totals set with `respect_in_total`, and none before `cursor`.
+    /// A booking without a currency is in its account's here; the sums above take it as EUR
+    /// over several accounts.
+    #[uniffi(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub net_cents: i64,
+    /// The same for each currency `net_cents` leaves out (#569), sorted by currency; none that adds up to zero.
+    #[uniffi(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub net_other_currencies: Vec<CurrencyAmount>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
@@ -1297,8 +1366,8 @@ pub struct CurrencyWealthHistory {
     pub points: Vec<WealthHistoryPoint>,
 }
 
-/// An amount in one currency: what a category holds in currencies other than EUR (#1049).
-#[derive(Debug, Clone, uniffi::Record)]
+/// An amount in one currency for a category or tag (#1049, #2346).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct CurrencyAmount {
     pub currency: String,
@@ -1411,6 +1480,25 @@ pub(crate) enum KpiSide {
     /// neither income nor a refund: sale proceeds, loan payouts.
     /// They must not reduce the expenses (a 20 000 € share sale is no refund).
     Neutral,
+}
+
+/// The two sides a view can show; what is on neither is `KpiSide::Neutral`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum FlowSide {
+    Expenses,
+    Income,
+}
+
+impl FlowSide {
+    /// Whether the sums count an entry of `flow` with `amount_cents` on this side.
+    pub(crate) fn holds(self, flow: crate::merchants::FlowKind, amount_cents: i64) -> bool {
+        kpi_side(flow, amount_cents)
+            == match self {
+                FlowSide::Expenses => KpiSide::Expense,
+                FlowSide::Income => KpiSide::Income,
+            }
+    }
 }
 
 pub(crate) fn kpi_side(flow: crate::merchants::FlowKind, amount_cents: i64) -> KpiSide {
@@ -1676,6 +1764,27 @@ pub struct TransactionSplitInput {
     /// All parts must add up to the parent booking.
     pub amount_cents: i64,
     pub note: String,
+}
+
+/// A draft row. Unedited tags follow the usual UUID/inheritance rules.
+/// An explicit empty list removes all tags from this part.
+#[derive(Debug, Clone, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct TaggedSplitInput {
+    pub part: TransactionSplitInput,
+    pub tag_ids: Option<Vec<i64>>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct SplitEditorState {
+    /// Exact booking amount the parts must add up to.
+    pub amount_cents: i64,
+    pub parts: Vec<TransactionSplit>,
+    pub tags_by_uuid: std::collections::HashMap<String, Vec<i64>>,
+    pub common_tag_ids: Vec<i64>,
+    /// Opaque; pass it to `save_tagged_splits`. Empty while the booking has no parts.
+    pub split_state: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]

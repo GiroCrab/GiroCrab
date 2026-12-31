@@ -24,6 +24,9 @@ public struct ReportRedaction: OptionSet, Sendable, Hashable {
     public static let amounts = ReportRedaction(rawValue: 1 << 2)
     /// Tag names. The core decides how private they are (`privacy.rs`, #3760).
     public static let tagNames = ReportRedaction(privacyLevel(data: .tagName))
+    public static let categoryNames = ReportRedaction(privacyLevel(data: .categoryName))
+    public static let groupNames = ReportRedaction(privacyLevel(data: .groupName))
+    public static let securityNames = ReportRedaction(privacyLevel(data: .securityName))
 
     private init(_ level: PrivacyLevel) {
         switch level {
@@ -140,6 +143,23 @@ extension View {
     /// Scene root of every window that shows vault data.
     func privacyModeEnvironment() -> some View {
         modifier(PrivacyModeEnvironment())
+    }
+}
+
+/// A submenu whose entries name something of `kind`. Menus ignore `.sensitive()`, and `.disabled` on a
+/// `Menu` only greys its entries: while the names are hidden, a disabled entry without submenu.
+struct SensitiveMenu<Content: View, Title: View>: View {
+    @Environment(\.reportRedaction) private var redaction
+    var kind: ReportRedaction = .personal
+    @ViewBuilder let content: Content
+    @ViewBuilder let label: Title
+
+    var body: some View {
+        if redaction.effective.isDisjoint(with: kind) {
+            Menu { content } label: { label }
+        } else {
+            Button {} label: { label }.disabled(true)
+        }
     }
 }
 

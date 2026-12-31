@@ -22,6 +22,8 @@ pub struct Line {
     pub amount: String,
     pub checked: bool,
     pub negative: bool,
+    /// Warning under the row, empty = none.
+    pub hint: String,
 }
 
 /// The mandate form as typed.
@@ -272,14 +274,51 @@ pub fn import_summary(r: &MandateImportResult) -> String {
     s
 }
 
-/// Starting picks of a run: every active mandate, its default amount, nothing checked yet
-/// when it has no amount.
+/// Why a run does not tick this mandate by itself, else `None` (`openCollectionHint` of the
+/// Mac app): the bank may have a collection (`unclear_due`) or has one that is not due yet, or
+/// it is a one-off mandate that was collected and the core refuses to collect it again.
+pub fn open_collection_hint(m: &Mandate, date: &dyn Fn(&str) -> String) -> Option<String> {
+    let today = jiff::Timestamp::now()
+        .to_zoned_datetime(jiff::tz::TimeZone::system())
+        .date()
+        .to_string();
+    let open = |due: &&String| **due >= today;
+    if let Some(due) = m.unclear_due.as_ref().filter(open) {
+        return Some(format!(
+            "Status unklar, bitte bei der Bank prüfen (fällig am {})",
+            date(due)
+        ));
+    }
+    if let Some(due) = m.last_collected.as_ref().filter(open) {
+        return Some(format!("bereits eingereicht, fällig am {}", date(due)));
+    }
+    let collected = m.last_collected.as_ref().filter(|_| m.one_off)?;
+    Some(format!(
+        "Einmalmandat, bereits eingezogen am {}",
+        date(collected)
+    ))
+}
+
+/// Whether a run may tick the mandate without the user picking it: active and no open collection.
+fn tickable(m: &Mandate) -> bool {
+    m.active && open_collection_hint(m, &str::to_string).is_none()
+}
+
+/// "Alle" / "Keine". "Alle" leaves out what has a hint: that is only ticked row by row.
+pub fn check_all(picks: &mut [Pick], mandates: &[Mandate], on: bool) {
+    for (p, m) in picks.iter_mut().zip(mandates) {
+        p.checked = on && tickable(m);
+    }
+}
+
+/// Starting picks of a run: every active mandate without an open collection, its default amount,
+/// nothing checked yet when it has no amount.
 pub fn picks_of(mandates: &[Mandate]) -> Vec<Pick> {
     mandates
         .iter()
         .map(|m| Pick {
             mandate_id: m.id,
-            checked: m.active && m.default_amount_cents > 0,
+            checked: tickable(m) && m.default_amount_cents > 0,
             amount_cents: m.default_amount_cents,
             purpose: String::new(),
             last: false,
@@ -287,7 +326,12 @@ pub fn picks_of(mandates: &[Mandate]) -> Vec<Pick> {
         .collect()
 }
 
-pub fn pick_line(m: &Mandate, p: &Pick, eur: &dyn Fn(i64) -> String) -> Line {
+pub fn pick_line(
+    m: &Mandate,
+    p: &Pick,
+    eur: &dyn Fn(i64) -> String,
+    date: &dyn Fn(&str) -> String,
+) -> Line {
     let purpose = if p.purpose.is_empty() {
         m.default_purpose.as_str()
     } else {
@@ -308,6 +352,7 @@ pub fn pick_line(m: &Mandate, p: &Pick, eur: &dyn Fn(i64) -> String) -> Line {
         },
         checked: p.checked,
         negative: p.checked && p.amount_cents <= 0,
+        hint: open_collection_hint(m, date).unwrap_or_default(),
     }
 }
 
@@ -466,6 +511,8 @@ mod tests {
             active,
             last_collected: None,
             next_sequence: "FRST".into(),
+            unclear_due: None,
+            unclear_dues: Vec::new(),
         }
     }
 
@@ -550,6 +597,100 @@ mod tests {
         );
     }
 
+    /// Today plus `n` days, as the core stores due dates.
+    fn day(n: i64) -> String {
+        let now = jiff::Timestamp::now().to_zoned_datetime(jiff::tz::TimeZone::system());
+        now.date()
+            .saturating_add(jiff::Span::new().days(n))
+            .to_string()
+    }
+
+    #[test]
+    fn picks_leave_out_what_the_bank_has_or_may_have() {
+        let mut submitted = mandate(1, true, 500);
+        submitted.last_collected = Some(day(3));
+        let mut due_today = mandate(2, true, 500);
+        due_today.last_collected = Some(day(0));
+        let mut unclear = mandate(3, true, 500);
+        unclear.unclear_due = Some(day(2));
+        let mut collected_one_off = mandate(4, true, 500);
+        collected_one_off.one_off = true;
+        collected_one_off.last_collected = Some(day(-30));
+        let mut past = mandate(5, true, 500);
+        past.last_collected = Some(day(-1));
+        let mut unclear_past = mandate(6, true, 500);
+        unclear_past.unclear_due = Some(day(-1));
+        let mut new_one_off = mandate(7, true, 500);
+        new_one_off.one_off = true;
+        let all = [
+            submitted,
+            due_today,
+            unclear,
+            collected_one_off,
+            past,
+            unclear_past,
+            new_one_off,
+        ];
+        assert_eq!(
+            picks_of(&all).iter().map(|p| p.checked).collect::<Vec<_>>(),
+            [false, false, false, false, true, true, true]
+        );
+    }
+
+    #[test]
+    fn pick_rows_say_why_they_are_not_ticked() {
+        let hint = |m: &Mandate| {
+            let p = picks_of(std::slice::from_ref(m)).remove(0);
+            pick_line(m, &p, &eur, &date).hint
+        };
+        let mut m = mandate(1, true, 500);
+        assert_eq!(hint(&m), "");
+        m.last_collected = Some(day(3));
+        assert_eq!(
+            hint(&m),
+            format!("bereits eingereicht, fällig am {}", day(3))
+        );
+        // unclear comes first: it asks the user to check with the bank
+        m.unclear_due = Some(day(2));
+        assert_eq!(
+            hint(&m),
+            format!(
+                "Status unklar, bitte bei der Bank prüfen (fällig am {})",
+                day(2)
+            )
+        );
+        m.unclear_due = None;
+        m.one_off = true;
+        m.last_collected = Some(day(-30));
+        assert_eq!(
+            hint(&m),
+            format!("Einmalmandat, bereits eingezogen am {}", day(-30))
+        );
+    }
+
+    #[test]
+    fn all_leaves_out_hinted_mandates_which_stay_tickable_by_hand() {
+        let mut submitted = mandate(1, true, 500);
+        submitted.last_collected = Some(day(3));
+        let all = [submitted, mandate(2, true, 500), mandate(3, false, 500)];
+        let mut p = picks_of(&all);
+        check_all(&mut p, &all, true);
+        assert_eq!(
+            p.iter().map(|p| p.checked).collect::<Vec<_>>(),
+            [false, true, false]
+        );
+        // ticked on purpose: it goes into the files
+        p[0].checked = true;
+        let ids: Vec<i64> = collection_items(&p)
+            .unwrap()
+            .iter()
+            .map(|i| i.mandate_id)
+            .collect();
+        assert_eq!(ids, [1, 2]);
+        check_all(&mut p, &all, false);
+        assert!(p.iter().all(|p| !p.checked));
+    }
+
     #[test]
     fn collection_items_need_a_selection_and_amounts() {
         let all = vec![mandate(1, true, 500), mandate(2, true, 0)];
@@ -569,9 +710,9 @@ mod tests {
         let mut m = mandate(1, true, 500);
         let mut p = picks_of(std::slice::from_ref(&m))[0].clone();
         p.last = true;
-        assert!(pick_line(&m, &p, &eur).detail.contains("FNAL"));
+        assert!(pick_line(&m, &p, &eur, &date).detail.contains("FNAL"));
         m.one_off = true;
-        assert!(!pick_line(&m, &p, &eur).detail.contains("FNAL"));
+        assert!(!pick_line(&m, &p, &eur, &date).detail.contains("FNAL"));
     }
 
     #[test]
