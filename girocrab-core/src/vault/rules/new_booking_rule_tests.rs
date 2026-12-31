@@ -334,3 +334,27 @@ fn a_note_filled_in_by_an_import() {
     assert_eq!(f.state(open), (Some(f.groceries), 1));
     assert_eq!(f.state(cleared), (None, 1));
 }
+
+/// A rule the user applied leaves a time on the booking. When a new amount drops its category,
+/// nobody removed it by hand: the next amount may bring it again.
+#[test]
+fn a_category_lost_to_an_amount_may_come_back() {
+    let f = fx();
+    let save = |id, cents, category_id| {
+        let setup = ManualBookingSetup {
+            category_id,
+            ..manual(cents, "Kiosk", "")
+        };
+        let id = f.v.save_manual_booking(f.giro, id, setup).unwrap();
+        (id, f.state(id).0)
+    };
+    let (kiosk, _) = save(None, 10_00, None);
+    let large = category(&f.v, "Large");
+    let rule = f.rule(large, "Kiosk", Some(5_00), &[]);
+    assert_eq!(f.v.apply_rule(rule, true).unwrap(), 1);
+    assert_eq!(save(Some(kiosk), 1_00, Some(large)).1, None);
+    assert_eq!(save(Some(kiosk), 10_00, None).1, Some(large));
+    // removed by hand: it stays away
+    assert_eq!(save(Some(kiosk), 10_00, None).1, None);
+    assert_eq!(save(Some(kiosk), 20_00, None).1, None);
+}

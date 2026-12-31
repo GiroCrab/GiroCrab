@@ -534,6 +534,15 @@ impl Vault {
             )?;
         }
         finish(&tx, account_id, &for_rules, &open)?;
+        if open.contains(&id) {
+            // No rule fits the new amount. A time left by an applied rule would say the user removed
+            // the category. The merge needs none: a rule result there goes with its amount.
+            tx.execute(
+                "UPDATE transactions SET category_ms = 0
+                  WHERE id = ?1 AND category_source = 'none' AND category_ms > 1000000000",
+                [id],
+            )?;
+        }
         tx.commit()?;
         Ok(id)
     }
