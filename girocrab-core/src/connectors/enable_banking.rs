@@ -2688,7 +2688,6 @@ mod tests {
                     // the first fetch was two months ago
                     let age = "UPDATE transactions
                                   SET booking_date = date(booking_date, '-60 days'),
-                                      value_date = date(value_date, '-60 days'),
                                       date_ms = CASE date_ms WHEN 0 THEN 0
                                                      ELSE date_ms - 60 * 86400000 END
                                 WHERE (SELECT count(*) FROM transactions) = 2
