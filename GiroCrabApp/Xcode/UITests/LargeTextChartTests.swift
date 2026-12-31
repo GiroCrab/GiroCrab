@@ -19,13 +19,16 @@ final class LargeTextChartTests: XCTestCase {
 
     func testBudgetTitleDoesNotBreakIntoLetters() throws {
         try XCTSkipIf(isPad, "nur iPhone")
+        // Ohne Diagramm und Demo-Hinweis steht die Zeile gleich im ersten Bild. Ein Wisch dorthin kommt auf einem
+        // langsamen Rechner nicht immer gleich weit, und zu weit geht es nicht zurück.
         let app = launchApp(extraArguments: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL",
-                                             "-budgetsCollapsed", "YES"])
+                                             "-budgetsCollapsed", "YES", "-compactHeader", "YES", "--hide-demo-banner"])
         let analysis = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Cashflow-Analyse'")).firstMatch
-        for _ in 0..<6 where !analysis.waitForExistence(timeout: 4) || !analysis.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(analysis.waitForExistence(timeout: 10), "„Cashflow-Analyse“ fehlt")
+        XCTAssertLessThan(analysis.frame.maxY, app.tabBars.firstMatch.frame.minY, "die Zeile liegt unter der Tab-Leiste")
         analysis.tap()
         let title = app.buttons["„Monatsbudgets“ ausklappen"].firstMatch
-        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        XCTAssertTrue(title.waitForExistence(timeout: 10), "„Cashflow-Analyse“ klappt nicht auf")
         let amounts = app.staticTexts.matching(NSPredicate(format: "label CONTAINS '€ / '")).firstMatch
         XCTAssertTrue(amounts.waitForExistence(timeout: 10), "erst die Beträge machen es eng")
         XCTAssertGreaterThan(title.frame.width, title.frame.height * 2, "der Titel steht nicht in einer Zeile")

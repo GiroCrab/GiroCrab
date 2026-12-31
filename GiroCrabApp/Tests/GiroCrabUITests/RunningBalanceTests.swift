@@ -64,4 +64,31 @@ final class RunningBalanceTests: XCTestCase {
         XCTAssertTrue(model.listBalances.bookings.isEmpty)
         XCTAssertTrue(model.listBalances.days.isEmpty)
     }
+
+    #if os(macOS)
+    /// An account opened as a group of „Alle Konten“ shows its own balance in its own currency.
+    func testAnOpenedAccountShowsItsOwnBalance() async throws {
+        let dollars = try XCTUnwrap(model.vault).createOfflineAccount(name: "Reise", kind: .cash, currency: "USD", openingCents: 200_00)
+        model.offlineStore.accountIDs.insert(dollars)
+        model.reloadAccounts()
+        let booking = try model.saveManualBooking(accountId: dollars, bookingId: nil, setup: ManualBookingSetup(
+            bookingDate: DateText.iso(Date()), amountCents: -99_00, counterparty: "Diner", purpose: "", categoryId: nil, note: ""))
+        AppDefaults.store.set(true, forKey: ViewLayout.runningBalanceKey)
+        try await waitUntil { !model.listBalances.bookings.isEmpty }
+        XCTAssertFalse(model.listBalances.bookings.isEmpty)
+        XCTAssertEqual(model.listBalances.currency, "EUR", "all accounts together")
+
+        model.showGroups(true)
+        model.groupBookings(by: .account)
+        await model.loadGroupedPage()
+        let page = try XCTUnwrap(model.groupedPage)
+        // the chart itself offers no account without bookings in euros
+        let group = BookingGroup(key: .account(accountId: dollars), name: "Reise", bookingCount: 1, sumCents: 99_00)
+        model.openGroup(group, in: page, uncategorized: "")
+        try await waitUntil { !model.isReloadingList && model.bookings.map(\.id) == [booking] }
+        XCTAssertEqual(model.bookings.map(\.id), [booking])
+        XCTAssertEqual(model.listBalances.currency, "USD")
+        XCTAssertEqual(model.listBalances.bookings[booking]?.text, Money.format(101_00, currency: "USD"))
+    }
+    #endif
 }

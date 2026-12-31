@@ -238,6 +238,17 @@
       "testers_wanted": true
     },
     {
+      "id": "matrix:C24 (Web-Banking, inoffiziell)",
+      "bank": "C24 (Web-Banking, inoffiziell)",
+      "adapter": "matrix:C24 (Web-Banking, inoffiziell)",
+      "interface": "DirectPortal",
+      "generic": false,
+      "active_maintainers": 0,
+      "active_testers": 0,
+      "maintainers_wanted": true,
+      "testers_wanted": true
+    },
+    {
       "id": "comdirect",
       "bank": "comdirect",
       "adapter": "comdirect",

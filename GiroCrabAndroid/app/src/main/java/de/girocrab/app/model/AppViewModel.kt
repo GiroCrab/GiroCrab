@@ -624,6 +624,8 @@ data class BackupUiState(
     val busy: Boolean = false,
     val problem: String? = null,
     val restoreFileName: String? = null,
+    /** Asked before a restore replaces the user's data (#4049); [AppViewModel.confirmRestore] answers. */
+    val restoreQuestion: RestoreQuestion? = null,
 )
 
 /**
@@ -756,6 +758,14 @@ class AppViewModel(
     private val collectionExportTokenSeq = java.util.concurrent.atomic.AtomicInteger(0)
     private var awaitingRestoreDocument = false
     private var pendingRestoreFile: File? = null
+
+    /** A restore that waits for the answer to [BackupUiState.restoreQuestion]. */
+    private var pendingRestore: PendingRestore? = null
+
+    /** Counts background locks: one during the check drops the question, also once unlocked again. */
+    private var backgroundLockCount = 0
+
+    private class PendingRestore(val file: File, val password: String, val state: String?)
 
     /** Zwischenkopie der ausgewählten Tresordatei; der Kern migriert sie beim Öffnen in place. */
     private var pendingMergeFile: File? = null
@@ -1618,6 +1628,9 @@ class AppViewModel(
             pendingBackgroundLock = true
             return
         }
+        // The question would stay usable above the lock screen (#4478 review).
+        if (pendingRestore != null) cancelBackupRestore()
+        ++backgroundLockCount
         _state.update { it.copy(backgroundLocked = true) }
     }
 
@@ -1636,6 +1649,7 @@ class AppViewModel(
         // cancellation — the bank is told nothing here.
         retireTransfer()
         retireSync()
+        if (pendingRestore != null) cancelBackupRestore()
         // Order matters: the handle has to go before the state, because closing fails when the
         // core no longer answers and the lock must not depend on it. The vault file is replaced by
         // "Wiederherstellen" right after this call — an open handle would still hold it.
@@ -2319,8 +2333,9 @@ class AppViewModel(
 
     @MainThread
     fun cancelBackupRestore() {
-        val staged = pendingRestoreFile ?: return
+        val staged = pendingRestoreFile ?: pendingRestore?.file ?: return
         pendingRestoreFile = null
+        pendingRestore = null
         staged.delete()
         finishBackup()
     }
@@ -2330,24 +2345,47 @@ class AppViewModel(
         val staged = pendingRestoreFile ?: return null
         pendingRestoreFile = null
         _backup.update { it.copy(restoreFileName = null) }
+        return runRestore(PendingRestore(staged, password, state = null))
+    }
 
-        return runBackup("Sicherung ließ sich nicht einspielen") {
-            val vault = ownVault
+    /** The user confirmed [BackupUiState.restoreQuestion]. */
+    @MainThread
+    fun confirmRestore(): Job? {
+        val request = pendingRestore ?: return null
+        pendingRestore = null
+        _backup.update { it.copy(restoreQuestion = null) }
+        return runRestore(request)
+    }
+
+    private fun runRestore(request: PendingRestore): Job = runBackup("Sicherung ließ sich nicht einspielen") {
+        val vault = ownVault
+        val locksBefore = backgroundLockCount
+        try {
+            if (vault == null) return@runBackup "Kein Tresor geöffnet — Wiederherstellen nicht möglich."
+            var question: RestoreQuestion? = null
             try {
-                if (vault == null) return@runBackup "Kein Tresor geöffnet — Wiederherstellen nicht möglich."
-                try {
-                    writeLock.withLock {
-                        withContext(ioDispatcher) { vault.restoreBackup(staged.path, password) }
+                question = writeLock.withLock {
+                    withContext(ioDispatcher) {
+                        restoreOrAsk(request.state, vault::restorePreview) { state ->
+                            vault.restoreConfirmedBackup(request.file.path, request.password, state)
+                        }
                     }
-                } finally {
-                    // Der Kern kann die Datenbank bereits verändert haben, wenn er einen Fehler
-                    // meldet (#2706). Den betroffenen Tresor schließen und beim Entsperren neu lesen.
-                    if (ownVault === vault) lock()
                 }
-                null
             } finally {
-                staged.delete()
+                // Der Kern kann die Datenbank bereits verändert haben, wenn er einen Fehler
+                // meldet (#2706). Den betroffenen Tresor schließen und beim Entsperren neu lesen.
+                if (question == null && ownVault === vault) lock()
             }
+            // Locked meanwhile, also in the background: the restore has to be started again.
+            if (question != null && ownVault === vault && !_state.value.backgroundLocked &&
+                backgroundLockCount == locksBefore
+            ) {
+                pendingRestore = PendingRestore(request.file, request.password, question.preview.state)
+                _backup.update { it.copy(restoreQuestion = question) }
+            }
+            null
+        } finally {
+            if (pendingRestore == null) request.file.delete()
         }
     }
 
@@ -2892,7 +2930,7 @@ class AppViewModel(
     }
 
     private fun finishBackup(problem: String? = null) {
-        _backup.update { it.copy(busy = false, problem = problem ?: it.problem, restoreFileName = null) }
+        _backup.update { it.copy(busy = false, problem = problem ?: it.problem, restoreFileName = null, restoreQuestion = null) }
     }
 
     private fun reportInterruptedPicker(uri: Uri?) {
@@ -2910,7 +2948,8 @@ class AppViewModel(
         } catch (e: Exception) {
             problem = "$failure (${e.javaClass.simpleName}: ${e.message})."
         } finally {
-            finishBackup(problem)
+            // An open question keeps the restore going, no other backup may start meanwhile.
+            if (pendingRestore == null) finishBackup(problem)
         }
     }
 
@@ -2996,6 +3035,8 @@ class AppViewModel(
         pendingCollectionExport = null
         pendingRestoreFile?.delete()
         pendingRestoreFile = null
+        pendingRestore?.file?.delete()
+        pendingRestore = null
         pendingMergeFile?.delete()
         pendingMergeFile = null
         synchronized(recipientLock) { discardActiveMergeStage() }

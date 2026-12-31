@@ -155,8 +155,9 @@ Jede Kategorie nennt ihre Rolle in Auswertungen ([ADR 0003](adr/0003-category-ro
 `income`, `salary`, `investment`, `loan` oder `neutral`. `role` ist die an der Kategorie gesetzte Rolle,
 `null`, wenn sie die Rolle der Kategorie darüber übernimmt; `effective_role` ist die Rolle, die gilt (ohne
 Rolle bis zur obersten Ebene `consumption`). Die Werte sind nicht dieselben wie `flow` einer Buchung
-(Buchungen einer `neutral`-Kategorie haben zum Beispiel `transfer`), und `flow` richtet sich auch nach
-Händler, Kontoart und Buchungstext. Eine Erstattung in einer `consumption`-Kategorie hat `flow`
+(Buchungen einer `neutral`-Kategorie haben zum Beispiel `transfer`). Nur ohne Kategorie richtet sich
+`flow` nach Händler, Kontoart und Buchungstext. Zahlungen, die mit einem Darlehen verknüpft sind, haben
+`loan`, ohne Freigabe des Darlehenskontos `transfer`. Eine Erstattung in einer `consumption`-Kategorie hat `flow`
 `consumption` mit positivem Betrag, Geld aus einer `income`- oder `salary`-Kategorie `income` mit negativem
 Betrag.
 
