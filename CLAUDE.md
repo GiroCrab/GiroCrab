@@ -93,6 +93,7 @@ Internal code identifiers (module, function, test and file names) are exempt; `s
 ## Tests
 - **Swift and UI tests** (main screens, screenshot inventory, iOS/iPadOS navigation and simulator, `swift test`, demo vault,
   `UserDefaults` tests): [`.claude/rules/swift-ui.md`](.claude/rules/swift-ui.md) › Tests. Read it before changing `GiroCrabApp/`.
+- Swift package tests are also built for iOS (only in the daily iOS check): what GiroCrabUI declares only for the Mac needs `#if os(macOS)` in a test too (`scripts/lint-ios-compat.sh`).
 - **Fix-Proof** (CI job `fix-proof`, `tools/fix_proof.py`, `docs/fix-proof.md`): a `fix:` PR that changes Rust production
   code of the root workspace needs a Rust test that FAILS on the base without the fix and passes with it (Swift and port
   fixes are not checked yet). Before pushing: `python3 -I tools/fix_proof.py check --base upstream/main`.

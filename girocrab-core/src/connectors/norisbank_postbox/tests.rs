@@ -181,50 +181,31 @@ fn not_a_pdf_is_refused() {
 }
 
 #[test]
-fn without_an_account_in_the_name_the_pdf_text_or_the_only_girokonto_decides() {
-    let accounts = |checking: [bool; 2]| {
-        [(1, GIRO, checking[0]), (2, TOPZINS, checking[1])]
-            .map(|(id, iban, checking)| LoginAccount {
-                id,
-                iban: iban.into(),
-                number: String::new(),
-                checking,
-            })
-            .into_iter()
-            .collect::<Vec<_>>()
-    };
+fn without_an_account_in_the_name_only_one_iban_in_the_pdf_text_decides() {
+    let accounts = [(1, GIRO), (2, TOPZINS)]
+        .map(|(id, iban)| LoginAccount {
+            id,
+            iban: iban.into(),
+            number: String::new(),
+        })
+        .into_iter()
+        .collect::<Vec<_>>();
     let unnamed = parse_file_name("Kontoauszug_2026-10-30.pdf");
     let text = "IBAN DE59 1007 7777 0123 4567 01 Kontoauszug";
-    assert_eq!(
-        document_account(&accounts([true, false]), &unnamed, text),
-        Some(2)
-    );
-    assert_eq!(
-        document_account(&accounts([true, false]), &unnamed, ""),
-        Some(1)
-    );
-    // two Girokonten and nothing to go by: stored without an account
-    assert_eq!(
-        document_account(&accounts([true, true]), &unnamed, ""),
-        None
-    );
-    // two IBANs in the text (a TopZins statement naming its reference Girokonto): unassigned,
-    // not the only Girokonto
+    assert_eq!(document_account(&accounts, &unnamed, text), Some(2));
+    // nothing to go by: stored without an account, not on the only Girokonto (#4112)
+    assert_eq!(document_account(&accounts, &unnamed, ""), None);
+    // two IBANs in the text (a TopZins statement naming its reference Girokonto): unassigned
     let both = format!("{GIRO} {TOPZINS}");
-    assert_eq!(
-        document_account(&accounts([true, false]), &unnamed, &both),
-        None
-    );
+    assert_eq!(document_account(&accounts, &unnamed, &both), None);
     // a name that matches no account falls back like an unnamed one
     let foreign = parse_file_name("Kontoauszug_DE02100777779999999999EUR_2026-10-30_KK_1.pdf");
-    assert_eq!(
-        document_account(&accounts([true, false]), &foreign, text),
-        Some(2)
-    );
+    assert_eq!(document_account(&accounts, &foreign, text), Some(2));
 }
 
 #[test]
 fn a_name_without_a_date_leaves_the_document_date_empty() {
+    // nor an account: none, though the login has one Girokonto (#4112)
     let (vault, c) = vault_with_login("10077777");
     assert!(
         vault
@@ -234,6 +215,6 @@ fn a_name_without_a_date_leaves_the_document_date_empty() {
     );
     assert_eq!(
         stored(&vault),
-        vec![(Some(1), GIRO.into(), "Mitteilung".into(), String::new())]
+        vec![(None, String::new(), "Mitteilung".into(), String::new())]
     );
 }

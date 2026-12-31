@@ -62,24 +62,34 @@ gelten, die die Rolle erbt und eigene Buchungen hat. Unterkategorien mit
 eigener Rolle bleiben außen vor.
 Eine selbst gewählte Rolle wird dabei nicht überschrieben.
 
+Eine Kategorie mit dem Standard Konsum erhält dabei automatisch **Investment**, wenn
+bisher alle ihre Buchungen als Geldanlage zählten, etwa „Geldanlage“ mit lauter
+Sparplänen. „Wertpapierverkäufe“ sowie „Wertpapieranlage“ und „ETF-Sparpläne“ unter
+„Sparen & Anlegen“ oder „Sparen & Investieren“ erkennt GiroCrab am Namen. Hast du selbst
+eine Rolle oder „Wie übergeordnete Kategorie“ gewählt, bleibt es dabei.
+
+Enthält eine Kategorie auch andere Buchungen, zum Beispiel Gebühren, behält sie ihre
+bisherige Rolle. Ist das Konsum, zählen auch die Sparpläne darin als Konsum, ebenso in
+vergangenen Monaten. Gib ihr die Rolle Investment, wenn du das nicht möchtest. Hast du für eine
+Unterkategorie „Wie übergeordnete Kategorie“ gewählt, übernimmt sie auch die neue Rolle.
+
 ## Wie entscheidet GiroCrab?
 
-Prüfe zuerst diese Fälle in der angegebenen Reihenfolge. Der erste Treffer zählt.
+Prüfe diese Fälle in der angegebenen Reihenfolge. Der erste Treffer zählt.
 
 1. **Mit einem Darlehen verknüpft?** Die Buchung zählt zum Darlehen. Ist dieses
    in der Ansicht ausgeblendet, erscheint die Zahlung dort als Umbuchung.
-2. **Rolle Neutral?** Die Buchung zählt als Umbuchung.
-3. **Geldanlage erkannt?** Zum Beispiel können die Rolle Investment, ein
-   erkannter ETF oder „Wertpapierkauf“ im Buchungstext den Ausschlag geben.
-
-Für die übrigen Buchungen gilt dieser Entscheidungsweg.
+2. **Kategorie vergeben?** Ihre Rolle entscheidet, siehe Tabelle oben. Es ist egal, ob
+   du die Kategorie gewählt hast oder ob sie aus einer Regel oder einem Import stammt.
+   Buchungstext, Händler, Kontoart und eigene IBANs ändern daran nichts.
+3. **Keine Kategorie?** Dann sucht GiroCrab nach Hinweisen in der Buchung.
 
 ```mermaid
 flowchart TD
-    A{"Kategorie vergeben?"} -->|Ja| B("Darlehen erkannt?")
-    B -->|Ja| C["Darlehen"]
-    B -->|Nein| D["Rolle der Kategorie<br/>siehe Tabelle"]
-    A -->|Nein| E("Eigene Gegenkonto-IBAN<br/>oder passendes Buchungspaar?")
+    A{"Kategorie vergeben?"} -->|Ja| D["Rolle der Kategorie<br/>siehe Tabelle"]
+    A -->|Nein| L("Geldanlage erkannt?")
+    L -->|Ja| M["Investment"]
+    L -->|Nein| E("Eigene Gegenkonto-IBAN<br/>oder passendes Buchungspaar?")
     E -->|Ja| F["Umbuchung"]
     E -->|Nein| G("Darlehen erkannt?")
     G -->|Ja| J["Darlehen"]
@@ -88,11 +98,12 @@ flowchart TD
     H -->|Nein| I["Eingang = Einnahme<br/>Abgang = Ausgabe"]
 ```
 
-**Mit Kategorie** lösen weder die eigene Gegenkonto-IBAN noch das Wort
-„Umbuchung“ eine automatische Umbuchung aus. GiroCrab erkennt Darlehen an
-der Rolle Darlehen, an einem Darlehenskonto oder an Wörtern wie „Kreditrate“.
-Ohne selbst gewählte Rolle können auch spezielle Kategorien
-wie „Wertpapierverkäufe“ auf eine Geldanlage hinweisen.
+**Ohne Kategorie** erkennt GiroCrab eine Geldanlage zum Beispiel an einem ETF als
+Händler oder an „Sparplan“ und „Wertpapierkauf“ im Text, ein Darlehen an einem
+Darlehenskonto oder an Wörtern wie „Kreditrate“.
+
+**Beispiel.** Im Verwendungszweck deines Einkaufs steht „Sparplan“. Ohne Kategorie zählt
+er als Investment. Ordnest du ihn „Lebensmittel“ mit der Rolle Konsum zu, zählt er als Konsum.
 
 ## Woran erkenne ich eine Umbuchung?
 
@@ -115,7 +126,8 @@ Umbuchung auf beiden Konten erkennen, wenn alle folgenden Punkte passen.
 - Das PayPal-Konto ist als Zahlungsdienst ohne IBAN geführt. Beide Buchungen
   sind ohne Kategorie.
 - Die Beträge sind gleich hoch mit entgegengesetzten Vorzeichen, etwa −50 €
-  und +50 €. Die Buchungstage liegen höchstens drei Tage auseinander.
+  und +50 €, und haben dieselbe Währung. Die Buchungstage liegen höchstens
+  drei Tage auseinander.
 - Bei der Bank steht „PayPal“ **oder** beim Zahlungsdienst zum Beispiel
   „Bankeinzug“, „Aufladung“ oder „Auszahlung“ in Gegenpartei oder Verwendungszweck.
 - Für jede Seite kommt nach Betrag und Datum genau eine Gegenbuchung infrage.
@@ -133,16 +145,18 @@ bleibt als Ausgabe sichtbar.
 
 **Kreditkartenabrechnung.** Für den Ausgleich der Karte kann GiroCrab eine
 eindeutige Belastung auf dem zahlenden Konto mit der gleich hohen Gutschrift
-auf der Karte verbinden. Beide Buchungen müssen ohne Kategorie sein und
-höchstens sieben Tage auseinanderliegen. Der Text auf der Karte muss auf eine
-Abrechnung hinweisen. Auch „Kreditkartenabrechnung“ allein kann als Texthinweis
-eine Umbuchung auslösen.
+auf der Karte verbinden. Beide Buchungen müssen dieselbe Währung haben, ohne
+Kategorie sein und höchstens sieben Tage auseinanderliegen. Der Text auf der
+Karte muss auf eine Abrechnung hinweisen. Auch „Kreditkartenabrechnung“ allein
+kann als Texthinweis eine Umbuchung auslösen.
 
 ## Was kann ich korrigieren?
 
 | Beobachtung | Was du prüfen oder ändern kannst |
 | --- | --- |
 | Eine einzelne Buchung zählt falsch. | Prüfe zuerst ihre Kategorie. Eine Änderung der Rolle betrifft auch frühere Buchungen der Kategorie und alle Unterkategorien, die die Rolle erben. |
+| Ein Sparplan zählt als Konsum. | Gib seiner Kategorie die Rolle Investment. |
+| Eine Kreditauszahlung oder der Eingang einer Rate auf dem Darlehenskonto senkt die Ausgaben, ohne mit dem Darlehen verknüpft zu sein. | Ordne den Eingang einer Kategorie mit der Rolle Neutral zu. In einer Konsumkategorie zählt jeder Eingang als Erstattung. |
 | Eine Erstattung erhöht die Einnahmen. | Gib ihr dieselbe Konsumkategorie wie dem Einkauf. |
 | Ein eigener Übertrag zählt als Ausgabe. | Prüfe beide IBANs und entferne eine unpassende Kategorie für die automatische Erkennung. Alternativ wähle für beide Seiten eine Kategorie mit der Rolle Neutral. |
 | Eine echte Zahlung zählt als Umbuchung. | Lies den Grund in den Buchungsdetails. Bei einem irreführenden Text wähle eine passende Kategorie mit der Rolle Konsum oder Einkommen. |

@@ -1909,7 +1909,7 @@ fn run(
     preserve_categories: bool,
     preserve_notes: bool,
 ) -> CoreResult<Stats> {
-    // categories created from here on may start as income (#931)
+    // categories created from here on may start as investment (#3667) or income (#931)
     let last_category = Vault::last_category_id(conn)?;
     let mut st = Stats {
         total: rows.len() as u32,
@@ -1980,7 +1980,7 @@ fn run(
     Vault::apply_rules_inner(conn, true)?;
     // a category of the export next to an existing split (#1662)
     crate::planning::enforce_split_rules(conn)?;
-    Vault::seed_income_roles(conn, Some(last_category))?;
+    Vault::seed_imported_roles(conn, last_category)?;
     Ok(st)
 }
 
@@ -5795,6 +5795,35 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
             assert_eq!(again, id);
         }
         assert_eq!(role_of(), None);
+    }
+
+    /// #3667: categories the export creates for savings plans and securities start as
+    /// investment, before their sales could make them income; an existing one keeps its role.
+    #[test]
+    fn created_investment_categories_start_as_investment() {
+        let (_dir, v) = vault();
+        let old = v
+            .create_category("Altersvorsorge".into(), None, "tag".into(), "".into())
+            .unwrap();
+        let csv = "Datum;Name;Verwendungszweck;Betrag;Kategorie\n\
+                   01.01.2030;Bank;Sparplan Januar;-50,00;Geldanlage\n\
+                   02.01.2030;Bank;Verkauf;400,00;Wertpapierverkäufe\n\
+                   03.01.2030;Bank;Sparplan Januar;-20,00;Altersvorsorge\n\
+                   04.01.2030;Bäcker;Brötchen;-5,00;Essen\n\
+                   05.01.2030;Bank;Dividende;30,00;Wertpapierverkäufe\\Ausschüttungen\n\
+                   06.01.2030;Bank;Storno Sparplan;90,00;Depotverkäufe\n";
+        v.import_moneymoney_data(csv.as_bytes().to_vec(), "n.csv".into(), None, true, true)
+            .unwrap();
+        let cats = v.list_categories(None, None).unwrap();
+        let role = |name: &str| cats.iter().find(|c| c.name == name).unwrap().role;
+        assert_eq!(role("Geldanlage"), Some(CategoryRole::Investment));
+        assert_eq!(role("Wertpapierverkäufe"), Some(CategoryRole::Investment));
+        // not known by name, but its money in reads as an investment
+        assert_eq!(role("Depotverkäufe"), Some(CategoryRole::Investment));
+        // below a sales category, but income as before (#931)
+        assert_eq!(role("Ausschüttungen"), Some(CategoryRole::Income));
+        assert_eq!(role("Essen"), None);
+        assert!(cats.iter().any(|c| c.id == old && c.role.is_none()));
     }
 
     /// #931: an earning category the export creates starts as income (stamp 0), a spending

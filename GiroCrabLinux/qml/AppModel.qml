@@ -3068,7 +3068,7 @@ QtObject {
             const s = step.Finished.summary
             // what the bank would not give is no success (#1627)
             logSync(connection.id, s.warnings.length > 0 ? "Partial" : "Ok",
-                    connection.connector === "TradeRepublic" ? syncLogMessage(s) : s.warnings.concat(s.hints).join(" / "),
+                    connection.connector === "TradeRepublic" ? syncLogMessage(s) : syncLogNotes(s),
                     s.transactions_imported, syncLogSource(connection.id))
             setHistoryIncomplete(connection.id, s.history_incomplete ? { remaining: s.history_remaining, total: s.history_total } : null)
             activeChallenge = null
@@ -3143,6 +3143,8 @@ QtObject {
     function syncLogMessage(s) {
         const parts = [s.transactions_imported === 0 ? qsTr("Keine neuen Buchungen") : qsTr("%1 neue Buchungen").arg(s.transactions_imported)]
         if (s.documents_imported > 0) parts.push(qsTr("%1 neue Dokumente").arg(s.documents_imported))
+        // content the vault already had under another name: not stored again (#4111)
+        if (s.documents_duplicate > 0) parts.push(duplicatesText(s))
         if (s.security_transactions > 0) parts.push(qsTr("%1 Wertpapiergeschäfte").arg(s.security_transactions))
         if (s.holdings > 0) parts.push(qsTr("%1 Positionen").arg(s.holdings))
         // the log must show why no document came: the retrieval is switched off for this login
@@ -3152,6 +3154,14 @@ QtObject {
             parts.push(qsTr("Historie noch nicht vollständig") + (progress ? " (" + progress + ")" : ""))
         }
         return parts.concat(s.warnings, s.hints).join(" · ")
+    }
+    /// SyncLog.syncLogNotes: the log text of a sync other than Trade Republic, skipped duplicates
+    /// (#4111) before the warnings and hints.
+    function syncLogNotes(s) {
+        return (s.documents_duplicate > 0 ? [duplicatesText(s)] : []).concat(s.warnings, s.hints).join(" / ")
+    }
+    function duplicatesText(s) {
+        return qsTr("%1 Dubletten übersprungen").arg(s.documents_duplicate)
     }
     /// „Historie neu aufbauen“: the next syncs read bookings, activities and missing documents again.
     function resetTradeRepublicHistory(id) {
@@ -4239,6 +4249,8 @@ QtObject {
             return n === 0 ? qsTr("keine neuen Dokumente aus dem Online-Archiv")
                 : qsTr("%1 neue Dokumente aus dem Online-Archiv").arg(n)
         }
+        if (c && c.connector !== "FinTsGeneric" && (n === null || n === undefined))
+            return [qsTr("Kontoauszüge von C24 nicht abgerufen.")].concat(s.warnings || []).join(" ")
         if (s.postbox_documents === null || s.postbox_documents === undefined)
             return qsTr("Postbox nicht abgerufen. Bitte Client-ID und Client-Secret der comdirect-API prüfen.")
         return s.postbox_documents === 0 ? qsTr("keine neuen Postbox-Dokumente")

@@ -451,6 +451,43 @@ fn split(part: &'static str, splits_ms: i64) -> Side {
     }
 }
 
+/// A keeps split "a" when joining two logins. B knows only that split. C brings
+/// split "b" back via B, with an old or a new edit of its first part (#4335).
+#[test]
+fn a_discarded_split_keeps_each_parts_last_tag_edit() {
+    let kept = split("a", 200);
+    let discarded = Side {
+        tags_ms: 400,
+        own_stamp: true, // first part: removed its tag at 390
+        second: Some(SECOND_DUPLICATE),
+        ..split("b", 100)
+    };
+    for (ms, first) in [(380, vec![]), (395, vec!["Entfernt"])] {
+        let expected = vec![vec![first, vec!["Urlaub"]]];
+        let dir = TempDir::new("logins-discarded-parts");
+        let a = logins(&dir.join("a.db"), &[kept, discarded]);
+        let b = logins(&dir.join("b.db"), &[kept]);
+        let c = logins(
+            &dir.join("c.db"),
+            &[Side {
+                tag: Some(REMOVED),
+                tags_ms: ms,
+                second: Some(SECOND_KEPT),
+                ..split("b", 300)
+            }],
+        );
+        assert_eq!(a.deduplicate_bank_connections().unwrap(), 1);
+        b.merge_other_vault(a.file_path(), KEY.to_vec()).unwrap();
+        c.merge_other_vault(b.file_path(), KEY.to_vec()).unwrap();
+        a.merge_other_vault(c.file_path(), KEY.to_vec()).unwrap();
+        b.merge_other_vault(a.file_path(), KEY.to_vec()).unwrap();
+        for v in [&a, &b, &c] {
+            assert_eq!(all_shown(v), expected, "edit at {ms}");
+            assert_eq!(stamps(v), stamps(&a));
+        }
+    }
+}
+
 /// Parts that move bring their stamp: neither an older split of the duplicate nor the state of
 /// the kept booking without parts replaces them.
 #[test]

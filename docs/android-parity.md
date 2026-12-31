@@ -55,8 +55,8 @@ Workflow.
 Schlüssel und legt den Tresor über `open` mit Starterkategorien an. Der 32-Byte-Schlüssel
 wird AES-GCM im AndroidKeyStore umhüllt; der Pflicht-Dialog sichert die Kopie, der
 Import über `importKey` holt sie nach Keystore-Invalidierung zurück. Die
-Desktop-Sicherung wird über SAF eingelesen und über `restoreBackup` beziehungsweise
-die RAH-10-Rückfrage wiederhergestellt. Benannte Tresore werden über `listVaults`,
+Desktop-Sicherung wird über SAF eingelesen und über `restorePreview` (Rückfrage) und
+`restoreConfirmedBackup` beziehungsweise die RAH-10-Rückfrage wiederhergestellt. Benannte Tresore werden über `listVaults`,
 `createVault`, `deleteVault` und den Exportweg verwaltet (#3743, #1472).
 
 **Datenabbildung und Schreibpfade.** `VaultSnapshotMapper` bildet Gruppen, Konten,

@@ -73,6 +73,12 @@ pub struct SyncSummary {
     #[uniffi(default = 0)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub documents_imported: u32,
+    /// Documents whose content the vault already had under another name of the bank or from
+    /// another way in (#4111): not stored again. One delivered again under its own name is not
+    /// counted.
+    #[uniffi(default = 0)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub documents_duplicate: u32,
     /// Securities transactions (depot activities) the bank delivered.
     #[uniffi(default = 0)]
     #[cfg_attr(feature = "serde", serde(default))]
@@ -529,9 +535,18 @@ pub struct RemoteTransaction {
     pub item_refs: String,
     /// Stored as already checked ("geprüft"): bookings of an imported history are not "new".
     pub checked: bool,
+    /// The bank gave `booking_date`. Not set: the day of the fetch may stand in for it, see
+    /// [`bank_day`](Self::bank_day).
+    pub bank_dated: bool,
 }
 
 impl RemoteTransaction {
+    /// The booking day if it is known to be the bank's and is a day at all.
+    pub(crate) fn bank_day(&self) -> Option<&str> {
+        (self.bank_dated && crate::dates::parse_iso(&self.booking_date).is_some())
+            .then_some(self.booking_date.as_str())
+    }
+
     /// Booking content without the occurrence counter (dates, amount,
     /// counterparty, purpose), fields separated by U+001F.
     pub fn content_key(&self) -> String {
@@ -627,6 +642,9 @@ pub struct RemoteSecurityTransaction {
 
 #[derive(Debug, Default, Clone)]
 pub struct FetchResult {
+    /// The bookings could not be fetched, only `documents` came: storing them must not
+    /// count as a sync of the login (no sync time, no pending history done).
+    pub documents_only: bool,
     /// More history is left for the next sync (securities activities and their documents).
     pub history_incomplete: bool,
     pub history_remaining: u32,
@@ -691,6 +709,9 @@ pub struct FetchResult {
     /// The comdirect PostBox next to a FinTS login was fetched (#838): its
     /// last fetch date moves on.
     pub postbox_fetched: bool,
+    /// How often the C24 statement window had been reset when this sync began:
+    /// after another reset the window does not move.
+    pub c24_window_generation: Option<String>,
     /// `source_url` of PostBox documents that were listed but could not be downloaded
     /// (`postbox_fetched` is false then): their tries are counted per login.
     pub postbox_failed: Vec<String>,
@@ -713,6 +734,9 @@ pub struct FetchResult {
     /// Bookings of older versions that were holds are looked for from that day (#2155);
     /// without an entry, from the earliest reported booking.
     pub holds_since: HashMap<String, String>,
+    /// Account (external ref) → first booking day (ISO) the request of its posted bookings
+    /// asked for (Enable Banking). Without an entry the start is not known (#4051).
+    pub bookings_since: HashMap<String, String>,
     /// `(account external ref, external_id)` of entries the bank lists that move
     /// no money (e.g. PayPal's internal offsetting pairs): not stored, and a
     /// stored one is removed (soft delete, stays deleted).
@@ -787,6 +811,7 @@ impl FetchResult {
         self.holds_incomplete.retain(|r| keep(r));
         self.holds_in_balance.retain(|r| keep(r));
         self.holds_since.retain(|r, _| keep(r));
+        self.bookings_since.retain(|r, _| keep(r));
         self.mt940_accounts.retain(|r| keep(r));
     }
 
