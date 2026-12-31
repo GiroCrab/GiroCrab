@@ -5715,6 +5715,38 @@ fn note_on_an_already_folded_twin_reaches_the_bank_account() {
     );
 }
 
+/// #4314: an unclear standing order sent from the twin goes to the bank account with it, on the
+/// device that folds it and from one that hadn't folded it yet.
+#[test]
+fn an_unclear_standing_order_of_a_twin_goes_to_the_bank_account() {
+    let dir = temp_dir("twin-standing-order");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    let (ca, cb) = (comdirect(&a), comdirect(&b));
+    let twin_a = giro(&a, ca, MM_GIRO, &["mm-1", "mm-2"]);
+    let bank = giro(&a, ca, "API1", &["mm-1", "mm-2", "b1"]);
+    let twin_b = giro(&b, cb, MM_GIRO, &["mm-1", "mm-2"]);
+    for (v, twin, id) in [(&a, twin_a, "a"), (&b, twin_b, "b")] {
+        exec(v, "UPDATE bank_connections SET created_ms = 1");
+        exec(v, "UPDATE accounts SET created_ms = 1");
+        let note = r#"{"state":"open","order":{"sent_ms":1,"recipient_name":"Muster","recipient_iban":"DE89370400440532013000","amount_cents":100,"purpose":"Miete","first_date":"2099-01-01","last_date":null,"time_unit":"M","interval":1,"exec_day":1}}"#;
+        v.set_setting(format!("standing_order.unclear.{twin}.{id}"), note.into())
+            .unwrap();
+    }
+    drop(a);
+    let a = open(&dir, "a.db");
+    let unclear = |v: &Vault| -> Vec<(i64, String)> {
+        let open = v.list_unclear_standing_orders(vec![]).unwrap();
+        open.into_iter().map(|o| (o.account_id, o.id)).collect()
+    };
+    assert_eq!(unclear(&a), [(bank, "a".into())], "folded here");
+    merge(&a, &b);
+    let both = |account: i64| [(account, "a".to_string()), (account, "b".to_string())];
+    assert_eq!(unclear(&a), both(bank));
+    merge(&b, &a);
+    let live = n(&b, "SELECT id FROM accounts WHERE deleted_ms IS NULL");
+    assert_eq!(unclear(&b), both(live));
+}
+
 /// #1467 review: like the note, a bank label set on the twin by a device that
 /// hadn't folded it yet reaches the bank account the twin was folded into.
 #[test]
@@ -9096,6 +9128,104 @@ fn login_fold_review_rename_into_older_row_survives_a_stale_peer() {
         assert_eq!(live_login_accounts(v), ["a/A", "a/Z"]);
         assert!(n(v, "SELECT login_ms FROM bank_connections") > 0);
     }
+}
+
+/// Another device renamed "z" to "a", which this one has too: the PIN stored here for "z"
+/// is not sent for "a", and the one stored for "a" stays.
+#[test]
+fn a_rename_from_another_device_leaves_the_pin_of_the_former_login_behind() {
+    // `both_known`: the other device had "a" as well and has already folded the two
+    for both_known in [false, true] {
+        for z_first in [false, true] {
+            for own_pin in [None, Some("pin-a")] {
+                let dir = temp_dir("fold-pin");
+                let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+                if !z_first {
+                    add_login_with_booking(&b, "a", "A");
+                }
+                let z = add_login_with_booking(&a, "z", "Z");
+                merge(&b, &a);
+                if z_first {
+                    add_login_with_booking(&b, "a", "A");
+                }
+                if both_known {
+                    merge(&a, &b);
+                }
+                for (login, pin) in [("a", own_pin), ("z", Some("pin-z"))] {
+                    let id = n(
+                        &b,
+                        &format!("SELECT id FROM bank_connections WHERE login_name = '{login}'"),
+                    );
+                    b.set_connection_pin(id, pin.map(str::to_owned)).unwrap();
+                }
+                a.update_bank_connection(z, "Bank".into(), "a".into())
+                    .unwrap();
+                merge(&b, &a);
+                let case = format!("{both_known} {z_first} {own_pin:?}");
+                assert_eq!(live_login_accounts(&b), ["a/A", "a/Z"], "{case}");
+                assert_eq!(pins_of(&b), Vec::from_iter(own_pin), "{case}");
+            }
+        }
+    }
+}
+
+fn pins_of(v: &Vault) -> Vec<String> {
+    uuids(
+        v,
+        "SELECT value FROM settings WHERE key LIKE 'pin.conn.%' ORDER BY value",
+    )
+}
+
+/// The other device folded "z" into "a", but "a" is not here (any more) or the result has
+/// a third name since: nothing tells whose PIN it is, so none is kept.
+#[test]
+fn a_folded_login_without_its_owner_here_keeps_no_pin() {
+    for [owner, former] in [["a", "z"], ["z", "a"]] {
+        for case in ["third name", "owner unknown", "owner deleted"] {
+            let dir = temp_dir("fold-pin-owner");
+            let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+            let renamed = add_login_with_booking(&a, former, "F");
+            if case == "owner unknown" {
+                merge(&b, &a);
+            }
+            let kept = add_login_with_booking(&a, owner, "O");
+            if case != "owner unknown" {
+                merge(&b, &a);
+            }
+            for id in b.list_bank_connections().unwrap().iter().map(|c| c.id) {
+                b.set_connection_pin(id, Some("pin".into())).unwrap();
+            }
+            if case == "owner deleted" {
+                let id = format!("SELECT id FROM bank_connections WHERE login_name = '{owner}'");
+                b.delete_bank_connection(n(&b, &id)).unwrap();
+            }
+            let rename = |id: i64, to: &str| a.update_bank_connection(id, "Bank".into(), to.into());
+            rename(renamed, owner).unwrap();
+            if case == "third name" {
+                rename(renamed.min(kept), "m").unwrap();
+            }
+            merge(&b, &a);
+            assert_eq!(b.list_bank_connections().unwrap().len(), 1, "{case}");
+            assert_eq!(pins_of(&b), Vec::<String>::new(), "{owner} {case}");
+        }
+    }
+}
+
+/// The same login set up on both devices, and one simply renamed: the PIN stays.
+#[test]
+fn ordinary_merges_keep_the_pin() {
+    let dir = temp_dir("merge-pin");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    let id = add_login_with_booking(&a, "a", "A");
+    let here = add_login_with_booking(&b, "a", "A");
+    b.set_connection_pin(here, Some("pin".into())).unwrap();
+    both_ways(&a, &b);
+    assert_eq!(pins_of(&b), ["pin"]);
+    a.update_bank_connection(id, "Bank".into(), "b".into())
+        .unwrap();
+    both_ways(&a, &b);
+    assert_eq!(live_login_accounts(&b), ["b/A"]);
+    assert_eq!(pins_of(&b), ["pin"]);
 }
 
 #[test]

@@ -213,6 +213,7 @@ struct QuirionWebSheet: View {
                 progress = String(localized: "Depotpositionen und Umsatzhistorie abrufen …")
                 let snapshot = try await run("return await window.__gcQuirion.collect(debug);", arguments: ["debug": AppModel.debugLogEnabled])
                 let summary = try await pin.run { try $0.importQuirionSnapshot(connectionId: connectionId, snapshotJson: snapshot) }
+                model.webLoginImportedInSyncRun(connection, summary)
                 var downloaded = 0
                 var failed = 0
                 if includeDocuments && documentsOn {

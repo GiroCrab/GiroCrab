@@ -1247,12 +1247,7 @@ struct MainSplitView: View {
                 .environment(model)
                 .interactiveDismissDisabled()
         }
-        .capturableSheet(item: outsideSyncRun(\.webLoginConnection), onDismiss: {
-            // "Alle Konten abrufen": the next login once this window is really gone
-            let next = model.afterWebLoginDismiss
-            model.afterWebLoginDismiss = nil
-            next?()
-        }) { c in
+        .capturableSheet(item: outsideSyncRun(\.webLoginConnection), onDismiss: { model.loginPromptDismissed() }) { c in
             WebLoginContent(connection: c)
                 // "Alle Konten abrufen": where the batch stands, and a way to end it from here
                 .safeAreaInset(edge: .top, spacing: 0) {
@@ -1268,12 +1263,13 @@ struct MainSplitView: View {
                 }
                 .environment(model)
         }
-        .capturableSheet(item: outsideSyncRun(\.setupRequest)) { req in
-            BankSetupSheet(request: req)
+        .capturableSheet(item: outsideSyncRun(\.setupRequest), onDismiss: { model.loginPromptDismissed() }) { req in
+            BankSetupSheet(request: req).id(req.id)
                 .environment(model)
         }
-        .capturableSheet(item: outsideSyncRun(\.pendingLogin)) { login in
-            PinSheet(connection: login.connection)
+        .capturableSheet(item: outsideSyncRun(\.pendingLogin), onDismiss: { model.loginPromptDismissed() }) { login in
+            // another login's prompt can take its place: never with the PIN typed for this one
+            PinSheet(connection: login.connection).id(login.id)
                 .environment(model)
         }
         #if os(iOS)
@@ -1375,6 +1371,9 @@ private struct AccountColumn: View {
             if let account = model.selectedTangibleAccount { TangibleAccountDetailView(account: account).id(account.id) }
         case .bookings:
             BookingStreamView()
+                #if os(macOS)
+                .task(id: model.groupingRequest) { await model.loadGroupedPage() }
+                #endif
         }
     }
 }
@@ -1569,8 +1568,26 @@ struct ToolbarSearchField: View {
     }
 }
 
+/// A search row above `content`, which moves down instead of being covered (#4158).
+struct ToolbarSearchRow<Bar: View>: ViewModifier {
+    let shown: Bool
+    @ViewBuilder let bar: () -> Bar
+
+    func body(content: Content) -> some View {
+        content.safeAreaInset(edge: .top, spacing: 0) {
+            if shown {
+                bar()
+                    .padding(8)
+                    .frame(maxWidth: .infinity)
+                    .background(.bar)
+                    .overlay(alignment: .bottom) { Divider() }
+            }
+        }
+    }
+}
+
 /// ⌘F while the toolbar search field is not on screen (overflow of a narrow window, #3225):
-/// shows the same field as an overlay at the top of the list and focuses it. It also shows while a search is active
+/// shows the same field in its own row above the list and focuses it. It also shows while a search is active
 /// and the whole toolbar is hidden.
 struct ToolbarSearchFallback: ViewModifier {
     @Binding var text: String
@@ -1584,32 +1601,29 @@ struct ToolbarSearchFallback: ViewModifier {
     func body(content: Content) -> some View {
         content
             .background(SearchHostReader(host: host))
-            .overlay(alignment: .top) {
-                if shown {
-                    HStack(spacing: 8) {
-                        ToolbarSearchField(text: $text, showsLiteralSearch: showsLiteralSearch,
-                                           searchLiterally: searchLiterally)
-                            .background(.regularMaterial, in: Capsule())
-                        Button {
-                            // no filtered list without a visible search field
-                            text = ""
-                            shown = false
-                        } label: {
-                            Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.tertiary)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Schließen")
+            .modifier(ToolbarSearchRow(shown: shown) {
+                HStack(spacing: 8) {
+                    ToolbarSearchField(text: $text, showsLiteralSearch: showsLiteralSearch,
+                                       searchLiterally: searchLiterally)
+                        .background(.regularMaterial, in: Capsule())
+                    // text, not a second ✕ next to the field's clear button
+                    Button("Schließen") {
+                        // no filtered list without a visible search field
+                        text = ""
+                        shown = false
                     }
-                    .padding(8)
+                    .buttonStyle(.borderless)
+                    .appFont(.callout)
+                    .fixedSize()
                 }
-            }
+            })
             // nothing filters unseen, also while the whole toolbar is hidden
             .onChange(of: !toolbarShown && !text.isEmpty, initial: true) { _, unseen in if unseen { shown = true } }
             .onChange(of: toolbarShown) { _, visible in if visible { shown = false } }
             .onReceive(NotificationCenter.default.publisher(for: ToolbarSearch.fallbackRequest)) { request in
                 guard ToolbarSearch.isRequest(request, from: host.view?.window) else { return }
                 shown = true
-                // the overlay field exists after this pass: it takes the focus then
+                // the row's field exists after this pass: it takes the focus then
                 DispatchQueue.main.async {
                     NotificationCenter.default.post(name: ToolbarSearch.focusRequest, object: nil)
                 }

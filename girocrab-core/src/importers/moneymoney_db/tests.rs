@@ -6186,6 +6186,89 @@ fn reimport_updates_source_text_and_requires_an_explicit_existing_account() {
     assert_eq!(note, "Lokale Notiz");
 }
 
+/// #2957: after a re-import the rules look at the bookings it brings and at those whose text the
+/// source completed. A category and a tag the user removed stay removed.
+#[test]
+fn reimport_applies_rules_to_its_own_bookings_only() {
+    let v = vault();
+    let path = fake_db();
+    let import = || {
+        let p = v
+            .preview_moneymoney_database(path.clone(), PW.into(), None)
+            .unwrap();
+        v.import_moneymoney_database(path.clone(), PW.into(), options_from(&p, false))
+            .unwrap()
+    };
+    let category: i64 = {
+        let db = v.db().unwrap();
+        db.execute("INSERT INTO categories(name) VALUES ('Regel')", [])
+            .unwrap();
+        db.last_insert_rowid()
+    };
+    let tag = v.create_tag("Test".into(), "#808080".into()).unwrap().id;
+    v.save_rule(crate::models::Rule {
+        id: 0,
+        name: "Schmidt".into(),
+        category_id: category,
+        field: crate::models::RuleField::Any,
+        match_kind: MatchKind::Keyword,
+        pattern: "Schmidt".into(),
+        case_sensitive: false,
+        min_amount_cents: None,
+        max_amount_cents: None,
+        account_ids: vec![],
+        priority: 0,
+        enabled: true,
+        match_count: 0,
+        tag_ids: vec![tag],
+    })
+    .unwrap();
+    let state = |name: &str| -> (i64, Option<i64>, i64) {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT id, category_id, (SELECT count(*) FROM transaction_tags g WHERE g.transaction_id = t.id)
+                   FROM transactions t WHERE counterparty = ?1 AND deleted_ms IS NULL",
+                [name],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+    };
+    import();
+    let (bakery, by_rule, tags) = state("Bäckerei Schmidt");
+    assert_eq!((by_rule, tags), (Some(category), 1));
+    v.set_transaction_category(bakery, None).unwrap();
+    v.set_booking_tags(bakery, vec![]).unwrap();
+    v.create_manual_loan(crate::loans::LoanSetup {
+        name: "Kredit".into(),
+        original_cents: None,
+        anchor_date: "2020-01-01".into(),
+        anchor_balance_cents: 1_000_00,
+        interest_rate_ppm: Some(0),
+        match_expr: "Zwei Brötchen".into(),
+    })
+    .unwrap();
+
+    change_db(
+        &path,
+        "UPDATE transactions SET unformatted_purpose = 'Zwei Brötchen' WHERE rowid = 3;
+         UPDATE transactions SET unformatted_purpose = 'Dividende Schmidt' WHERE rowid = 9;
+         INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, currency, timestamp, value_timestamp, booked, unformatted_type, unformatted_purpose, name, checkmark, splitted, split_key, category_key)
+         VALUES (20, 1, '', '', -5.0, 'EUR', 1773057600, 0, 1, 'KARTENZAHLUNG', 'Kaffee', 'Café Schmidt', 0, 0, 20, 1);",
+    );
+    let again = import();
+    assert_eq!((again.bookings_new, again.bookings_enriched), (1, 2));
+    assert_eq!(state("Bäckerei Schmidt"), (bakery, None, 0));
+    // the loans' expressions still look at its new text
+    let links = v.list_loan_links().unwrap();
+    let linked: Vec<i64> = links.iter().map(|l| l.transaction_id).collect();
+    assert_eq!(linked, [bakery]);
+    for name in ["Café Schmidt", "Muster Inc"] {
+        let (_, by_rule, tags) = state(name);
+        assert_eq!((by_rule, tags), (Some(category), 1), "{name}");
+    }
+}
+
 #[test]
 fn reimport_after_upgrade_keeps_locally_edited_text_and_does_not_duplicate() {
     for legacy in [true, false] {
@@ -10011,6 +10094,32 @@ fn transfer_twins_count_only_for_chosen_accounts() {
         .filter(|c| c.edit_name.to_lowercase() == "umbuchungen")
         .count();
     assert_eq!(twins, 2);
+}
+
+/// #3667: categories the database import creates start as investment when all their bookings
+/// are investments (Geldanlage) or by their name (Wertpapierverkäufe). A dividend category
+/// below one of them starts as income.
+#[test]
+fn created_investment_categories_start_as_investment() {
+    let v = vault();
+    let mm = fake_db_with(
+        false,
+        "INSERT INTO category_groups (rowid, name, group_key, sort) VALUES (10, 'Wertpapierverkäufe', 0, 4);
+         INSERT INTO categories (rowid, name, type, group_key, sort) VALUES
+           (10, 'Geldanlage', 1, 0, 10),
+           (11, 'Ausschüttungen', 1, 10, 11);
+         INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, currency, timestamp, value_timestamp, comment, booked, unformatted_type, unformatted_purpose, name, checkmark, splitted, split_key, category_key) VALUES
+           (90, 1, '', '', -50.0, 'EUR', 1772884800, 0, '', 1, 'LASTSCHRIFT', 'Sparplan Januar', 'Musterbank', 0, 0, 90, 10),
+           (91, 1, '', '', 30.0, 'EUR', 1772884800, 0, '', 1, 'GUTSCHRIFT', 'Dividende', 'Musterbank', 0, 0, 91, 11);",
+    );
+    import_with(&v, &mm, |_| {});
+    let cats = v.list_categories(None, None).unwrap();
+    let role = |name: &str| cats.iter().find(|c| c.name == name).unwrap().role;
+    use crate::models::CategoryRole;
+    assert_eq!(role("Geldanlage"), Some(CategoryRole::Investment));
+    assert_eq!(role("Wertpapierverkäufe"), Some(CategoryRole::Investment));
+    assert_eq!(role("Ausschüttungen"), Some(CategoryRole::Income));
+    assert_eq!(role("Supermarkt"), None);
 }
 
 /// #931: categories hidden from diagrams (`showInDiagrams = 0`) import with

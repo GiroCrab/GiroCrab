@@ -266,6 +266,7 @@ struct SharinboxWebSheet: View {
                 progress = String(localized: "Bestand abrufen …")
                 let snapshot = try await run("return await window.__gcSharinbox.collect();")
                 let summary = try await pin.run { try $0.importSharinboxSnapshot(connectionId: connectionId, snapshotJson: snapshot) }
+                model.webLoginImportedInSyncRun(connection, summary)
                 var downloaded = 0
                 var failed = 0
                 if includeDocuments && documentsOn {

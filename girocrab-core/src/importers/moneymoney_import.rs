@@ -20,6 +20,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::moneymoney_db::{MoneyMoneyDbBookingIssue, MoneyMoneyDbIssueKind, row_issue};
 use super::portal_import::{parse_date, split_csv};
+use crate::booking_category::{Assignment, Stamp, write_category};
 use crate::dates::now_ms;
 use crate::error::{CoreError, CoreResult};
 use crate::fnv::fnv1a64;
@@ -707,6 +708,9 @@ pub(crate) struct Stats {
     /// The bookings ([`Existing::id`]) the whole of a `held` split booking took
     /// (`without_held_parts`): no other row gets them.
     pub(crate) held_ids: Vec<i64>,
+    /// The bookings for the rules (#2957): new ones, and stored ones whose text or note the
+    /// source changed.
+    pub(crate) for_rules: HashSet<i64>,
 }
 
 pub(crate) struct Existing {
@@ -1908,7 +1912,7 @@ fn run(
     preserve_categories: bool,
     preserve_notes: bool,
 ) -> CoreResult<Stats> {
-    // categories created from here on may start as income (#931)
+    // categories created from here on may start as investment (#3667) or income (#931)
     let last_category = Vault::last_category_id(conn)?;
     let mut st = Stats {
         total: rows.len() as u32,
@@ -1975,11 +1979,12 @@ fn run(
             params![st.balance_cents, last, st.account_id],
         )?;
     }
-    // Rows without a MoneyMoney category get the regular rule treatment.
-    Vault::apply_rules_inner(conn, true)?;
+    // New rows without a MoneyMoney category get the regular rule treatment.
+    let open = Vault::without_cleared(conn, &st.for_rules)?;
+    Vault::apply_rules_to_changed(conn, &st.for_rules, &open)?;
     // a category of the export next to an existing split (#1662)
     crate::planning::enforce_split_rules(conn)?;
-    Vault::seed_income_roles(conn, Some(last_category))?;
+    Vault::seed_imported_roles(conn, last_category)?;
     Ok(st)
 }
 
@@ -2305,6 +2310,7 @@ pub(crate) fn merge_rows(
                          WHERE id = ?1",
                         params![e.id, change.purpose, change.booking_text, fp],
                     )?;
+                    st.for_rules.insert(e.id);
                     changed = true;
                 }
                 remember_source(conn, st.account_id, r, e.id)?;
@@ -2315,11 +2321,7 @@ pub(crate) fn merge_rows(
                 remember_source(conn, st.account_id, r, e.id)?;
             }
             if let Some(c) = cat_id.filter(|_| e.category_source != "manual") {
-                conn.execute(
-                    "UPDATE transactions SET category_id = ?1, rule_id = NULL, category_source = 'manual',
-                            category_ms = next_version_stamp(category_ms) WHERE id = ?2",
-                    params![c, e.id],
-                )?;
+                write_category(conn, e.id, Assignment::Manual(c), Stamp::Edit)?;
                 changed = true;
             }
             // #877: a booking already here (e.g. from the bank) becomes the split
@@ -2339,6 +2341,7 @@ pub(crate) fn merge_rows(
                     "UPDATE transactions SET note = ?1, note_ms = next_version_stamp(note_ms) WHERE id = ?2",
                     params![note, e.id],
                 )?;
+                st.for_rules.insert(e.id);
                 st.notes += notes;
                 changed = true;
             }
@@ -2397,6 +2400,7 @@ pub(crate) fn merge_rows(
             r.stored_e2e()
         ])?;
         let id = conn.last_insert_rowid();
+        st.for_rules.insert(id);
         remember_source(conn, st.account_id, r, id)?;
         if let Some(ids) = fold {
             // checked only when every part was, as on the bank's booking
@@ -5798,6 +5802,35 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
             assert_eq!(again, id);
         }
         assert_eq!(role_of(), None);
+    }
+
+    /// #3667: categories the export creates for savings plans and securities start as
+    /// investment, before their sales could make them income; an existing one keeps its role.
+    #[test]
+    fn created_investment_categories_start_as_investment() {
+        let (_dir, v) = vault();
+        let old = v
+            .create_category("Altersvorsorge".into(), None, "tag".into(), "".into())
+            .unwrap();
+        let csv = "Datum;Name;Verwendungszweck;Betrag;Kategorie\n\
+                   01.01.2030;Bank;Sparplan Januar;-50,00;Geldanlage\n\
+                   02.01.2030;Bank;Verkauf;400,00;Wertpapierverkäufe\n\
+                   03.01.2030;Bank;Sparplan Januar;-20,00;Altersvorsorge\n\
+                   04.01.2030;Bäcker;Brötchen;-5,00;Essen\n\
+                   05.01.2030;Bank;Dividende;30,00;Wertpapierverkäufe\\Ausschüttungen\n\
+                   06.01.2030;Bank;Storno Sparplan;90,00;Depotverkäufe\n";
+        v.import_moneymoney_data(csv.as_bytes().to_vec(), "n.csv".into(), None, true, true)
+            .unwrap();
+        let cats = v.list_categories(None, None).unwrap();
+        let role = |name: &str| cats.iter().find(|c| c.name == name).unwrap().role;
+        assert_eq!(role("Geldanlage"), Some(CategoryRole::Investment));
+        assert_eq!(role("Wertpapierverkäufe"), Some(CategoryRole::Investment));
+        // not known by name, but its money in reads as an investment
+        assert_eq!(role("Depotverkäufe"), Some(CategoryRole::Investment));
+        // below a sales category, but income as before (#931)
+        assert_eq!(role("Ausschüttungen"), Some(CategoryRole::Income));
+        assert_eq!(role("Essen"), None);
+        assert!(cats.iter().any(|c| c.id == old && c.role.is_none()));
     }
 
     /// #931: an earning category the export creates starts as income (stamp 0), a spending

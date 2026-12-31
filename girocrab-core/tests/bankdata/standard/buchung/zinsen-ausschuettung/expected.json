@@ -1,0 +1,60 @@
+{
+  "after_fetch": [
+    {
+      "accounts": [
+        {
+          "name": "Verrechnungskonto",
+          "kind": "checking",
+          "balance_cents": 109000
+        }
+      ],
+      "bookings": [
+        {
+          "account": "Verrechnungskonto",
+          "external_id": "camt:ZA-1",
+          "booking_date": "2026-12-01",
+          "value_date": "2026-12-01",
+          "amount_cents": 1000,
+          "counterparty": "Musterbank AG",
+          "purpose": "Zinsen November 2026",
+          "purpose_code": "",
+          "category": "Einnahmen › Zinsen & Dividenden",
+          "flow": "Income",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Verrechnungskonto",
+          "external_id": "camt:ZA-2",
+          "booking_date": "2026-12-10",
+          "value_date": "2026-12-10",
+          "amount_cents": 3000,
+          "counterparty": "Musterbank AG",
+          "purpose": "Dividende Siemens AG ISIN DE0007236101",
+          "purpose_code": "",
+          "category": "Einnahmen › Zinsen & Dividenden",
+          "flow": "Income",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Verrechnungskonto",
+          "external_id": "camt:ZA-3",
+          "booking_date": "2026-12-18",
+          "value_date": "2026-12-18",
+          "amount_cents": 5000,
+          "counterparty": "Vanguard FTSE All-World UCITS ETF (Dist)",
+          "purpose": "Ertrag Ausschüttung ISIN IE00B3RBWM25",
+          "purpose_code": "",
+          "category": "Einnahmen › Zinsen & Dividenden",
+          "flow": "Income",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        }
+      ]
+    }
+  ]
+}

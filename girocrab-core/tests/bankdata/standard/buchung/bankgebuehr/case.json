@@ -1,0 +1,54 @@
+{
+  "connector": "fints",
+  "description": "Standardfall Bankgebühr (#3042, Anwendungsfall „Kontoführungs- und Kartengebühr“): Kontoführung ohne Gegenpartei, Jahresgebühr der Karte und die Erstattung der Kontoführung, alle per camt. Erwartet: Beide Gebühren zählen als Konsum. Nur die Kontoführung bekommt über die Startregel die Kategorie „Bankgebühren“; die Regel kennt „Gebühr“ nicht und gilt nur für Abbuchungen. Die Erstattung bleibt deshalb ohne Kategorie und zählt bis zur Zuordnung als Einnahme (heutiges Verhalten, docs/KATEGORIEROLLEN.md). Keine echten Daten.",
+  "fetches": [
+    {
+      "accounts": [
+        {
+          "external_ref": "ACC",
+          "name": "Giro",
+          "currency": "EUR",
+          "kind": "checking",
+          "balance_cents": 95360,
+          "balance_date": "2026-12-15"
+        }
+      ],
+      "transactions": [
+        {
+          "account_ref": "ACC",
+          "external_id": "camt:GB-1",
+          "booking_date": "2026-11-30",
+          "value_date": "2026-11-30",
+          "amount_cents": -490,
+          "currency": "EUR",
+          "purpose": "Kontoführung November 2026",
+          "booking_text": "ENTGELTABSCHLUSS",
+          "gvc": "805"
+        },
+        {
+          "account_ref": "ACC",
+          "external_id": "camt:GB-2",
+          "booking_date": "2026-12-01",
+          "value_date": "2026-12-01",
+          "amount_cents": -1200,
+          "currency": "EUR",
+          "counterparty": "Musterbank AG",
+          "purpose": "Jahresgebühr Girocard 2027",
+          "booking_text": "LASTSCHRIFT",
+          "gvc": "105"
+        },
+        {
+          "account_ref": "ACC",
+          "external_id": "camt:GB-3",
+          "booking_date": "2026-12-15",
+          "value_date": "2026-12-15",
+          "amount_cents": 490,
+          "currency": "EUR",
+          "purpose": "Erstattung Kontoführung November 2026",
+          "booking_text": "GUTSCHRIFT",
+          "gvc": "805"
+        }
+      ]
+    }
+  ]
+}
