@@ -534,9 +534,9 @@ fn totals_within_a_tag_are_those_of_both() {
     v.set_transaction_splits(ids[3], vec![part(-3_00), part(-1_00)])
         .unwrap();
     let parts = v.list_transaction_splits(ids[3]).unwrap();
-    v.set_split_tags(ids[3], parts[0].uuid.clone(), vec![trip])
+    v.set_part_tags(ids[3], parts[0].uuid.clone(), vec![trip])
         .unwrap();
-    v.set_split_tags(ids[3], parts[1].uuid.clone(), vec![tax])
+    v.set_part_tags(ids[3], parts[1].uuid.clone(), vec![tax])
         .unwrap();
 
     let rows = |tag| -> Vec<(Option<i64>, u32, i64)> {
