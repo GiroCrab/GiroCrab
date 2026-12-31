@@ -81,6 +81,8 @@ extension AppModel {
 
     func showGroupingSide(_ side: FlowSide) {
         grouping.show(side)
+        // the wish was this one already, so nothing loads again
+        if let page = groupedPage, page.request == groupingRequest { showSide(of: page) }
         navigationHistory.note(grouping.place)
         if !grouping.path.isEmpty { reloadGroupedList() }
     }
@@ -158,12 +160,17 @@ extension AppModel {
         do {
             guard let page = try await vaultOffMain({ try GroupedPage.load(request, from: $0) }),
                   !Task.isCancelled, request == groupingRequest else { return }
-            if request.mayChangeSide, page.side != grouping.place.side { grouping.fallBack(to: page.side) }
+            showSide(of: page)
             groupedPage = page
         } catch is CancellationError {
         } catch {
             if !Task.isCancelled { errorMessage = describe(error) }
         }
+    }
+
+    /// A selection that only has the other direction shows that one.
+    private func showSide(of page: GroupedPage) {
+        if page.request.mayChangeSide, page.side != grouping.place.side { grouping.fallBack(to: page.side) }
     }
 
     /// `--demo-groups`: for pictures and UI reviews.
