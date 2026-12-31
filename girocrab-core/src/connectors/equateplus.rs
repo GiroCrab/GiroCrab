@@ -1550,11 +1550,12 @@ mod tests {
 
     #[test]
     fn many_holdings_with_nine_decimals_still_match_the_total() {
-        let lots = (0..26)
+        // two lots each: only a calculated quantity is rounded
+        let lots = (0..52)
             .map(|i| Lot {
-                name: format!("Plan {i}"),
+                name: format!("Plan {}", i / 2),
                 state: "Verfügbar",
-                quantity: 1.000000004,
+                quantity: 0.500000002,
                 price: 100.0,
                 purchase: None,
             })
