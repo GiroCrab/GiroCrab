@@ -26,8 +26,12 @@ enum Second {
     Shorter,
     /// Only from this day on, which lies between the stored booking and the first listing.
     From(i64),
+    /// Only the newest bookings, without saying so.
+    Newest(usize),
     /// Without the newest booking.
     Lacking,
+    /// The first page has no list; the oldest refund would have been on it.
+    NoList,
     /// Complete, and the pending bookings were posted since the first listing.
     Posted,
 }
@@ -52,11 +56,17 @@ impl Bank {
         if from.contains("transaction_status=PDNG") {
             return ("200 OK", "{}".into());
         }
-        if from.contains("continuation_key") {
+        let (from, later) = match from.split_once("&continuation_key=") {
+            Some((from, _)) => (from, true),
+            None => (from, false),
+        };
+        if later && self.second != Second::NoList {
             return ("500 Internal Server Error", "{}".into());
         }
         let first = self.asked.iter().find(|a| a.0 == uid).map(|a| a.1.clone());
-        self.asked.push((uid.clone(), from.to_string()));
+        if !later {
+            self.asked.push((uid.clone(), from.to_string()));
+        }
         if first.is_some() && from < day(-2).as_str() {
             return ("422 Unprocessable Entity", "{}".into());
         }
@@ -90,8 +100,17 @@ impl Bank {
             .filter(|b| b.0 == uid && day(b.1) >= from)
             .collect();
         listed.sort_by_key(|b| -b.1);
-        if second == Second::Lacking {
-            listed.remove(0);
+        match second {
+            Second::Newest(n) => listed.truncate(n),
+            Second::Lacking => drop(listed.remove(0)),
+            Second::NoList if !later => {
+                return ("200 OK", json!({ "continuation_key": "more" }).to_string());
+            }
+            Second::NoList => {
+                let oldest = listed.iter().rposition(|b| b.3 == REFUND).unwrap();
+                listed.remove(oldest);
+            }
+            _ => {}
         }
         let entry = |b: &&(&str, i64, String, i64)| {
             json!({
@@ -482,7 +501,10 @@ async fn a_failed_second_listing_changes_nothing() {
         Second::CutOff,
         Second::Shorter,
         Second::From(6),
+        // the day of the stored refund is listed, but nothing shows that all of it is
+        Second::From(5),
         Second::Lacking,
+        Second::NoList,
     ] {
         for (days, stored) in [(3, 2), (10, 3)] {
             let mut d = Device::new();
@@ -505,6 +527,54 @@ async fn a_failed_second_listing_changes_nothing() {
                 .query_row(new, [], |r| r.get(0))
                 .unwrap();
             assert_eq!(new, 1, "{second:?}, {days}");
+        }
+    }
+}
+
+/// The bank shows only its newest bookings and does not say so. Cut off within the day of the
+/// stored refund or right after it, the listing does not count; a complete one does, also when it
+/// is what shows that the refund only got another date.
+#[tokio::test]
+async fn a_listing_cut_off_unsaid_loses_no_refund() {
+    for (second, corrected) in [
+        (Second::Newest(3), false),
+        (Second::Newest(4), false),
+        (Second::Newest(5), false),
+        (Second::Newest(4), true),
+    ] {
+        let mut d = Device::new();
+        d.book(3, "R", PURCHASE);
+        d.book(5, "S5", -300);
+        d.book(5, "R", REFUND);
+        d.next_start(15).await;
+        if corrected {
+            d.redate(5, 15);
+        } else {
+            d.book(15, "R", REFUND);
+        }
+        d.bank.lock().unwrap().second = second;
+        d.settles(&format!("{second:?}, {corrected}")).await;
+    }
+}
+
+/// The limit: the account begins on the day of the stored refund, so no listing reaches further
+/// back and the days decide. Another refund is kept from a week later on if the purchase is stored
+/// too; else it counts as the stored one with a corrected date.
+#[tokio::test]
+async fn at_the_first_day_of_an_account_the_days_decide() {
+    for (purchase, days, refunds) in [(true, 10, 2), (true, 3, 1), (false, 10, 1)] {
+        let mut d = Device::new();
+        if purchase {
+            d.book(5, "R", PURCHASE);
+        }
+        d.book(5, "R", REFUND);
+        d.next_start(5 + days).await;
+        d.book(5 + days, "R", REFUND);
+        for requests in [2, 1, 1] {
+            assert_eq!(d.sync().await, requests, "{purchase}, {days}");
+            let stored = amounts(&d.stored());
+            let kept = stored.iter().filter(|&&cents| cents == REFUND).count();
+            assert_eq!(kept, refunds, "{purchase}, {days}");
         }
     }
 }

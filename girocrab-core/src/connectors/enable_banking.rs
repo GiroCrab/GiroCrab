@@ -1224,14 +1224,19 @@ impl EnableBankingConnector {
             let again = self
                 .list_transactions(&acc.uid, &query, TX_MAX_PAGES)
                 .await
-                .and_then(|(listed, _)| listed.complete());
+                .and_then(|(listed, every_list)| {
+                    let items = listed.complete()?;
+                    // a page without a list may have lacked any booking
+                    Ok(if every_list { items } else { Vec::new() })
+                });
             // the limit of the day holds for the other accounts too
             let refused = again.as_ref().is_err_and(is_rate_limit);
             let mut again = split_transactions(&again.unwrap_or_default(), &acc.ext_ref);
             // A bank may show less than it was asked for without saying so. The listing counts
-            // only if it reaches back to the stored booking and lacks nothing of the first one.
+            // only if it reaches further back than the stored booking and lacks nothing of the
+            // first one: when it ends on the stored booking's day, that one may be cut off.
             let booked = booked_of(&again, &acc.ext_ref);
-            let usable = booked.iter().any(|t| t.booking_date <= oldest.booking_date)
+            let usable = booked.iter().any(|t| t.booking_date < oldest.booking_date)
                 && first.iter().all(|t| count(&booked, t) >= count(&first, t));
             crate::depot_debug::log(&format!(
                 "enable_banking: listed again to count equal bookings, used={usable}"
