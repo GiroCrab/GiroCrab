@@ -1,3 +1,4 @@
+import CryptoKit
 import XCTest
 import GiroCrabCore
 #if os(macOS)
@@ -20,11 +21,16 @@ private final class FictionalAdvanziaSession: AdvanziaSessionDriving {
     var stopped = false
     var rejectCollection = false
     var rejectSubmission = false
+    var rejectCode = false
     /// Runs once, inside the next tick: the user acts while the page is being read.
-    var duringTick: (() -> Void)?
+    var duringTick: (() async -> Void)?
+    var duringCollect: (() -> Void)?
     init(profile: AdvanziaProfile) { self.profile = profile }
-    func tick(loginName: String) async { let action = duringTick; duringTick = nil; action?() }
-    func submitSMS(_ code: String) async throws { submitted += 1 }
+    func tick(loginName: String) async { let action = duringTick; duringTick = nil; await action?() }
+    func submitSMS(_ code: String) async throws {
+        submitted += 1
+        if rejectCode { throw AdvanziaBrowserError(code: "OTP") }
+    }
     func submitCredentials(loginName: String, password: String) async throws {
         if rejectSubmission { throw AdvanziaBrowserError(code: "AUTH") }
         credentialsSubmitted += 1
@@ -32,6 +38,7 @@ private final class FictionalAdvanziaSession: AdvanziaSessionDriving {
     func stop() { stopped = true }
     func collect() async throws -> AdvanziaCapture {
         collected += 1
+        duringCollect?()
         if rejectCollection { throw AdvanziaBrowserError(code: "AUTH") }
         return AdvanziaCapture(bodies: [#"{"transactions":[{"amount":-12.34,"currency":"EUR","transactionDate":"2026-11-17T00:00:00","status":"APPROVED","reference":"fictional-ref","uniqueReference":"fictional-ref","merchantName":"FICTIONAL SHOP"}]}"#], balance: #"{"balance":-12.34,"creditLimit":3500,"openToBuy":3012.76}"#)
     }
@@ -84,6 +91,47 @@ final class AdvanziaBackgroundTests: XCTestCase {
     override func tearDown() async throws {
         flow?.cancel(); flow = nil; model = nil; fake = nil; pin = nil; clearBankingBlock()
     }
+    /// A booking added by hand after the reload behind an import or the settings had read: its balance stays.
+    func testReloadKeepsTheBalanceOfABookingAddedMeanwhile() async throws {
+        let (model, pin) = (model!, pin!)
+        let cash = try XCTUnwrap(model.offlineAccounts.first { $0.currency == "EUR" }).id
+        let reloads: [(String, @MainActor () async -> Void)] = [
+            ("import", { await model.advanziaDidImport(pin: pin) }),
+            ("settings", { await model.advanziaSettingsDidSave(pin: pin) })
+        ]
+        for (name, reload) in reloads {
+            model.reloadAccounts()
+            let balance = try XCTUnwrap(model.account(for: cash)?.balanceCents)
+            let task = Task { await reload() }
+            for _ in 0..<2 { // the checkpoint, then the read
+                await Task.yield()
+                usleep(300_000) // off the main thread to the end; nothing is published while it is held
+            }
+            try model.saveManualBooking(accountId: cash, bookingId: nil, setup: ManualBookingSetup(
+                bookingDate: DateText.iso(Date()), amountCents: -12_34, counterparty: "Kiosk", purpose: "", categoryId: nil, note: ""))
+            await task.value
+            XCTAssertEqual(model.account(for: cash)?.balanceCents, balance - 12_34, name)
+        }
+    }
+
+    /// The reload after an import ends the refresh of an edit, so it has to bring that edit's counters itself.
+    func testReloadAfterAnImportShowsAnEditMadeMeanwhile() async throws {
+        let (model, pin) = (model!, pin!)
+        let booking = try XCTUnwrap(model.bookings.first { !$0.isPending && $0.splitCount == 0 })
+        let task = Task { await model.advanziaDidImport(pin: pin) }
+        for _ in 0..<2 { // as above
+            await Task.yield()
+            usleep(300_000)
+        }
+        let before = model.groups
+        model.setChecked(!booking.checked, for: booking)
+        await task.value
+        XCTAssertNil(model.categoryRefreshTask, "the next import would take it for an edit under way")
+        let now = try await pin.run { try $0.listAccountGroups() }
+        XCTAssertNotEqual(now, before, "the edit moves a counter")
+        XCTAssertEqual(model.groups, now)
+    }
+
     private func started() async throws -> AdvanziaWorkflow {
         let job = try XCTUnwrap(flow)
         job.start()
@@ -235,6 +283,194 @@ final class AdvanziaBackgroundTests: XCTestCase {
         XCTAssertEqual(job.candidates.map(\.id), [account.id])
         XCTAssertTrue(job.needsAccountChoice); XCTAssertTrue(job.showPrompt)
         XCTAssertEqual(job.target, -1); XCTAssertEqual(driver.collected, 0)
+    }
+    /// "Erneut versuchen" during an order starts nothing, so the failed attempt must stay to be tried again.
+    func testARetryDuringAnOrderKeepsTheWorkflow() async throws {
+        let job = try await started()
+        model.orderEnding = true
+        job.restart()
+        XCTAssertTrue(model.advanziaWorkflow === job)
+        XCTAssertNotNil(job.session)
+        model.orderEnding = false
+        job.restart()
+        XCTAssertFalse(model.advanziaWorkflow === job, "control")
+    }
+    // MARK: never beside an order
+
+    private let notSent = String(localized: "Der Advanzia-Abruf ist noch nicht fertig. Dieser Auftrag wurde nicht gesendet. Bitte das Formular schließen, den Abruf beenden oder abbrechen und den Auftrag dann erneut freigeben.")
+    /// No key: no download, an order starts at once. Held: it waits until `fetcher` is released.
+    private func usePolicy(_ fetcher: HeldFetcher? = nil, key: Curve25519.Signing.PrivateKey? = nil) {
+        model.bankingPolicy = BankingPolicy(publicKeys: key.map { [$0.publicKey.rawRepresentation.base64EncodedString()] } ?? [],
+                                            store: MemoryStore(), fetcher: fetcher, bundled: nil,
+                                            distribution: .developerID, bundleVersion: "0.7.1")
+    }
+    /// Clicks in a form without a real order: true if it went out.
+    private func orderGoesOut(errorIn error: ReferenceWritableKeyPath<AppModel, String?> = \.transferError) -> Bool {
+        var sent = false
+        model.startOrder(errorIn: error) { sent = true }
+        return sent
+    }
+    private func checkEveryFormRefuses(_ what: String, line: UInt = #line) {
+        let forms: [(ReferenceWritableKeyPath<AppModel, Bool>, () -> Void)] = [
+            (\.showTransferSheet, { self.model.startTransfer() }), (\.showBatchSheet, { self.model.startBatch() }),
+            (\.showStandingSheet, { self.model.startStandingOrder() }), (\.showCollectionSheet, { XCTAssertFalse(self.orderGoesOut(errorIn: \.mandateError)) }),
+        ]
+        model.transferDraft.name = "Erika Beispiel"
+        for (form, click) in forms {
+            model.transferError = nil; model.mandateError = nil
+            model[keyPath: form] = true
+            click()
+            let error = form == \.showCollectionSheet ? model.mandateError : model.transferError
+            XCTAssertEqual(error, notSent, "\(what), \(form)", line: line)
+            XCTAssertTrue(model[keyPath: form] && model.transferDraft.name == "Erika Beispiel" && !model.transferBusy
+                          && !model.orderUsesBankDialog, "\(what), \(form)", line: line)
+            model[keyPath: form] = false
+        }
+        model.transferError = nil; model.mandateError = nil
+    }
+
+    func testNoOrderGoesOutDuringAnAdvanziaFetch() async throws {
+        usePolicy()
+        let job = try XCTUnwrap(flow)
+        var refused: Set<AdvanziaWorkflow.Phase> = []
+        func check() { checkEveryFormRefuses("\(job.phase)"); refused.insert(job.phase) }
+        check()  // the add-bank sheet is still open
+        fake.authentication = .credentials
+        _ = try await started()
+        check()
+        for _ in 0..<9 { await job.advance() }
+        check()
+        fake.authentication = .app
+        await job.advance()
+        check()
+        fake.authentication = .sms
+        await job.advance()
+        check()
+        XCTAssertTrue(job.showPrompt, "the refused orders leave the code prompt open")
+        job.showPrompt = false
+        check()
+        job.submitCode("123456")
+        for _ in 0..<100 where job.submittingCode { await Task.yield() }
+        check()
+        job.target = 0; fake.ready = true
+        fake.duringCollect = { check() }
+        // the result is said while the statements are still being finished
+        withObservationTracking { _ = model.toast } onChange: { MainActor.assumeIsolated { check() } }
+        await job.advance()
+        XCTAssertEqual(refused, Set(AdvanziaWorkflow.Phase.allCases).subtracting([.failed, .finished]))
+        XCTAssertEqual(job.phase, .finished)
+        XCTAssertTrue(orderGoesOut())
+        XCTAssertNil(model.transferError)
+    }
+    /// It waits for a password without a time limit: the form must not only ask to wait, and there is a way out.
+    func testARejectedLoginKeepsOrdersOutUntilItIsCancelled() async throws {
+        usePolicy()
+        fake.authentication = .rejected
+        let job = try await started()
+        await job.advance()
+        job.showPrompt = false
+        fake.authentication = .credentials
+        for _ in 0..<130 { await job.advance() }
+        XCTAssertEqual(job.phase, .credentials)
+        checkEveryFormRefuses("rejected login")
+        job.showPrompt = true
+        XCTAssertTrue(job.canSubmitPassword, "it can be shown and continued")
+        job.cancel()
+        XCTAssertTrue(orderGoesOut())
+    }
+    func testAnOrderGoesOutAfterACancelledAdvanziaFetch() async throws {
+        usePolicy()
+        let job = try await started()
+        XCTAssertFalse(orderGoesOut())
+        job.cancel()
+        XCTAssertTrue(orderGoesOut())
+    }
+    func testAnAdvanziaFetchThatRunsAfterThePolicyWaitRefusesTheOrder() async throws {
+        let job = try await started()
+        model.advanziaWorkflow = nil
+        let key = Curve25519.Signing.PrivateKey()
+        let open = Data(#"{"schema":1,"sequence":1,"rules":[]}"#.utf8)
+        let held = HeldFetcher(.success((open, try key.signature(for: open))))
+        usePolicy(held, key: key)
+        var sent = false
+        model.startOrder(errorIn: \.transferError) { sent = true }
+        XCTAssertNotNil(model.waitingOrderStart)
+        model.advanziaWorkflow = job  // whatever let it through
+        job.showPrompt = true
+        held.release()
+        for _ in 0..<1000 where model.waitingOrderStart != nil { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertFalse(sent)
+        XCTAssertEqual(model.transferError, notSent)
+        XCTAssertFalse(model.transferBusy)
+        XCTAssertTrue(job.showPrompt, "its code can still be entered")
+    }
+    /// It stays until the user closes it, so it must not keep orders out; and it stays failed while one runs.
+    func testAFailedFetchLeavesOrdersAloneAndIsNotResumedDuringOne() async throws {
+        usePolicy()
+        let job = try await started()
+        job.target = 0; fake.error = "Fiktiver Fehler"
+        await job.advance()
+        XCTAssertEqual(job.phase, .failed); XCTAssertTrue(job.showPrompt)
+        XCTAssertTrue(orderGoesOut())
+        XCTAssertFalse(job.showPrompt, "it would come up before the TAN prompt")
+        XCTAssertTrue(model.advanziaWorkflow === job)
+
+        model.orderEnding = true
+        fake.error = nil; fake.ready = true
+        job.resumeInBrowser()
+        await job.advance()
+        XCTAssertEqual(job.phase, .failed); XCTAssertFalse(job.showBrowser); XCTAssertEqual(fake.collected, 0)
+        job.restart()
+        XCTAssertTrue(model.advanziaWorkflow === job)
+        XCTAssertEqual(job.refusal, AppModel.skippedByOrder)
+        XCTAssertEqual(job.error, "Fiktiver Fehler", "the reason survives a refused retry")
+        model.orderEnding = false
+        XCTAssertNil(job.refusal, "not true any more")
+        job.resumeInBrowser()
+        XCTAssertEqual(job.error, "Fiktiver Fehler", "it may say what to do on the bank page")
+        XCTAssertFalse(orderGoesOut(), "it runs again")
+        await job.advance()
+        XCTAssertEqual(job.phase, .finished); XCTAssertEqual(fake.collected, 1)
+        XCTAssertTrue(orderGoesOut())
+    }
+    /// The add-bank sheet closes during an order: dropped with a notice, so it neither runs nor keeps orders out.
+    func testAWaitingFetchIsDroppedWhenItWouldStartDuringAnOrder() async throws {
+        usePolicy()
+        let job = try XCTUnwrap(flow)
+        model.orderEnding = true
+        job.start()
+        XCTAssertNil(model.advanziaWorkflow); XCTAssertFalse(job.active)
+        XCTAssertEqual(model.toast, AppModel.skippedByOrder)
+        model.orderEnding = false
+        XCTAssertTrue(orderGoesOut())
+    }
+    /// The answer of a tick is older than the code sent meanwhile: it must not bring a failed fetch back to life.
+    func testAnOutdatedTickDoesNotReviveAFailedFetch() async throws {
+        usePolicy()
+        let job = try await started()
+        await job.advance()
+        XCTAssertEqual(job.phase, .sms)
+        fake.duringTick = { [fake] in  // the code is still on its way
+            job.submitCode("123456")
+            fake?.error = "Fiktiver Fehler"
+        }
+        await job.advance()
+        XCTAssertEqual(job.phase, .sms, "the next tick says it, once the code is out")
+        for _ in 0..<100 where job.submittingCode { await Task.yield() }
+        XCTAssertEqual(job.phase, .authorizing)
+        fake.error = nil; fake.authentication = .loading
+        await job.advance()
+        for _ in 0..<15 { fake.authentication = .sms; await job.advance() }
+        XCTAssertEqual(job.phase, .sms, "asked again")
+        fake.rejectCode = true
+        fake.duringTick = {  // the code fails before the tick is over
+            job.submitCode("123456")
+            for _ in 0..<100 where job.submittingCode { await Task.yield() }
+        }
+        await job.advance()
+        XCTAssertEqual(fake.submitted, 2, "control")
+        XCTAssertEqual(job.phase, .failed)
+        XCTAssertTrue(orderGoesOut())
     }
     func testMissingPasswordUsesNativePromptInsteadOfOpeningTheBankPage() async throws {
         fake.authentication = .credentials

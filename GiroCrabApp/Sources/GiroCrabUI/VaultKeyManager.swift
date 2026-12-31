@@ -114,25 +114,41 @@ public final class VaultKeyManager: @unchecked Sendable {
         ProcessInfo.processInfo.environment[name].map { ["1", "true", "yes"].contains($0.lowercased()) } ?? false
     }
 
-    /// Developer bypass: with `GIROCRAB_NO_KEYCHAIN=1` or `GIROCRAB_DEMO_SEED=1` the Keychain
+    /// Developer bypass: with `GIROCRAB_NO_KEYCHAIN=1` or in a throw-away run the Keychain
     /// is never touched (ad-hoc `swift run` binaries get a new CDHash per build, so the
     /// "access key de.girocrab.vault" password prompt would reappear every time).
     /// The vault then uses a separate file (`AppModel.vaultURL`) with a fixed throw-away key,
     /// so the real vault is neither opened nor modified.
     /// `GIROCRAB_NO_KEYCHAIN` is for development builds only: a release build would open an
-    /// empty vault under that fixed key that looks like the user's own. The demo seed
-    /// stays (its vault is a temporary file with invented data).
+    /// empty vault under that fixed key that looks like the user's own. The throw-away runs
+    /// stay, but a release build refuses an own vault there (`AppModel.ownVaultRefusal`).
     public static var keychainBypassed: Bool {
         #if DEBUG
         if envFlag("GIROCRAB_NO_KEYCHAIN") { return true }
         #endif
-        return envFlag("GIROCRAB_DEMO_SEED")
+        return isThrowAwayRun
     }
 
-    /// In bypass mode the real Touch ID check still runs, except for demo seed runs
+    /// A demo or `--fresh-vault` run, started by environment or by launch argument: nothing in
+    /// it belongs to the user, so it must not touch their vault, key, log or sync settings either.
+    static var isThrowAwayRun: Bool {
+        envFlag("GIROCRAB_DEMO_SEED") || launchOptions.demoSeed || launchOptions.freshVault
+    }
+
+    /// Whether a throw-away run may open `tresor-dev.girocrab`; tests replace it.
+    #if DEBUG
+    nonisolated(unsafe) static var allowsDeveloperVault = true
+    #else
+    nonisolated(unsafe) static var allowsDeveloperVault = false
+    #endif
+
+    /// How this process was started; tests replace it.
+    nonisolated(unsafe) static var launchOptions = LaunchOptions.current
+
+    /// In bypass mode the real Touch ID check still runs, except for throw-away runs
     /// (no prompts) or when the user switched "require Touch ID" off.
     static var biometricsPromptInBypass: Bool {
-        !envFlag("GIROCRAB_DEMO_SEED") && shared.requireBiometrics
+        !isThrowAwayRun && shared.requireBiometrics
     }
 
     /// Whether `unlock()` asks for Touch ID / Face ID: always, except in some bypass runs.
@@ -141,7 +157,8 @@ public final class VaultKeyManager: @unchecked Sendable {
         !keychainBypassed || biometricsPromptInBypass
     }
 
-    private static let devKey = Data(repeating: 0x42, count: 32)
+    /// `--fresh-vault` has its own file and key (`AppModel.openFreshVault`).
+    private static var devKey: Data { Data(repeating: launchOptions.freshVault ? 0x5A : 0x42, count: 32) }
 
     /// Whether unlocking asks for Touch ID / Face ID. Only macOS can switch it off;
     /// iOS always asks. On macOS the choice lives in the keychain next to the key
@@ -222,15 +239,21 @@ public final class VaultKeyManager: @unchecked Sendable {
     }
 
     /// Shares the key via iCloud Keychain, or takes the shared copy away again (on every device).
-    /// The own copy stays all the time, so no interruption can lose the key.
-    public func setICloudKeychainSync(_ enabled: Bool) async throws {
+    /// The own copy stays all the time, so no interruption can lose the key. Without `mayRemoveSharedKey`
+    /// (the user was asked) only the switch goes off: the vault can open between the question and this.
+    public func setICloudKeychainSync(_ enabled: Bool, mayRemoveSharedKey: Bool = false) async throws {
         guard !Self.keychainBypassed else { throw KeyError.throwAwayKey }
-        if enabled, !canShare() { throw KeyError.iCloudSyncUnavailable }
-        guard vaultKey != nil else {
+        guard canShare() else {
+            // this build cannot reach iCloud Keychain: only the switch can go off
+            if enabled { throw KeyError.iCloudSyncUnavailable }
+            switchOffHere(.outOfReach)
+            return
+        }
+        if !enabled, hasOtherOwnCopy { throw KeyError.otherOwnCopy }
+        guard vaultKey != nil, enabled || mayRemoveSharedKey else {
             // no stored key is proven yet: neither share one nor take one away
             if enabled { throw KeyError.vaultNotOpened }
-            syncViaICloudKeychain = false
-            sharingNote = canShare() ? .leftInICloud : nil
+            switchOffHere(.leftInICloud)
             return
         }
         var key = try await unlock()
@@ -250,9 +273,18 @@ public final class VaultKeyManager: @unchecked Sendable {
         checkSharing(key)
     }
 
+    /// Only the switch goes off. That the vault's key is not stored here (`checkSharing`) is more important than `note`.
+    private func switchOffHere(_ note: SharingNote) {
+        syncViaICloudKeychain = false
+        if !needsOwnCopy { sharingNote = note }
+    }
+
     /// Fingerprints, never the keys: which key opened the vault, and which one the own copy holds.
     private var vaultKey: SHA256Digest?
     private var ownCopy: SHA256Digest?
+
+    /// Whether switching the sharing off can take the shared key away (`setICloudKeychainSync`); it is refused with `hasOtherOwnCopy`.
+    var stoppingRemovesSharedKey: Bool { vaultKey != nil && canShare() && !hasOtherOwnCopy }
 
     /// Whether the vault opens with `key`; false as long as it was not opened.
     func isVaultKey(_ key: Data) -> Bool { vaultKey == SHA256.hash(data: key) }
@@ -267,8 +299,10 @@ public final class VaultKeyManager: @unchecked Sendable {
     enum SharingNote {
         /// Another key was stored here, which iCloud Keychain does not hold.
         case ended
-        /// Switched off before the vault was opened (`setICloudKeychainSync`).
+        /// Switched off before the vault was opened, or while it was opening (`setICloudKeychainSync`).
         case leftInICloud
+        /// Switched off in a build that cannot reach iCloud Keychain.
+        case outOfReach
         /// The switch is on, but iCloud Keychain holds no key, or another one.
         case missing, otherKey
         /// `hasOtherOwnCopy`
@@ -280,6 +314,7 @@ public final class VaultKeyManager: @unchecked Sendable {
             switch self {
             case .ended: String(localized: "Das Teilen über den iCloud-Schlüsselbund ist auf diesem Gerät jetzt aus. Liegt dort ein anderer Schlüssel, bleibt er für Ihre anderen Geräte erhalten.")
             case .leftInICloud: String(localized: "Das Teilen ist hier aus. Der iCloud-Schlüsselbund blieb unverändert, weil der Tresor noch nicht geöffnet war. Um den Schlüssel dieses Geräts dort zu entfernen, öffnen Sie den Tresor und schalten Sie das Teilen ein und wieder aus.")
+            case .outOfReach: String(localized: "Das Teilen ist hier aus. Der iCloud-Schlüsselbund blieb unverändert, weil diese App-Version ihn nicht erreicht. Liegt dort ein Schlüssel, bleibt er erhalten.")
             case .missing: String(localized: "Im iCloud-Schlüsselbund liegt zurzeit kein Tresor-Schlüssel, etwa weil ein anderes Gerät das Teilen ausgeschaltet hat. Um ihn wieder zu teilen, schalten Sie das Teilen hier aus und wieder ein.")
             case .otherKey: String(localized: "Im iCloud-Schlüsselbund liegt ein anderer Tresor-Schlüssel als auf diesem Gerät, der hiesige wird also nicht geteilt. Sollen beide Geräte denselben nutzen, wählen Sie auf dem anderen „Tresor-Schlüssel kopieren“ und hier „Schlüssel einfügen …“. Sonst schalten Sie das Teilen hier aus.")
             case .otherOwnCopy: KeyError.otherOwnCopy.localizedDescription
@@ -294,7 +329,10 @@ public final class VaultKeyManager: @unchecked Sendable {
         if hasOtherOwnCopy { sharingNote = .otherOwnCopy; return }
         if needsOwnCopy { sharingNote = .notStored; return }
         guard syncViaICloudKeychain else {
-            if sharingNote != .ended, sharingNote != .leftInICloud { sharingNote = nil } // still true
+            switch sharingNote {
+            case .ended, .leftInICloud, .outOfReach: break // still true
+            default: sharingNote = nil
+            }
             return
         }
         sharingNote = nil
@@ -651,6 +689,7 @@ public final class VaultKeyManager: @unchecked Sendable {
     /// „App zurücksetzen“: removes the key, also from iCloud Keychain. The encrypted vault becomes unreadable!
     /// An item that cannot be deleted does not keep the others.
     public func destroyKey() {
+        guard !Self.keychainBypassed else { return }
         for query in ownQueries() + [sharedQuery(), biometricsOffQuery()] { _ = keychain.delete(query) }
         biometricsOff = false
         vaultKey = nil

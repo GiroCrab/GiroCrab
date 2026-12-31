@@ -215,6 +215,8 @@ Card {
                     }
                 }
             }
+            // the height of the bars gives the amounts away
+            Sensitive { amounts: true; when: !card.placeholder }
             // hoverCard: income, expenses and the balance of one period, at the pointer
             HoverCard {
                 id: periodCard

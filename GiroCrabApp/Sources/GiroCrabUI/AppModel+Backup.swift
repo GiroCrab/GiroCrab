@@ -57,6 +57,7 @@ extension AppModel {
     /// What a restore would replace in the own vault, also while the demo is shown.
     /// Nil (with a toast) without an open own vault, or when it was locked or changed meanwhile.
     func restorePreview() async -> RestorePreview? {
+        guard !waitsForOpenForm() else { return nil }
         do {
             if let v = ownVault {
                 let preview = try await trackBackupWork { try await Self.offMain { try v.restorePreview() } }
@@ -77,6 +78,7 @@ extension AppModel {
             toast = String(localized: "Bitte zuerst Ihren eigenen Tresor öffnen, dann die Sicherung wiederherstellen.")
             return .failed
         }
+        guard !waitsForOpenForm() else { return .failed }
         let copy = FileManager.default.temporaryDirectory.appendingPathComponent("GiroCrab-Wiederherstellung-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: copy) }
         let replaced: Bool, logProblem: String?
@@ -100,6 +102,7 @@ extension AppModel {
             return .failed
         }
         guard replaced else { return await restorePreview().map { .changed($0) } ?? .failed }
+        dropForms()
         // Discard any changes made while the restore was in progress.
         AppDefaults.store.removeObject(forKey: ViewLayout.usedCreditAccountsKey)
         AppDefaults.store.removeObject(forKey: ViewLayout.legacyAmazonVisaUsedCreditKey)

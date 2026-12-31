@@ -8,6 +8,9 @@
 //! collection settles the entries this device knew when that order began. One that another device
 //! noted after the entry known here stays open: that is another collection, and the user has not been told.
 //!
+//! A deleted mandate, also one that got another reference, leaves its marker under account and reference
+//! (`KEPT`, with the stamp of the deletion): the id is gone, and a copy that another device edited later comes back.
+//!
 //! While a collection is at the bank and its answer is missing, `mandate.sending.<id>` = `<due date>`
 //! says so. No front end sees it and the vault merge leaves it alone. If the app ends before the answer,
 //! the next `Vault::open` makes it an unclear collection: the vault lock rules out a session still running.
@@ -62,17 +65,18 @@ fn read(db: &Connection, mandate_id: i64) -> CoreResult<Marker> {
     Ok(value.as_deref().map(parse).unwrap_or_default())
 }
 
+fn text(marker: &Marker) -> String {
+    let entry = |(due, (stamp, open)): (&String, &(i64, bool))| {
+        format!("{due} {stamp} {}", if *open { "open" } else { "settled" })
+    };
+    marker.iter().map(entry).collect::<Vec<_>>().join(",")
+}
+
 fn write(db: &Connection, mandate_id: i64, marker: &Marker) -> CoreResult<()> {
-    let entries: Vec<String> = marker
-        .iter()
-        .map(|(due, (stamp, open))| {
-            format!("{due} {stamp} {}", if *open { "open" } else { "settled" })
-        })
-        .collect();
     db.execute(
         "INSERT INTO main.settings(key, value) VALUES ('mandate.unclear.' || ?1, ?2)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        params![mandate_id, entries.join(",")],
+        params![mandate_id, text(marker)],
     )?;
     Ok(())
 }
@@ -87,12 +91,15 @@ fn mark_unclear(db: &Connection, mandate_id: i64, due: String) -> CoreResult<()>
     forget_sending(db, mandate_id, &due)
 }
 
+/// What is long over needs no entry any more. Not right after the due date: the clock may be
+/// days ahead, and the entry of a collection still due would be gone for good.
+fn oldest() -> String {
+    iso(today() + days(-30))
+}
+
 fn add_unclear(db: &Connection, mandate_id: i64, due: String) -> CoreResult<()> {
     let mut marker = read(db, mandate_id)?;
-    // What is long over needs no entry any more. Not right after the due date: the clock may be
-    // days ahead, and the entry of a collection still due would be gone for good.
-    let oldest = iso(today() + days(-30));
-    marker.retain(|due, _| *due >= oldest);
+    marker.retain(|due, _| *due >= oldest());
     let stamp = next_stamp(&marker);
     marker.insert(due, (stamp, true));
     write(db, mandate_id, &marker)
@@ -175,7 +182,8 @@ impl Vault {
     }
 
     /// Right before `d` leaves for the bank: refuses if a mandate is gone or has a collection, certain
-    /// or unclear, that was not known when the order was started.
+    /// or unclear, that was not known when the order was started, or if it would no longer give the
+    /// collection that is about to leave (another debtor, IBAN or creditor ID, not active any more).
     pub(crate) fn ensure_collections_unchanged(&self, d: &DebitSubmission) -> CoreResult<()> {
         let now = self.collection_status(d.mandate_ids.iter().copied())?;
         let same = d.mandate_ids.iter().all(|id| {
@@ -187,23 +195,43 @@ impl Vault {
                     .iter()
                     .all(|due| known.open.contains_key(due))
         });
-        if same {
-            return Ok(());
-        }
         // not `invalid`: nothing was entered wrongly
-        Err(CoreError::BankingBlocked {
-            message: tr("Der Status eines Mandats hat sich geändert. Bitte die Auswahl prüfen.")
-                .into(),
-        })
+        let changed = |message: &str| {
+            Err(CoreError::BankingBlocked {
+                message: message.into(),
+            })
+        };
+        if !same {
+            return changed(tr(
+                "Der Status eines Mandats hat sich geändert. Bitte die Auswahl prüfen.",
+            ));
+        }
+        let mut still_right = d.mandate_ids.len() == d.job.collections.len();
+        for (id, collection) in d.mandate_ids.iter().zip(&d.job.collections) {
+            still_right &= match self.mandate(*id)? {
+                Some(m) => {
+                    m.still_gives(collection, &d.job)
+                        && self.creditor_id(m.account_id)? == d.job.creditor_id
+                }
+                None => false,
+            };
+        }
+        if !still_right {
+            return changed(tr(
+                "Die Mandate haben sich seit dem Erzeugen der Dateien geändert. Bitte die Dateien neu erzeugen.",
+            ));
+        }
+        Ok(())
     }
 
-    /// Before `d`, or its TAN, leaves for the bank.
+    /// Before `d`, or its TAN, leaves for the bank, and at each question about its approval: writes only what is missing.
     pub(crate) fn record_sending_debit(&self, d: &DebitSubmission) -> CoreResult<()> {
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
         for id in &d.mandate_ids {
             tx.execute(
-                "INSERT OR REPLACE INTO main.settings(key, value) VALUES ('mandate.sending.' || ?1, ?2)",
+                "INSERT INTO main.settings(key, value) VALUES ('mandate.sending.' || ?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE value <> excluded.value",
                 params![id, d.job.collection_date],
             )?;
         }
@@ -278,6 +306,76 @@ fn merged(mut a: Marker, b: Marker) -> Marker {
     a
 }
 
+const KEPT: &str = "mandate.unclear.deleted.";
+
+fn kept_key(account: i64, reference: &str) -> String {
+    format!("{KEPT}{account}.{reference}")
+}
+
+/// Stamp of the deletion and marker, from `<stamp>|<marker>`.
+fn parse_kept(value: &str) -> Option<(i64, Marker)> {
+    let (until, marker) = value.split_once('|')?;
+    Some((until.parse().ok()?, parse(marker)))
+}
+
+/// Account, reference and what is kept of each deleted mandate in the vault `schema`.
+fn all_kept(db: &Connection, schema: &str) -> CoreResult<Vec<(i64, String, i64, Marker)>> {
+    let rows: Vec<(String, String)> = db
+        .prepare(&format!(
+            "SELECT key, value FROM {schema}.settings WHERE key GLOB '{KEPT}*'"
+        ))?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    let kept = |(key, value): (String, String)| {
+        let (account, reference) = key.strip_prefix(KEPT)?.split_once('.')?;
+        let (until, marker) = parse_kept(&value)?;
+        Some((account.parse().ok()?, reference.to_string(), until, marker))
+    };
+    Ok(rows.into_iter().filter_map(kept).collect())
+}
+
+/// The mandate was deleted with the stamp `until`: its marker stays for a copy that comes back.
+fn keep(
+    db: &Connection,
+    account: i64,
+    reference: &str,
+    until: i64,
+    marker: Marker,
+) -> CoreResult<()> {
+    let key = kept_key(account, reference);
+    let known: Option<String> = db
+        .query_row(
+            "SELECT value FROM main.settings WHERE key = ?1",
+            [&key],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let (stamp, old) = known.as_deref().and_then(parse_kept).unwrap_or_default();
+    let mut marker = merged(old, marker);
+    marker.retain(|due, _| *due >= oldest());
+    let value = format!("{}|{}", stamp.max(until), text(&marker));
+    if marker.is_empty() {
+        db.execute("DELETE FROM main.settings WHERE key = ?1", [key])?;
+    } else if known.as_ref() != Some(&value) {
+        db.execute(
+            "INSERT OR REPLACE INTO main.settings(key, value) VALUES (?1, ?2)",
+            [key, value],
+        )?;
+    }
+    Ok(())
+}
+
+/// The same for the mandate `mandate_id` of this vault.
+pub(super) fn keep_of(
+    db: &Connection,
+    mandate_id: i64,
+    account: i64,
+    reference: &str,
+    until: i64,
+) -> CoreResult<()> {
+    keep(db, account, reference, until, read(db, mandate_id)?)
+}
+
 /// Vault merge, after the mandates themselves.
 pub(super) fn merge(conn: &Connection, acc_map: &HashMap<i64, i64>) -> CoreResult<()> {
     let rows: Vec<(i64, String, String)> = conn
@@ -291,19 +389,48 @@ pub(super) fn merge(conn: &Connection, acc_map: &HashMap<i64, i64>) -> CoreResul
         let Some(account) = acc_map.get(&account) else {
             continue;
         };
-        let id: Option<i64> = conn
-            .query_row(
-                "SELECT id FROM main.mandates WHERE account_id = ?1 AND reference = ?2",
-                params![account, reference],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let Some(id) = id else { continue };
-        let mine = read(conn, id)?;
-        let new = merged(mine.clone(), parse(&value));
-        if new != mine {
-            write(conn, id, &new)?;
+        match find(conn, *account, &reference)? {
+            Some((id, _)) => add(conn, id, parse(&value))?,
+            // deleted here
+            None => {
+                if let Some((until, _)) = super::merge::deletion(conn, *account, &reference)? {
+                    keep(conn, *account, &reference, until, parse(&value))?;
+                }
+            }
         }
+    }
+    for (account, reference, until, marker) in all_kept(conn, "other")? {
+        if let Some(account) = acc_map.get(&account) {
+            keep(conn, *account, &reference, until, marker)?;
+        }
+    }
+    // a mandate entered again after the deletion is another one
+    for (account, reference, until, marker) in all_kept(conn, "main")? {
+        if let Some((id, created)) = find(conn, account, &reference)?
+            && created < until
+        {
+            add(conn, id, marker)?;
+        }
+    }
+    Ok(())
+}
+
+/// Id and creation of the mandate under this key.
+fn find(conn: &Connection, account: i64, reference: &str) -> CoreResult<Option<(i64, i64)>> {
+    Ok(conn
+        .query_row(
+            "SELECT id, created_ms FROM main.mandates WHERE account_id = ?1 AND reference = ?2",
+            params![account, reference],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?)
+}
+
+fn add(conn: &Connection, mandate_id: i64, theirs: Marker) -> CoreResult<()> {
+    let mine = read(conn, mandate_id)?;
+    let new = merged(mine.clone(), theirs);
+    if new != mine {
+        write(conn, mandate_id, &new)?;
     }
     Ok(())
 }

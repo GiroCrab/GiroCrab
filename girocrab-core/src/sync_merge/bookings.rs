@@ -4,8 +4,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::booking_category::{Assignment, Stamp, Stored, clear_categories, write_category};
 use crate::error::CoreResult;
 use crate::tags::merge::{EntryTags, PartStamps, entry_tags, merge_part_tags, write_hidden};
 
@@ -34,12 +35,11 @@ impl Category {
         cat.as_ref().is_some_and(|c| c.rule.is_some())
     }
 
-    /// `category_source` of a booking with this category.
-    fn source(cat: &Option<Self>) -> &'static str {
-        match cat {
-            None => "none",
-            Some(c) if c.rule.is_some() => "rule",
-            Some(_) => "manual",
+    /// `cat` with the ids of its category and rule in this vault.
+    fn assignment(cat: &Option<Self>, category: Option<i64>, rule: Option<i64>) -> Assignment {
+        match category {
+            Some(category) if Self::by_rule(cat) => Assignment::Rule { category, rule },
+            category => Assignment::by_hand(category),
         }
     }
 }
@@ -65,7 +65,8 @@ struct BookingFields {
     splits_ms: i64,
     manual_amount: Option<i64>,
     manual_dates: Option<(String, Option<String>)>,
-    /// edit stamp of `manual_dates` (#714): a date edit syncs on its own
+    /// edit stamp of `manual_dates` (#714): a date edit syncs on its own. For an Enable Banking
+    /// booking the day the bank gave it (#4051)
     dates_ms: i64,
     /// tag uuids, sorted (#228)
     tags: crate::tags::merge::TagSet,
@@ -163,18 +164,27 @@ pub(crate) fn fold_booking_edits(conn: &Connection, keep: i64, duplicate: i64) -
     }
     let old_cat = kept.cat.clone();
     kept.merge(&other);
-    if kept.category_ms > 0 && kept.cat != old_cat {
-        conn.execute("UPDATE transactions SET category_id=(SELECT id FROM categories WHERE uuid=?2 AND deleted_ms IS NULL),
-                       rule_id=(SELECT id FROM rules WHERE uuid=?3 AND deleted_ms IS NULL), category_source=?4 WHERE id=?1",
-            params![keep, kept.cat.as_ref().map(|c| &c.uuid), kept.cat.as_ref().and_then(|c| c.rule.as_ref()),
-                    Category::source(&kept.cat)])?;
-    }
+    let category = if kept.category_ms > 0 && kept.cat != old_cat {
+        let live = |table: &str, uuid: Option<&String>| {
+            conn.query_row(
+                &format!("SELECT id FROM {table} WHERE uuid = ?1 AND deleted_ms IS NULL"),
+                [uuid],
+                |r| r.get(0),
+            )
+            .optional()
+        };
+        let category = live("categories", kept.cat.as_ref().map(|c| &c.uuid))?;
+        let rule = live("rules", kept.cat.as_ref().and_then(|c| c.rule.as_ref()))?;
+        Category::assignment(&kept.cat, category, rule)
+    } else {
+        Stored::read(conn, keep)?.assignment
+    };
+    write_category(conn, keep, category, Stamp::Exactly(kept.category_ms))?;
     conn.execute(
-        "UPDATE transactions SET category_ms=?2,note=?3,note_ms=?4,checked=?5,checked_ms=?6,
-                counterparty=?7,purpose=?8,text_ms=?9 WHERE id=?1",
+        "UPDATE transactions SET note=?2,note_ms=?3,checked=?4,checked_ms=?5,
+                counterparty=?6,purpose=?7,text_ms=?8 WHERE id=?1",
         params![
             keep,
-            kept.category_ms,
             kept.note,
             kept.note_ms,
             kept.checked,
@@ -204,6 +214,7 @@ impl BookingFields {
             [&a.hidden_tags, &b.hidden_tags],
             &parts(self),
             a.tags_ms.max(b.tags_ms),
+            [a.splits_ms, b.splits_ms],
         );
     }
 
@@ -727,10 +738,18 @@ pub(crate) fn merge_bookings(
                 m.merge(&o.fields);
                 // a date edit belongs to a manual booking: dates merge by revision only when both
                 // sides are manual; a statement booking on either side keeps the stored dates
-                // (CodeRabbit #1852: also when the incoming row is the statement)
+                // (CodeRabbit #1852: also when the incoming row is the statement). Of two
+                // statement bookings the later of the bank's days wins (#4051), not the one given
+                // last: if the bank moves a booking back, a device that has not fetched since
+                // brings the later day again. That can hide an equal refund, but adds no booking.
+                // The stamp of a date edited while the account was offline is no such day.
                 if old.manual_dates.is_none() || o.fields.manual_dates.is_none() {
                     m.manual_dates = old.manual_dates.clone();
                     m.dates_ms = old.dates_ms;
+                }
+                if old.manual_dates.is_none() && o.fields.manual_dates.is_none() {
+                    let day = |f: &BookingFields| crate::dates::bank_day_ms(f.dates_ms);
+                    m.dates_ms = day(&old).max(day(&o.fields)).unwrap_or(old.dates_ms);
                 }
                 // Two bookings whose amount is not a synced unit (manual bookings rank
                 // their parts above). An allocation must sum to the amount STORED on its
@@ -842,7 +861,7 @@ pub(crate) fn merge_bookings(
                     .or_else(|| o.fields.snapshot_deletion())
                     .or(acc_deleted);
                 let f = &o.fields;
-                let (cat, source, rule) = category_columns(&f.edits.cat, &cat_id, &rule_ids);
+                let (cat, source, rule) = assignment(&f.edits.cat, &cat_id, &rule_ids).columns();
                 let mut p: Vec<rusqlite::types::Value> = vec![
                     acc.into(),
                     o.external_id.clone().into(),
@@ -1000,9 +1019,9 @@ pub(crate) fn merge_bookings(
     crate::tags::normalize_part_tags(conn, None)?;
 
     // nothing points at a deleted category (derived, no stamps)
-    conn.execute(
-        "UPDATE transactions SET category_id = NULL, rule_id = NULL, category_source = 'none'
-         WHERE category_id IN (SELECT id FROM categories WHERE deleted_ms IS NOT NULL)",
+    clear_categories(
+        conn,
+        "category_id IN (SELECT id FROM categories WHERE deleted_ms IS NOT NULL)",
         [],
     )?;
     conn.execute(
@@ -1013,15 +1032,15 @@ pub(crate) fn merge_bookings(
     Ok(id_map)
 }
 
-/// `category_id`, `category_source` and `rule_id` of a booking with this category.
-fn category_columns(
+/// The category `cat` stands for in this vault.
+fn assignment(
     cat: &Option<Category>,
     cat_id: &impl Fn(&Option<String>) -> Option<i64>,
     rule_ids: &HashMap<String, i64>,
-) -> (Option<i64>, &'static str, Option<i64>) {
+) -> Assignment {
     let (uuid, rule) = cat.clone().map(|c| (c.uuid, c.rule)).unzip();
     let rule = rule.flatten().and_then(|r| rule_ids.get(&r).copied());
-    (cat_id(&uuid), Category::source(cat), rule)
+    Category::assignment(cat, cat_id(&uuid), rule)
 }
 
 fn insert_splits(
@@ -1073,13 +1092,13 @@ fn write_booking(
             params![id, m.manual_amount],
         )?;
     }
-    if m.edits.cat != old.edits.cat {
-        let (cat, source, rule) = category_columns(&m.edits.cat, cat_id, rule_ids);
-        conn.execute(
-            "UPDATE transactions SET category_id = ?2, category_source = ?3, rule_id = ?4
-             WHERE id = ?1",
-            params![id, cat, source, rule],
-        )?;
+    if (&m.edits.cat, m.edits.category_ms) != (&old.edits.cat, old.edits.category_ms) {
+        let category = if m.edits.cat == old.edits.cat {
+            Stored::read(conn, id)?.assignment
+        } else {
+            assignment(&m.edits.cat, cat_id, rule_ids)
+        };
+        write_category(conn, id, category, Stamp::Exactly(m.edits.category_ms))?;
     }
     if m.tags != old.tags {
         tag_ids.write(conn, id, &m.tags)?;
@@ -1100,14 +1119,13 @@ fn write_booking(
         conn.execute("DELETE FROM loan_links WHERE transaction_id = ?1", [id])?;
     }
     conn.execute(
-        "UPDATE transactions SET category_ms = ?2, note = ?3, note_ms = ?4, checked = ?5,
-            checked_ms = ?6, counterparty = ?7, purpose = ?8, text_ms = ?9, splits_ms = ?10,
-            deleted_ms = ?11, tags_ms = ?12, date_ms = ?13, advanzia_hold_ms = ?14,
-            restored_ms = ?15
+        "UPDATE transactions SET note = ?2, note_ms = ?3, checked = ?4,
+            checked_ms = ?5, counterparty = ?6, purpose = ?7, text_ms = ?8, splits_ms = ?9,
+            deleted_ms = ?10, tags_ms = ?11, date_ms = ?12, advanzia_hold_ms = ?13,
+            restored_ms = ?14
          WHERE id = ?1",
         params![
             id,
-            m.edits.category_ms,
             m.edits.note,
             m.edits.note_ms,
             m.edits.checked,

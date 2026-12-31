@@ -15,6 +15,8 @@ use crate::i18n::trf;
 pub(super) struct Closing {
     pub cents: i64,
     pub date: Option<String>,
+    /// Day of the newest booking listed, if this balance contains them all (MT940 only).
+    pub booked_until: Option<String>,
 }
 
 /// Start date of a statement request: `since`, but not further back than the
@@ -287,6 +289,7 @@ impl FinTsConnector {
                             closing = Some(Closing {
                                 cents,
                                 date: rep.closing_date,
+                                booked_until: None,
                             });
                         }
                     }
@@ -486,9 +489,18 @@ impl FinTsConnector {
             ));
         }
         self.unreadable_statements |= stmt.unreadable;
+        // The first opening balance and all bookings add up to the last closing balance: it
+        // contains them all. With the newest statement first that would only be a coincidence.
+        let total = stmt.opening_balance_cents.and_then(|opening| {
+            txs.iter()
+                .try_fold(opening, |sum, t| sum.checked_add(t.amount_cents))
+        });
+        let newest = txs.iter().map(|t| t.booking_date.clone()).max();
         let closing = stmt.closing_balance_cents.map(|cents| Closing {
             cents,
             date: stmt.closing_date,
+            booked_until: newest
+                .filter(|_| total == Some(cents) && mt940::complete_and_oldest_first(&text)),
         });
         Ok((txs, closing))
     }

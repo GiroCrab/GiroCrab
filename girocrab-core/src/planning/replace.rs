@@ -1,6 +1,7 @@
 //! A category for bookings of which some are split (#1662): their split goes. The app shows what
 //! goes with it and hands back the states it asked about, so nothing else is replaced (#4049).
 
+use super::losses::part_extras;
 use super::{ensure_live_category, split_booking_amount, split_state, store_splits};
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::tr;
@@ -41,16 +42,6 @@ impl Vault {
         transaction_ids.retain(|id| seen.insert(*id));
         let db = self.db()?;
         let mut states = split_state::load(&db, &transaction_ids)?;
-        let mut parts = db.prepare_cached(
-            "SELECT COALESCE(MAX(s.note <> ''), 0),
-                    COALESCE(MAX(EXISTS (SELECT 1 FROM refund_links l WHERE l.deleted_ms IS NULL
-                        AND ((l.refund_id = s.transaction_id AND l.refund_part = s.uuid)
-                          OR (l.original_id = s.transaction_id AND l.original_part = s.uuid)))), 0),
-                    COALESCE(MAX(EXISTS (SELECT 1 FROM loan_links l
-                        WHERE l.transaction_id = s.transaction_id AND l.part_uuid = s.uuid
-                          AND l.source <> 'excluded')), 0)
-               FROM transaction_splits s WHERE s.transaction_id = ?1",
-        )?;
         let mut out = CategoryReplacement {
             targets: Vec::with_capacity(transaction_ids.len()),
             split_count: 0,
@@ -61,12 +52,12 @@ impl Vault {
         for transaction_id in transaction_ids {
             let split_state = states.remove(&transaction_id).unwrap_or_default();
             if !split_state.is_empty() {
-                let (notes, refunds, loans): (bool, bool, bool) =
-                    parts.query_row([transaction_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
                 out.split_count += 1;
-                out.notes |= notes;
-                out.refunds |= refunds;
-                out.loans |= loans;
+                for part in part_extras(&db, transaction_id)? {
+                    out.notes |= part.note;
+                    out.refunds |= part.refund;
+                    out.loans |= part.loan;
+                }
             }
             out.targets.push(CategoryTarget {
                 transaction_id,
@@ -107,7 +98,12 @@ impl Vault {
                 }
                 store_splits(&tx, id, &[])?;
             }
-            crate::vault::bookings::write_manual_category(&tx, id, category_id)?;
+            crate::booking_category::write_category(
+                &tx,
+                id,
+                crate::booking_category::Assignment::by_hand(category_id),
+                crate::booking_category::Stamp::Edit,
+            )?;
             if !t.split_state.is_empty() {
                 // a loan link the split took away comes back (#1662)
                 crate::loans::apply_loan_rules_for(&tx, id)?;

@@ -31,6 +31,22 @@ private struct LegendSliceHover: ViewModifier {
     }
 }
 
+/// A text that turns heavier with the selection and always takes the room for that: nothing moves.
+private struct SelectableText: View {
+    let text: String
+    let isSelected: Bool
+    let alignment: Alignment
+
+    init(_ text: String, isSelected: Bool, alignment: Alignment = .topLeading) {
+        (self.text, self.isSelected, self.alignment) = (text, isSelected, alignment)
+    }
+
+    var body: some View {
+        Text(text).fontWeight(.semibold).hidden().accessibilityHidden(true)
+            .overlay(alignment: alignment) { Text(text).fontWeight(isSelected ? .semibold : .regular) }
+    }
+}
+
 /// Name, amount and share per slice; a long name wraps to a second line and is complete in the tooltip.
 struct CompositionLegend: View {
     @Environment(\.reportRedaction) private var redaction
@@ -44,6 +60,14 @@ struct CompositionLegend: View {
     /// Hover highlight and card of the ring this legend belongs to (#889).
     var hovered: Binding<String?>?
     var spot: Binding<HoverCardSpot?>?
+    /// Below the last entry, where "Weitere (n)" stands.
+    var fold: CompositionFoldButton?
+
+    /// The texts step back only while one entry is pointed at, so that its name and amount are read together. A selection
+    /// lasts: there only the dots show it, and every text stays readable.
+    static func textOpacity(id: String, selected: String?, hovered: String?) -> Double {
+        hovered == nil || hovered == id || selected == id ? 1 : 0.5
+    }
 
     static func markerOpacity(id: String, selected: String?, hovered: String?) -> Double {
         if let selected {
@@ -54,22 +78,31 @@ struct CompositionLegend: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: chartColors == nil ? 6 : 3) {
+        VStack(alignment: .leading, spacing: 0) {
             ForEach(slices) { s in
                 let isSelected = selected == s.id
+                let textOpacity = Self.textOpacity(id: s.id, selected: selected, hovered: hovered?.wrappedValue)
                 Button { select?(s) } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Circle().fill(s.color).frame(width: 9, height: 9)
                             .opacity(Self.markerOpacity(id: s.id, selected: selected, hovered: hovered?.wrappedValue))
                             .accessibilityHidden(true)
-                        Text(s.label).sensitive(s.personal ? .personal : .labels).lineLimit(chartColors == nil ? 2 : 1)
-                            .foregroundStyle(s.unclassified ? Theme.secondary : Theme.text)
-                        Spacer(minLength: 8)
-                        Text(Money.format(s.cents, currency: currency)).sensitive(.amounts).foregroundStyle(Theme.secondary)
-                        Text(shareText(s.cents, of: total)).sensitive(.amounts).foregroundStyle(Theme.secondary)
-                            .frame(minWidth: 46 * textScale, alignment: .trailing)
+                        Group {
+                            SelectableText(s.label, isSelected: isSelected).sensitive(s.personal ? .personal : .labels)
+                                .lineLimit(chartColors == nil ? 2 : 1)
+                                .foregroundStyle(s.unclassified ? Theme.secondary : Theme.text)
+                            Spacer(minLength: 20)
+                            SelectableText(Money.format(s.cents, currency: currency), isSelected: isSelected, alignment: .topTrailing)
+                                .sensitive(.amounts).foregroundStyle(Theme.secondary)
+                            SelectableText(shareText(s.cents, of: total), isSelected: isSelected, alignment: .topTrailing)
+                                .sensitive(.amounts).foregroundStyle(Theme.secondary)
+                                .frame(minWidth: 46 * textScale, alignment: .trailing)
+                        }
+                        .opacity(textOpacity)
                     }
-                    .appFont(.caption, weight: isSelected ? .semibold : nil, monospacedDigit: true)
+                    .appFont(.caption, monospacedDigit: true)
+                    // the entries touch: between two of them the pointer would light up all
+                    .padding(.vertical, chartColors == nil ? 3 : 1.5)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -78,6 +111,7 @@ struct CompositionLegend: View {
                 .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
                 .accessibilityHint(select == nil ? "" : String(localized: "Positionen dieser Gruppe anzeigen oder Filter aufheben"))
             }
+            fold.padding(.leading, 17).padding(.top, 3) // below the names
         }
     }
 }
@@ -104,9 +138,15 @@ struct CompositionRing: View {
     let currency: String
     var selected: String?
     var select: ((DepotSlice) -> Void)?
+    var fold: CompositionFoldButton?
     /// Slice under the pointer (macOS): highlighted in the ring and the legend, named in a card at the pointer (#889).
     @State private var hovered: String?
     @State private var spot: HoverCardSpot?
+
+    private var legend: some View {
+        CompositionLegend(slices: slices, total: total, currency: currency, selected: selected, select: select,
+                          hovered: $hovered, spot: $spot, fold: fold)
+    }
 
     private var ring: some View {
         PieRing(slices: slices.map { .init(id: $0.id, cents: $0.cents, color: $0.color) }, hole: 0.66, // the total stands inside
@@ -139,15 +179,13 @@ struct CompositionRing: View {
             // a long legend (all positions unfolded) starts at the top; the ring is not centred beside it
             HStack(alignment: (headColors != nil || slices.count > 9) ? .top : .center, spacing: headColors == nil ? 28 : 12) {
                 ring
-                CompositionLegend(slices: slices, total: total, currency: currency, selected: selected, select: select,
-                                  hovered: $hovered, spot: $spot)
-                    .frame(maxWidth: 560 * textScale, alignment: .leading)
+                // as wide as its entries: the amounts stay near the names
+                WidthLimit(width: 560 * textScale) { legend }
                 Spacer(minLength: 0)
             }
             VStack(alignment: .leading, spacing: 14) {
                 ring.frame(maxWidth: .infinity)
-                CompositionLegend(slices: slices, total: total, currency: currency, selected: selected, select: select,
-                                  hovered: $hovered, spot: $spot)
+                legend
             }
         }
         .hoverCardHost(spot) { id in
@@ -181,7 +219,7 @@ struct CompositionRankBars: View {
                 let isSelected = selected == s.id
                 Button { select?(s) } label: {
                     HStack(spacing: 10) {
-                        Text(s.label).sensitive(s.personal ? .personal : .labels).lineLimit(2)
+                        SelectableText(s.label, isSelected: isSelected).sensitive(s.personal ? .personal : .labels).lineLimit(2)
                             .foregroundStyle(s.unclassified ? Theme.secondary : Theme.text)
                             .frame(width: 150 * textScale, alignment: .leading)
                         GeometryReader { geo in
@@ -191,12 +229,14 @@ struct CompositionRankBars: View {
                         .frame(height: 12 * textScale)
                         .opacity(selected == nil || isSelected ? 1 : 0.35)
                         .sensitive(.amounts)
-                        Text(Money.format(s.cents, currency: currency)).sensitive(.amounts).foregroundStyle(Theme.secondary)
+                        SelectableText(Money.format(s.cents, currency: currency), isSelected: isSelected, alignment: .topTrailing)
+                            .sensitive(.amounts).foregroundStyle(Theme.secondary)
                             .frame(minWidth: 96 * textScale, alignment: .trailing)
-                        Text(shareText(s.cents, of: total)).sensitive(.amounts).foregroundStyle(Theme.secondary)
+                        SelectableText(shareText(s.cents, of: total), isSelected: isSelected, alignment: .topTrailing)
+                            .sensitive(.amounts).foregroundStyle(Theme.secondary)
                             .frame(minWidth: 46 * textScale, alignment: .trailing)
                     }
-                    .appFont(.caption, weight: isSelected ? .semibold : nil, monospacedDigit: true)
+                    .appFont(.caption, monospacedDigit: true)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -337,7 +377,7 @@ struct CompositionTreemap: View {
                 .padding(8)
                 .frame(width: max(r.width, 0), alignment: .leading)
             }
-            .position(x: r.midX, y: r.midY)
+            .contentShape(Rectangle())
             .onHover { inside in
                 if inside { hovered = s.id } else if hovered == s.id { hovered = nil }
             }
@@ -346,5 +386,7 @@ struct CompositionTreemap: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(summary))
             .accessibilityAddTraits(.isButton)
+            // last: a positioned view is as large as the whole chart, and the last tile would answer for all of them
+            .position(x: r.midX, y: r.midY)
     }
 }

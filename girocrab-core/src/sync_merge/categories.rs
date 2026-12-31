@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use rusqlite::{Connection, params};
 
 use super::{fill_missing_uuids, merge_deletion, survivor, take_newer};
+use crate::booking_category::{clear_categories, redirect_category};
 use crate::error::CoreResult;
 
 #[derive(Clone, PartialEq, Debug)]
@@ -309,10 +310,7 @@ pub(crate) fn merge_categories(
         match cat_survivor(&state, &c.uuid) {
             Some(s) => {
                 let s = ids[s];
-                conn.execute(
-                    "UPDATE transactions SET category_id = ?2 WHERE category_id = ?1",
-                    [id, s],
-                )?;
+                redirect_category(conn, id, s)?;
                 conn.execute(
                     "UPDATE transaction_splits SET category_id = ?2 WHERE category_id = ?1",
                     [id, s],
@@ -323,11 +321,7 @@ pub(crate) fn merge_categories(
                 )?;
             }
             None => {
-                conn.execute(
-                    "UPDATE transactions SET category_id = NULL, rule_id = NULL, category_source = 'none'
-                     WHERE category_id = ?1",
-                    [id],
-                )?;
+                clear_categories(conn, "category_id = ?1", [id])?;
                 conn.execute(
                     "UPDATE transaction_splits SET category_id = NULL WHERE category_id = ?1",
                     [id],

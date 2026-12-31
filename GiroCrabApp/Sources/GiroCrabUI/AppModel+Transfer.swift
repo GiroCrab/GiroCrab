@@ -104,8 +104,8 @@ extension AppModel {
         (transferAccounts + savingsTransferSources).contains { $0.id == accountID } && bankingGate(forAccount: accountID) == nil
     }
 
-    /// The form of one of the four kinds of order is on screen.
-    var orderFormShown: Bool { showTransferSheet || showBatchSheet || showStandingSheet || showCollectionSheet }
+    /// Also a collection form hidden behind another page, unlike `showsOrderSheet`.
+    var orderFormOpen: Bool { showTransferSheet || showBatchSheet || showStandingSheet || showCollectionSheet }
 
     var canTransfer: Bool {
         vault != nil && !transferFormAccounts.isEmpty && syncingConnectionID == nil && activeTransfer == nil && !orderEnding
@@ -266,21 +266,22 @@ extension AppModel {
 
     /// Start of an order: the click waits here for the banking policy, busy and one at a time. `action`
     /// must hold copies of what was approved, never the model's drafts. `approving` reads what else may change
-    /// under the click: a change of it ends the click.
+    /// under the click: a change of it ends the click. `error` is where the form of this click shows its errors.
     /// The view of an order sheet owes this, which no test sees:
     /// - Back and whatever else leaves the approving step call `cancelOrderStart()`;
     /// - approve button and PIN field are `.disabled(model.transferBusy)`, the sheet `.interactiveDismissDisabled`;
     /// - it shows `OrderStartWaitingLine` while `orderStartWaiting`;
-    /// - its flag is in the condition of the overlay in `RootView`.
-    func startOrder(approving shown: () -> Void = {}, _ action: @escaping @MainActor () -> Void) {
-        guard waitingOrderStart == nil, activeTransfer == nil, !orderEnding else { return }
+    /// - its flag is in `showsOrderSheet`, which the overlay and the alert in `RootView` read.
+    func startOrder(errorIn error: ReferenceWritableKeyPath<AppModel, String?>, approving shown: () -> Void = {},
+                    _ action: @escaping @MainActor () -> Void) {
+        guard !orderUsesBankDialog, !refusesOrder(errorIn: error) else { return }
         // An order may have gone out and nobody has read it: iOS can drop that alert, and a sheet can cover it.
         // This click is told so here instead of sending; a later one sends.
         let now = uptime()
         if let notice = transferCancelNotice {
             transferCancelNotice = nil
             noticeToldAt = now
-            if showCollectionSheet { mandateError = notice.formMessage } else { transferError = notice.formMessage }
+            self[keyPath: error] = notice.formMessage
             return
         }
         // The rest of a double click, or a held Return: nobody has read the text yet. Each one waits anew.
@@ -296,8 +297,23 @@ extension AppModel {
             guard let click = waitingOrderStart, click.id == id else { return }
             waitingOrderStart = nil
             transferBusy = false  // `action` sets it again when the order goes out
+            if refusesOrder(errorIn: error) { return }  // a fetch may have started during the wait
+            advanziaWorkflow?.showPrompt = false  // a failed one: it would come up before the order's TAN prompt
             click.action()
         }
+    }
+
+    /// No order beside a fetch: says so in the form, which stays filled. A warning already there stays too
+    /// (files of a collection that went out before this one).
+    private func refusesOrder(errorIn error: ReferenceWritableKeyPath<AppModel, String?>) -> Bool {
+        guard fetchUsesBankDialog else { return false }
+        // After a rejected login it waits for the user without a time limit, behind this form: "danach" may never come.
+        let text = advanziaWorkflow?.usesBank == true
+            ? String(localized: "Der Advanzia-Abruf ist noch nicht fertig. Dieser Auftrag wurde nicht gesendet. Bitte das Formular schließen, den Abruf beenden oder abbrechen und den Auftrag dann erneut freigeben.")
+            : String(localized: "Gerade läuft ein Abruf. Dieser Auftrag wurde nicht gesendet. Bitte danach erneut freigeben.")
+        let shown = self[keyPath: error] ?? ""
+        if !shown.contains(text) { self[keyPath: error] = shown.isEmpty ? text : shown + " " + text }
+        return true
     }
 
     /// Ends a click still waiting in `startOrder`, dropping its order and PIN at once. Call it from whatever
@@ -312,7 +328,7 @@ extension AppModel {
 
     func startTransfer() {
         let draft = transferDraft
-        startOrder { [self] in
+        startOrder(errorIn: \.transferError) { [self] in
             if let gate = bankingGate(forAccount: draft.accountID) {
                 transferError = gate.message
                 return
@@ -365,12 +381,12 @@ extension AppModel {
             activeChallenge = nil
             payeeCheck = PendingPayeeCheck(connection: connection, check: check)
         case .needsChallenge(let c):
-            activeChallenge = ActiveChallenge(connection: connection, challenge: c, waiting: false)
+            activeChallenge = ActiveChallenge(connection: connection, challenge: c, waiting: false, forOrder: true)
             activeChallenge?.orderApproval = activeTransfer?.awaitsOrderApproval() == true
             if c.kind == .decoupledPush || c.kind == .progress { schedulePoll(connection: connection, interval: c.pollIntervalSeconds) }
         case .stillWaiting(let c):
             if activeChallenge == nil {
-                activeChallenge = ActiveChallenge(connection: connection, challenge: c, waiting: true)
+                activeChallenge = ActiveChallenge(connection: connection, challenge: c, waiting: true, forOrder: true)
             } else {
                 activeChallenge?.waiting = true
                 activeChallenge?.busy = false
@@ -486,7 +502,7 @@ extension AppModel {
                     reportUnrecordedOrder(error, debit: debit)
                 } else if case .outcomeUnknown(_, let reference) = step, !debit, !standing {
                     unclearOrder = (ObjectIdentifier(session), reference)
-                    if transferCancelNotice?.session === session { transferCancelNotice?.reference = reference }
+                    if transferCancelNotice?.order == ObjectIdentifier(session) { transferCancelNotice?.reference = reference }
                 }
             } catch {
                 if activeTransfer === session { finishTransfer(error: error) }
@@ -498,7 +514,10 @@ extension AppModel {
     /// `cancel()` returns, which waits for the bank call that is running: until then no other order can be
     /// approved (`orderEnding`), and only then its form comes back, or is emptied. `message`, `bankName`: for the form.
     func endOrder(_ session: TransferSession, message: String = "", bankName: String? = nil) {
-        let ranIn = vault
+        endOrder(session, message: message, bankName: bankName, ranIn: vault)
+    }
+
+    func endOrder(_ session: TransferSession, message: String = "", bankName: String? = nil, ranIn: Vault?) {
         unclearOrder = nil
         orderEnding = true  // before `activeTransfer`, whose end lets a waiting payment link look again
         activeTransfer = nil
@@ -507,6 +526,7 @@ extension AppModel {
         transferBusy = false
         transferError = nil
         let unsentFiles = (debitRun?.remaining.count ?? 0) > 1
+        let atBunq = orderIsAtBunq
         debitRun = nil
         batchDraft.pin = ""
         standingDraft.pin = ""
@@ -517,14 +537,7 @@ extension AppModel {
                 // not after a lock or in another vault: there is no form to go back to
                 if vault != nil, vault === ranIn { reopenOrderForm(message: message, bankName: bankName) }
             } else {
-                dropOrderForm()
-                showUnconfirmedCancel(session, outcome, ranIn: ranIn)
-                if activeTransferIsDebit {
-                    transferCancelNotice?.debit = true
-                    transferCancelNotice?.unsentFiles = unsentFiles
-                    transferCancelNotice?.session = nil  // asked again, the core knows no more
-                    if case .cancellationFailed = outcome {} else { mandateError = UnconfirmedTransferCancel.debitUnclear }
-                }
+                dropOrderForm(session, outcome, ranIn: ranIn, unsentFiles: unsentFiles, atBunq: atBunq)
             }
             activeTransferIsDebit = false
             activeTransferIsBatch = false
@@ -533,10 +546,18 @@ extension AppModel {
         }
     }
 
+    /// bunq keeps an order that can be withdrawn and asked about again. Any other bank is not asked: the core
+    /// answers the same each time. Batches and standing orders never go through bunq.
+    private var orderIsAtBunq: Bool {
+        !activeTransferIsDebit && !activeTransferIsBatch && !activeTransferIsStanding
+            && transferDraft.accountID.flatMap { account(for: $0) }?.connector == .bunq
+    }
+
     private func showUnconfirmedCancel(_ session: TransferSession, _ outcome: CancelOutcome, ranIn: Vault?) {
         let sameVault = vault != nil && vault === ranIn
         let reference = unclearOrder.flatMap { $0.session == ObjectIdentifier(session) ? $0.reference : nil }
-        transferCancelNotice = UnconfirmedTransferCancel(session: sameVault ? session : nil, outcome: outcome,
+        transferCancelNotice = UnconfirmedTransferCancel(session: sameVault ? session : nil,
+                                                         order: sameVault ? ObjectIdentifier(session) : nil, outcome: outcome,
                                                          reference: sameVault ? reference : nil)
     }
 
@@ -559,8 +580,9 @@ extension AppModel {
         }
     }
 
-    /// The order went out, or may have: one more click must not send it again.
-    private func dropOrderForm() {
+    /// The order went out, or may have: one more click must not send it again, and the user hears why its form is empty.
+    private func dropOrderForm(_ session: TransferSession, _ outcome: CancelOutcome, ranIn: Vault?, unsentFiles: Bool,
+                               atBunq: Bool) {
         if activeTransferIsDebit {
             collectionFiles = []
             mandatesVersion += 1
@@ -572,6 +594,20 @@ extension AppModel {
             transferDraft = TransferDraft(accountID: transferDraft.accountID, instant: false)
         }
         reloadAll()
+        showUnconfirmedCancel(session, outcome, ranIn: ranIn)
+        if !atBunq {
+            transferCancelNotice?.session = nil  // asked again, the core knows no more
+            // without its order the notice has left the vault that holds the booking
+            if !activeTransferIsDebit, !activeTransferIsStanding, transferCancelNotice?.order != nil,
+               case .cancellationUnknown = outcome {
+                transferCancelNotice?.booked = true
+            }
+        }
+        if activeTransferIsDebit {
+            transferCancelNotice?.debit = true
+            transferCancelNotice?.unsentFiles = unsentFiles
+            if case .cancellationFailed = outcome {} else { mandateError = UnconfirmedTransferCancel.debitUnclear }
+        }
     }
 
     /// "Status erneut prüfen": cancel again; the core re-queries before it resends anything.

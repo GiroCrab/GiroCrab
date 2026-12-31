@@ -14,6 +14,7 @@ extension AppModel {
             if Self.isMagicDemoLogin(connection.loginName) { requestSync(connection) }
             return
         }
+        if refusesFetch(connection) { return }
         if let running = advanziaWorkflow {
             if running.connection.id == connection.id && password == nil {
                 running.showPrompt = true
@@ -27,11 +28,17 @@ extension AppModel {
         if !showAddBank { flow.start() }
     }
 
+    /// False during an order, and says so.
+    func canRunAdvanzia(_ connection: BankConnection) -> Bool { !refusesFetch(connection) }
+    /// Why no Advanzia fetch can go on right now.
+    var advanziaRefusal: String? { orderUsesBankDialog ? Self.skippedByOrder : nil }
+
     /// Imports affect counters, the selected ledger and the dashboard. Keep the
     /// bulk queries off the main actor and bind every refresh to the imported vault.
     func advanziaDidImport(pin: VaultPin) async {
         await pin.checkpoint()
         guard isCurrent(pin), !Task.isCancelled else { return }
+        let groupsVersion = accountGroupsVersion
         do {
             let metadata = try await pin.run { v in
                 let connections = try v.listBankConnections()
@@ -40,10 +47,16 @@ extension AppModel {
             }
             guard isCurrent(pin), !Task.isCancelled else { return }
             endSelectionLoad()
+            let edited = categoryRefreshTask != nil
             categoryRefreshTask?.cancel()
-            applyAccountGroups(metadata.0, metadata.1)
-            connections = metadata.2
-            connectionKeys = Dictionary(uniqueKeysWithValues: metadata.3)
+            categoryRefreshTask = nil // a cancelled one does not clear itself
+            if !edited, accountGroupsVersion == groupsVersion {
+                applyAccountGroups(metadata.0, metadata.1)
+                connections = metadata.2
+                connectionKeys = Dictionary(uniqueKeysWithValues: metadata.3)
+            } else {
+                reloadAccounts() // a booking changed meanwhile: the balances read above may be older
+            }
             tags = metadata.4
             refreshSelectedBookingHistory()
             refreshSidebarCounts()
@@ -75,13 +88,18 @@ extension AppModel {
 
     func advanziaSettingsDidSave(pin: VaultPin) async {
         await pin.checkpoint()
+        let groupsVersion = accountGroupsVersion
         do {
             let metadata = try await pin.run { v in
                 (try v.listAccountGroups(), try v.listUserGroups(), try v.listBankConnections())
             }
             guard isCurrent(pin), !Task.isCancelled else { return }
-            applyAccountGroups(metadata.0, metadata.1)
-            connections = metadata.2
+            if accountGroupsVersion == groupsVersion {
+                applyAccountGroups(metadata.0, metadata.1)
+                connections = metadata.2
+            } else {
+                reloadAccounts() // as in `advanziaDidImport`
+            }
         } catch {
             guard isCurrent(pin) else { return }
             errorMessage = String(localized: "Daten gespeichert. Die Anzeige konnte nicht aktualisiert werden; bitte den Tresor erneut öffnen.")

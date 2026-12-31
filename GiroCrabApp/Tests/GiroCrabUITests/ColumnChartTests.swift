@@ -128,10 +128,71 @@ final class ColumnChartTests: XCTestCase {
         XCTAssertGreaterThan(columns[1].frame.minX, 50)
     }
 
+    /// A low column is a target as large as a high one, and what lights up is what a click opens.
+    func testSideBySideTheNearestColumnIsMeant() {
+        let layout = PeriodColumns.Layout(plot: layout.plot, zero: 100, unit: 1, periods: ["a", "b", "c"], lanes: 2)
+        let columns = PeriodColumns.Column.columns([piece("a", 1, lane: 0), piece("a", 60, lane: 1), piece("b", 60, lane: 1)]).compactMap(layout.place)
+        let meant = { (x: CGFloat, period: String) in PeriodColumns.Placed.nearest(to: x, in: period, of: columns)?.lane }
+        XCTAssertEqual(meant(columns[0].frame.midX, "a"), 0)
+        XCTAssertEqual(meant(columns[1].frame.midX, "a"), 1)
+        XCTAssertEqual(meant(columns[2].frame.minX - 5, "b"), 1, "the only one of its period")
+        XCTAssertNil(meant(150, "c"))
+    }
+
+    /// What lights up is the column a click opens; without a click the whole period.
+    @MainActor func testThePointerLightsTheColumnAClickOpens() throws {
+        let pieces = [PeriodColumns.Piece(period: "a", lane: 0, name: "in", cents: 60_00, color: .red),
+                      .init(period: "a", lane: 1, name: "out", cents: 40_00, color: .blue)]
+        let layout = PeriodColumns.Layout(plot: layout.plot, zero: 100, unit: 1, periods: ["a", "b"], lanes: 2)
+        let placed = PeriodColumns.Column.columns(pieces).compactMap(layout.place)
+        for (tap, lanes) in [({ _ in }, [0, 1]), (nil, [nil, nil])] as [(((PeriodColumns.Piece) -> Void)?, [Int?])] {
+            let pointer = ColumnPointer()
+            let chart = PeriodColumns(periods: [.init(key: "a", title: "Jan"), .init(key: "b", title: "Feb")], pieces: pieces, lanes: 2,
+                                      currency: "EUR", pointer: pointer, tap: tap)
+            for (column, lane) in zip(placed, lanes) {
+                chart.follow(CGPoint(x: column.frame.midX, y: 5), layout, placed, card: .zero)
+                XCTAssertEqual(pointer.period, "a")
+                XCTAssertEqual(pointer.lane, lane)
+                XCTAssertEqual(placed.map(pointer.isFaded), lane.map { lane in [0, 1].map { $0 != lane } } ?? [false, false])
+            }
+            chart.follow(CGPoint(x: 150, y: 5), layout, placed, card: .zero)
+            XCTAssertNil(pointer.period, "nothing to show or to open")
+        }
+    }
+
+    /// VoiceOver has no place to click at: it is offered every column that is there.
+    @MainActor func testVoiceOverCanChooseTheColumn() {
+        let chart = PeriodColumns(periods: [.init(key: "a", title: "Jan"), .init(key: "b", title: "Feb")],
+                                  pieces: [piece("a", 60, lane: 0), piece("a", 40, lane: 1), piece("b", 0, lane: 0), piece("b", 5, lane: 1)],
+                                  lanes: 2, currency: "EUR", pointer: ColumnPointer(), tap: { _ in })
+        XCTAssertEqual(chart.choices("a").map(\.lane), [0, 1])
+        XCTAssertEqual(chart.choices("b").map(\.lane), [1])
+    }
+
+    #if os(macOS)
+    /// A click on a chart that opens nothing belongs to what is behind it.
+    @MainActor func testOnlyAChartThatOpensSomethingTakesClicks() {
+        for (tap, takes) in [({ _ in }, true), (nil, false)] as [(((PeriodColumns.Piece) -> Void)?, Bool)] {
+            let chart = PeriodColumns(periods: [.init(key: "a", title: "Jan")], pieces: [piece("a", 60, lane: 0)], currency: "EUR",
+                                      pointer: ColumnPointer(), tap: tap)
+            XCTAssertEqual(chart.takesClicks, takes)
+        }
+    }
+    #endif
+
     func testThePeriodUnderThePointer() {
         XCTAssertEqual(layout.period(at: CGPoint(x: 99, y: 5)), "a")
         XCTAssertEqual(layout.period(at: CGPoint(x: 101, y: 5)), "b")
         XCTAssertNil(layout.period(at: CGPoint(x: 210, y: 5)))
+    }
+
+    func testTheTurnOfTheYearIsMarkedBetweenMonths() {
+        let starts = { (periods: [String]) in
+            PeriodColumns.Layout(plot: CGRect(x: 10, y: 0, width: 300, height: 150), zero: 100, unit: 1, periods: periods, lanes: 1).yearStarts
+        }
+        XCTAssertEqual(starts(["2025-11", "2025-12", "2026-01"]), [210])
+        XCTAssertEqual(starts(["2025-Q4", "2026-Q1", "2026-Q2"]), [110])
+        XCTAssertEqual(starts(["2024", "2025", "2026"]), [], "between years every gap is one")
     }
 
     /// A month without a payment keeps its place.
@@ -141,17 +202,17 @@ final class ColumnChartTests: XCTestCase {
         XCTAssertEqual(columns.map(\.frame.midX), [25, 125])
     }
 
-    /// „bis heute“ goes before the columns do.
+    /// „laufend“ goes before the columns do.
     @MainActor func testTheRunningPeriodSaysSoWhereThereIsRoom() throws {
         let chart = { (height: CGFloat) in
             PeriodColumns(periods: [.init(key: "a", title: "Jan"), .init(key: "b", title: "Feb", isRunning: true)],
                           pieces: [self.piece("a", 10), self.piece("b", 20)], currency: "EUR", pointer: ColumnPointer())
                 .frame(width: 300, height: height)
         }
-        let toDate = String(localized: "bis heute")
-        XCTAssertEqual(try DrawnContent(chart(140)).occurrences(of: toDate), 1)
+        let running = String(localized: "laufend")
+        XCTAssertEqual(try DrawnContent(chart(140)).occurrences(of: running), 1)
         let low = try DrawnContent(chart(60))
-        XCTAssertFalse(low.contains(toDate), low.text)
+        XCTAssertFalse(low.contains(running), low.text)
         XCTAssertTrue(low.contains("Feb"), low.text)
     }
 
@@ -186,13 +247,29 @@ final class ColumnChartTests: XCTestCase {
         }
     }
 
+    /// The cashflow on the iPhone and iPad: larger names make the chart higher, not the columns lower.
+    @MainActor func testLargeTextKeepsTheHeightOfTheColumns() throws {
+        for (textScale, width) in [(1, 340), (1.9, 340), (2.6, 340), (3.6, 340), (2.6, 700), (3.6, 700)] as [(CGFloat, CGFloat)] {
+            let height = ColumnChart.height(area: 92, least: 124, textScale: textScale)
+            let periods = (7...12).map { PeriodColumns.Period(key: "2026-\($0)", title: "Sept. 26", isRunning: $0 == 12) }
+            let drawn = try DrawnContent(PeriodColumns(periods: periods, pieces: periods.map { self.piece($0.key, 7_000) }, lanes: 2, currency: "EUR", pointer: ColumnPointer())
+                .environment(\.textScale, textScale).frame(width: width, height: height).padding(40))
+            // the amounts of the scale stand in the middle of their lines; two columns side by side leave no room for others
+            let lines = drawn.lines.filter { $0.text.contains("€") }.map(\.frame.midY)
+            let columns = try XCTUnwrap(lines.max()) - (try XCTUnwrap(lines.min()))
+            XCTAssertGreaterThan(columns, 70, "\(textScale), \(width) pt wide, \(height) pt high")
+        }
+        XCTAssertEqual(ColumnChart.height(area: 92, least: 124, textScale: 1), 124)
+        XCTAssertEqual(ColumnChart.height(area: 92, least: 0, textScale: 1), 92, "a chart above the list leaves it its room")
+    }
+
     @MainActor func testVoiceOverReadsEveryPeriod() {
         let chart = PeriodColumns(periods: [.init(key: "a", title: "Jan"), .init(key: "b", title: "Feb", isRunning: true)],
                                   pieces: [.init(period: "b", name: "World", cents: 5000, color: .red), .init(period: "b", name: "Japan", cents: 2500, color: .blue)],
                                   currency: "EUR", pointer: ColumnPointer())
         XCTAssertEqual(chart.spokenName(chart.periods[0]), "Jan")
         XCTAssertEqual(chart.spoken("a"), Money.format(0, currency: "EUR"), "nothing paid")
-        XCTAssertTrue(chart.spokenName(chart.periods[1]).contains(String(localized: "bis heute")))
+        XCTAssertTrue(chart.spokenName(chart.periods[1]).contains(String(localized: "laufend")))
         for part in ["World \(Money.format(5000, currency: "EUR"))", "Japan \(Money.format(2500, currency: "EUR"))"] {
             XCTAssertTrue(chart.spoken("b").contains(part), chart.spoken("b"))
         }

@@ -20,8 +20,10 @@ Sheet {
     visible: DirectDebits.showCollectionSheet
     sheetWidth: 820
     padding: 0
-    closePolicy: AppModel.transferBusy ? Popup.NoAutoClose : Popup.CloseOnEscape
+    closePolicy: AppModel.orderRunning ? Popup.NoAutoClose : Popup.CloseOnEscape
     onAboutToShow: { b2bConfirmed = false; pin = "" }
+    onB2bConfirmedChanged: AppModel.cancelOrderStart()   // part of what a waiting click approved
+    onAboutToHide: AppModel.cancelOrderStart()   // from the Esc on, not only once the dialog is gone
     onClosed: { pin = ""; if (DirectDebits.showCollectionSheet) DirectDebits.showCollectionSheet = false }
 
     function today() { const d = new Date(); d.setHours(0, 0, 0, 0); return d }
@@ -52,7 +54,9 @@ Sheet {
         }
         Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border }
 
-        readonly property real bodyHeight: Math.max(240, Math.min(560 * Theme.textScale, sheet.maxBodyHeight - head.implicitHeight - 40 - buttons.implicitHeight - 28
+        readonly property real waitingHeight: waiting.visible ? waiting.implicitHeight + 8 : 0
+        // the waiting line takes its room from the list, also from its minimum: the buttons stay put
+        readonly property real bodyHeight: Math.max(240 - waitingHeight, Math.min(560 * Theme.textScale, sheet.maxBodyHeight - head.implicitHeight - 40 - buttons.implicitHeight - 28 - waitingHeight
                                                                    - (message.visible ? message.implicitHeight + 8 : 0)))
         // MARK: lines
         ListView {
@@ -155,6 +159,9 @@ Sheet {
                             }
                             Button { text: qsTr("Sichern …"); icon.name: SF.icon("square.and.arrow.down")
                                      onClicked: { sheet.exporting = modelData; saveDialog.open() } }
+                            Button { text: qsTr("Als eingezogen markieren"); enabled: !AppModel.transferBusy && !DirectDebits.marking
+                                     Accessible.name: text + ", " + modelData.file_name
+                                     onClicked: DirectDebits.markCollected([modelData], DirectDebits.collectionDue) }
                         }
                     }
                 }
@@ -206,6 +213,7 @@ Sheet {
         }
         Rectangle { Layout.fillWidth: true; Layout.topMargin: 8; height: 1; color: Theme.border }
 
+        OrderStartWaitingLine { id: waiting }
         RowLayout {
             id: buttons
             Layout.fillWidth: true
@@ -222,14 +230,14 @@ Sheet {
                 onClicked: sheet.build()
             }
             Button {
-                visible: sheet.hasFiles
-                text: qsTr("Als eingezogen markieren")
+                visible: DirectDebits.collectionFiles.length > 1
+                text: qsTr("Alle als eingezogen markieren"); enabled: !AppModel.transferBusy && !DirectDebits.marking
                 onClicked: DirectDebits.markCollected(DirectDebits.collectionFiles, DirectDebits.collectionDue)
             }
             Button {
                 visible: sheet.hasFiles && DirectDebits.canSubmit
                 text: qsTr("Bei der Bank einreichen"); highlighted: true
-                enabled: !(sheet.hasB2b && !sheet.b2bConfirmed) && !AppModel.transferBusy
+                enabled: !(sheet.hasB2b && !sheet.b2bConfirmed) && !AppModel.transferBusy && !DirectDebits.marking
                 onClicked: sheet.submit()
             }
         }
@@ -239,7 +247,7 @@ Sheet {
     Shortcut {
         sequences: ["Return", "Enter"]
         enabled: sheet.visible
-        onActivated: { if (!sheet.hasFiles) sheet.build(); else if (DirectDebits.canSubmit) sheet.submit() }
+        onActivated: { if (!sheet.hasFiles) sheet.build(); else if (DirectDebits.canSubmit && !AppModel.transferBusy && !DirectDebits.marking) sheet.submit() }
     }
 
     // .fileExporter(document: XMLFileDocument(…), contentType: .xml, defaultFilename: exporting?.fileName)

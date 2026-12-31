@@ -18,6 +18,7 @@ use regex::Regex;
 use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 
+use crate::booking_category::{Assignment, Stamp, Stored, write_category};
 use crate::connectors::{FetchResult, ImportRun, RemoteAccount, RemoteTransaction, SyncSummary};
 use crate::dates::{day_month_on_or_before, de_dates, iso, month_from_name};
 use crate::error::CoreError;
@@ -2404,27 +2405,27 @@ pub(crate) fn fold_imported_parts(
 }
 
 /// Moves category, note and check mark from `from` to `to` where `to` has none,
-/// except what the user cleared there (as in `copy_hold_entries`),
+/// except what the user cleared there, with the time it was entered (as in `copy_hold_entries`),
 /// then deletes `from` (tombstone, so other devices drop it too).
 pub(crate) fn hand_over(db: &rusqlite::Connection, from: i64, to: i64) -> Result<(), CoreError> {
-    db.execute(
-        "UPDATE transactions SET (category_id, category_source, rule_id, category_ms) =
-                (SELECT f.category_id, f.category_source, f.rule_id, next_version_stamp(transactions.category_ms)
-                   FROM transactions f WHERE f.id = ?1)
-          WHERE id = ?2 AND category_id IS NULL
-            AND category_ms <= 1000000000 -- a time is the user's: cleared by hand
-            AND (SELECT category_id FROM transactions WHERE id = ?1) IS NOT NULL",
-        [from, to],
-    )?;
+    let (source, target) = (Stored::read(db, from)?, Stored::read(db, to)?);
+    if target.assignment == Assignment::None
+        && !target.cleared_by_hand()
+        && source.assignment != Assignment::None
+    {
+        let ms = source.ms.max(target.ms + 1);
+        write_category(db, to, source.assignment, Stamp::Exactly(ms))?;
+    }
     db.execute(
         "UPDATE transactions SET (note, note_ms) =
-                (SELECT f.note, next_version_stamp(transactions.note_ms) FROM transactions f WHERE f.id = ?1)
+                (SELECT f.note, f.note_ms FROM transactions f WHERE f.id = ?1)
           WHERE id = ?2 AND trim(note) = '' AND note_ms = 0
             AND trim((SELECT note FROM transactions WHERE id = ?1)) != ''",
         [from, to],
     )?;
     db.execute(
-        "UPDATE transactions SET checked = 1, checked_ms = next_version_stamp(checked_ms)
+        "UPDATE transactions SET checked = 1,
+                checked_ms = (SELECT f.checked_ms FROM transactions f WHERE f.id = ?1)
           WHERE id = ?2 AND checked = 0 AND checked_ms = 0
             AND (SELECT checked FROM transactions WHERE id = ?1) = 1",
         [from, to],
@@ -6768,6 +6769,55 @@ mod hold_tests {
             ["2026-01-05 -10000"],
             "ambiguous: ask the user"
         );
+    }
+
+    /// What the hold hands over keeps the time it was entered: the time of the hand-over would beat
+    /// what the user entered on the posting on another device in between.
+    #[test]
+    fn a_settled_hold_does_not_beat_an_edit_made_on_another_device() {
+        let (a, _, dir) = vault();
+        let (hold, post) = {
+            let db = a.db().unwrap();
+            db.execute_batch(
+                "INSERT INTO account_groups(id, name) VALUES (900, 'G');
+                 INSERT INTO accounts(id, group_id, external_ref, name, kind) VALUES (900, 900, 'k', 'K', 'credit_card');
+                 INSERT INTO transactions(id, account_id, external_id, booking_date, amount_cents)
+                 VALUES (901, 900, 'hold', '2026-01-05', -500), (902, 900, 'post', '2026-01-05', -500);",
+            )
+            .unwrap();
+            (901, 902)
+        };
+        let create = |name: &str| {
+            a.create_category(name.into(), None, String::new(), String::new())
+                .unwrap()
+        };
+        let (old, new) = (create("Alt"), create("Neu"));
+        a.set_transaction_category(hold, Some(old)).unwrap();
+        a.update_transaction_note(hold, "Alt".into()).unwrap();
+        a.set_transaction_checked(hold, true).unwrap();
+        let path = dir.path().join("b.db").to_string_lossy().into_owned();
+        a.write_snapshot(path.clone()).unwrap();
+        let b = Vault::open(path.clone(), vec![7u8; 32]).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        b.set_transaction_category(post, Some(new)).unwrap();
+        b.update_transaction_note(post, "Neu".into()).unwrap();
+        b.set_transaction_checked(post, true).unwrap();
+        b.set_transaction_checked(post, false).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(3));
+
+        hand_over(&a.db().unwrap(), hold, post).unwrap();
+        a.merge_other_vault(path, vec![7u8; 32]).unwrap();
+        let kept: (String, String, bool) = a
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT c.name, t.note, t.checked FROM transactions t
+                   JOIN categories c ON c.id = t.category_id WHERE t.id = ?1",
+                [post],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(kept, ("Neu".into(), "Neu".into(), false));
     }
 
     /// A hold with a receipt stays open next to its posting until the receipt is moved there. What

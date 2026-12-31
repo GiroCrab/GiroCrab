@@ -152,7 +152,8 @@ test("a step that fails after the merge closes the sheet, before it the draft st
         }
         assert.deepEqual(run("", merged), { stored: true, closed: 0, did: ["login", "pin", "setting", "customer"], kept: "K1" });
     }
-    assert.equal(run("login", true).closed, 0);
+    // a refused login update stops the save: no PIN, setting or customer ID after it
+    assert.deepEqual(run("login", true), { stored: false, closed: 0, did: ["login"], kept: "" });
 });
 
 test("an unreadable list does not count as a login that is gone (#3859)", () => {

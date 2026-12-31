@@ -78,6 +78,18 @@ extension AppModel {
         }
     }
 
+    /// Whether a category's row is there, not folded away, searched out or hidden.
+    func isShownInSidebar(category id: Int64) -> Bool {
+        guard showsInSidebar(.categories), !categoriesCollapsed, displayedCategoryTree.node(id) != nil else { return false }
+        let parents = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0.parentId) })
+        var above = parents[id] ?? nil
+        while let parent = above {
+            if !expandedCategories.contains(parent) { return false }
+            above = parents[parent] ?? nil
+        }
+        return true
+    }
+
     /// Toggles disclosure of the currently selected sidebar row (double-click on macOS).
     func toggleSelectedSidebarNode(recursive: Bool = false) {
         switch sidebarSelection {
@@ -339,7 +351,9 @@ extension AppModel {
     /// where the load publishes or a synchronous reload takes over). Scrolling the old list at
     /// the click cost a layout pass of its own, and clearing the chart marker's day then re-ran
     /// every day header on screen, all for data about to be replaced.
-    func requestStreamTop() {
+    /// `keepsFilters`: only the period is new. A selection whose scroll still waits counts more.
+    func requestStreamTop(keepsFilters: Bool = false) {
+        streamTopKeepsFilters = keepsFilters && (!streamTopPending || streamTopKeepsFilters)
         if selectionLoadsInBackground { streamTopPending = true } else { scrollStreamTop() }
     }
 
@@ -347,7 +361,24 @@ extension AppModel {
         streamTopPending = false
         // before the publish selects a booking: its day becomes the marker's day (#593)
         scrollFocusDay = nil
-        streamTopRequest &+= 1
+        streamTopRequest.all &+= 1
+        if !streamTopKeepsFilters { streamTopRequest.selections &+= 1 }
+    }
+
+    /// Where the list was last sent, by any way. Unchanged = nothing newer than that request came since.
+    struct StreamPosition: Equatable {
+        let top: StreamTopRequest
+        let end, keyboard: Int
+        let selected: Booking.ID?
+        let day: DayJump?
+        let waitsForEnd: Bool
+        /// A day whose bookings are still loading.
+        let waitsForDay: String?
+    }
+
+    var streamPosition: StreamPosition {
+        StreamPosition(top: streamTopRequest, end: streamEndRequest, keyboard: keyboardScrollToken, selected: selectedBookingID,
+                       day: scrollToDay, waitsForEnd: pendingEndMove, waitsForDay: pendingDayJump?.day)
     }
 
     /// The load is slow: the column switches to the new selection with an empty
@@ -357,11 +388,20 @@ extension AppModel {
         showSelectionWithoutData()
     }
 
+    /// For a caller that reloads next: until its data is in, nothing of the previous selection stays.
+    func showAllAccountsBeforeReload() {
+        resetsSelectionBeforeReloadAll = true
+        sidebarSelection = .allAccounts
+        resetsSelectionBeforeReloadAll = false
+        showSelectionWithoutData()
+    }
+
     /// The column switches to the new selection with nothing of the previous one in it.
     private func showSelectionWithoutData() {
         showSelection()
         page = nil
         orderCurrencySummaries = []
+        otherCurrencyFlows = []
         bookings = []
         listBalances = ListBalances()
         history = []
@@ -504,6 +544,7 @@ extension AppModel {
                 self.categoryHistoryCurrency = self.sumCurrency(forAccounts: categoryChart?.accounts ?? [])
                 self.categoryOtherCurrencies = loaded.otherCurrencies
                 Perf.signposter.endInterval("publishSelection", publish)
+                self.dropVanishedCategories()
                 // Same selection, changed data (sync, merge): the selected booking's
                 // merchant history and suggestion were loaded from the old rows. Restart
                 // them for the published page, as `reloadBookings()` does.
@@ -543,7 +584,7 @@ extension AppModel {
     func selectScope(_ newScope: BookingScope) {
         guard newScope != scope else { return }
         switch sidebarSelection {
-        case .category, .uncategorized: interactiveSidebarSelection = .allAccounts
+        case .category, .categories, .uncategorized: interactiveSidebarSelection = .allAccounts
         default: break
         }
         scope = newScope
@@ -769,7 +810,7 @@ extension AppModel {
             UserDefaults.standard.set(customPeriodFrom, forKey: "period.customFrom")
             UserDefaults.standard.set(customPeriodTo, forKey: "period.customTo")
             loadsSelectionInBackground = true
-            if period == before.period { periodDidChange() } else { period = before.period }
+            if period == before.period { customDatesDidChange() } else { period = before.period }
             loadsSelectionInBackground = false
             rememberPeriod()
         }
@@ -826,13 +867,29 @@ extension AppModel {
         AppDefaults.store.set(customPeriodFrom, forKey: "period.customFrom")
         AppDefaults.store.set(customPeriodTo, forKey: "period.customTo")
         if period == .custom {
-            // new bounds are another period, like the `period` observer's change (#1696)
-            if datesChanged { dropMultiSelection() }
-            periodDidChange()
+            if datesChanged { customDatesDidChange() } else { periodDidChange() }
         } else {
             period = .custom
         }
         rememberPeriod()
+    }
+
+    /// Shows the period ‹ or › leads to.
+    func showPeriod(_ next: PeriodSetting) {
+        guard next.period == .custom else { return interactivePeriod = next.period }
+        guard let from = next.customFrom.flatMap(DateText.date), let to = next.customTo.flatMap(DateText.date) else { return }
+        loadsSelectionInBackground = true
+        applyCustomPeriod(from: from, to: to)
+        loadsSelectionInBackground = false
+    }
+
+    /// New bounds of `.custom` are another period (#1696): all that the `period` observer does. The category views keep them
+    /// with their filters, else the sums beside the other categories would count the old dates.
+    private func customDatesDidChange() {
+        requestStreamTop(keepsFilters: true)
+        dropMultiSelection()
+        persistCategorySet()
+        periodDidChange()
     }
 
     static let lastPeriodKey = "period.last"
