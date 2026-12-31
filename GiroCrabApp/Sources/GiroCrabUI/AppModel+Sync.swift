@@ -1486,10 +1486,10 @@ extension AppModel {
             resumeAfterScheduledSync()
             return
         }
-        let asked = syncTargets  // what a retry and the prompts below keep to
+        let asked = syncTargets  // what a retry keeps to
         statementsAccountID = nil
         postboxConnectionID = nil
-        defer { if promptedLogin != nil { syncTargets = asked } }
+        // syncAccountID stays: the prompts below keep to the account
         syncingConnectionIDBeforeError = syncingConnectionID
         endFetchPrompt()
         activeSession = nil

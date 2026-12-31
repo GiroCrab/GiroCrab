@@ -462,8 +462,7 @@ final class RequestsAwaitingPolicyTests: XCTestCase {
         XCTAssertTrue(model.syncingConnectionID == nil && model.syncQueue.isEmpty)
     }
 
-    /// "Erneut versuchen" fetches the same again, at once and behind another login. So does the answer to what the bank
-    /// asked for instead of the fetch.
+    /// "Erneut versuchen" fetches the same again, at once and behind another login.
     func testARetryFetchesTheSameAgain() async throws {
         for (what, click, fetch) in clicks {
             for waits in [false, true] {
@@ -482,13 +481,24 @@ final class RequestsAwaitingPolicyTests: XCTestCase {
                 XCTAssertEqual(runningFetch, fetch, "\(what), waits: \(waits)")
                 end()
             }
-
-            click()
-            model.finishSync(error: CoreError.MissingSetting(key: "test"))
-            model.completeSetup(try XCTUnwrap(model.setupRequest), values: [:])
-            XCTAssertEqual(runningFetch, fetch, "\(what), setup")
-            end()
         }
+    }
+
+    /// "Erneut versuchen" in the window of a finished run for the login whose Postbox is just being fetched: that fetch
+    /// fails, and the PIN asked for then is for the whole login.
+    func testAFailedFetchDoesNotChangeTheOneAfterIt() throws {
+        XCTAssertTrue(model.setConnectionPin(postboxLogin.id, nil))
+        var run = SyncRun(logins: [(postboxLogin.id, ""), (login.id, "")])
+        for c in run.entries { run.fail(c.connectionID, message: "") }
+        model.syncRun = run
+        clicks[1].click()
+        model.startSync(postboxLogin, secret: "12345")
+        XCTAssertEqual(runningFetch, clicks[1].fetch)
+        model.retryInSyncRun(postboxLogin.id)
+        model.finishSync(error: CoreError.Network(message: "test"))
+        XCTAssertEqual(model.pendingLogin?.connection.id, postboxLogin.id)
+        model.startSync(postboxLogin, secret: "12345")
+        XCTAssertEqual(runningFetch, Fetch(login: postboxLogin.id, account: nil))
     }
 
     /// The same for "Mit GiroCrab-Registrierung erneut versuchen", with and without the PIN of the failed attempt.
