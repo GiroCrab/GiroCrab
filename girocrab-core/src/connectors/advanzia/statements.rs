@@ -183,9 +183,11 @@ impl Vault {
             "SELECT source_url FROM booking_documents
             WHERE account_id=?1 AND source_url LIKE ?2 || '%'",
         )?;
-        let known = query
+        let mut known = query
             .query_map(params![account, prefix], |r| r.get::<_, String>(0))?
             .collect::<Result<HashSet<_>, _>>()?;
+        // a statement whose content was stored already, under its bank name (#4111)
+        known.extend(crate::documents::sources_with_prefix(&db, prefix)?);
         items.retain(|item| !known.contains(&format!("{prefix}{}", item.key)));
         Ok(items)
     }

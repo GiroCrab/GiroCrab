@@ -506,11 +506,20 @@ impl Vault {
         let mut st = db.prepare(
             "SELECT doc_date FROM booking_documents WHERE account_id = ?1 AND source_url LIKE ?2",
         )?;
-        let dates = st
+        let mut dates = st
             .query_map(params![account, format!("{SOURCE_PREFIX}%")], |r| {
                 r.get::<_, String>(0)
             })?
             .collect::<Result<Vec<_>, _>>()?;
+        // a statement whose content was stored already, under its name at this card (#4111)
+        let own = source_of(account, "");
+        for source in crate::documents::sources_with_prefix(&db, &own)? {
+            if let Some(date) = source.strip_prefix(&own)
+                && !dates.iter().any(|d| d == date)
+            {
+                dates.push(date.to_string());
+            }
+        }
         Ok(dates)
     }
 
@@ -620,6 +629,49 @@ mod tests {
         assert!(account.is_some());
         assert_eq!(title, "Kontoauszug American Express 25.10.2026");
         assert_eq!(doc_type, "kontoauszug");
+    }
+
+    #[test]
+    fn a_statement_found_as_a_stored_copy_is_not_downloaded_again() {
+        // #4111: the copy of a file import carries its own date; the portal's closing date of
+        // the statement must still count as stored, or the app downloads it on every visit
+        let dir = crate::test_support::TempDir::new("girocrab-portal-statements-name");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![5u8; 32],
+        )
+        .unwrap();
+        let conn = v
+            .add_bank_connection(ConnectorKind::AmericanExpress, String::new(), "Amex".into())
+            .unwrap();
+        let tx = r#"{"transactions":[{"charge_date":"2026-11-03","amount":10,"description":"REWE","identifier":"A1"}]}"#;
+        v.clone()
+            .import_portal_capture(conn, vec![tx.into()], "[]".into())
+            .unwrap();
+        let bytes = b"%PDF-1.4 2026-10-25".to_vec();
+        crate::documents::insert_doc(
+            &v.db().unwrap(),
+            None,
+            None,
+            "Import",
+            "kontoauszug",
+            "application/pdf",
+            "import.pdf",
+            &bytes,
+            "import:1",
+            "2026-10-27",
+        )
+        .unwrap();
+        let statement = PortalStatement {
+            date: "2026-10-25".into(),
+            bytes,
+        };
+        v.import_portal_statements(conn, String::new(), String::new(), vec![statement])
+            .unwrap();
+        let dates = v
+            .portal_statement_dates(conn, String::new(), String::new())
+            .unwrap();
+        assert!(dates.contains(&"2026-10-25".to_string()), "{dates:?}");
     }
 
     #[test]

@@ -195,10 +195,12 @@ pub(crate) fn insert_doc_once(
     source_url: &str,
     date: &str,
 ) -> CoreResult<Option<i64>> {
+    let sha = sync::content_sha256(bytes);
     if !bytes.is_empty()
-        && let Some(assigned) =
-            adopt_copy(conn, &sync::content_sha256(bytes), booking_id, account_id)?
+        && let Some(assigned) = adopt_copy(conn, &sha, booking_id, account_id)?
     {
+        // the connector knows it by this name from now on
+        remember_source(conn, &sha, source_url)?;
         return Ok(assigned.first().copied());
     }
     insert_doc(
