@@ -1199,7 +1199,8 @@ fn call(method: &str, a: &Value) -> R {
                     "Bitte zuerst Ihren eigenen Tresor öffnen, dann die Sicherung wiederherstellen.",
                 ));
             };
-            let confirm_legacy = method == "restore_confirmed_backup_with_legacy_rah10_confirmation"
+            let confirm_legacy = method
+                == "restore_confirmed_backup_with_legacy_rah10_confirmation"
                 && arg::<bool>(a, "confirm_legacy_rah10")?;
             let restored = own.restore_confirmed_backup_with_legacy_rah10_confirmation(
                 local_path(arg(a, "backup_path")?),

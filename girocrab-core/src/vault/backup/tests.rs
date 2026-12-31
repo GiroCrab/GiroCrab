@@ -2294,6 +2294,50 @@ fn case_only_duplicate_logins_block_legacy_rah10_adoption() {
     );
 }
 
+/// A login that differs only by case is the same login for RAH-10 mapping:
+/// the local bundle must survive a restore instead of being dropped without a notice.
+#[test]
+fn case_variant_logins_keep_the_local_rah10_bundle() {
+    let (src, _) = filled(1);
+    src.set_setting("fints.product_id".into(), "TEST".into())
+        .unwrap();
+    let there = add_rah10_login(&src, "28040000", "max", "42");
+    let backup = temp_path("bak");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+
+    let (dst, _) = filled(2);
+    dst.set_setting("fints.product_id".into(), "TEST".into())
+        .unwrap();
+    let here = add_rah10_login(&dst, "28040000", "Max", "7");
+    dst.set_setting(
+        format!("fints.rah10.private.{here}"),
+        "device-key-max".into(),
+    )
+    .unwrap();
+    dst.set_setting(format!("fints.rah10.counter.{here}"), "9".into())
+        .unwrap();
+    dst.set_setting(
+        format!("fints.rah10.bank_keys.{here}"),
+        "device-bank-max".into(),
+    )
+    .unwrap();
+
+    dst.restore_backup_with_legacy_rah10_confirmation(path(&backup), PASSWORD.into(), true)
+        .unwrap();
+    let get = |k: String| dst.get_setting(k).unwrap();
+    for (part, value) in [
+        ("private", "device-key-max"),
+        ("counter", "9"),
+        ("bank_keys", "device-bank-max"),
+    ] {
+        assert_eq!(
+            get(format!("fints.rah10.{part}.{there}")).as_deref(),
+            Some(value),
+            "{part} must survive the case-variant login"
+        );
+    }
+}
+
 #[test]
 fn ambiguous_destination_logins_never_adopt_legacy_rah10_keys() {
     let (backup, there, dst, _) =

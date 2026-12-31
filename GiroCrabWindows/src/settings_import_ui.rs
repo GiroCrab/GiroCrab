@@ -228,32 +228,43 @@ fn restore(
                     let weak = win.as_weak();
                     std::thread::spawn(move || {
                         let answer = confirm_legacy_rah10(&prompt);
-                        let _ = weak.upgrade_in_event_loop(move |win| match answer {
-                            Ok(confirm) => {
-                                let pw = win
-                                    .global::<SettingsImportState>()
-                                    .get_backup_password()
-                                    .to_string();
-                                restore(
-                                    &win,
-                                    vault.clone(),
-                                    move || {
+                        let _ = weak.upgrade_in_event_loop(move |win| {
+                            // The vault may have been locked (and another opened) while the
+                            // prompt was open: a stale answer must not touch the new vault.
+                            if !vault_now().is_some_and(|now| Arc::ptr_eq(&now, &vault)) {
+                                return;
+                            }
+                            match answer {
+                                Ok(confirm) => {
+                                    let pw = win
+                                        .global::<SettingsImportState>()
+                                        .get_backup_password()
+                                        .to_string();
+                                    restore(&win, vault.clone(), move || {
                                         restore::legacy_confirmed(
                                             vault,
                                             backup_path,
                                             &pw,
                                             confirm,
                                         )
-                                    },
-                                );
-                            }
-                            Err(e) => {
-                                win.global::<SettingsImportState>()
-                                    .set_backup_password(SharedString::new());
-                                set_status(&win, e);
+                                    });
+                                }
+                                Err(e) => {
+                                    win.global::<SettingsImportState>()
+                                        .set_backup_password(SharedString::new());
+                                    set_status(&win, e);
+                                }
                             }
                         });
                     });
+                }
+                Some(restore::Stop::Done { notice }) => {
+                    gs.set_backup_password(SharedString::new());
+                    refresh_main(win, &vault);
+                    set_status(
+                        win,
+                        &format!("Sicherung wiederhergestellt.\n{notice}"),
+                    );
                 }
                 None => {
                     gs.set_backup_password(SharedString::new());

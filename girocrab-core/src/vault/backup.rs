@@ -231,7 +231,7 @@ fn rah10_login_id_there(id: i64, here: &[(i64, String)], there: &[(i64, String)]
         let key = login_key_of(id, here)?;
         there
             .iter()
-            .filter(|(_, k)| k == key)
+            .filter(|(_, k)| k.eq_ignore_ascii_case(key))
             .map(|(i, _)| *i)
             .min()
     })
@@ -265,7 +265,7 @@ fn login_ids(conn: &Connection) -> CoreResult<Vec<(i64, String)>> {
 fn login_id_there(id: i64, here: &[(i64, String)], there: &[(i64, String)]) -> Option<i64> {
     let key = &here.iter().find(|(i, _)| *i == id)?.1;
     let same = |logins: &[(i64, String)]| -> Vec<i64> {
-        let ids = logins.iter().filter(|(_, k)| k == key);
+        let ids = logins.iter().filter(|(_, k)| k.eq_ignore_ascii_case(key));
         ids.map(|(i, _)| *i).collect()
     };
     match (same(here).as_slice(), same(there).as_slice()) {

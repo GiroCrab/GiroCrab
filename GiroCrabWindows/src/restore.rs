@@ -22,6 +22,8 @@ pub(super) enum Stop {
     Question(Question),
     /// A legacy backup carries device-bound RAH-10 keys: ask before adopting them (GCI-FD-2).
     Legacy { prompt: String, path: String },
+    /// The restore replaced the vault and has a notice to show with its success message.
+    Done { notice: String },
 }
 
 /// Restores the backup at `path`. `Some`: nothing was replaced, ask first.
@@ -94,7 +96,13 @@ fn run(
                 )
                 .map_err(|e| e.to_string())?;
             if outcome.replaced {
-                return Ok(None);
+                return if outcome.notice.is_empty() {
+                    Ok(None)
+                } else {
+                    Ok(Some(Stop::Done {
+                        notice: outcome.notice,
+                    }))
+                };
             }
             changed = true;
         }
@@ -171,7 +179,7 @@ mod tests {
     fn as_question(stop: Stop) -> Question {
         match stop {
             Stop::Question(question) => question,
-            Stop::Legacy { .. } => panic!("expected a replace question"),
+            Stop::Legacy { .. } | Stop::Done { .. } => panic!("expected a replace question"),
         }
     }
 

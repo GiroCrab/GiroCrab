@@ -2472,7 +2472,7 @@ class AppViewModel(
                     _backup.update { it.copy(restoreQuestion = question) }
                 }
             }
-            if (notice != null) {
+            if (!notice.isNullOrEmpty()) {
                 if (_backup.value.notice != null) clearBackupNotice()
                 // Shown as a dialog by MainActivity: keys were skipped, re-setup may be needed.
                 _backup.update { it.copy(notice = notice) }
@@ -3049,7 +3049,7 @@ class AppViewModel(
             problem = "$failure (${e.javaClass.simpleName}: ${e.message})."
         } finally {
             // An open question keeps the restore going, no other backup may start meanwhile.
-            if (pendingRestore == null) finishBackup(problem)
+            if (pendingRestore == null && pendingLegacyRah10Restore == null) finishBackup(problem)
         }
         return problem
     }

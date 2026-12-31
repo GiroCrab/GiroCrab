@@ -66,19 +66,9 @@ class AppViewModelHandleTest {
             expectedState: String,
             confirmLegacyRah10: Boolean,
         ): RestoreOutcome {
-            if ("restoreBackup" in failOn) throw IllegalStateException("restore_backup: kein Speicherplatz")
+            if ("restoreConfirmedBackup" in failOn) throw IllegalStateException("restore: kein Speicherplatz")
             lastLegacyRah10Confirm = confirmLegacyRah10
             return RestoreOutcome(true, legacyRah10Notice)
-        }
-
-        override fun restoreBackupWithLegacyRah10Confirmation(
-            backupPath: String,
-            password: String,
-            confirmLegacyRah10: Boolean,
-        ): String {
-            if ("restoreBackup" in failOn) throw IllegalStateException("restore_backup: kein Speicherplatz")
-            lastLegacyRah10Confirm = confirmLegacyRah10
-            return legacyRah10Notice
         }
 
         override fun legacyRah10ConfirmationMessage(backupPath: String, password: String): String =

@@ -278,20 +278,6 @@ interface OwnVault : AutoCloseable {
     fun legacyRah10ConfirmationMessage(backupPath: String, password: String): String = ""
 
     /**
-     * Restores a backup after an explicit RAH-10 decision
-     * (`Vault::restore_backup_with_legacy_rah10_confirmation`). Returns a localized
-     * notice when keys were skipped and re-setup may be needed; empty otherwise.
-     */
-    fun restoreBackupWithLegacyRah10Confirmation(
-        backupPath: String,
-        password: String,
-        confirmLegacyRah10: Boolean,
-    ): String {
-        restoreBackup(backupPath, password)
-        return ""
-    }
-
-    /**
      * Merges another device's sync snapshot that uses this vault's own key
      * (`Vault::merge_peer_snapshot`). Returns what was added or updated.
      */
