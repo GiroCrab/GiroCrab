@@ -151,10 +151,13 @@ class AppViewModelWriteTest {
             File(destPath).writeText("Test-Sicherung")
         }
 
-        override fun restoreBackup(backupPath: String, password: String) {
-            if (failOn == "restoreBackup") throw IllegalArgumentException("falsches Passwort")
+        var preview = RestorePreview(state = "leer")
+        override fun restorePreview() = preview
+        override fun restoreConfirmedBackup(backupPath: String, password: String, expectedState: String): Boolean {
+            if (expectedState != preview.state) return false
             restorePath = backupPath
             restorePassword = password
+            return true
         }
         override fun createOfflineAccount(name: String, kind: String, currency: String, openingCents: Long) = 0L
         override fun renameAccount(accountId: Long, name: String) = write("renameAccount($accountId, $name)")
@@ -1586,7 +1589,52 @@ class AppViewModelWriteTest {
         assertTrue(vm.backup.value.problem.orEmpty().contains("Kein Tresor geöffnet"))
     }
 
-    private suspend fun stageAndRestore(vm: AppViewModel) {
+    /** #4049: own data is named first and stays until the user confirms exactly what was shown. */
+    @Test
+    fun aRestoreAsksBeforeItReplacesOwnData() = runBlocking {
+        val vault = RecordingVault()
+        vault.preview = RestorePreview(needsConfirmation = true, tags = 2, state = "a")
+        val vm = AppViewModel()
+        withContext(Dispatchers.Main) { vm.adoptOwnVault(VaultSnapshot(), vault) }
+        stageAndRestore(vm, asks = true)
+        assertEquals(RestoreQuestion(vault.preview), vm.backup.value.restoreQuestion)
+        assertNull(vault.restorePath)
+        assertTrue("asking must not lock", vm.state.value.vaultState != VaultState.Locked)
+
+        // changed while the question was open: nothing is replaced, it asks again
+        vault.preview = vault.preview.copy(tags = 3, state = "b")
+        withContext(Dispatchers.Main) { checkNotNull(vm.confirmRestore()) }.join()
+        assertEquals(RestoreQuestion(vault.preview, changed = true), vm.backup.value.restoreQuestion)
+        assertNull(vault.restorePath)
+
+        withContext(Dispatchers.Main) { checkNotNull(vm.confirmRestore()) }.join()
+        assertNull(vm.backup.value.restoreQuestion)
+        assertFalse(vm.backup.value.busy)
+        assertEquals("geheim1234", vault.restorePassword)
+        assertFalse(File(checkNotNull(vault.restorePath)).exists())
+        assertEquals(VaultState.Locked, vm.state.value.vaultState)
+    }
+
+    /** Cancelling or locking drops the question; the vault keeps its data. */
+    @Test
+    fun cancellingOrLockingDropsTheRestoreQuestion() = runBlocking {
+        for (answer in listOf<(AppViewModel) -> Unit>({ it.cancelBackupRestore() }, { it.lock() })) {
+            val vault = RecordingVault()
+            vault.preview = RestorePreview(needsConfirmation = true, rules = 1, state = "a")
+            val vm = AppViewModel()
+            withContext(Dispatchers.Main) { vm.adoptOwnVault(VaultSnapshot(), vault) }
+            stageAndRestore(vm, asks = true)
+            withContext(Dispatchers.Main) {
+                answer(vm)
+                assertNull(vm.confirmRestore())
+            }
+            assertNull(vm.backup.value.restoreQuestion)
+            assertFalse(vm.backup.value.busy)
+            assertNull(vault.restorePath)
+        }
+    }
+
+    private suspend fun stageAndRestore(vm: AppViewModel, asks: Boolean = false) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val source = File.createTempFile("test-restore-", ".girocrab-backup", app.cacheDir)
         try {
@@ -1600,7 +1648,8 @@ class AppViewModelWriteTest {
             withContext(Dispatchers.Main) {
                 checkNotNull(vm.restoreBackup("geheim1234"))
             }.join()
-            assertFalse(vm.backup.value.busy)
+            // an open question keeps other backups from starting
+            assertEquals(asks, vm.backup.value.busy)
         } finally {
             source.delete()
         }

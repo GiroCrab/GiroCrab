@@ -748,7 +748,6 @@ class AppViewModelTransferTest {
         override val accountNames: List<String> get() = listOf("Girokonto")
         override fun writeBackup(destPath: String, password: String) = unused("writeBackup")
 
-        override fun restoreBackup(backupPath: String, password: String) = unused("restoreBackup")
         override fun createOfflineAccount(name: String, kind: String, currency: String, openingCents: Long): Long =
             unused("createOfflineAccount")
         override fun checkpoint() = Unit

@@ -9,6 +9,7 @@ import de.girocrab.app.model.FlowTotals
 import de.girocrab.app.model.MerchantHistory
 import de.girocrab.app.model.MerchantTally
 import de.girocrab.app.model.RecurrenceInterval
+import de.girocrab.app.model.RestorePreview
 import de.girocrab.app.model.MandateScheme
 import de.girocrab.app.model.CategoryRole
 import de.girocrab.app.model.CategoryRoleChoice
@@ -58,6 +59,7 @@ import uniffi.girocrab_core.PeriodCashflow as CorePeriodCashflow
 import uniffi.girocrab_core.SelectionFlow as CoreSelectionFlow
 import uniffi.girocrab_core.PeriodGranularity as CorePeriodGranularity
 import uniffi.girocrab_core.RecurrenceInterval as CoreRecurrenceInterval
+import uniffi.girocrab_core.RestorePreview as CoreRestorePreview
 import uniffi.girocrab_core.Holding as CoreHolding
 import uniffi.girocrab_core.Rule as CoreRule
 import uniffi.girocrab_core.RuleSkips as CoreRuleSkips
@@ -243,8 +245,17 @@ interface OwnVault : AutoCloseable {
     /** Chooses the FinTS registration the core sends: `builtin`, `own`, or empty = not decided. */
     fun setFintsProductIdMode(mode: String)
 
-    /** Replaces this vault's contents with a backup (`Vault::restore_backup`). */
-    fun restoreBackup(backupPath: String, password: String)
+    /** What a restore would replace, and whether to ask first (`Vault::restore_preview`, #4049). */
+    fun restorePreview(): RestorePreview =
+        throw UnsupportedOperationException("restorePreview läuft hier nicht über den Kern")
+
+    /**
+     * Replaces this vault's contents with a backup (`Vault::restore_confirmed_backup`).
+     * [expectedState] is the [RestorePreview.state] the user was shown; false = the data has
+     * changed since and nothing was replaced.
+     */
+    fun restoreConfirmedBackup(backupPath: String, password: String, expectedState: String): Boolean =
+        throw UnsupportedOperationException("restoreConfirmedBackup läuft hier nicht über den Kern")
 
     /**
      * Merges another device's sync snapshot that uses this vault's own key
@@ -1250,9 +1261,24 @@ class NativeVaultOpener {
             }
         }
 
-        override fun restoreBackup(backupPath: String, password: String) {
-            callWith("restoreBackup", backupPath, password)
+        override fun restorePreview(): RestorePreview {
+            val p = callWith("restorePreview") as? CoreRestorePreview
+                ?: throw IllegalStateException("restorePreview did not return a preview")
+            return RestorePreview(
+                needsConfirmation = p.needsConfirmation,
+                accounts = p.accounts.toLong(),
+                bookings = p.bookings.toLong(),
+                categories = p.categories.toLong(),
+                rules = p.rules.toLong(),
+                tags = p.tags.toLong(),
+                documents = p.documents.toLong(),
+                other = p.other,
+                state = p.state,
+            )
         }
+
+        override fun restoreConfirmedBackup(backupPath: String, password: String, expectedState: String): Boolean =
+            callWith("restoreConfirmedBackup", backupPath, password, expectedState) as Boolean
 
         override fun mergePeerSnapshot(otherPath: String): CoreMergeStats =
             mergeStats(callWith("mergePeerSnapshot", otherPath))
