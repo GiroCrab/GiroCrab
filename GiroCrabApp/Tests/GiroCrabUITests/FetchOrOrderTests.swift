@@ -684,6 +684,54 @@ final class FetchOrOrderTests: XCTestCase {
         }
     }
 
+    #if os(macOS)
+    /// "Ausgewähltes Konto abrufen" still waits for the banking policy when another account is selected.
+    func testTheSelectedAccountIsFetchedAlsoAfterAnotherSelection() async throws {
+        var asked: Account?
+        for a in model.allAccounts where asked == nil && a.connectionId != nil {
+            model.sidebarSelection = .account(a.id)
+            await model.selectedAccountEligibilityTask?.value
+            asked = model.selectedAccountForSync
+        }
+        let account = try XCTUnwrap(asked)
+        XCTAssertTrue(model.setConnectionPin(try XCTUnwrap(account.connectionId), "12345"))
+        for paused in [false, true] {
+            let before = fetches.count
+            model.sidebarSelection = .account(account.id)
+            await model.selectedAccountEligibilityTask?.value
+            try holdPolicy()
+            model.requestSelectedAccountSync()
+            if paused { try await refuseAndPause() }
+            model.sidebarSelection = .allAccounts
+            try await releasePolicy()
+            if paused {
+                try await noRepeat("the form is open", fetches: before)
+                closeForm()
+            }
+            try await waitUntil("the fetch (paused: \(paused))") { fetches.count == before + 1 }
+            XCTAssertEqual(fetches[before].account, account.id, "paused: \(paused)")
+            try await end(fetches[before], .finished)
+            model.toast = nil
+        }
+    }
+    #endif
+
+    /// The fetch of the old vault is stored after all. Its login has the same number here, where it was asked for since.
+    func testAStoredFetchOfAnotherVaultLeavesTheOneAskedForHere() async throws {
+        let old = try await runFetch()
+        try await waitUntil("its session") { model.activeSession === old }
+        old.kept = summary
+        try swapVault()
+        try await waitUntil("the accounts") { model.accountsLoaded && !model.transferAccounts.isEmpty }
+        try holdPolicy()
+        model.requestSync(try login)
+        try await refuseAndPause()
+        try await releasePolicy()
+        closeForm()
+        try await waitUntil("the fetch of this vault") { fetches.count == 2 }
+        XCTAssertEqual(fetches[1].login, old.login)
+    }
+
     /// Asked for or begun in another vault, stopped in this one: the same id names another login here.
     func testAFetchOfAnotherVaultIsNotRepeatedHere() async throws {
         let c = try login
@@ -1219,7 +1267,7 @@ private final class BankVault: Vault, @unchecked Sendable {
     override func beginStrictAccountSync(accountId: Int64, connectionId: Int64, secret: String, demo: Bool) throws -> SyncSession {
         let hold = DispatchQueue.main.sync { Self.strictEntered = true; return Self.strictHold }
         if let hold { hold.wait() } else { Thread.sleep(forTimeInterval: 0.2) }
-        return DispatchQueue.main.sync { fetch() }
+        return DispatchQueue.main.sync { fetch(account: accountId) }
     }
     override func beginSync(connectionId: Int64, secret: String, demo: Bool) throws -> SyncSession { fetch(connectionId) }
     override func beginQuietSync(connectionId: Int64, secret: String, demo: Bool) throws -> SyncSession { fetch(connectionId, quiet: true) }

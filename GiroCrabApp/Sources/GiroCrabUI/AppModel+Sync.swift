@@ -42,8 +42,8 @@ extension AppModel {
         let asked = selectedAccountID.map { SyncTargets(syncAccountID: $0, strictConnectionID: connection.id) } ?? targets
         startFetch(connection, by: origin, targets: asked, if: stillWanted) { [self] in
             if let selectedAccountID {
-                guard let selected = selectedAccountForSync, selected.id == selectedAccountID,
-                      selected.connectionId == connection.id else { return }
+                // another selection meanwhile does not take the request back
+                guard accountFreeToSync(selectedAccountID)?.connectionId == connection.id else { return }
             }
             if let runGeneration {
                 guard syncGeneration == runGeneration,
@@ -252,14 +252,20 @@ extension AppModel {
     /// Both macOS entry points require a real single-account fetch. The sidebar
     /// context menu may still open a login-wide portal, as it did before.
     var selectedAccountForSync: Account? {
+        guard case .account(let id) = sidebarSelection, let account = accountFreeToSync(id) else { return nil }
+        return eligibleSelectedSyncAccountID == id ? account : nil
+    }
+
+    /// The account, unless something else runs or it cannot be fetched now.
+    private func accountFreeToSync(_ id: Int64) -> Account? {
         guard isUnlocked, syncingConnectionID == nil, syncRun == nil, !bankingPolicyChecking,
               pendingLogin == nil, setupRequest == nil, webLoginConnection == nil,
               activeChallenge == nil, !transferBusy, advanziaWorkflow == nil,
-              case .account(let id) = sidebarSelection, let account = account(for: id),
+              let account = account(for: id),
               !account.isArchived, !account.accessRevoked, let cid = account.connectionId,
               let connection = connections.first(where: { $0.id == cid }),
               bankingGate(for: connection) == nil else { return nil }
-        return eligibleSelectedSyncAccountID == id ? account : nil
+        return account
     }
 
     /// Menu and palette read this snapshot. Vault access must never happen while they render.

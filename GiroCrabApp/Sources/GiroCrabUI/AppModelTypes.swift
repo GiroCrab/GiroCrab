@@ -1431,8 +1431,11 @@ struct StoppedFetch {
         if fetch.vaultRevision == vaultRevision, !starts.contains(where: fetch.asksForSame) { starts.append(fetch) }
     }
 
-    /// `fetch` is complete after all; what else was asked for of its login is still missing.
-    mutating func remove(_ fetch: RequestedFetch) { starts.removeAll(where: fetch.asksForSame) }
+    /// `fetch` is complete after all; what else was asked for of its login is still missing. One of another vault
+    /// completes nothing here.
+    mutating func remove(_ fetch: RequestedFetch) {
+        if fetch.vaultRevision == vaultRevision { starts.removeAll(where: fetch.asksForSame) }
+    }
 
     /// What is asked for next; the rest stays for later. The logins of a run go together, it takes no others.
     mutating func takeNext() -> [RequestedFetch] {
