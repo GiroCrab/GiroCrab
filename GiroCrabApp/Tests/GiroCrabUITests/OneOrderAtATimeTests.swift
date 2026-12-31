@@ -124,13 +124,8 @@ final class OneOrderAtATimeTests: XCTestCase {
         try await waitUntil("the start of \(order)") { sessions.count == before + 1 }
         XCTAssertTrue(model.activeTransfer === sessions[before], "control: it is the running order")
         if bunq {
-            let id = model.transferDraft.accountID
-            for group in model.groups.indices {
-                for at in model.groups[group].accounts.indices where model.groups[group].accounts[at].id == id {
-                    model.groups[group].accounts[at].connector = .bunq
-                }
-            }
-            XCTAssertEqual(id.flatMap { model.account(for: $0) }?.connector, .bunq, "control")
+            let id = try XCTUnwrap(model.transferDraft.accountID)
+            model.accountsByID[id]?.connector = .bunq
         }
         return sessions[before]
     }
