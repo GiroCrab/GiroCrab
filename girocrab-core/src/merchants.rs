@@ -1180,10 +1180,6 @@ pub(crate) fn custom_key(uuid: &str) -> String {
     format!("u:{uuid}")
 }
 
-/// A literal (non-canonicalised) match keeps precedence over canonical-only matches,
-/// even when the canonical spelling is one character longer (`uber` vs `ueber`).
-const RAW_MATCH_BONUS: usize = 1_000_000;
-
 /// An own merchant, ready for matching.
 struct CustomEntry {
     key: String,
@@ -1252,8 +1248,9 @@ impl CustomEntry {
         (name.chars().count() >= min_len).then_some(name)
     }
 
-    /// Literal matches outrank canonical-only matches of the same length; among own merchants
-    /// the longest match wins (with the older entry staying first on a tie).
+    /// Among own merchants the longest match wins; a literal (non-canonicalised) match only
+    /// breaks a tie against a canonical-only match of equal canonical length. The length is
+    /// measured on the canonical form of each needle, so `uber` and `ueber` compare equally.
     fn longest_in(
         &self,
         text: &str,
@@ -1262,12 +1259,20 @@ impl CustomEntry {
         raw_ctx: &str,
         min_len: usize,
     ) -> Option<usize> {
-        if let Some(raw) = self.best_match(&self.raw_needles, raw_text, raw_ctx, min_len, true) {
-            return Some(RAW_MATCH_BONUS + raw.chars().count());
-        }
-        self.best_match(&self.needles, text, ctx, min_len, false)
-            .map(|n| n.chars().count())
-            .or_else(|| self.base_alias(text, min_len).map(|n| n.chars().count()))
+        let raw = self
+            .best_match(&self.raw_needles, raw_text, raw_ctx, min_len, true)
+            .map(|n| (canonicalise_needle(n).chars().count(), true));
+        let canonical = self
+            .best_match(&self.needles, text, ctx, min_len, false)
+            .map(|n| (canonicalise_needle(n).chars().count(), false));
+        raw.into_iter()
+            .chain(canonical)
+            .max()
+            .map(|(len, literal)| len * 2 + usize::from(literal))
+            .or_else(|| {
+                self.base_alias(text, min_len)
+                    .map(|n| n.chars().count() * 2)
+            })
     }
 
     fn info(&self) -> MerchantInfo {
@@ -2633,6 +2638,18 @@ mod tests {
                 assert_ne!(uber.resolve(cp, boilerplate).key, "u:u1");
             }
         }
+    }
+
+    #[test]
+    fn longer_needle_outranks_a_shorter_literal_one() {
+        // The shortest literal hit must not receive an absolute bonus: `uber` is longer
+        // than `de`, so it still wins for a genuine Uber booking that also says DE.
+        let r = rules(
+            &[("d", "De", &["de"], ""), ("u", "Uber", &["uber"], "")],
+            &[],
+            true,
+        );
+        assert_eq!(r.resolve("UBER *TRIP DE", "").key, "u:u");
     }
 
     #[test]
