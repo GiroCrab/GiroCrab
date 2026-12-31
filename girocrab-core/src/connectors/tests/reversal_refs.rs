@@ -1232,7 +1232,7 @@ fn a_date_edited_before_the_login_is_no_day_of_the_bank_after_a_merge() {
                          'DE00000000001000000001', 'EUR', 'checking')",
             )
             .unwrap();
-            for (n, t) in bank.iter().enumerate() {
+            for (n, t) in (1i64..).zip(&bank) {
                 let fp = crate::importers::moneymoney_import::fingerprint(
                     &t.booking_date,
                     t.amount_cents,
