@@ -5753,12 +5753,16 @@ fn adopt_unlinked(
         norm(&acc.account_number),
         norm(&acc.external_ref),
     ];
+    // Of a Commerzbank card only the last four digits are known: a card of another bank can end
+    // the same way.
+    let digits_only = acc.external_ref.starts_with("commerzbankcards:");
     let matches: Vec<i64> = rows
         .iter()
-        .filter(|(_, iban, num, _, _)| {
+        .filter(|(_, iban, num, _, bank)| {
             [norm(iban), norm(num)]
                 .iter()
                 .any(|f| !f.is_empty() && ours.contains(f))
+                && (!digits_only || bank.eq_ignore_ascii_case(bank_name))
         })
         .map(|r| r.0)
         .collect();

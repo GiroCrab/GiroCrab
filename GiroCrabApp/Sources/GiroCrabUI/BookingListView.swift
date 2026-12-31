@@ -249,6 +249,15 @@ struct BookingStreamView: View {
                 if new.selections == old.selections { return proxy.scrollTo(Self.filtersID) }
                 #endif
                 proxy.scrollTo(Self.topID, anchor: .top)
+                #if os(macOS)
+                // A much shorter list is laid out only afterwards and then shows its end: aim again, unless the user moved on.
+                let wanted = model.streamPosition, userScroll = UserScrollWatch(streamScrollView.view)
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(100))
+                    guard model.streamPosition == wanted, scrollPhase == .idle, !userScroll.hasScrolled else { return }
+                    proxy.scrollTo(Self.topID, anchor: .top)
+                }
+                #endif
             }
             .onChange(of: model.streamEndRequest) { _, _ in proxy.scrollTo(Self.endID, anchor: .bottom) }
             .onChange(of: model.scope) { _, _ in scrollToTop(proxy) }

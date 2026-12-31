@@ -5,8 +5,20 @@ import Foundation
 enum BitcoinCoreDatadir {
     static let key = "bitcoin_core.datadir"
 
+    /// Bitcoin-Qt's preferences; none on iPhone and iPad, where Apple allows no app to read another
+    /// one's (`PrivacyInfo.xcprivacy` declares only our own settings).
+    private static var bitcoinQt: UserDefaults? {
+        #if os(macOS)
+        UserDefaults(suiteName: "org.bitcoin.Bitcoin-Qt")
+        #else
+        nil
+        #endif
+    }
+
     /// The directory Bitcoin-Qt uses, nil when it has none stored (or isn't installed).
-    static func detected(_ defaults: UserDefaults? = UserDefaults(suiteName: "org.bitcoin.Bitcoin-Qt")) -> String? {
+    static func detected() -> String? { detected(bitcoinQt) }
+
+    static func detected(_ defaults: UserDefaults?) -> String? {
         guard let dir = defaults?.string(forKey: "strDataDir")?.trimmingCharacters(in: .whitespaces),
               !dir.isEmpty else { return nil }
         return dir

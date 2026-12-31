@@ -365,6 +365,22 @@ extension AppModel {
         if !streamTopKeepsFilters { streamTopRequest.selections &+= 1 }
     }
 
+    /// Where the list was last sent, by any way. Unchanged = nothing newer than that request came since.
+    struct StreamPosition: Equatable {
+        let top: StreamTopRequest
+        let end, keyboard: Int
+        let selected: Booking.ID?
+        let day: DayJump?
+        let waitsForEnd: Bool
+        /// A day whose bookings are still loading.
+        let waitsForDay: String?
+    }
+
+    var streamPosition: StreamPosition {
+        StreamPosition(top: streamTopRequest, end: streamEndRequest, keyboard: keyboardScrollToken, selected: selectedBookingID,
+                       day: scrollToDay, waitsForEnd: pendingEndMove, waitsForDay: pendingDayJump?.day)
+    }
+
     /// The load is slow: the column switches to the new selection with an empty
     /// list and chart, so nothing of the previous selection stays under its title.
     private func showSelectionPlaceholder() {

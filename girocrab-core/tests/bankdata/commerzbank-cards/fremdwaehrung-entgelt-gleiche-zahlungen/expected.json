@@ -1,0 +1,161 @@
+{
+  "after_fetch": [
+    {
+      "accounts": [
+        {
+          "name": "Commerzbank Firmenkarte 0002",
+          "kind": "credit_card",
+          "balance_cents": -8120
+        }
+      ],
+      "bookings": [
+        {
+          "account": "Commerzbank Firmenkarte 0002",
+          "external_id": "commerzbankcards:100000000001",
+          "booking_date": "2026-03-04",
+          "value_date": "2026-03-04",
+          "amount_cents": -4000,
+          "counterparty": "Software Beispiel",
+          "purpose": "SAN FRANCISCO, USA · 44,00 USD",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Commerzbank Firmenkarte 0002",
+          "external_id": "commerzbankcards:100000000002",
+          "booking_date": "2026-03-04",
+          "value_date": "2026-03-04",
+          "amount_cents": -4000,
+          "counterparty": "Software Beispiel",
+          "purpose": "SAN FRANCISCO, USA · 44,00 USD",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Commerzbank Firmenkarte 0002",
+          "external_id": "commerzbankcards:100000000001:fee",
+          "booking_date": "2026-03-04",
+          "value_date": "2026-03-04",
+          "amount_cents": -60,
+          "counterparty": "Commerzbank",
+          "purpose": "Auslandseinsatzentgelt zu Software Beispiel",
+          "purpose_code": "",
+          "category": "Gebühren & Bargeld › Bankgebühren",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Commerzbank Firmenkarte 0002",
+          "external_id": "commerzbankcards:100000000002:fee",
+          "booking_date": "2026-03-04",
+          "value_date": "2026-03-04",
+          "amount_cents": -60,
+          "counterparty": "Commerzbank",
+          "purpose": "Auslandseinsatzentgelt zu Software Beispiel",
+          "purpose_code": "",
+          "category": "Gebühren & Bargeld › Bankgebühren",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        }
+      ]
+    },
+    {
+      "accounts": [
+        {
+          "name": "Commerzbank Firmenkarte 0002",
+          "kind": "credit_card",
+          "balance_cents": -10620
+        }
+      ],
+      "bookings": [
+        {
+          "account": "Commerzbank Firmenkarte 0002",
+          "external_id": "commerzbankcards:100000000001",
+          "booking_date": "2026-03-04",
+          "value_date": "2026-03-04",
+          "amount_cents": -4000,
+          "counterparty": "Software Beispiel",
+          "purpose": "SAN FRANCISCO, USA · 44,00 USD",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Commerzbank Firmenkarte 0002",
+          "external_id": "commerzbankcards:100000000002",
+          "booking_date": "2026-03-04",
+          "value_date": "2026-03-04",
+          "amount_cents": -4000,
+          "counterparty": "Software Beispiel",
+          "purpose": "SAN FRANCISCO, USA · 44,00 USD",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Commerzbank Firmenkarte 0002",
+          "external_id": "commerzbankcards:100000000001:fee",
+          "booking_date": "2026-03-04",
+          "value_date": "2026-03-04",
+          "amount_cents": -60,
+          "counterparty": "Commerzbank",
+          "purpose": "Auslandseinsatzentgelt zu Software Beispiel",
+          "purpose_code": "",
+          "category": "Gebühren & Bargeld › Bankgebühren",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Commerzbank Firmenkarte 0002",
+          "external_id": "commerzbankcards:100000000002:fee",
+          "booking_date": "2026-03-04",
+          "value_date": "2026-03-04",
+          "amount_cents": -60,
+          "counterparty": "Commerzbank",
+          "purpose": "Auslandseinsatzentgelt zu Software Beispiel",
+          "purpose_code": "",
+          "category": "Gebühren & Bargeld › Bankgebühren",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Commerzbank Firmenkarte 0002",
+          "external_id": "commerzbankcards:100000000003",
+          "booking_date": "2026-03-06",
+          "value_date": "2026-03-06",
+          "amount_cents": -2500,
+          "counterparty": "Hotel Beispiel",
+          "purpose": "KÖLN, DEU",
+          "purpose_code": "",
+          "category": "Mobilität › Reisen",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        }
+      ]
+    }
+  ]
+}
