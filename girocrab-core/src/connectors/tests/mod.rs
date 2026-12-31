@@ -4676,6 +4676,7 @@ mod history;
 mod hold_takeover;
 mod import_takeover;
 mod import_twins;
+mod name_check_in_app;
 mod order_guards;
 mod payment_method;
 mod postbox;

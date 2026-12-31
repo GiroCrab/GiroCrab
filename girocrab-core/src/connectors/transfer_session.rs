@@ -333,6 +333,12 @@ impl TransferSession {
                         st.connector.finish(&st.ctx).await;
                         return Ok(step);
                     }
+                    if matches!(
+                        st.connector.transfer_result(),
+                        TransferResult::InstantDeclined { .. }
+                    ) {
+                        self.withdraw_in_flight(st);
+                    }
                     st.connector.finish(&st.ctx).await;
                     return match st.connector.transfer_result() {
                         TransferResult::Executed { instant } => {

@@ -6,7 +6,9 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 
-use super::direct_debit_unclear::{after_a_kill, day, session_with, unclear, vault};
+use super::direct_debit_unclear::{
+    after_a_kill, day, session_with, unclear, unclear_cancel, vault,
+};
 use super::*;
 use crate::vault::Vault;
 
@@ -30,8 +32,6 @@ struct Bank {
     asked: Arc<Mutex<Vec<&'static str>>>,
     submitted: bool,
     cancel_hangs: bool,
-    /// The name check comes with an approval that is open in the bank's app.
-    app_open: bool,
 }
 
 impl Bank {
@@ -98,14 +98,25 @@ impl BankConnector for Bank {
     async fn send_transfer(&mut self, _: &ConnectContext, _: &TransferJob) -> CoreResult<Phase> {
         self.order().await
     }
+    async fn send_batch_transfer(
+        &mut self,
+        _: &ConnectContext,
+        _: &BatchTransferJob,
+    ) -> CoreResult<Phase> {
+        self.order().await
+    }
+    async fn send_standing_order(
+        &mut self,
+        _: &ConnectContext,
+        _: &StandingOrderJob,
+    ) -> CoreResult<Phase> {
+        self.order().await
+    }
     async fn send_direct_debit(&mut self, _: &ConnectContext, _: &DebitJob) -> CoreResult<Phase> {
         self.order().await
     }
     fn order_submitted(&self) -> bool {
         self.submitted
-    }
-    fn approval_open_in_app(&self) -> bool {
-        self.app_open
     }
 }
 
@@ -117,7 +128,6 @@ fn bank(says: impl IntoIterator<Item = Says>) -> Bank {
         asked: Asked::default(),
         submitted: false,
         cancel_hangs: false,
-        app_open: false,
     }
 }
 
@@ -138,8 +148,20 @@ fn debit(v: &Arc<Vault>, bank: Bank) -> (TransferSession, Asked) {
 
 fn transfer(v: &Arc<Vault>, bank: Bank) -> (TransferSession, Asked) {
     let asked = bank.asked.clone();
+    (ordered(v, bank, OrderKind::Single(job())), asked)
+}
+
+fn ordered(
+    v: &Arc<Vault>,
+    bank: impl BankConnector + 'static,
+    order: OrderKind,
+) -> TransferSession {
     let account = v.list_accounts().unwrap().remove(0).id;
-    let job = TransferJob {
+    TransferSession::new(Arc::clone(v), Box::new(bank), ctx(), order, account)
+}
+
+fn job() -> TransferJob {
+    TransferJob {
         source_iban: "DE02120300000000202051".into(),
         source_owner: "A".into(),
         recipient_name: "B".into(),
@@ -150,10 +172,7 @@ fn transfer(v: &Arc<Vault>, bank: Bank) -> (TransferSession, Asked) {
         instant: false,
         execution_date: None,
         end_to_end_id: "GC1".into(),
-    };
-    let order = OrderKind::Single(job);
-    let s = TransferSession::new(Arc::clone(v), Box::new(bank), ctx(), order, account);
-    (s, asked)
+    }
 }
 
 /// Gives up on `step` once it waits for a bank that does not answer.
@@ -325,6 +344,9 @@ impl BankConnector for NeverSubmitted {
     async fn send_direct_debit(&mut self, c: &ConnectContext, j: &DebitJob) -> CoreResult<Phase> {
         self.0.send_direct_debit(c, j).await
     }
+    async fn send_transfer(&mut self, c: &ConnectContext, j: &TransferJob) -> CoreResult<Phase> {
+        self.0.send_transfer(c, j).await
+    }
 }
 
 #[tokio::test]
@@ -382,42 +404,82 @@ fn booked(v: &Vault) -> Vec<String> {
 /// sent", or the same form goes out a second time.
 #[tokio::test]
 async fn a_transfer_cancelled_while_the_app_approval_is_open_is_unclear() {
-    for polled in [false, true] {
+    for (says, polls, confirms) in [
+        (vec![Ready, PUSH], 0, false),
+        (vec![PUSH, Ready, PUSH, Waits], 2, false),
+        (vec![Ready, OtherName, PUSH], 0, true),
+    ] {
         let (v, _dir) = vault();
-        let (s, log) = transfer(&v, bank([Ready, PUSH, Waits]));
+        let (s, log) = transfer(&v, bank(says));
         s.start().await.unwrap();
-        if polled {
+        for _ in 0..polls {
             s.poll().await.unwrap();
         }
+        if confirms {
+            s.confirm_payee().await.unwrap();
+        }
         assert!(booked(&v).is_empty(), "control: not before the cancel");
+        asked(&log);
         for _ in 0..2 {
-            let outcome = s.cancel().await;
-            assert!(
-                matches!(outcome, CancelOutcome::CancellationUnknown { .. }),
-                "{outcome:?}"
-            );
+            unclear_cancel(s.cancel().await);
         }
         assert_eq!(booked(&v), ["Überweisung (Status unklar)"]);
-        assert_eq!(asked(&log).last(), Some(&"end"), "the dialog is closed");
+        assert_eq!(asked(&log), ["end"], "the bank is not asked again");
         assert!(matches!(s.poll().await, Err(CoreError::SessionClosed)));
     }
 }
 
-/// The bank can ask for the approval in its app and for the name at once.
 #[tokio::test]
-async fn a_name_check_next_to_an_open_app_approval_is_unclear() {
-    let (v, _dir) = vault();
-    let mut bank = bank([Ready, OtherName]);
-    bank.app_open = true;
-    let (s, _) = transfer(&v, bank);
-    let step = s.start().await;
-    assert!(matches!(
-        step,
-        Ok(TransferStep::NeedsPayeeConfirmation { .. })
-    ));
-    let outcome = s.cancel().await;
-    assert!(matches!(outcome, CancelOutcome::CancellationUnknown { .. }));
-    assert_eq!(booked(&v), ["Überweisung (Status unklar)"]);
+async fn every_kind_of_order_cancelled_while_the_app_approval_is_open_is_unclear() {
+    let payment = |n: u32| crate::connectors::fints::sepa::BatchPayment {
+        name: "B".into(),
+        iban: "DE89370400440532013000".into(),
+        bic: None,
+        amount_cents: 100,
+        purpose: format!("Zweck {n}"),
+        end_to_end_id: format!("GCB{n}"),
+    };
+    let batch = BatchTransferJob {
+        source_iban: "DE02120300000000202051".into(),
+        source_owner: "A".into(),
+        payments: vec![payment(1), payment(2)],
+        batch_booking: false,
+        execution_date: None,
+    };
+    let standing = StandingOrderJob {
+        action: crate::models::StandingOrderAction::Create,
+        source_iban: "DE02120300000000202051".into(),
+        source_owner: "A".into(),
+        order_id: String::new(),
+        recipient_name: "B".into(),
+        recipient_iban: "DE89370400440532013000".into(),
+        recipient_bic: None,
+        amount_cents: 100,
+        purpose: "x".into(),
+        first_date: day(9),
+        last_date: None,
+        time_unit: "M".into(),
+        interval: 1,
+        exec_day: 1,
+    };
+    // one booking per payment; a standing order is no booking
+    for (order, bookings) in [
+        (
+            OrderKind::Batch {
+                batch,
+                summary: job(),
+            },
+            2,
+        ),
+        (OrderKind::Standing(standing), 0),
+    ] {
+        let (v, _dir) = vault();
+        let s = ordered(&v, bank([Ready, PUSH]), order);
+        s.start().await.unwrap();
+        unclear_cancel(s.cancel().await);
+        assert_eq!(booked(&v).len(), bookings);
+        assert!(v.list_standing_orders(vec![]).unwrap().is_empty());
+    }
 }
 
 /// The caller gave up while the TAN was on its way; it may have arrived.
@@ -427,13 +489,12 @@ async fn a_transfer_cancelled_after_a_tan_without_an_answer_is_unclear() {
     let (s, _) = transfer(&v, bank([Ready, TAN, Nothing]));
     s.start().await.unwrap();
     assert!(cut(s.submit_code("123456".into())).await.is_none());
-    let outcome = s.cancel().await;
-    assert!(matches!(outcome, CancelOutcome::CancellationUnknown { .. }));
+    unclear_cancel(s.cancel().await);
     assert_eq!(booked(&v), ["Überweisung (Status unklar)"]);
 }
 
 /// Without the TAN, before the order left, or with the name check open the bank executes nothing.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_transfer_the_bank_cannot_execute_yet_is_cancelled() {
     for says in [vec![PUSH], vec![Ready, TAN], vec![Ready, OtherName]] {
         let (v, _dir) = vault();
@@ -442,4 +503,11 @@ async fn a_transfer_the_bank_cannot_execute_yet_is_cancelled() {
         assert_eq!(s.cancel().await, CancelOutcome::Cancelled);
         assert!(booked(&v).is_empty());
     }
+    // given up while the connector still prepares the order
+    let (v, _dir) = vault();
+    let order = OrderKind::Single(job());
+    let s = ordered(&v, NeverSubmitted(bank([Ready, Nothing])), order);
+    assert!(cut(s.start()).await.is_none());
+    assert_eq!(s.cancel().await, CancelOutcome::Cancelled);
+    assert!(booked(&v).is_empty());
 }
