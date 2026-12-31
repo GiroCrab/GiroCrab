@@ -173,7 +173,7 @@ fn devices_that_first_saw_opposite_directions_converge_on_two_bookings() {
     }
 }
 
-fn on(day: &str, reference: &str, cents: i64) -> RemoteTransaction {
+fn in_may(day: &str, reference: &str, cents: i64) -> RemoteTransaction {
     RemoteTransaction {
         booking_date: format!("2026-05-{day}"),
         value_date: format!("2026-05-{day}"),
@@ -188,8 +188,8 @@ fn after_a_sync(reference: &str, on_a: (&str, i64), on_b: (&str, i64)) -> Vec<i6
     for a_merges_first in [true, false] {
         let (a, conn_a, _da) = setup();
         let (b, conn_b, _db) = setup();
-        fetch(&a, conn_a, vec![on(on_a.0, reference, on_a.1)]);
-        fetch(&b, conn_b, vec![on(on_b.0, reference, on_b.1)]);
+        fetch(&a, conn_a, vec![in_may(on_a.0, reference, on_a.1)]);
+        fetch(&b, conn_b, vec![in_may(on_b.0, reference, on_b.1)]);
         let (first, second) = if a_merges_first { (&a, &b) } else { (&b, &a) };
         for (into, from) in [(first, second), (second, first), (first, second)] {
             into.merge_other_vault(from.file_path(), vec![6u8; 32])
@@ -200,11 +200,14 @@ fn after_a_sync(reference: &str, on_a: (&str, i64), on_b: (&str, i64)) -> Vec<i6
             let before = rows(&a);
             assert_eq!(before, rows(&b));
             for v in [(&a, conn_a), (&b, conn_b)] {
-                fetch(v.0, v.1, vec![on(on_b.0, reference, on_b.1)]);
+                fetch(v.0, v.1, vec![in_may(on_b.0, reference, on_b.1)]);
                 fetch(
                     v.0,
                     v.1,
-                    vec![on(on_a.0, reference, on_a.1), on(on_b.0, reference, on_b.1)],
+                    vec![
+                        in_may(on_a.0, reference, on_a.1),
+                        in_may(on_b.0, reference, on_b.1),
+                    ],
                 );
                 assert_eq!(rows(v.0), before);
             }
@@ -242,8 +245,8 @@ fn devices_that_know_one_booking_in_two_versions_keep_one() {
 fn a_correction_that_keeps_the_value_day_stays_one_booking() {
     let (a, conn_a, _da) = setup();
     let (b, conn_b, _db) = setup();
-    fetch(&a, conn_a, vec![on("11", "ref-v", 4_000)]);
-    let mut corrected = on("14", "ref-v", 2_500);
+    fetch(&a, conn_a, vec![in_may("11", "ref-v", 4_000)]);
+    let mut corrected = in_may("14", "ref-v", 2_500);
     corrected.value_date = "2026-05-11".into();
     fetch(&b, conn_b, vec![corrected]);
     a.merge_other_vault(b.file_path(), vec![6u8; 32]).unwrap();
@@ -256,11 +259,11 @@ fn a_correction_that_keeps_the_value_day_stays_one_booking() {
 #[test]
 fn a_fetch_after_a_merge_of_three_devices_stores_no_refund_twice() {
     let devices: Vec<_> = (0..3).map(|_| setup()).collect();
-    let mut other_day = on("11", "ref-g", 4_000);
+    let mut other_day = in_may("11", "ref-g", 4_000);
     other_day.value_date = "2026-05-12".into();
     let known = [
-        on("11", "ref-g", 4_000),
-        on("14", "ref-g", 2_500),
+        in_may("11", "ref-g", 4_000),
+        in_may("14", "ref-g", 2_500),
         other_day,
     ];
     for ((v, conn, _), t) in devices.iter().zip(known) {
@@ -275,7 +278,7 @@ fn a_fetch_after_a_merge_of_three_devices_stores_no_refund_twice() {
                 }
             }
             if round > 3 {
-                let both = vec![on("11", "ref-g", 4_000), on("14", "ref-g", 2_500)];
+                let both = vec![in_may("11", "ref-g", 4_000), in_may("14", "ref-g", 2_500)];
                 fetch(into, *conn, both);
             }
         }
