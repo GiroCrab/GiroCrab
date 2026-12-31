@@ -1166,6 +1166,125 @@ fn an_edit_of_the_used_mandate_that_wins_over_one_entered_again_stays_used() {
     assert_eq!(collected(&a, "M-1").as_deref(), Some("2026-10-01"));
 }
 
+/// Due date of the unclear collection of `M-IMP`.
+fn unclear(v: &Vault) -> Option<String> {
+    by_ref(v, "M-IMP").unwrap().unclear_due
+}
+
+/// A mandate on all three devices, whose collection is unclear on the first one only.
+fn unclear_mandate() -> ([(std::sync::Arc<Vault>, TempDir); 3], i64, String) {
+    let devices = [vault(), vault(), vault()];
+    let a = &devices[0].0;
+    let account = a.list_accounts().unwrap()[0].clone();
+    let id = a.save_mandate(None, input(account.id, "M-IMP")).unwrap().id;
+    devices[1..].iter().for_each(|(v, _)| merge(v, a));
+    tick();
+    let due = (crate::dates::today() + crate::dates::days(5)).to_string();
+    let date = format!("<ReqdColltnDt>{due}</ReqdColltnDt>");
+    a.import_pain008(account.id, file_due(&account.iban, "RCUR", &date))
+        .unwrap();
+    assert_eq!(unclear(a).as_ref(), Some(&due), "control");
+    tick();
+    (devices, id, due)
+}
+
+/// The device that knows of the unclear collection, or one that does not, deletes the mandate or changes its
+/// reference. A copy edited elsewhere after that brings it back.
+#[test]
+fn a_mandate_that_comes_back_still_has_its_unclear_collection() {
+    for (deleted_by_a, renamed) in [(true, false), (true, true), (false, false)] {
+        for first in [0, 1] {
+            let case = format!("{deleted_by_a} {renamed} {first}");
+            let ([(a, _da), (b, _db), (c, _dc)], id, due) = unclear_mandate();
+            if renamed {
+                a.save_mandate(Some(id), input(first_account(&a), "M-2"))
+                    .unwrap();
+            } else if deleted_by_a {
+                a.delete_mandate(id).unwrap();
+            } else {
+                c.delete_mandate(by_ref(&c, "M-IMP").unwrap().id).unwrap();
+                merge(&a, &c);
+                assert!(by_ref(&a, "M-IMP").is_none(), "control");
+            }
+            tick();
+            edit_note(&b, "M-IMP");
+            let [x, y] = [[&a, &b], [&b, &a]][first];
+            for (into, from) in [(x, y), (y, x), (&c, x), (x, &c), (y, &c)].repeat(2) {
+                merge(into, from);
+            }
+            for v in [&a, &b, &c] {
+                assert_eq!(by_ref(v, "M-IMP").unwrap().note, "neu", "{case}");
+                assert_eq!(unclear(v).as_ref(), Some(&due), "{case}");
+            }
+            // certain on one device: the kept marker does not open it again
+            b.mark_collected(vec![by_ref(&b, "M-IMP").unwrap().id], due.clone())
+                .unwrap();
+            for (into, from) in [(&a, &b), (&c, &a), (&b, &c)] {
+                merge(into, from);
+                assert_eq!(unclear(into), None, "{case}");
+            }
+        }
+    }
+}
+
+/// The device that deleted it learns of the unclear collection later, from the copy it does not take over.
+#[test]
+fn a_deleted_mandate_learns_of_its_unclear_collection() {
+    let ([(a, _da), (b, _db), (c, _dc)], _, due) = unclear_mandate();
+    c.delete_mandate(by_ref(&c, "M-IMP").unwrap().id).unwrap();
+    merge(&c, &a);
+    assert!(by_ref(&c, "M-IMP").is_none(), "control");
+    tick();
+    edit_note(&b, "M-IMP");
+    merge(&c, &b);
+    assert_eq!(unclear(&c), Some(due));
+}
+
+/// Together or not at all: after an aborted change or merge the next one brings the warning, also after reopening.
+#[test]
+fn a_mandate_never_changes_without_its_marker() {
+    let ([(mut a, _da), (mut b, _db), _], id, due) = unclear_mandate();
+    let sql = |v: &Vault, sql: &str| v.db().unwrap().execute_batch(sql).unwrap();
+    let full = "CREATE TEMP TRIGGER full BEFORE INSERT ON settings
+         WHEN NEW.key GLOB 'mandate.unclear.*' BEGIN SELECT RAISE(ABORT, 'disk full'); END";
+    sql(&a, full);
+    assert!(a.delete_mandate(id).is_err());
+    let renamed = input(first_account(&a), "M-2");
+    assert!(a.save_mandate(Some(id), renamed).is_err());
+    assert!(by_ref(&a, "M-IMP").is_some() && by_ref(&a, "M-2").is_none());
+    sql(&a, "DROP TRIGGER full");
+    a.delete_mandate(id).unwrap();
+    tick();
+    edit_note(&b, "M-IMP");
+    for (into, from) in [(&a, &b), (&b, &a)] {
+        sql(into, full);
+        let aborted = into.merge_other_vault(from.file_path(), vec![5u8; 32]);
+        assert!(aborted.is_err());
+        sql(into, "DROP TRIGGER full");
+    }
+    assert!(by_ref(&a, "M-IMP").is_none(), "not without its marker");
+    for _ in 0..2 {
+        merge(&a, &b);
+        merge(&b, &a);
+        let paths = [a.file_path(), b.file_path()];
+        drop((a, b));
+        [a, b] = paths.map(|path| Vault::open(path, vec![5u8; 32]).unwrap());
+        assert_eq!(unclear(&a).as_ref(), Some(&due));
+        assert_eq!(unclear(&b).as_ref(), Some(&due));
+    }
+}
+
+#[test]
+fn a_mandate_entered_again_has_no_unclear_collection() {
+    let ([(a, _da), (b, _db), (c, _dc)], id, _) = unclear_mandate();
+    a.delete_mandate(id).unwrap();
+    enter_again(&a, "M-IMP");
+    for (into, from) in [(&b, &a), (&a, &b), (&c, &b), (&a, &c)] {
+        merge(into, from);
+        assert_eq!(unclear(into), None);
+    }
+}
+
 #[test]
 fn renaming_the_reference_does_not_leave_the_old_one_behind() {
     let (a, _da) = vault();
