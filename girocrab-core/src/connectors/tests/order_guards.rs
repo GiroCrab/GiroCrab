@@ -474,11 +474,13 @@ async fn every_kind_of_order_cancelled_while_the_app_approval_is_open_is_unclear
         (OrderKind::Standing(standing), 0),
     ] {
         let (v, _dir) = vault();
+        let standing = || v.list_standing_orders(vec![]).unwrap().len();
+        let before = standing();
         let s = ordered(&v, bank([Ready, PUSH]), order);
         s.start().await.unwrap();
         unclear_cancel(s.cancel().await);
         assert_eq!(booked(&v).len(), bookings);
-        assert!(v.list_standing_orders(vec![]).unwrap().is_empty());
+        assert_eq!(standing(), before);
     }
 }
 
