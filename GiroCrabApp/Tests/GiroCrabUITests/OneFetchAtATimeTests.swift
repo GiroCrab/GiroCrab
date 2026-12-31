@@ -8,11 +8,16 @@ import GiroCrabCore
 private final class RecordingSession: SyncSessionDriving {
     var codes: [String] = []
     var (polls, skips, cancels) = (0, 0, 0)
+    /// The bank takes its time to end the dialog.
+    var isClosing = false
     func poll() async throws -> SyncStep { polls += 1; throw CancellationError() }
     func isFetching() -> Bool { true }
     func submitCode(code: String) async throws -> SyncStep { codes.append(code); throw CancellationError() }
     func skip() async throws -> SyncStep { skips += 1; throw CancellationError() }
-    func cancel() async { cancels += 1 }
+    func cancel() async {
+        cancels += 1
+        while isClosing { try? await Task.sleep(for: .milliseconds(5)) }
+    }
 }
 
 /// Fetches started by hand share one TAN window, so the next one waits for the end of the running one, whatever
@@ -179,6 +184,30 @@ final class OneFetchAtATimeTests: XCTestCase {
         XCTAssertFalse(try fetched(a))
     }
 
+    /// The cancelled bank dialog is still closing: a click on the bank that waits neither starts beside it nor
+    /// fetches it twice, and another bank comes after it.
+    func testNothingStartsBesideACancelledFetchThatStillCloses() async throws {
+        let (a, b, c) = (try XCTUnwrap(easybank), try XCTUnwrap(bhw), try XCTUnwrap(monefit))
+        let session = RecordingSession()
+        session.isClosing = true
+        (model.syncingConnectionID, model.activeSession, model.syncVaultRevision) = (a.id, session, model.vaultRevision)
+        model.handle(question(.code), connection: a)
+        model.requestFullSync(b)
+        try await settle()
+        model.skipCurrentSync()
+        try await waitUntil("the cancel") { session.cancels == 1 }
+        for login in [b, c] { model.requestFullSync(login) }
+        try await settle()
+        XCTAssertNil(model.activeSession)
+        XCTAssertEqual(model.syncQueue.map(\.id), [b.id, c.id])
+
+        session.isClosing = false
+        try await waitForQuestion(of: b)
+        model.submitCode("111111")
+        try await waitForTheEnd()
+        XCTAssertEqual(try log(), ["\(a.id) cancelled", "\(b.id) ok", "\(c.id) ok"])
+    }
+
     /// A lock ends the running fetch and forgets the waiting one.
     func testALockLeavesNoFetchBehind() async throws {
         let (a, b) = (try XCTUnwrap(easybank), try XCTUnwrap(bhw))
@@ -306,6 +335,24 @@ final class OneFetchAtATimeTests: XCTestCase {
         XCTAssertEqual(try log(), [first, second, c].map { "\($0.id) ok" })
         try await waitForTheEnd()
         XCTAssertNil(model.activeChallenge)
+    }
+
+    /// A bank left out by hand is asked for again while the next one waits for its TAN: it comes once more, at the end.
+    func testASkippedLoginOfTheRunIsFetchedAgainOnRequest() async throws {
+        XCTAssertTrue(model.setSyncAllIncludes(try XCTUnwrap(monefit).id, false))
+        let logins = model.syncAllConnections()
+        model.requestSyncAll()
+        try await waitForQuestion(of: logins[0])
+        model.skipCurrentSync()
+        try await waitForQuestion(of: logins[1])
+        model.requestFullSync(logins[0])
+        try await settle()
+        XCTAssertEqual(model.syncRun?.status(of: logins[0].id), .waiting)
+        XCTAssertEqual(model.activeChallenge?.connection.id, logins[1].id)
+
+        try await answerTheRun()
+        XCTAssertEqual(model.syncRun?.doneCount, 2)
+        XCTAssertEqual(try log().suffix(2), [logins[1], logins[0]].map { "\($0.id) ok" })
     }
 
     /// The same while the run asks for a PIN: nothing is at a bank then.

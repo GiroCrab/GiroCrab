@@ -29,9 +29,11 @@ extension AppModel {
             return
         }
         // A login of a run waits here for the policy check: "Alle abbrechen", a lock or a
-        // closed window meanwhile must not start it afterwards (#2055 review).
+        // closed window meanwhile must not start it afterwards (#2055 review). One the run left out
+        // or that failed is asked for anew: `waitsForBankDialog` takes it in again.
         let generation = syncGeneration, inRun = syncRunActive
-        let runGeneration = inRun && syncRun?.contains(connection.id) == true ? generation : nil
+        let isOpen = syncRun?.entries.first { $0.connectionID == connection.id }?.isOpen == true
+        let runGeneration = inRun && isOpen ? generation : nil
         let currentVaultRevision = vaultRevision
         let stillWanted = { [self] in
             // locked or another vault meanwhile: the ids may name another login or account there.
@@ -826,11 +828,15 @@ extension AppModel {
         let status = syncRunActive ? syncRun?.status(of: connection.id) : nil
         // taken from the queue of the run, or its prompt was answered
         let itsTurn = !queued && (status == .waiting || status == .running)
-        if syncingConnectionID == nil, syncRunActive ? itsTurn : (promptedLogin ?? connection).id == connection.id { return false }
+        // outside a run a cancelled fetch still closes its bank dialog; a scheduled one asks nothing and starts beside it
+        let isClosing = fetchesEnding > 0 && quietSyncConnectionID != connection.id
+        let isNext = syncRunActive ? itsTurn : !isClosing && (promptedLogin ?? connection).id == connection.id
+        if syncingConnectionID == nil, isNext { return false }
         if runningFetchBrings(targets, of: connection) { return true }
         if syncRunActive {
             if itsTurn { syncQueue.insert(connection, at: 0) }
             guard syncRun?.add(connection.id, name: connection.displayName) == true else { return true }
+            syncRunActions[connection.id] = nil  // those of its failure
         } else {
             queuedSyncTargets[connection.id] = targets
         }
@@ -850,9 +856,10 @@ extension AppModel {
     /// The login asked for its PIN, missing settings or browser login: its fetch comes once that is answered.
     private var promptedLogin: BankConnection? { pendingLogin?.connection ?? setupRequest?.connection ?? webLoginConnection }
 
-    /// The sheet of such a prompt is gone, answered or not (its `onDismiss`): a login that waited is next.
+    /// The sheet of such a prompt is gone, answered or not (its `onDismiss`): a login that waited is next, unless
+    /// the answered one still waits for the banking policy. Its end goes on with the queue.
     func loginPromptDismissed() {
-        if !syncRunActive { resumeAfterScheduledSync() }
+        if !syncRunActive, fetchesStarting == 0 { resumeAfterScheduledSync() }
     }
 
     /// After a scheduled fetch, or one that failed or was cancelled: a login asked for while it ran
@@ -1301,11 +1308,11 @@ extension AppModel {
         let generation = syncGeneration
         guard inRun, s != nil else {
             syncingConnectionID = nil
-            fetchesEnding += 1
+            if s != nil { fetchesEnding += 1 }  // without a session there is nothing to wait for
             Task {
                 await self.end(s, givenUp, message: message)
-                self.fetchesEnding -= 1
-                if !inRun, self.syncGeneration == generation { self.resumeAfterScheduledSync() }
+                if s != nil { self.fetchesEnding -= 1 }
+                if self.fetchesEnding == 0, !self.syncRunActive { self.resumeAfterScheduledSync() }
             }
             // no bank dialog to wait for (a PIN or setup prompt was open): the run is over now
             if inRun { syncNextInQueue() }

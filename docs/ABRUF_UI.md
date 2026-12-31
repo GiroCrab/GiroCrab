@@ -76,9 +76,11 @@ Weg: Einstellungen, „Speichern & abrufen“, Seitenleiste, neuer Bankzugang, �
   abgerufen, sobald der laufende Abruf fertig ist.“ Nach seiner PIN wird erst gefragt, wenn er
   an der Reihe ist.
 - Läuft „Alle abrufen“, kommt er ans Ende der Liste und steht dort als „Wartet“. Einen Zugang,
-  der im Lauf noch wartet oder schon abgerufen ist, holt der Lauf nur einmal.
+  der im Lauf noch wartet oder schon abgerufen ist, holt der Lauf nur einmal. Einen
+  übersprungenen oder fehlgeschlagenen holt er am Ende noch einmal.
 - Außerhalb eines Laufs können mehrere warten. Sie folgen in der Reihenfolge der Klicks.
-  „Abbrechen“ beendet nur den Abruf, dessen Fenster offen ist, danach kommt der nächste.
+  „Abbrechen“ beendet nur den Abruf, dessen Fenster offen ist. Der nächste kommt, sobald
+  die Sitzung bei der Bank beendet ist.
 - Ein zweiter Klick auf den Zugang, der gerade abgerufen wird, startet keinen zweiten Abruf.
 - Eine TAN, eine Statusabfrage, „TAN auslassen“ und „Abbrechen“ gehen nur an den Abruf, der
   gefragt hat. Jede neue Frage beginnt mit einem leeren Feld.

@@ -200,6 +200,7 @@ final class RequestsAwaitingPolicyTests: XCTestCase {
                 XCTAssertEqual(Set(fetches), [first.fetch, second.fetch], what)
                 model.cancelAllSync()
                 XCTAssertNil(model.syncingConnectionID, what)
+                try await waitUntil("end of the cancelled one (\(what))") { model.fetchesEnding == 0 }
             }
         }
     }
@@ -326,6 +327,25 @@ final class RequestsAwaitingPolicyTests: XCTestCase {
         try await waitUntil("PIN prompt") { model.pendingLogin?.connection.id == login.id }
         model.startSync(login, secret: "12345")
         XCTAssertEqual(runningFetch, Fetch(login: login.id, account: account.id))
+    }
+
+    /// The answered setup form is gone before its fetch may start: that one still comes first, and those behind it
+    /// keep their order.
+    func testAnAnsweredSetupIsFetchedBeforeThoseThatWait() async throws {
+        let request = SetupRequest(connection: login, keys: [])
+        model.setupRequest = request
+        for c in [postboxLogin!, scheduled!] { model.requestFullSync(c) }
+        XCTAssertEqual(model.syncQueue.map(\.id), [postboxLogin.id, scheduled.id])
+        let held = try holdThePolicy()
+        model.completeSetup(request, values: [:])
+        try await waitUntil("policy download") { held.calls == 1 }
+        model.loginPromptDismissed()
+        held.release()
+        for c in [login!, postboxLogin!, scheduled!] {
+            try await waitUntil("fetch of \(c.id)") { model.syncingConnectionID != nil }
+            XCTAssertEqual(model.syncingConnectionID, c.id)
+            end()
+        }
     }
 
     /// "Alle Konten abrufen" began while the click waited and fetches the same login: whole, and it
