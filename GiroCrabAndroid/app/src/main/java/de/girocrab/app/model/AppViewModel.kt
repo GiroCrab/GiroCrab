@@ -7355,6 +7355,9 @@ class AppViewModel(
             },
         ) { v ->
             val itemId = asset.id.toLongOrNull()
+            val quantity = existing?.quantity?.takeIf { it > 0.0 }
+                ?: asset.quantity.takeIf { it > 0.0 } ?: 1.0
+            validateAssetSetup(asset, quantity)
             var accountId = asset.accountId.toLongOrNull()
             if (itemId == null) {
                 accountId = accountId
@@ -7378,8 +7381,6 @@ class AppViewModel(
                     }
                 }
             }
-            val quantity = existing?.quantity?.takeIf { it > 0.0 }
-                ?: asset.quantity.takeIf { it > 0.0 } ?: 1.0
             // The stored purchase-date value is the value of one piece on that date, not today's
             // total: keep it for metadata edits and use setAssetValue(today) for a value change.
             val startValue = existing?.startValueCents
@@ -7403,6 +7404,22 @@ class AppViewModel(
                 v.setAssetValue(savedId, LocalDate.now().toString(), valueUnit)
             }
         }
+    }
+
+    /** Mirrors the core's manual-asset validation before creating a missing tangible account. */
+    private fun validateAssetSetup(asset: TangibleAsset, quantity: Double) {
+        val name = asset.name.trim()
+        if (name.isEmpty()) throw IllegalArgumentException("Bitte einen Namen angeben.")
+        if (name.codePointCount(0, name.length) > 100) {
+            throw IllegalArgumentException("Der Name ist zu lang (höchstens 100 Zeichen).")
+        }
+        if (asset.acquiredDate.isAfter(LocalDate.now())) {
+            throw IllegalArgumentException("Das Datum darf nicht in der Zukunft liegen.")
+        }
+        if (!(quantity.isFinite() && quantity > 0.0)) {
+            throw IllegalArgumentException("Die Anzahl muss größer als 0 sein.")
+        }
+        if (asset.valueCents < 0) throw IllegalArgumentException("Der Wert darf nicht negativ sein.")
     }
 
     /** Per-piece integer cents for a total; reject totals the core cannot reconstruct exactly. */
