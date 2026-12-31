@@ -253,16 +253,25 @@ test('only a refused range is shortened silently; a server error is marked, a ra
   const usual = page(server({rows: rows(3), maxDays: 90, refusal: 503}));
   await usual.portalLoadsList({Authorization: TOKEN});
   usual.log.length = 0;
-  assert.equal((await usual.collect()).cards[1].shortened, undefined);
+  const full = (await usual.collect()).cards[1];
+  assert.equal(full.shortened, undefined);
+  assert.equal(full.days, 90, 'the core compares the covered days with the last fetch');
   assert.deepEqual(ranges(usual), [90]);
+  // no bookings at all: the longest range answered is the one covered
+  const none = page(server({rows: []}));
+  await none.portalLoadsList({Authorization: TOKEN});
+  assert.equal((await none.collect()).cards[1].days, 90);
   const run = async refusal => {
     const p = page(server({rows: rows(3), maxDays: 60, refusal}));
     await p.portalLoadsList({Authorization: TOKEN});
     return p;
   };
-  assert.equal((await (await run(400)).collect()).cards[1].shortened, undefined);
+  const refused = (await (await run(400)).collect()).cards[1];
+  assert.equal(refused.shortened, undefined);
+  assert.equal(refused.days, 30);
   const failed = (await (await run(503)).collect()).cards[1];
   assert.equal(failed.shortened, true);
+  assert.equal(failed.days, 30);
   assert.equal(failed.transactions.length, 3);
   await assert.rejects((await run(429)).window.__gcCobaCards.collect(), /HTTP 429/);
 });

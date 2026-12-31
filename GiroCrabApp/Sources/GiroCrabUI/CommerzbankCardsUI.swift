@@ -158,6 +158,7 @@ enum CommerzbankCardsScripts {
         throw new Error(prefix + 'Die Umsatzliste konnte nicht vollständig abgerufen werden.');
       };
       // `shortened`: the portal failed on a longer range, so older bookings may be missing.
+      // `days`: the range the list covers; the core compares it with the last fetch.
       const history = async (cap, cardId, now) => {
         let empty = null, failure = null;
         for (const days of ranges) {
@@ -167,10 +168,10 @@ enum CommerzbankCardsScripts {
             failure = error;
             continue;
           }
-          if (rows && rows.length) return {rows: rows, shortened: !!failure};
-          if (rows) empty = rows;
+          if (rows && rows.length) return {rows: rows, shortened: !!failure, days: days};
+          if (rows && !empty) empty = {rows: rows, days: days};
         }
-        if (empty) return {rows: empty, shortened: !!failure};
+        if (empty) return {rows: empty.rows, shortened: !!failure, days: empty.days};
         throw failure || new Error(prefix + 'Die Umsatzliste konnte nicht vollständig abgerufen werden.');
       };
       // The cards are kept in euros; the core refuses a booking charged in another currency.
@@ -229,6 +230,7 @@ enum CommerzbankCardsScripts {
               try {
                 const h = await history(cap, c.index, now);
                 c.transactions = h.rows;
+                c.days = h.days;
                 if (h.shortened) c.shortened = true;
                 fetched++;
               } catch (error) {
