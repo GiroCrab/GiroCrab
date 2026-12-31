@@ -242,6 +242,9 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
         // the kept booking may now hold a category or loan link next to parts (#1662)
         crate::planning::enforce_split_rules_for(conn, k)?;
     }
+    // with other holds the kept balance is no longer known to have them in it (#4439)
+    crate::bank_balance::note_holds(conn, keep, false)?;
+    crate::bank_balance::note_holds(conn, dup, false)?;
     // bookings only in `dup` move over unchanged (with splits / links / documents)
     conn.execute(
         "UPDATE OR IGNORE transactions SET account_id = ?1 WHERE account_id = ?2",
@@ -1430,6 +1433,39 @@ mod tests {
         v.update_bank_connection(c, "Firma".into(), "x@y.de".into())
             .unwrap();
         assert!(!v.connection_status(c).unwrap().has_session);
+    }
+
+    /// The duplicate's holds move to the kept account: its balance was fetched without them (#4439).
+    #[test]
+    fn dedup_ends_the_note_that_a_balance_has_its_holds_in_it() {
+        let dir = crate::test_support::TempDir::new("dedup-holds");
+        let path = dir.join("v.db").display().to_string();
+        let v = Vault::open(path, vec![7; 32]).unwrap();
+        let db = v.db().unwrap();
+        db.execute_batch(
+            "INSERT INTO account_groups(name, sf_symbol, sort_order) VALUES ('G', 'tray', 1)
+             ON CONFLICT DO NOTHING;
+             INSERT INTO bank_connections(id, connector, display_name, login_name)
+             VALUES (1, 'comdirect', 'Bank', '123456'), (2, 'comdirect', 'Bank', ' 123456');
+             INSERT INTO accounts(id, connection_id, group_id, external_ref, name, kind, balance_cents, balance_date)
+             SELECT n, n, (SELECT min(id) FROM account_groups), 'CARD', 'Karte', 'credit_card', -10000, '2026-03-02'
+               FROM (SELECT 1 AS n UNION SELECT 2);
+             INSERT INTO transactions(account_id, external_id, booking_date, amount_cents)
+             VALUES (2, 'pending-hold-eb-h2', '2026-03-02', -500);",
+        )
+        .unwrap();
+        crate::bank_balance::note_holds(&db, 1, true).unwrap();
+        crate::bank_balance::note_holds(&db, 2, true).unwrap();
+        drop(db);
+        assert_eq!(v.deduplicate_bank_connections().unwrap(), 1);
+        let count =
+            |sql: &str| -> i64 { v.db().unwrap().query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(
+            count("SELECT count(*) FROM transactions WHERE account_id = 1"),
+            1
+        );
+        let notes = "SELECT count(*) FROM settings WHERE key LIKE 'balance.holds_in.%'";
+        assert_eq!(count(notes), 0);
     }
 
     /// Direct debit, standing order and planned data hang on the duplicate
