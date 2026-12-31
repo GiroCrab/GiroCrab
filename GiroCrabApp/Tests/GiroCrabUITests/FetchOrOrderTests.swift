@@ -695,7 +695,7 @@ final class FetchOrOrderTests: XCTestCase {
         }
         let account = try XCTUnwrap(asked)
         XCTAssertTrue(model.setConnectionPin(try XCTUnwrap(account.connectionId), "12345"))
-        for paused in [false, true] {
+        for (paused, closesEarly) in [(false, false), (true, false), (true, true)] {
             let before = fetches.count
             model.sidebarSelection = .account(account.id)
             await model.selectedAccountEligibilityTask?.value
@@ -703,12 +703,16 @@ final class FetchOrOrderTests: XCTestCase {
             model.requestSelectedAccountSync()
             if paused { try await refuseAndPause() }
             model.sidebarSelection = .allAccounts
+            if closesEarly {  // the repeat asks while the policy is still being downloaded
+                closeForm()
+                try await waitUntil("the repeat asks") { model.stoppedFetch == nil && !model.fetchesStarting.isEmpty }
+            }
             try await releasePolicy()
-            if paused {
+            if paused, !closesEarly {
                 try await noRepeat("the form is open", fetches: before)
                 closeForm()
             }
-            try await waitUntil("the fetch (paused: \(paused))") { fetches.count == before + 1 }
+            try await waitUntil("the fetch (paused: \(paused), early: \(closesEarly))") { fetches.count == before + 1 }
             XCTAssertEqual(fetches[before].account, account.id, "paused: \(paused)")
             try await end(fetches[before], .finished)
             model.toast = nil

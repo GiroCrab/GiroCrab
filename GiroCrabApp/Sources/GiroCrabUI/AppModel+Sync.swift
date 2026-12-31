@@ -252,19 +252,19 @@ extension AppModel {
     /// Both macOS entry points require a real single-account fetch. The sidebar
     /// context menu may still open a login-wide portal, as it did before.
     var selectedAccountForSync: Account? {
-        guard case .account(let id) = sidebarSelection, let account = accountFreeToSync(id) else { return nil }
+        guard !bankingPolicyChecking, case .account(let id) = sidebarSelection, let account = accountFreeToSync(id),
+              let connection = connections.first(where: { $0.id == account.connectionId }),
+              bankingGate(for: connection) == nil else { return nil }
         return eligibleSelectedSyncAccountID == id ? account : nil
     }
 
-    /// The account, unless something else runs or it cannot be fetched now.
+    /// The account, unless something else runs or it cannot be fetched alone. A lock of its bank is not asked for here:
+    /// who starts the fetch says so.
     private func accountFreeToSync(_ id: Int64) -> Account? {
-        guard isUnlocked, syncingConnectionID == nil, syncRun == nil, !bankingPolicyChecking,
+        guard isUnlocked, syncingConnectionID == nil, syncRun == nil,
               pendingLogin == nil, setupRequest == nil, webLoginConnection == nil,
               activeChallenge == nil, !transferBusy, advanziaWorkflow == nil,
-              let account = account(for: id),
-              !account.isArchived, !account.accessRevoked, let cid = account.connectionId,
-              let connection = connections.first(where: { $0.id == cid }),
-              bankingGate(for: connection) == nil else { return nil }
+              let account = account(for: id), !account.isArchived, !account.accessRevoked else { return nil }
         return account
     }
 
