@@ -622,14 +622,53 @@ pub(crate) fn hand_over_hold_tags(conn: &Connection, hold: i64, booking: i64) ->
         params![booking, merge::FOLDED_PATTERN],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    if !cleared && copy_tags(conn, hold, booking)? > 0 {
+    if cleared {
+        return Ok(());
+    }
+    let parts: Vec<String> = conn
+        .prepare_cached(
+            "SELECT sp.uuid FROM transaction_splits sp
+              WHERE sp.transaction_id = ?2 AND EXISTS (
+                    SELECT 1 FROM transaction_tags x JOIN tags g ON g.id = x.tag_id
+                     WHERE x.transaction_id = ?1 AND g.deleted_ms IS NULL AND NOT EXISTS (
+                           SELECT 1 FROM transaction_tags o WHERE o.transaction_id = ?2
+                              AND o.part_uuid = sp.uuid AND o.tag_id = x.tag_id))",
+        )?
+        .query_map([hold, booking], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    if copy_tags(conn, hold, booking)? == 0 {
+        return Ok(());
+    }
+    if parts.is_empty() {
         conn.execute(
             "UPDATE transactions SET tags_ms = MAX(?3 + 1, (SELECT tags_ms FROM transactions WHERE id = ?2))
               WHERE id = ?1",
             [booking, hold, own_ms],
         )?;
-        parts_follow_booking(conn, booking)?;
+        return Ok(());
     }
+    // Per part, as in `join_duplicate`: an edit of one part must not make the others newer.
+    conn.execute(
+        "UPDATE transaction_splits
+            SET tags_ms = (SELECT tags_ms FROM transactions WHERE id = ?1)
+          WHERE transaction_id = ?1 AND tags_ms IS NULL",
+        [booking],
+    )?;
+    for part in &parts {
+        conn.execute(
+            "UPDATE transaction_splits SET tags_ms = MAX(
+                    (SELECT tags_ms FROM transactions WHERE id = ?2),
+                    1 + MAX(tags_ms, COALESCE((SELECT MAX(h.tags_ms) FROM hidden_part_tags h
+                               WHERE h.transaction_id = ?1 AND h.part_uuid IN (?3, '')), 0)))
+              WHERE transaction_id = ?1 AND uuid = ?3",
+            params![booking, hold, part],
+        )?;
+    }
+    conn.execute(
+        "UPDATE transactions SET tags_ms = MAX(tags_ms, (SELECT MAX(sp.tags_ms)
+                FROM transaction_splits sp WHERE sp.transaction_id = ?1)) WHERE id = ?1",
+        [booking],
+    )?;
     Ok(())
 }
 

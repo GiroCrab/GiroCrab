@@ -998,6 +998,62 @@ fn every_part_of_a_split_booking_gets_the_tags_of_the_hold() {
     }
 }
 
+/// Each part keeps a time of its own: editing one part here does not make the tags handed to the
+/// other one newer than what was entered on another device.
+#[test]
+fn an_edit_of_one_part_does_not_beat_an_edit_of_the_other_on_another_device() {
+    let (mac, phone) = (Sync::enable_banking(), Sync::enable_banking());
+    let pause = || std::thread::sleep(std::time::Duration::from_millis(3));
+    let posted = || booking("R", "2026-05-19", -50_00);
+    mac.fetch(vec![eb("R", -50_00)]);
+    mac.set_tags(HOLD, &["Urlaub"]);
+    mac.wait();
+    mac.fetch(vec![eb("R", -50_00), posted()]);
+    mac.split("R", [-20_00, -30_00]);
+    phone.merge(&mac);
+    let split = mac.id("R");
+    let parts: Vec<String> = mac
+        .v
+        .db()
+        .unwrap()
+        .prepare(
+            "SELECT uuid FROM transaction_splits WHERE transaction_id = ?1 ORDER BY amount_cents",
+        )
+        .unwrap()
+        .query_map([split], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let edit = |s: &Sync, part: &String, tag: &str| {
+        let tags = vec![s.tag(tag)];
+        s.v.set_part_tags(s.id("R"), part.clone(), tags).unwrap();
+    };
+    let names = |s: &Sync, part: &String| -> Vec<String> {
+        let id = s.id("R");
+        let all = crate::tags::part_tags_for_bookings(&s.v.db().unwrap(), &[id]).unwrap();
+        let mut names: Vec<_> = all
+            .get(&(id, part.clone()))
+            .map(|tags| tags.iter().map(|t| t.name.clone()).collect())
+            .unwrap_or_default();
+        names.sort();
+        names
+    };
+    pause();
+    edit(&phone, &parts[1], "Arbeit");
+    pause();
+    edit(&mac, &parts[0], "Privat");
+    mac.fetch(vec![posted()]);
+    assert_eq!(names(&mac, &parts[0]), ["Privat", "Urlaub"]);
+    assert_eq!(names(&mac, &parts[1]), ["Urlaub"]);
+    mac.merge(&phone);
+    phone.merge(&mac);
+    for s in [&mac, &phone] {
+        assert_eq!(names(s, &parts[0]), ["Privat", "Urlaub"]);
+        assert_eq!(names(s, &parts[1]), ["Arbeit"]);
+    }
+    assert_eq!(phone.tags("R"), mac.tags("R"));
+}
+
 /// Both devices know the hold's tags before they see it being booked. A rule tags the booking on
 /// one of them, or none does.
 #[test]
