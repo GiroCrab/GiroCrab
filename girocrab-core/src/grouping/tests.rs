@@ -392,16 +392,16 @@ fn euros_of_a_dollar_account_are_named_beside_its_sums() {
     let page = v.list_transactions(expenses(dollar)).unwrap();
     assert_eq!((page.total_count, page.expense_cents), (1, 0));
     assert_eq!(named(expenses(dollar)), [("EUR".to_string(), 40_00)]);
-    // the dollars are the sum itself, and another account's bookings change nothing
-    book(&v, dollar, "2026-01-06", -7_00, "Diner", Some(food));
-    book(&v, giro, "2026-01-07", -3_00, "Kiosk", Some(food));
-    assert_eq!(named(expenses(dollar)), [("EUR".to_string(), 40_00)]);
-    assert!(v.flow_other_currencies(expenses(giro)).unwrap().is_empty());
     let whole = BookingFilter {
         side: None,
         ..expenses(dollar)
     };
     assert_eq!(named(whole), [("EUR".to_string(), 40_00)], "without a side");
+    // the dollars are the sum itself, and another account's bookings change nothing
+    book(&v, dollar, "2026-01-06", -7_00, "Diner", Some(food));
+    book(&v, giro, "2026-01-07", -3_00, "Kiosk", Some(food));
+    assert_eq!(named(expenses(dollar)), [("EUR".to_string(), 40_00)]);
+    assert!(v.flow_other_currencies(expenses(giro)).unwrap().is_empty());
 }
 
 /// A loan lists instalments booked on other accounts. Its whole list adds them up whatever their
