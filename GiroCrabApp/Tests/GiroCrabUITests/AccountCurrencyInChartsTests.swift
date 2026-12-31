@@ -326,6 +326,27 @@ final class AccountCurrencyInChartsTests: XCTestCase {
         try await assertDrawn(show(TagFilterPopover(), height: 700), money(700_07, "EUR"), not: "$")
     }
 
+    /// The bookings of an opened group add up in the loan's own currency, so the tag choice names that one.
+    func testTagSumsOfAnOpenedGroupOfADollarLoanAreDollars() throws {
+        let vault = try XCTUnwrap(model.vault), iban = "DE02120300000000202051"
+        let loan = try vault.createOfflineLoan(name: "Darlehen USA", currency: "USD", originalCents: 100_000_00, remainingCents: 90_000_00)
+        try vault.setAccountIban(accountId: loan, iban: iban)
+        model.offlineStore.accountIDs.insert(loan)
+        let rate = try model.saveManualBooking(accountId: usd, bookingId: nil, setup: ManualBookingSetup(
+            bookingDate: DateText.iso(Date()), amountCents: -700_07, counterparty: "Bank", purpose: "Rate \(iban)",
+            categoryId: nil, note: ""))
+        model.reloadTags()
+        let tag = try XCTUnwrap(model.tags.first).id
+        try vault.setBookingTags(bookingId: rate, tagIds: [tag])
+        model.reloadAccounts()
+        model.sidebarSelection = .account(loan)
+        var filter = model.currentFilter
+        XCTAssertEqual(model.tagSumCurrency(filter), "EUR", "the whole list")
+        filter.side = .expenses
+        XCTAssertEqual(try vault.tagTotals(filter: filter).first { $0.tagId == tag }?.sumCents, -700_07)
+        XCTAssertEqual(model.tagSumCurrency(filter), "USD")
+    }
+
     func testRecurringCardShowsTheBookingCurrency() async throws {
         model.sidebarSelection = .account(usd)
         model.reloadBookings()

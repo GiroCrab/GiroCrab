@@ -364,6 +364,14 @@ fn resplit(v: &Vault, splits_ms: i64, lines: &[(Option<&str>, i64)]) {
         .collect();
     v.set_transaction_splits(BOOKING, lines).unwrap();
     let db = v.db().unwrap();
+    // Pin both copies of the same event, never an earlier undo.
+    db.execute(
+        "UPDATE hidden_part_tags SET tags_ms=?2
+          WHERE transaction_id=?1 AND part_uuid='@folded-split'
+            AND tags_ms=(SELECT splits_ms FROM transactions WHERE id=?1)",
+        [BOOKING, splits_ms],
+    )
+    .unwrap();
     db.execute(
         "UPDATE transactions SET splits_ms=?2 WHERE id=?1",
         [BOOKING, splits_ms],

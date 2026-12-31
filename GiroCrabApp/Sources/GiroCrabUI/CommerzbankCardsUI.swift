@@ -416,7 +416,7 @@ struct CommerzbankCardsWebSheet: View {
                 let summary = try await pin.run { try $0.importCommerzbankCardsSnapshot(connectionId: connectionId, snapshotJson: snapshot) }
                 guard model.isCurrent(pin) else { running = false; return }
                 // "Alle Konten abrufen": this login counts as fetched once the window closes
-                model.webLoginImportedInSyncRun(connectionId, imported: Int(summary.transactionsImported))
+                model.webLoginImportedInSyncRun(connection, summary)
                 let done = String(localized: "Commerzbank Firmenkartenportal: \(summary.accountsUpdated) Konten aktualisiert, \(summary.transactionsImported) neue Buchungen.")
                 model.toast = ([done] + summary.warnings).joined(separator: " · ")
                 // "Schließen" does not stop a running import: the sheet is gone then, and

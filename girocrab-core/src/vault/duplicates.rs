@@ -367,7 +367,14 @@ fn merge(conn: &Connection, bank_id: i64, imported_id: i64, keep_bank: bool) -> 
     crate::tags::parts_follow_booking(&tx, imported_id)?;
     // Tags nobody has touched on either side stay open to rule tags
     // (`tag_by_rules` only tags `tags_ms = 0`): their stamp follows the rules.
-    let rule_tags = bank.tags_ms == 0 && mm.tags_ms == 0;
+    let rule_tags = bank.tags_ms == 0
+        && mm.tags_ms == 0
+        && !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM hidden_part_tags
+                            WHERE transaction_id IN (?1, ?2) AND tags_ms > 0 AND part_uuid NOT GLOB ?3)",
+            params![bank_id, imported_id, crate::tags::merge::FOLDED_PATTERN],
+            |r| r.get::<_, bool>(0),
+        )?;
     // Every merged field gets the merge time as its stamp, also where the value
     // stayed the imported one: sync keeps the newer stamp per field, and a
     // device still holding the bank row must not win back its own value.

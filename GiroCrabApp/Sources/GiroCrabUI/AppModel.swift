@@ -288,6 +288,7 @@ public final class AppModel {
             // Without a background load the column follows at once; otherwise when the load publishes.
             defer { if selectionLoadTask == nil { showSelection() } }
             if oldValue != sidebarSelection {
+                if !isNavigatingHistory { grouping.enter(groupingScope) }
                 noteNavigation()
                 refreshSelectedAccountEligibility()
                 for row in oldValue?.rows ?? [] { sidebarRowSelections[row]?.isSelected = false }
@@ -409,6 +410,10 @@ public final class AppModel {
     /// only the period still applies. Set by `focusMerchant(of:)`, ended by
     /// `leaveMerchantFocus()` or any sidebar selection.
     var merchantFocus: MerchantFocus?
+    /// Grouping of the booking list and the opened groups (`AppModel+Grouping`).
+    var grouping = BookingGrouping()
+    /// The figures of the shown level; the previous ones until they are loaded.
+    var groupedPage: GroupedPage?
     /// Sidebar selection and list filters to return to when the merchant list is left.
     @ObservationIgnored var merchantFocusReturn: MerchantFocusReturn?
     /// The selection the „Ohne Kategorie“ pill of the stream header returns to (#1866).
@@ -434,8 +439,9 @@ public final class AppModel {
             loadScopeCategories()
             listLimit = Self.defaultListLimit
             if scope == .investments, dashboardStale { loadDashboard() }
-            // A selection still loading in the background has to pick up the new scope.
-            reloadListInBackground()
+            // A selection still loading in the background has to pick up the new scope. The investments know
+            // no opened group: the tiles change with it between the group and the whole selection.
+            reloadListInBackground(withTiles: !grouping.path.isEmpty && (scope == .investments || oldValue == .investments))
         }
     }
     var period: Period = .all {
@@ -547,6 +553,10 @@ public final class AppModel {
         didSet {
             guard includeSubcategories != oldValue, !suspendsFilterReloads,
                   sidebarSelection?.categoryIDs.isEmpty == false else { return }
+            if !includeSubcategories {
+                grouping.leaveCategories(in: groupingScope)
+                navigationHistory.note(grouping.place)
+            }
             listLimit = Self.defaultListLimit
             reloadAfterFilterChange()
         }
@@ -1040,27 +1050,14 @@ public final class AppModel {
                 _ = refusesFetch(c)
                 return
             }
-            // a portal login of "Alle Konten abrufen" closed: on with the next login once
-            // its sheet is gone (RootView's onDismiss), so the next window is not opened
-            // while this one is still being dismissed
-            if webLoginConnection == nil, let id = portalBatchConnectionID, let closed = oldValue, closed.id == id {
-                portalBatchConnectionID = nil
-                let generation = syncBatchGeneration
-                let openedAt = portalBatchOpenedAt
-                afterWebLoginDismiss = { [weak self] in
-                    self?.continueSyncBatchAfterPortal(generation: generation, connection: closed, openedAt: openedAt)
-                }
+            if webLoginConnection == nil, let closed = oldValue {
+                if portalBatchConnectionID == closed.id { portalBatchConnectionID = nil }
+                webLoginClosedInSyncRun(closed)
             }
-            if webLoginConnection == nil, let closed = oldValue { webLoginClosedInSyncRun(closed) }
         }
     }
     /// The portal login "Alle Konten abrufen" opened and waits for (`webLoginConnection`).
     var portalBatchConnectionID: Int64?
-    /// When that window opened (Unix seconds): a login not fetched since then was closed
-    /// without an import and is named as skipped.
-    @ObservationIgnored var portalBatchOpenedAt: Int64 = 0
-    /// Run after the browser login sheet has been dismissed (goes on with "Alle Konten abrufen").
-    @ObservationIgnored var afterWebLoginDismiss: (@MainActor () -> Void)?
     /// Bumped whenever a sync batch starts or ends: a continuation scheduled for an
     /// earlier batch must not resume a later one.
     @ObservationIgnored var syncBatchGeneration = 0
@@ -1313,8 +1310,9 @@ public final class AppModel {
     /// What a failed login of the run offers besides "Erneut versuchen" (another FinTS
     /// registration …). Shown once the run is over; using one closes the window first.
     @ObservationIgnored var syncRunActions: [Int64: [(title: String, action: @MainActor () -> Void)]] = [:]
-    /// Bookings a browser window of the run imported itself (FNZ), counted when it closes.
-    @ObservationIgnored var syncRunBrowserImports: [Int64: Int] = [:]
+    /// What a browser window of the run imported itself: new bookings and what it left out.
+    /// Counted when it closes.
+    @ObservationIgnored var syncRunBrowserImports: [Int64: (imported: Int, notes: [String])] = [:]
     /// Bumped by every sync start, cancel, skip and lock: a deferred step of
     /// an older one (e.g. the end of "Überspringen") checks it before acting.
     @ObservationIgnored var syncGeneration = 0
@@ -1601,6 +1599,7 @@ public final class AppModel {
             }
             // the start view of the launch arguments is where the history begins
             resetNavigationHistory()
+            if let groups = options.demoGroups { showDemoGroups(opening: groups) }
         }
     }
 

@@ -140,6 +140,7 @@ extension AppModel {
             }
             toast = String(localized: "\(c.displayName): \(s.transactionsImported) neue Buchungen, \(s.transactionsCategorized) kategorisiert")
                 + Self.skippedArchivedNote(s)
+            webLoginImportedInSyncRun(c, s)
             reloadAll()
             // several cards behind one login (#243): new ones wait for the choice
             checkPendingAccountSelection()

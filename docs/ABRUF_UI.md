@@ -23,10 +23,12 @@ Fenster und Hinweise.
   laufenden Zugangs. Es sind dieselben Ansichten wie beim Einzelabruf, ohne eigene Angabe
   „Bankzugang X von Y“ und ohne eigenes „Alle abbrechen“. Läuft ein Zugang ohne Eingabe,
   steht dort „<Name> wird abgerufen …“. Am Ende folgt ein Satz zum Ergebnis.
-- **Browser-Anmeldungen** (Trade Republic, FNZ, eine Bank, die eine verlangt) öffnen sich als
-  Fenster über dem Abruf-Fenster. Ihr „Abbrechen“ überspringt den Zugang. Als abgerufen zählt
-  er nur, wenn danach ein Abruf lief oder das Browser-Fenster einen Import gemeldet hat (FNZ);
-  jedes andere Schließen ergibt „Browser-Fenster ohne Abruf geschlossen“.
+- **Browser-Anmeldungen** (Trade Republic, Portale wie Amazon oder FNZ, eine Bank, die eine
+  verlangt) öffnen sich als Fenster über dem Abruf-Fenster. Ihr „Abbrechen“ überspringt den
+  Zugang. Als abgerufen zählt er nur, wenn danach ein Abruf lief oder das Browser-Fenster einen
+  Import gemeldet hat (`webLoginImportedInSyncRun`, Pflicht für jedes Portal-Fenster); jedes
+  andere Schließen ergibt „Browser-Fenster ohne Abruf geschlossen“. Was ein Import ausgelassen
+  hat, steht als Hinweis in der Zeile.
 - **Fußzeile:** Während des Laufs „Alle abbrechen“ links. Rechts steht „Überspringen“, solange
   keine Eingabe ein eigenes hat. Am Ende steht dort nur „Fertig“ (Standardtaste). Ist alles ohne Fehler, Überspringen und Hinweis abgerufen, schließt sich das Fenster nach 1,5 s von selbst.
 
