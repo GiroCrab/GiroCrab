@@ -438,8 +438,8 @@ fn net_holdings(lots: Vec<Lot>, account_ref: &str) -> CoreResult<Vec<RemoteHoldi
             return Err(Rejection::NegativeHolding.into());
         }
         let price = f64::from_bits(bits);
-        // 100.1 - 99.9 is not exactly 0.2: no rest below what counts as nothing above
-        let quantity = (net.quantity * 1e8).round() / 1e8;
+        // 100.1 - 99.9 is not exactly 0.2. Much finer than the 1e-7 `reconcile` accepts for the sum.
+        let quantity = (net.quantity * 1e10).round() / 1e10;
         result.push(RemoteHolding {
             account_ref: account_ref.into(),
             holding: Holding {
@@ -1525,6 +1525,23 @@ mod tests {
         };
         let held = net_holdings(vec![lot(100.1), lot(-99.9)], "x").unwrap();
         assert_eq!(held[0].holding.quantity, 0.2);
+    }
+
+    #[test]
+    fn many_holdings_with_nine_decimals_still_match_the_total() {
+        let lots = (0..26)
+            .map(|i| Lot {
+                name: format!("Plan {i}"),
+                state: "Verfügbar",
+                quantity: 1.000000004,
+                price: 100.0,
+                purchase: None,
+            })
+            .collect();
+        let held = net_holdings(lots, "x").unwrap();
+        assert_eq!(held.len(), 26);
+        let total: f64 = held.iter().map(|h| h.holding.quantity).sum();
+        assert!((total - 26.000000104).abs() < 1e-9, "{total}");
     }
 
     #[test]
