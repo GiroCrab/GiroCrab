@@ -536,6 +536,18 @@ fn a_category_opened_among_several_stays_within_them() {
             .sum();
         assert_eq!(-shares, sums[0], "the figures of a multiple selection");
     }
+    // both fields filled, one category below the other: a single group, not two that overlap
+    let both = BookingFilter {
+        category_id: Some(s.fuel),
+        category_ids: vec![s.mobility],
+        ..Default::default()
+    };
+    let groups =
+        s.v.group_bookings(both.clone(), BookingGroupBy::Category, side)
+            .unwrap();
+    let shown: Vec<_> = groups.groups.iter().map(|g| g.sum_cents).collect();
+    assert_eq!(shown, [89_00]);
+    assert_groups_open_as_shown(&s.v, &both);
 }
 
 #[test]
