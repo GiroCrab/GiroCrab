@@ -49,6 +49,7 @@ impl Vault {
         // user groups and account fields (newest edit wins)
         st.groups_updated = crate::user_groups::merge_attached(&tx, &acc_map, &acc_inserted)?;
 
+        let noted_holds = crate::bank_balance::noted_holds(&tx)?;
         // before anything keys on a booking's external id (#3705)
         crate::sync_merge::align_reversal_ids(&tx, &acc_map)?;
 
@@ -86,6 +87,7 @@ impl Vault {
         // kind, owner, original amount (#2164) – after the values a new kind recomputes
         st.groups_updated += crate::sync_merge::merge_kind_owner_amount(&tx, &acc_map)?;
         st.groups_updated += crate::bank_balance::merge_attached(&tx, &acc_map)?;
+        crate::bank_balance::forget_changed_holds(&tx, &noted_holds)?;
         crate::planned::merge_attached(&tx, &acc_map)?;
         crate::asset_classification::store::merge_attached(&tx)?;
         crate::mandates::merge_attached(&tx, &acc_map)?;
