@@ -14,6 +14,7 @@ mod csv;
 mod print;
 
 pub use camt::{Camt053Request, CamtVersion, esc};
+pub(crate) use csv::csv_purpose;
 pub(crate) use csv::render_booking_csv;
 pub use csv::{
     BookingCsvFile, BookingCsvRequest, ExportCsvBalanceLine, ExportCsvColumns, ExportCsvRow,

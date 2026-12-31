@@ -236,28 +236,12 @@ pub(crate) fn render_booking_csv(
         } else {
             b.merchant_name
         };
-        let mut purpose = if request.first_line_only {
-            let first = b
-                .purpose
-                .trim()
-                .split(['\r', '\n'])
-                .next()
-                .unwrap_or_default()
-                .trim();
-            let clean = crate::merchants::clean_purpose(first);
-            if clean.is_empty() {
-                first.into()
-            } else {
-                clean
-            }
-        } else if b.clean_purpose.is_empty() {
-            b.purpose
-        } else {
-            b.clean_purpose
-        };
-        if purpose.trim().to_lowercase() == counterparty.trim().to_lowercase() {
-            purpose.clear();
-        }
+        let purpose = csv_purpose(
+            &b.purpose,
+            &b.clean_purpose,
+            &counterparty,
+            request.first_line_only,
+        );
         rows.push(ExportCsvRow {
             date: b.booking_date,
             account_name: b.account_name,
@@ -286,6 +270,37 @@ pub(crate) fn render_booking_csv(
         filename,
         booking_count,
     }
+}
+
+/// The purpose as the export writes it; empty when it only repeats the counterparty.
+pub(crate) fn csv_purpose(
+    purpose: &str,
+    clean_purpose: &str,
+    counterparty: &str,
+    first_line_only: bool,
+) -> String {
+    let text = if first_line_only {
+        let first = purpose
+            .trim()
+            .split(['\r', '\n'])
+            .next()
+            .unwrap_or_default()
+            .trim();
+        let clean = crate::merchants::clean_purpose(first);
+        if clean.is_empty() {
+            first.into()
+        } else {
+            clean
+        }
+    } else if clean_purpose.is_empty() {
+        purpose.to_string()
+    } else {
+        clean_purpose.to_string()
+    };
+    if text.trim().to_lowercase() == counterparty.trim().to_lowercase() {
+        return String::new();
+    }
+    text
 }
 
 /// Excel CSV (UTF-8 BOM, semicolon, decimal comma, CRLF).

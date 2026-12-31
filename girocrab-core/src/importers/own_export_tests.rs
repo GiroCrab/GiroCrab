@@ -32,6 +32,10 @@ fn add(v: &Vault, account: i64, texts: [&str; 3], date: &str, cents: i64) -> i64
 }
 
 fn export(v: &Vault, account: i64, iban: bool) -> Vec<u8> {
+    export_with(v, account, iban, Default::default())
+}
+
+fn export_with(v: &Vault, account: i64, iban: bool, order: BookingCsvRequest) -> Vec<u8> {
     let request = BookingCsvRequest {
         filter: BookingFilter {
             account_ids: vec![account],
@@ -48,7 +52,7 @@ fn export(v: &Vault, account: i64, iban: bool) -> Vec<u8> {
             daily_balance: iban,
         },
         current_balance: iban,
-        ..Default::default()
+        ..order
     };
     v.export_booking_csv(request).unwrap().text.into_bytes()
 }
@@ -70,7 +74,7 @@ fn content(v: &Vault) -> Vec<String> {
 #[test]
 fn an_unchanged_export_finds_every_booking_again() {
     let (_dir, v, id) = vault();
-    let shop = add(
+    add(
         &v,
         id,
         ["REWE SAGT DANKE 1234", "", "Karte 1\nZeile 2"],
@@ -92,7 +96,7 @@ fn an_unchanged_export_finds_every_booking_again() {
         -70_000,
     );
     add(&v, id, ["", "", "+Zinsen\nzweite Zeile"], "2026-01-04", 12);
-    add(&v, id, ["=Laden", "", "Einkauf"], "2026-01-05", -900);
+    let shop = add(&v, id, ["=Laden", "", "Einkauf"], "2026-01-05", -900);
     {
         let db = v.db().unwrap();
         db.execute(
@@ -132,17 +136,7 @@ fn the_lines_of_a_split_booking_are_one_booking() {
     let (_dir, v, id) = vault();
     let split = add(&v, id, ["Markt", "", "Einkauf"], "2026-01-02", -3_000);
     add(&v, id, ["Markt", "", "Einkauf"], "2026-01-02", -1_000);
-    {
-        let db = v.db().unwrap();
-        for (at, cents) in [-1_000, -2_000].into_iter().enumerate() {
-            db.execute(
-                "INSERT INTO transaction_splits(uuid, transaction_id, position, amount_cents, note)
-                 VALUES (?1, ?2, ?3, ?4, '')",
-                rusqlite::params![format!("part-{at}"), split, at as i64, cents],
-            )
-            .unwrap();
-        }
-    }
+    split_into(&v, split, &[-1_000, -2_000]);
     let data = export(&v, id, false);
     let r = v
         .import_moneymoney_data(data, "export.csv".into(), Some(id), true, true)
@@ -191,4 +185,134 @@ fn other_exports_keep_their_columns() {
     assert_eq!(rows[0].iban, IBAN);
     assert_eq!(rows[0].bic, "BYLADEM1001");
     assert_eq!(rows[0].category_path(), ["Haus", "Garten"]);
+}
+
+fn categorise(v: &Vault, booking: i64, name: &str) {
+    let db = v.db().unwrap();
+    db.execute("INSERT INTO categories(name) VALUES (?1)", [name])
+        .unwrap();
+    db.execute(
+        "UPDATE transactions SET category_id = last_insert_rowid(), category_source = 'rule', note = ?2
+          WHERE id = ?1",
+        rusqlite::params![booking, name],
+    )
+    .unwrap();
+}
+
+fn import(v: &Vault, account: i64, data: Vec<u8>) -> u32 {
+    v.import_moneymoney_data(data, "export.csv".into(), Some(account), true, true)
+        .unwrap()
+        .imported
+}
+
+/// Lines of the export's shape, all of one day.
+fn file(lines: &[(&str, &str, &str)]) -> Vec<u8> {
+    let mut text = String::from("Datum;Konto;Name;Verwendungszweck;Kategorie;Betrag;Währung\r\n");
+    for (name, purpose, amount) in lines {
+        text.push_str(&format!(
+            "2026-01-02;Haushalt;{name};{purpose};;{amount};EUR\r\n"
+        ));
+    }
+    text.into_bytes()
+}
+
+#[test]
+fn another_purpose_is_another_booking() {
+    for only_new in [false, true] {
+        let (_dir, v, id) = vault();
+        add(&v, id, ["Max", "", "Essen"], "2026-01-02", -5_000);
+        let mut lines = vec![("Max", "Kino", "-50,00")];
+        if !only_new {
+            lines.push(("Max", "Essen", "-50,00"));
+        }
+        assert_eq!(import(&v, id, file(&lines)), 1);
+        let stored = content(&v);
+        assert_eq!(stored.len(), 2);
+        assert!(
+            stored[0].contains("|Essen|") && stored[1].contains("|Kino|"),
+            "{stored:?}"
+        );
+    }
+}
+
+#[test]
+fn a_first_line_does_not_take_the_booking_of_a_whole_purpose() {
+    let (_dir, v, id) = vault();
+    add(&v, id, ["Max", "", "Essen\nmit Anna"], "2026-01-02", -5_000);
+    let lines = [
+        ("Max", "Essen", "-50,00"),
+        ("Max", "Essen mit Anna", "-50,00"),
+    ];
+    assert_eq!(import(&v, id, file(&lines)), 1);
+    let stored = content(&v);
+    assert!(stored[1].contains("|Essen|"), "{stored:?}");
+}
+
+#[test]
+fn bookings_exported_alike_never_swap_their_category() {
+    for (newest_first, first_line_only) in [(false, true), (true, true), (true, false)] {
+        let (_dir, v, id) = vault();
+        for (n, text) in ["Einkauf\nBeleg 1", "Einkauf\nBeleg 2"]
+            .into_iter()
+            .enumerate()
+        {
+            let booking = add(&v, id, ["Markt", "", text], "2026-01-02", -1_000);
+            categorise(&v, booking, &format!("Kategorie {n}"));
+        }
+        let before = content(&v);
+        let order = BookingCsvRequest {
+            newest_first,
+            first_line_only,
+            ..Default::default()
+        };
+        assert_eq!(import(&v, id, export_with(&v, id, false, order)), 0);
+        assert_eq!(content(&v), before, "newest first: {newest_first}");
+    }
+}
+
+#[test]
+fn bookings_that_differ_only_in_their_reference_are_both_found() {
+    let (_dir, v, id) = vault();
+    for reference in ["REF-A", "REF-B"] {
+        // the purpose still names the reference of an older import
+        let booking = add(
+            &v,
+            id,
+            ["Max", IBAN, "Rate EREF: ALT-1"],
+            "2026-01-02",
+            -1_000,
+        );
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE transactions SET end_to_end_id = ?2 WHERE id = ?1",
+                rusqlite::params![booking, reference],
+            )
+            .unwrap();
+    }
+    for iban in [false, true] {
+        assert_eq!(import(&v, id, export(&v, id, iban)), 0);
+    }
+}
+
+/// An export filtered by a category can hold one part of a split booking. Nothing tells it from
+/// a payment of its own, so it stays a visible new booking.
+#[test]
+fn a_single_part_of_a_split_booking_is_not_swallowed() {
+    let (_dir, v, id) = vault();
+    let split = add(&v, id, ["Markt", "", "Einkauf"], "2026-01-02", -3_000);
+    split_into(&v, split, &[-1_000, -2_000]);
+    assert_eq!(import(&v, id, file(&[("Markt", "Einkauf", "-10,00")])), 1);
+}
+
+fn split_into(v: &Vault, booking: i64, parts: &[i64]) {
+    let db = v.db().unwrap();
+    for (at, cents) in parts.iter().enumerate() {
+        db.execute(
+            "INSERT INTO transaction_splits(uuid, transaction_id, position, amount_cents, note)
+             VALUES (?1, ?2, ?3, ?4, '')",
+            rusqlite::params![format!("part-{at}"), booking, at as i64, cents],
+        )
+        .unwrap();
+    }
 }

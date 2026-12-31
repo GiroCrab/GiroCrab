@@ -9,7 +9,10 @@ use rusqlite::Connection;
 
 use super::moneymoney_import::{Field, MmRow};
 use crate::error::CoreResult;
-use crate::merchants::MerchantRules;
+use crate::export::csv_purpose;
+use crate::iban::normalize_iban;
+use crate::merchants::{MerchantRules, clean_purpose};
+use crate::text::clean_bank_text;
 
 /// The columns in the order the export writes them; `true` = always there.
 const COLUMNS: [(&str, bool); 14] = [
@@ -79,29 +82,71 @@ impl Layout {
 
 /// A booking of the target account as the export would write it.
 struct Stored {
-    shown_name: String,
+    /// As the list shows it, and as stored (merchant recognition was off).
+    names: [String; 2],
+    /// For each of `names`, the whole purpose and only its first line.
+    whole: [String; 2],
+    first_line: [String; 2],
     name: String,
     iban: String,
     purpose: String,
+    end_to_end: String,
     currency: String,
     amount_cents: i64,
     parts: Vec<i64>,
+    deleted: bool,
+    used: bool,
 }
 
 impl Stored {
-    fn wrote(&self, row: &MmRow) -> bool {
-        self.shown_name == row.name
+    fn wrote(&self, row: &MmRow, first_line: bool) -> bool {
+        let same_iban = normalize_iban(&self.iban) == row.iban;
+        let purposes = if first_line {
+            &self.first_line
+        } else {
+            &self.whole
+        };
+        purposes.contains(&row.purpose)
             && self.currency.eq_ignore_ascii_case(&row.currency)
-            && (row.iban.is_empty() || crate::iban::normalize_iban(&self.iban) == row.iban)
+            && if row.iban.is_empty() {
+                self.names.contains(&row.name)
+            } else {
+                same_iban
+            }
+    }
+
+    /// How many of `rows` are this booking, from the first one on: one, or one per part.
+    fn lines(&self, rows: &[MmRow]) -> Option<usize> {
+        let text = |r: &MmRow| {
+            let own = (&r.booking_date, &r.name, &r.iban, &r.purpose);
+            let first = &rows[0];
+            own == (
+                &first.booking_date,
+                &first.name,
+                &first.iban,
+                &first.purpose,
+            )
+        };
+        let split = !self.parts.is_empty()
+            && rows.len() >= self.parts.len()
+            && rows
+                .iter()
+                .zip(&self.parts)
+                .all(|(r, cents)| r.amount_cents == *cents && text(r));
+        if split {
+            return Some(self.parts.len());
+        }
+        (rows[0].amount_cents == self.amount_cents).then_some(1)
     }
 }
 
 /// Gives the rows of an own export the stored texts of the booking in `target` they were written
 /// from, and joins the lines of a split booking, so that the import finds each booking again.
-/// Rows without such a booking and other formats pass unchanged.
+/// Name and purpose have to be the exported ones: a row without such a booking stays as it is
+/// and becomes a new one, since a booking twice is seen and a lost one is not.
 pub(super) fn restore_stored(
     conn: &Connection,
-    rows: Vec<MmRow>,
+    mut rows: Vec<MmRow>,
     target: Option<i64>,
     merchants: &MerchantRules,
 ) -> CoreResult<Vec<MmRow>> {
@@ -109,56 +154,60 @@ pub(super) fn restore_stored(
         return Ok(rows);
     };
     let mut stored = stored_by_day(conn, id, &rows, merchants)?;
-    let mut out = Vec::with_capacity(rows.len());
-    let mut rows = rows.as_slice();
-    while let [row, rest @ ..] = rows {
-        rows = rest;
-        let mut row = row.clone();
-        let day = stored.get_mut(&row.booking_date);
-        // each stored booking once: two equal payments of a day stay two
-        if let Some(day) = day.filter(|_| row.own_export)
-            && let Some(at) = day.iter().position(|s| {
-                s.wrote(&row)
-                    && if s.parts.is_empty() {
-                        s.amount_cents == row.amount_cents
-                    } else {
-                        s.parts[0] == row.amount_cents && lines_of(&row, rest, &s.parts[1..])
-                    }
-            })
-        {
-            let s = day.remove(at);
-            if !s.parts.is_empty() {
-                // the booking here keeps its parts with their categories and notes
-                rows = &rest[s.parts.len() - 1..];
-                row.amount_cents = s.amount_cents;
+    let mut joined = vec![false; rows.len()];
+    // The whole purposes of all rows first: a first line can be the whole purpose of another one.
+    for first_line in [false, true] {
+        for i in 0..rows.len() {
+            if joined[i] || !rows[i].own_export {
+                continue;
+            }
+            let Some(day) = stored.get_mut(&rows[i].booking_date) else {
+                continue;
+            };
+            // up to the next line that belongs to a booking already
+            let end = (i..rows.len())
+                .find(|&n| joined[n] || !rows[n].own_export)
+                .unwrap_or(rows.len());
+            let mut hit: Option<(usize, usize)> = None;
+            let mut alike = 0;
+            for (n, s) in day.iter().enumerate() {
+                if !s.wrote(&rows[i], first_line) {
+                    continue;
+                }
+                let Some(lines) = s.lines(&rows[i..end]) else {
+                    continue;
+                };
+                alike += usize::from(!s.deleted);
+                if !s.used && hit.is_none_or(|(_, most)| lines > most) {
+                    hit = Some((n, lines));
+                }
+            }
+            let Some((n, lines)) = hit else { continue };
+            let (s, row) = (&mut day[n], &mut rows[i]);
+            s.used = true;
+            // The parts here keep their categories and notes. Of several bookings the export
+            // writes alike, nothing tells whose they are.
+            if lines > 1 || !s.parts.is_empty() || alike > 1 {
                 row.category.clear();
                 row.category_parts.clear();
                 row.note.clear();
             }
-            (row.name, row.iban, row.purpose) = (s.name, s.iban, s.purpose);
+            row.amount_cents = s.amount_cents;
+            row.name.clone_from(&s.name);
+            row.iban.clone_from(&s.iban);
+            row.purpose.clone_from(&s.purpose);
+            row.end_to_end.clone_from(&s.end_to_end);
+            row.own_export = false;
+            joined[i + 1..i + lines].fill(true);
         }
-        out.push(row);
     }
-    Ok(out)
+    let mut joined = joined.into_iter();
+    rows.retain(|_| !joined.next().unwrap_or(false));
+    Ok(rows)
 }
 
-/// Whether the lines after `first` are the other `parts` of the same booking.
-fn lines_of(first: &MmRow, rest: &[MmRow], parts: &[i64]) -> bool {
-    rest.len() >= parts.len()
-        && rest.iter().zip(parts).all(|(r, cents)| {
-            r.amount_cents == *cents
-                && (&r.booking_date, &r.name, &r.iban, &r.purpose)
-                    == (
-                        &first.booking_date,
-                        &first.name,
-                        &first.iban,
-                        &first.purpose,
-                    )
-        })
-}
-
-/// The bookings of the account on the days of `rows`, deleted ones included: they are not
-/// imported again either.
+/// The bookings of the account on the days of `rows`, deleted ones last: they are not imported
+/// again either.
 fn stored_by_day(
     conn: &Connection,
     account: i64,
@@ -176,9 +225,11 @@ fn stored_by_day(
     while let Some(r) = found.next()? {
         parts.entry(r.get(0)?).or_default().push(r.get(1)?);
     }
+    let read = |text: &str| clean_bank_text(text.replace(['\r', '\n'], " ").trim());
     let mut out: HashMap<String, Vec<Stored>> = HashMap::new();
     let mut q = conn.prepare(
-        "SELECT id, booking_date, counterparty, counterparty_iban, purpose, currency, amount_cents
+        "SELECT id, booking_date, counterparty, counterparty_iban, purpose, currency, amount_cents,
+                end_to_end_id, deleted_ms IS NOT NULL
            FROM transactions WHERE account_id = ?1 ORDER BY deleted_ms IS NOT NULL, id",
     )?;
     let mut found = q.query([account])?;
@@ -189,15 +240,28 @@ fn stored_by_day(
         }
         let (name, purpose): (String, String) = (r.get(2)?, r.get(4)?);
         let shown = merchants.resolve(&name, &purpose).name;
-        let shown = if shown.is_empty() { &name } else { &shown };
+        let shown = if shown.is_empty() {
+            name.clone()
+        } else {
+            shown
+        };
+        let clean = clean_purpose(&purpose);
+        let written = |first_line| {
+            [&shown, &name].map(|n| read(&csv_purpose(&purpose, &clean, n, first_line)))
+        };
         out.entry(day).or_default().push(Stored {
-            shown_name: crate::text::clean_bank_text(shown.trim()),
-            name,
+            whole: written(false),
+            first_line: written(true),
+            names: [read(&shown), read(&name)],
             iban: r.get(3)?,
-            purpose,
             currency: r.get(5)?,
             amount_cents: r.get(6)?,
+            end_to_end: r.get(7)?,
+            deleted: r.get(8)?,
             parts: parts.remove(&booking).unwrap_or_default(),
+            used: false,
+            name,
+            purpose,
         });
     }
     Ok(out)

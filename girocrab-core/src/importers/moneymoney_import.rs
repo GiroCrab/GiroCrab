@@ -68,7 +68,8 @@ pub struct MmRow {
     /// The export may mix currencies of one login ([`super::account_export`]): into an account
     /// go only the rows of its currency.
     pub(crate) one_currency_only: bool,
-    /// From GiroCrab's own CSV export ([`super::own_export`]).
+    /// From GiroCrab's own CSV export, and no booking of the target was found for it
+    /// ([`super::own_export`]): it is new, never one that merely looks alike.
     pub(crate) own_export: bool,
     /// Parts of a split booking (database import, #877): the row is stored as a
     /// GiroCrab split booking. Empty = no split.
@@ -1329,8 +1330,12 @@ fn match_unused<R: Borrow<MmRow>>(
         &|e| e2e_key(&e.booking_date, e.amount_cents, e.e2e.as_deref()),
     );
     pass(&|r| Some(r.fp()), &|e| Some(e.fp.clone()));
-    pass(&|r| Some(r.weak_fp()), &|e| Some(e.weak.clone()));
-    pass(&MmRow::named_fp, &|e| Some(e.named.clone()));
+    pass(&|r| (!r.own_export).then(|| r.weak_fp()), &|e| {
+        Some(e.weak.clone())
+    });
+    pass(&|r| r.named_fp().filter(|_| !r.own_export), &|e| {
+        Some(e.named.clone())
+    });
     match_folded_name(rows, existing, &mut out, used);
     match_bank_without_counterparty(rows, existing, &mut out, used);
     out
@@ -1353,7 +1358,7 @@ pub(crate) fn match_folded_name<R: Borrow<MmRow>>(
         }
         let row = rows[i].borrow();
         let (name, iban) = (fold(&row.name), norm(&row.iban));
-        if name.len() < 3 {
+        if name.len() < 3 || row.own_export {
             continue;
         }
         let hit = existing.iter().enumerate().position(|(j, e)| {
@@ -1488,6 +1493,9 @@ pub(crate) fn match_bank_without_counterparty<R: Borrow<MmRow>>(
             continue;
         }
         let row = rows[i].borrow();
+        if row.own_export {
+            continue;
+        }
         let (name, purpose) = (fold(&row.name), fold(&purpose_without_refs(&row.purpose)));
         // Neither side names a counterparty: only the purpose tells them apart,
         // so a shared prefix ("… Filiale A" / "… Filiale B") is not enough (#1995).
