@@ -69,6 +69,36 @@ Fenster und Hinweise.
   warten, bis ein gerade laufender automatischer Abruf fertig und sein Bankdialog beendet ist.
   „Alle abbrechen“ beendet auch ihn.
 
+## Ein weiterer Abruf, während schon einer läuft
+
+Es läuft immer nur ein Abruf, denn alle teilen sich ein TAN-Fenster (#4388). Das gilt für jeden
+Weg: Einstellungen, „Speichern & abrufen“, Seitenleiste, neuer Bankzugang, „Neu verbinden“.
+
+- Ein weiterer Zugang wartet, bis der laufende fertig ist. Ein Hinweis sagt es: „<Name> wird
+  abgerufen, sobald der laufende Abruf fertig ist.“ Nach seiner PIN wird erst gefragt, wenn er
+  an der Reihe ist.
+- Läuft „Alle abrufen“, kommt er ans Ende der Liste und steht dort als „Wartet“. Einen Zugang,
+  der im Lauf noch wartet oder schon abgerufen ist, holt der Lauf nur einmal. Einen
+  übersprungenen oder fehlgeschlagenen holt er am Ende noch einmal. „Alle abbrechen“ beendet
+  auch diese Wünsche.
+- „Alle abrufen“ beginnt nicht, solange ein einzelner Abruf läuft, nach seiner PIN fragt oder
+  ein weiterer wartet.
+- Außerhalb eines Laufs können mehrere warten. Sie folgen in der Reihenfolge der Klicks, auch
+  Umsätze und Kontoauszüge desselben Zugangs. Derselbe Knopf zweimal zählt einmal. Die PIN im
+  offenen Fenster gilt nur für den Abruf, der nach ihr gefragt hat.
+  „Abbrechen“ beendet nur den Abruf, dessen Fenster offen ist. Der nächste kommt, sobald
+  die Sitzung bei der Bank beendet ist, nach einem Fehler, sobald die Meldung geschlossen ist.
+  „Eigene Registrierung eintragen …“ in dieser Meldung beendet auch die wartenden Abrufe.
+- „Erneut versuchen“ holt dasselbe noch einmal: auch Kontoauszüge, Postbox oder ein einzelnes Konto.
+  Im Fenster eines beendeten Laufs beginnt der Lauf nicht neu, solange ein solcher Wunsch wartet, ein
+  einzelner Abruf nach seiner PIN fragt oder die Sitzung eines abgebrochenen noch schließt: Der Zugang
+  kommt einzeln danach, und der Hinweis von oben sagt es.
+- Ein zweiter Klick auf den Zugang, der gerade abgerufen wird, startet keinen zweiten Abruf.
+- Eine TAN, eine Statusabfrage, „TAN auslassen“ und „Abbrechen“ gehen nur an den Abruf, der
+  gefragt hat. Jede neue Frage beginnt mit einem leeren Feld.
+- Advanzia hat ein eigenes Fenster und eine eigene Anmeldung: Andere Abrufe warten nicht darauf.
+  „Anmelden & Abrufen“ in den Einstellungen eines Portals öffnet dessen Browser-Fenster ohne zu warten.
+
 ## Was es ersetzt
 
 Pro Zugang gibt es keinen Hinweis (Toast) mehr. Auch der Sammelhinweis „Übersprungen: …“

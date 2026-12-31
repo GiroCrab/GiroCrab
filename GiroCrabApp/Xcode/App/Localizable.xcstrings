@@ -528,6 +528,17 @@
         }
       }
     },
+    "%@ wird abgerufen, sobald der laufende Abruf fertig ist." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ will be fetched as soon as the running fetch is done."
+          }
+        }
+      }
+    },
     "%@ zum Vorjahr" : {
       "extractionState" : "manual",
       "localizations" : {

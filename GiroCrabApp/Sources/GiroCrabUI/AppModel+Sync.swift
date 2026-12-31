@@ -9,8 +9,15 @@ extension AppModel {
     /// and allows this login; otherwise explains why not. Without `targets` it goes on with
     /// those in the model (a retry, an answered prompt).
     func requestSync(_ connection: BankConnection, selectedAccountID: Int64? = nil, targets: SyncTargets? = nil) {
-        // kept here: another request may replace those in the model before this one starts
-        let targets = targets ?? syncTargets
+        // kept here: another request may replace those in the model before this one starts,
+        // and while a fetch runs they are that one's
+        var asked = targets ?? (syncingConnectionID == nil ? syncTargets : SyncTargets())
+        if let selectedAccountID {
+            let ownFlow = connection.connector == .advanzia && !isDemo && !Self.isMagicDemoLogin(connection.loginName)
+            asked = ownFlow ? SyncTargets(advanziaAccountID: selectedAccountID)
+                : SyncTargets(syncAccountID: selectedAccountID, strictConnectionID: connection.id)
+        }
+        let targets = asked
         // iOS: the main view presents what a sync asks or reports (PIN, TAN, setup form,
         // browser login, error), and none of it can appear over the Einstellungen sheet
         // (#1831). Close the sheet; the sync starts once it is gone.
@@ -27,29 +34,37 @@ extension AppModel {
             showSettings = false
             return
         }
+        // Not open in the run that goes on (left out, failed or not part of it): into its queue at once, so that
+        // "Alle abbrechen" ends it like the others. The policy is checked when it is its turn.
+        let inRun = syncRunActive
+        if inRun, syncRun?.entries.first(where: { $0.connectionID == connection.id })?.isOpen != true {
+            if !refusesFetch(connection) { _ = waitsForBankDialog(connection, targets) }
+            return
+        }
         // A login of a run waits here for the policy check: "Alle abbrechen", a lock or a
         // closed window meanwhile must not start it afterwards (#2055 review).
-        let generation = syncGeneration, inRun = syncRunActive
-        let runGeneration = inRun && syncRun?.contains(connection.id) == true ? generation : nil
+        let generation = syncGeneration
+        let runGeneration = inRun ? generation : nil
         let currentVaultRevision = vaultRevision
         let stillWanted = { [self] in
             // locked or another vault meanwhile: the ids may name another login or account there.
             // A run keeps its queue (dropWaitingSync), so it goes on; a lock ends it below.
             guard vaultRevision == currentVaultRevision || runGeneration != nil else { return false }
-            // a run that began meanwhile fetches its logins whole and takes none from outside
-            return !syncRunActive || inRun
+            // a run that began meanwhile fetches its logins whole; any other login comes after them
+            return !syncRunActive || inRun || syncRun?.contains(connection.id) == false
         }
         startFetch(connection, if: stillWanted) { [self] in
-            if let selectedAccountID {
+            // behind a fetch or prompt that began meanwhile it waits like any other request
+            if let selectedAccountID, syncRun != nil || (syncingConnectionID == nil && promptedLogin == nil) {
                 guard let selected = selectedAccountForSync, selected.id == selectedAccountID,
-                      selected.connectionId == connection.id else { return }
+                      selected.connectionId == connection.id else { return resumeAfterScheduledSync() }
             }
             if let runGeneration {
                 guard syncGeneration == runGeneration,
                       let status = syncRun?.status(of: connection.id), status == .waiting || status == .running
                 else { return }
             }
-            if waitsForBankDialog(connection, targets, askedAt: generation) { return }
+            if waitsForBankDialog(connection, targets) { return }
             if let gate = bankingGate(for: connection) {
                 if syncingConnectionID == nil { clearSyncTargets() }  // else those of the running sync
                 if syncRunActive {
@@ -69,16 +84,11 @@ extension AppModel {
                 }
                 return
             }
-            if let selectedAccountID {
-                clearSyncTargets()
-                if connection.connector != .advanzia || isDemo || Self.isMagicDemoLogin(connection.loginName) {
-                    syncAccountID = selectedAccountID
-                    strictAccountSyncConnectionID = connection.id
-                }
-            } else if syncingConnectionID == nil {  // a running sync still needs its own for its result
-                syncTargets = targets  // startSync drops one that is not of exactly this login
+            if syncingConnectionID == nil {  // a running sync still needs its own for its result
+                // a run fetches every login whole; startSync drops one that is not of exactly this login
+                syncTargets = syncRunActive ? SyncTargets() : targets
             }
-            requestSyncChecked(connection, selectedAccountID: selectedAccountID)
+            requestSyncChecked(connection, advanziaAccountID: targets.advanziaAccountID)
         }
     }
 
@@ -92,7 +102,7 @@ extension AppModel {
         fetchesStarting += 1
         withFreshBankingPolicy { [self] in
             fetchesStarting -= 1
-            if stillWanted(), !refused() { action() }
+            if stillWanted(), !refused() { action() } else if !syncRunActive { resumeAfterScheduledSync() }
         }
     }
 
@@ -139,7 +149,7 @@ extension AppModel {
         }
     }
 
-    private func requestSyncChecked(_ connection: BankConnection, selectedAccountID: Int64? = nil) {
+    private func requestSyncChecked(_ connection: BankConnection, advanziaAccountID: Int64? = nil) {
         syncRun?.start(connection.id)
         // a new attempt: an import an earlier browser window reported does not count for it
         syncRunBrowserImports[connection.id] = nil
@@ -168,7 +178,8 @@ extension AppModel {
                 syncNextInQueue()
                 return
             }
-            startAdvanzia(connection, refreshAccountID: selectedAccountID)
+            startAdvanzia(connection, refreshAccountID: advanziaAccountID)
+            resumeAfterScheduledSync()
             return
         }
         // Finpension: no sync, the export file is imported from the connection's sheet.
@@ -229,7 +240,6 @@ extension AppModel {
     /// "Abrufen" of a login: all its accounts, also after an earlier
     /// "<Konto> abrufen" of it ended in an error.
     func requestFullSync(_ connection: BankConnection) {
-        syncAccountID = nil
         requestSync(connection, targets: SyncTargets())
     }
 
@@ -495,8 +505,10 @@ extension AppModel {
 
     /// Runs `logins` one after another; read once the banking policy is fresh.
     private func requestSyncBatch(_ logins: @escaping @MainActor () -> [BankConnection]) {
-        // a batch waiting for its browser login keeps its queue: no second batch over it
-        guard syncingConnectionID == nil, syncRun == nil, portalBatchConnectionID == nil else { return }
+        // a batch waiting for its browser login keeps its queue: no second batch over it, and none over the prompt
+        // of a single fetch (⌘R works over a sheet) or the requests that wait: they would be lost
+        guard syncingConnectionID == nil, syncRun == nil, portalBatchConnectionID == nil,
+              promptedLogin == nil, syncQueue.isEmpty else { return }
         // iOS: the sync window cannot appear over the Einstellungen sheet (#1831)
         if showSettings {
             afterSettingsDismiss = { [weak self] in self?.requestSyncBatch(logins) }
@@ -505,7 +517,8 @@ extension AppModel {
         }
         refreshAssetPrices()
         startFetch(nil) { [self] in
-            guard syncingConnectionID == nil, syncRun == nil, portalBatchConnectionID == nil else { return }
+            guard syncingConnectionID == nil, syncRun == nil, portalBatchConnectionID == nil,
+                  promptedLogin == nil, syncQueue.isEmpty else { return }
             let batch = logins()
             // Logins the banking policy blocks are skipped; the window names them.
             let blocked = batch.filter { bankingGate(for: $0) != nil }
@@ -551,7 +564,7 @@ extension AppModel {
             syncRunBrowserImports[id] = nil
         }
         pollTask?.cancel()
-        let s = activeSession
+        let s = promptedFetch
         let givenUp = syncToGiveUp
         activeSession = nil
         activeChallenge = nil
@@ -586,6 +599,7 @@ extension AppModel {
         setupRequest = nil
         portalBatchConnectionID = nil  // closing the window below must not go on with the batch
         webLoginConnection = nil   // in a batch the Trade Republic login or a portal login
+        syncQueue = []
         cancelSync()
     }
 
@@ -639,10 +653,14 @@ extension AppModel {
     }
 
     /// The alert of a fetch outside a run: a request that waited is next once it is closed, or after the retry.
-    private func showSingleSyncError(_ title: String, _ message: String, retry: (@MainActor () -> Void)? = nil) {
+    func showSingleSyncError(_ title: String, _ message: String, retry: (@MainActor () -> Void)? = nil) {
         endSingleSync()
         showError(title, message, retry: retry)
-        if !syncQueue.isEmpty { errorOnClose = { [weak self] in self?.resumeAfterScheduledSync() } }
+        resumeOnceErrorIsClosed()
+    }
+
+    func resumeOnceErrorIsClosed() {
+        if !syncRunActive, !syncQueue.isEmpty { errorOnClose = { [weak self] in self?.resumeAfterScheduledSync() } }
     }
 
     /// Ends a run at once, its window included (lock, off to Settings).
@@ -672,7 +690,16 @@ extension AppModel {
         let over = run.isFinished
         let idle = over && syncingConnectionID == nil
         guard run.retry(id) else { return }
-        if over { syncQueue = [] }  // a login asked for outside the run (waitsForBankDialog)
+        // Like "Alle abrufen", a run does not start over a single fetch that asks for a PIN or still closes, nor over a
+        // request for statements, the Postbox or one account that waits: it would fetch that login whole. This one
+        // comes after it, outside the run.
+        if over, promptedLogin != nil || (idle && fetchesEnding > 0)
+            || syncQueue.contains(where: { queuedSyncTargets[$0.id]?.contains { $0 != SyncTargets() } == true }) {
+            requestFullSync(c)
+            return
+        }
+        // logins asked for outside the run (waitsForBankDialog) come with it
+        if over { syncQueue.removeAll { $0.id == id || !run.add($0.id, name: $0.displayName) } }
         syncRun = run
         syncRunActions[id] = nil
         syncRunBrowserImports[id] = nil
@@ -789,8 +816,14 @@ extension AppModel {
     }
 
     private func syncNextInQueue() {
+        if !syncRunActive { syncQueue.removeAll { waiting in !connections.contains { $0.id == waiting.id } } }  // deleted
         guard syncQueue.isEmpty else {
-            requestSync(syncQueue.removeFirst(), targets: syncRunActive ? SyncTargets() : queuedSyncTargets)
+            // outside a run an open prompt and a bank dialog that still closes come first: their end goes on here
+            if !syncRunActive, promptedLogin != nil || fetchesEnding > 0 { return }
+            let next = syncQueue.removeFirst()
+            var targets = SyncTargets()  // in a run every login whole
+            if !syncRunActive, queuedSyncTargets[next.id]?.isEmpty == false { targets = queuedSyncTargets[next.id]!.removeFirst() }
+            requestSync(next, targets: targets)
             return
         }
         // run over: the window stays with its summary until "Fertig"
@@ -799,30 +832,73 @@ extension AppModel {
         }
     }
 
-    /// One login at a time: behind the finished sync window a scheduled fetch can run (#1997), the
-    /// bank dialog of a login given up still closes, or another fetch began since `connection` was
-    /// asked for (`askedAt`, a `syncGeneration`). It is fetched after that one; a PIN typed
-    /// for it is not kept, but asked for again. The queue holds the logins of a run or this one, the
-    /// last asked for: the browser window of a login outside the run does not go on with the queue.
-    private func waitsForBankDialog(_ connection: BankConnection, _ targets: SyncTargets, askedAt: Int? = nil) -> Bool {
-        guard let current = syncingConnectionID,
-              quietSyncConnectionID == current || activeSession == nil || (askedAt ?? syncGeneration) != syncGeneration
-        else { return false }
-        if !syncRunActive {
-            syncQueue = [connection]
-            queuedSyncTargets = targets
-        } else if let status = syncRun?.status(of: connection.id), status == .waiting || status == .running,
-                  !syncQueue.contains(where: { $0.id == connection.id }) {
-            syncQueue.insert(connection, at: 0)
+    /// One login at a time, or a TAN typed for one bank could reach another (#4388): while a fetch runs, still
+    /// closes its bank dialog or asks for a PIN, `connection` is fetched after it. A PIN typed for it is not kept,
+    /// but asked for again. "Alle abrufen" takes a login it does not have in at its end, whole and visible in its window.
+    private func waitsForBankDialog(_ connection: BankConnection, _ targets: SyncTargets) -> Bool {
+        let queued = syncQueue.contains { $0.id == connection.id }
+        let status = syncRunActive ? syncRun?.status(of: connection.id) : nil
+        // taken from the queue of the run, or its prompt was answered
+        let itsTurn = !queued && (status == .waiting || status == .running)
+        // Outside a run a cancelled fetch still closes its bank dialog. A scheduled one asks nothing and starts beside
+        // it, and an answered prompt keeps its PIN.
+        let isClosing = fetchesEnding > 0 && quietSyncConnectionID != connection.id && promptedLogin == nil
+        // an open prompt is for the fetch it was opened for, not for something else of the same login
+        let isPrompted = promptedLogin.map { $0.id == connection.id && targets == syncTargets } ?? true
+        let isNext = syncRunActive ? itsTurn : !isClosing && isPrompted
+        if syncingConnectionID == nil, isNext {
+            if !syncRunActive { dropWaiting(connection, targets) }
+            return false
         }
+        if runningFetchBrings(targets, of: connection) { return true }
+        if syncRunActive {
+            if itsTurn { syncQueue.insert(connection, at: 0) }
+            guard syncRun?.add(connection.id, name: connection.displayName) == true else { return true }
+            syncRunActions[connection.id] = nil  // those of its failure
+            syncQueue.append(connection)
+        } else {
+            if syncQueue.isEmpty { queuedSyncTargets = [:] }  // of requests that were dropped
+            // the same button twice is one fetch, statements and the bookings are two
+            if queuedSyncTargets[connection.id]?.contains(targets) != true {
+                queuedSyncTargets[connection.id, default: []].append(targets)
+                syncQueue.append(connection)
+            }
+        }
+        showToast(String(localized: "\(connection.displayName) wird abgerufen, sobald der laufende Abruf fertig ist."),
+                  hiding: [connection.displayName], notice: true)
         return true
+    }
+
+    /// It starts now: the same button clicked before, which still waits (an alert is open), is not another fetch.
+    private func dropWaiting(_ connection: BankConnection, _ targets: SyncTargets) {
+        guard let nth = queuedSyncTargets[connection.id]?.firstIndex(of: targets) else { return }
+        let places = syncQueue.indices.filter { syncQueue[$0].id == connection.id }
+        guard places.indices.contains(nth) else { return }  // of requests that were dropped
+        queuedSyncTargets[connection.id]?.remove(at: nth)
+        syncQueue.remove(at: places[nth])
+    }
+
+    /// A second click on the same button: no second login at the bank. A scheduled fetch leaves out what needs an
+    /// approval, and one that was given up or began in another vault brings nothing.
+    private func runningFetchBrings(_ targets: SyncTargets, of connection: BankConnection) -> Bool {
+        syncingConnectionID == connection.id && quietSyncConnectionID == nil && fetchGeneration == syncGeneration
+            && syncVaultRevision == vaultRevision && (syncRunActive || syncTargets == targets)
+    }
+
+    /// The login asked for its PIN, missing settings or browser login: its fetch comes once that is answered.
+    var promptedLogin: BankConnection? { pendingLogin?.connection ?? setupRequest?.connection ?? webLoginConnection }
+
+    /// The sheet of such a prompt is gone, answered or not (its `onDismiss`): a login that waited is next, unless
+    /// the answered one still waits for the banking policy or failed at once. Its end or its alert goes on with the queue.
+    func loginPromptDismissed() {
+        if !syncRunActive, fetchesStarting == 0, errorOnClose == nil { resumeAfterScheduledSync() }
     }
 
     /// After a scheduled fetch, or one that failed or was cancelled: a login asked for while it ran
     /// is next, unless another one runs (its end goes on with the queue). Without one nothing
     /// is left to do; the end of a finished run was announced already.
     private func resumeAfterScheduledSync() {
-        if syncingConnectionID == nil, !syncQueue.isEmpty { syncNextInQueue() }
+        if syncingConnectionID == nil, promptedLogin == nil, !syncQueue.isEmpty { syncNextInQueue() }
     }
 
     /// "Abruf abgeschlossen: 4 abgerufen, 1 übersprungen, 0 fehlgeschlagen".
@@ -869,8 +945,11 @@ extension AppModel {
         quietSyncConnectionID == connection.id ? nil : account(accountID, of: connection)
     }
 
-    func startSync(_ connection: BankConnection, secret: String) {
-        guard let vault, !refusesFetch(connection), !waitsForBankDialog(connection, syncTargets) else { return }
+    func startSync(_ connection: BankConnection, secret: String, targets: SyncTargets? = nil) {
+        // while a fetch runs those in the model are that one's
+        let asked = targets ?? (syncingConnectionID == nil ? syncTargets : SyncTargets())
+        guard let vault, !refusesFetch(connection), !waitsForBankDialog(connection, asked) else { return }
+        syncTargets = asked
         if connection.connector == .advanzia, !isDemo, !Self.isMagicDemoLogin(connection.loginName) {
             startAdvanzia(connection); return
         }
@@ -901,6 +980,7 @@ extension AppModel {
         syncVaultRevision = vaultRevision
         syncGeneration &+= 1
         let generation = syncGeneration
+        fetchGeneration = generation
         Task {
             guard syncGeneration == generation else { return }  // cancelled before it began: no session for it
             var started: SyncSession?
@@ -975,6 +1055,7 @@ extension AppModel {
                 quietSyncConnectionID = nil
                 let s = activeSession
                 activeSession = nil
+                syncGeneration &+= 1
                 let generation = syncGeneration
                 // as in skipCurrentSync: the bank dialog ends before the next login starts
                 Task {
@@ -992,7 +1073,7 @@ extension AppModel {
         switch step {
         case .needsChallenge(let c):
             activeChallenge = ActiveChallenge(connection: connection, challenge: c, waiting: false,
-                                              canSkipOrder: activeSession?.isFetching() ?? false)
+                                              canSkipOrder: activeSession?.isFetching() ?? false, session: activeSession)
             if c.kind == .decoupledPush || c.kind == .progress { schedulePoll(connection: connection, interval: c.pollIntervalSeconds) }
         case .stillWaiting(let c):
             // Never carry the login deadline into a new approval or the fetch (#2660).
@@ -1000,7 +1081,7 @@ extension AppModel {
             if activeChallenge?.canSkipOrder != fetching || activeChallenge?.challenge.kind != c.kind
                 || activeChallenge?.challenge.title != c.title || activeChallenge?.challenge.methodName != c.methodName {
                 activeChallenge = ActiveChallenge(connection: connection, challenge: c, waiting: true,
-                                                  canSkipOrder: fetching)
+                                                  canSkipOrder: fetching, session: activeSession)
             } else {
                 activeChallenge?.challenge = c  // progress steps bring a new text
                 activeChallenge?.polling = false
@@ -1117,6 +1198,7 @@ extension AppModel {
             activeChallenge?.pollDeadline = ContinuousClock.now + .seconds(Int(seconds))
         }
         let wake = login ? activeChallenge?.nextPoll(at: ContinuousClock.now) : nil
+        let asked = promptedFetch
         pollTask = Task { [weak self] in
             if let wake {
                 try? await Task.sleep(until: wake, clock: .continuous)
@@ -1135,7 +1217,7 @@ extension AppModel {
                 }
                 return
             }
-            guard let session = self.activeSession else { return }
+            guard let session = asked, self.promptedFetch === session else { return }
             if await self.expireApprovalIfNeeded(session) { return }
             if self.activeChallenge?.canSkipOrder == true { self.activeChallenge?.polling = true }
             do {
@@ -1190,7 +1272,7 @@ extension AppModel {
             }
             return
         }
-        guard let session = activeSession, let ch = activeChallenge else { return }
+        guard let session = promptedFetch, let ch = activeChallenge else { return }
         pollTask?.cancel()
         activeChallenge?.retrying = false
         activeChallenge?.busy = true
@@ -1211,7 +1293,7 @@ extension AppModel {
     /// "TAN auslassen" (#1730): leaves out the order the bank wants a TAN for during the
     /// fetch; the sync goes on with the rest and reports the order as a warning.
     func skipOrder() {
-        guard let session = activeSession, let ch = activeChallenge, ch.canSkipOrder, !ch.busy else { return }
+        guard let session = promptedFetch, let ch = activeChallenge, ch.canSkipOrder, !ch.busy else { return }
         pollTask?.cancel()
         activeChallenge?.busy = true
         activeChallenge?.error = nil
@@ -1231,6 +1313,9 @@ extension AppModel {
     /// the end of a fetch are for. Without a prompt it is the order: its approval may still come in the bank's app.
     private var promptedOrder: TransferSession? { activeChallenge?.forOrder == false ? nil : activeTransfer }
 
+    /// The same among fetches: the one that asked what is on screen, without a prompt the running one.
+    private var promptedFetch: (any SyncSessionDriving)? { activeChallenge?.session ?? activeSession }
+
     func cancelSync() {
         pollTask?.cancel()
         if let t = promptedOrder {
@@ -1243,7 +1328,7 @@ extension AppModel {
                 : String(localized: "Überweisung abgebrochen – es wurde nichts gesendet, solange die TAN nicht bestätigt wurde."))
             return
         }
-        let s = activeSession
+        let s = promptedFetch
         let givenUp = syncToGiveUp
         let message = String(localized: "Vom Benutzer abgebrochen")
         quietSyncConnectionID = nil
@@ -1251,9 +1336,9 @@ extension AppModel {
         activeChallenge = nil
         pendingLogin = nil
         clearSyncTargets()
-        // "Alle abbrechen": the window stays and shows the rest as skipped
-        syncQueue = []
+        // "Alle abbrechen": the window stays and shows the rest as skipped. Outside a run a login that waits is next.
         let inRun = syncRunActive
+        if inRun { syncQueue = [] }
         syncRun?.skipRemaining(reason: Self.syncRunCancelled)
         syncRunBrowserImports = [:]
         // The bank dialog of a login given up before still closes: whoever ended it goes on after it.
@@ -1262,10 +1347,11 @@ extension AppModel {
         let generation = syncGeneration
         guard inRun, s != nil else {
             syncingConnectionID = nil
-            fetchesEnding += 1
+            if s != nil { fetchesEnding += 1 }  // without a session there is nothing to wait for
             Task {
                 await self.end(s, givenUp, message: message)
-                self.fetchesEnding -= 1
+                if s != nil { self.fetchesEnding -= 1 }
+                if self.fetchesEnding == 0, !self.syncRunActive { self.resumeAfterScheduledSync() }
             }
             // no bank dialog to wait for (a PIN or setup prompt was open): the run is over now
             if inRun { syncNextInQueue() }
@@ -1393,9 +1479,10 @@ extension AppModel {
             resumeAfterScheduledSync()
             return
         }
+        let asked = syncTargets  // what a retry keeps to
         statementsAccountID = nil
         postboxConnectionID = nil
-        // syncAccountID stays: the retry and the prompts below keep to the account
+        // syncAccountID stays: the prompts below keep to the account
         syncingConnectionIDBeforeError = syncingConnectionID
         endFetchPrompt()
         activeSession = nil
@@ -1431,7 +1518,7 @@ extension AppModel {
            let conn = connections.first(where: { $0.id == syncingConnectionIDBeforeError }) {
             syncRun?.fail(conn.id, message: describe(error))
             // without the PIN: the window may keep these until "Fertig"; a retry asks for it the normal way
-            let alternatives = productIDAlternatives(for: conn, error: error, secret: nil)
+            let alternatives = productIDAlternatives(for: conn, error: error, secret: nil, targets: SyncTargets())
             syncRunActions[conn.id] = alternatives.isEmpty ? nil : alternatives
             syncNextInQueue()
             return
@@ -1455,7 +1542,7 @@ extension AppModel {
             // Never a setup form for the optional FinTS registration: it would be an empty,
             // seemingly mandatory field. Fall back to GiroCrab's registration (once), else offer the own ID.
             if let vault, recoverFromMissingProductID(vault) {
-                requestSync(conn)
+                requestSync(conn, targets: asked)
                 return
             }
             if syncRunActive {
@@ -1484,10 +1571,11 @@ extension AppModel {
         }
         if let conn = connections.first(where: { $0.id == syncingConnectionIDBeforeError }) {
             showSingleSyncError(String(localized: "Abruf von „\(conn.displayName)“ fehlgeschlagen"), describe(error)) { [weak self] in
-                guard let self, let c = self.connections.first(where: { $0.id == conn.id }) else { return }
-                self.requestSync(c)
+                guard let self else { return }
+                guard let c = self.connections.first(where: { $0.id == conn.id }) else { return self.resumeAfterScheduledSync() }
+                self.requestSync(c, targets: asked)
             }
-            errorAlternatives = productIDAlternatives(for: conn, error: error, secret: retrySecret)
+            errorAlternatives = productIDAlternatives(for: conn, error: error, secret: retrySecret, targets: asked)
         } else {
             showSingleSyncError(String(localized: "Abruf fehlgeschlagen"), describe(error))
         }
