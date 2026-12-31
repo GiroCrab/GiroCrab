@@ -371,27 +371,28 @@ fun BookingStreamScreen(
         Modifier.fillMaxSize().pointerInput(selectionActive, bookingIds) {
             if (!selectionActive) return@pointerInput
             awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                var dragging = false
-                var movedY = 0f
-                while (true) {
-                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                    if (!change.pressed) break
-                    movedY += change.positionChange().y
-                    if (!dragging && abs(movedY) > viewConfiguration.touchSlop) {
-                        dragging = true
-                        dragY = down.position.y
-                        selectBookingsBetween(down.position.y, down.position.y)
-                        dragSelecting = true
+                try {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    var dragging = false
+                    var movedY = 0f
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) break
+                        movedY += change.positionChange().y
+                        if (!dragging && abs(movedY) > viewConfiguration.touchSlop) {
+                            dragging = true
+                            dragY = down.position.y
+                            selectBookingsBetween(down.position.y, down.position.y)
+                            dragSelecting = true
+                        }
+                        if (dragging) {
+                            change.consume()
+                            dragY = change.position.y
+                            selectBookingsBetween(down.position.y, change.position.y)
+                        }
                     }
-                    if (dragging) {
-                        change.consume()
-                        dragY = change.position.y
-                        selectBookingsBetween(down.position.y, change.position.y)
-                    }
-                }
-                if (dragging) {
+                } finally {
                     dragSelecting = false
                     edgeScroll = 0f
                 }
@@ -608,6 +609,7 @@ fun BookingStreamScreen(
             docsOnly = docsOnly,
             transferOnly = transferOnly,
             scope = state.scope,
+            masked = state.privacyMode,
             paymentMethods = paymentMethods,
             accounts = data.accounts,
             groups = data.groups,
@@ -849,6 +851,7 @@ private fun BookingFilterDialog(
     docsOnly: Boolean,
     transferOnly: Boolean,
     scope: Scope,
+    masked: Boolean,
     paymentMethods: List<String>,
     accounts: List<Account>,
     groups: List<AccountGroup>,
@@ -856,24 +859,47 @@ private fun BookingFilterDialog(
     onReset: () -> Unit,
     onApply: (BookingFilterDraft) -> Unit,
 ) {
-    var dSearch by remember { mutableStateOf(search) }
-    var dRange by remember { mutableStateOf(range) }
-    var dDocsOnly by remember { mutableStateOf(docsOnly) }
-    var dTransferOnly by remember { mutableStateOf(transferOnly) }
-    var dUncategorized by remember { mutableStateOf(filter.uncategorizedOnly) }
-    var dScope by remember { mutableStateOf(scope) }
-    var dFrom by remember {
-        mutableStateOf(if (range == TimeRange.Custom) filter.from?.toString().orEmpty() else "")
+    val presetFrom = range.presetFrom(LocalDate.now())
+    val matchedRange = when {
+        range == TimeRange.Custom -> TimeRange.Custom
+        filter.from == presetFrom && filter.to == null -> range
+        filter.from == null && filter.to == null -> TimeRange.All
+        else -> TimeRange.Custom
     }
-    var dTo by remember {
-        mutableStateOf(if (range == TimeRange.Custom) filter.to?.toString().orEmpty() else "")
+    var dSearch by rememberSaveable { mutableStateOf(search) }
+    var dRange by rememberSaveable { mutableStateOf(matchedRange) }
+    var dDocsOnly by rememberSaveable { mutableStateOf(docsOnly) }
+    var dTransferOnly by rememberSaveable { mutableStateOf(transferOnly) }
+    var dUncategorized by rememberSaveable { mutableStateOf(filter.uncategorizedOnly) }
+    val scopeSaver = listSaver<Scope, String>(
+        save = { sc ->
+            when (sc) {
+                Scope.All -> listOf("all")
+                is Scope.Group -> listOf("group", sc.groupId)
+                is Scope.OneAccount -> listOf("account", sc.accountId)
+            }
+        },
+        restore = { parts ->
+            when (parts.firstOrNull()) {
+                "group" -> Scope.Group(parts.getOrElse(1) { "" })
+                "account" -> Scope.OneAccount(parts.getOrElse(1) { "" })
+                else -> Scope.All
+            }
+        },
+    )
+    var dScope by rememberSaveable(stateSaver = scopeSaver) { mutableStateOf(scope) }
+    var dFrom by rememberSaveable {
+        mutableStateOf(if (matchedRange == TimeRange.Custom) filter.from?.toString().orEmpty() else "")
     }
-    var dDirection by remember { mutableStateOf(filter.direction) }
-    var dPayment by remember { mutableStateOf(paymentMethod) }
-    var dStatus by remember { mutableStateOf(statusFilter) }
-    var dMin by remember { mutableStateOf(filter.minCents?.let { plainCentsOrEmpty(it) } ?: "") }
-    var dMax by remember { mutableStateOf(filter.maxCents?.let { plainCentsOrEmpty(it) } ?: "") }
-    var error by remember { mutableStateOf<String?>(null) }
+    var dTo by rememberSaveable {
+        mutableStateOf(if (matchedRange == TimeRange.Custom) filter.to?.toString().orEmpty() else "")
+    }
+    var dDirection by rememberSaveable { mutableStateOf(filter.direction) }
+    var dPayment by rememberSaveable { mutableStateOf(paymentMethod) }
+    var dStatus by rememberSaveable { mutableStateOf(statusFilter) }
+    var dMin by rememberSaveable { mutableStateOf(filter.minCents?.let { plainCentsOrEmpty(it) } ?: "") }
+    var dMax by rememberSaveable { mutableStateOf(filter.maxCents?.let { plainCentsOrEmpty(it) } ?: "") }
+    var error by rememberSaveable { mutableStateOf<String?>(null) }
     val directions = listOf(
         Direction.Any to "Alle",
         Direction.Income to "Einnahmen",
@@ -989,9 +1015,9 @@ private fun BookingFilterDialog(
                             onClick = { dScope = Scope.All },
                         )
                     }
-                    items(accounts, key = { it.id }) { account ->
+                    items(accounts, key = { "account:${it.id}" }) { account ->
                         CompactFilterChip(
-                            label = account.name,
+                            label = if (masked) "•••••" else account.name,
                             selected = dScope == Scope.OneAccount(account.id),
                             onClick = {
                                 dScope = if (dScope == Scope.OneAccount(account.id)) Scope.All
@@ -999,9 +1025,9 @@ private fun BookingFilterDialog(
                             },
                         )
                     }
-                    items(groups, key = { it.id }) { group ->
+                    items(groups, key = { "group:${it.id}" }) { group ->
                         CompactFilterChip(
-                            label = group.name,
+                            label = if (masked) "•••••" else group.name,
                             selected = dScope == Scope.Group(group.id),
                             onClick = {
                                 dScope = if (dScope == Scope.Group(group.id)) Scope.All
