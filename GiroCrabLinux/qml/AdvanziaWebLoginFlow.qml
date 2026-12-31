@@ -449,7 +449,10 @@ return 'unknown';`
                     if (typeof file?.pdf !== "string") { failed++; return download(pending, index + 1) }
                     return AppModel.corePromise("import_advanzia_statement", Object.assign({}, args, { statement: statement, pdf: file.pdf }))
                         .then(stored => {
-                            if (current() && stored) { added++; AppModel.documentsVersion++ }
+                            if (!current()) return
+                            // also for a copy that got its account (#4111); only a new PDF counts
+                            AppModel.documentsVersion++
+                            if (stored) added++
                         }, () => failed++)
                         .then(() => download(pending, index + 1))
                 }, () => { failed++; return download(pending, index + 1) })

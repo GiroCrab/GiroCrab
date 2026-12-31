@@ -193,8 +193,8 @@ fn a_download_already_in_the_vault_is_not_stored_again() {
             .import_postbox_download(c, name.clone(), PDF.to_vec())
             .unwrap()
     };
-    // new at the account: the apps reload the document list
-    assert!(download());
+    // not counted as stored (#4111), though the copy gets its account below
+    assert!(!download());
     assert!(!download());
     // one document, now on the account the file name names
     assert_eq!(

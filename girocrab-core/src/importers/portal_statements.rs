@@ -675,9 +675,9 @@ mod tests {
     }
 
     #[test]
-    fn a_stored_copy_without_an_account_counts_as_new_at_the_card() {
-        // #4111: the same PDF came in by a file import without an account; the apps reload
-        // the document list only for a statement counted as new
+    fn a_stored_copy_gets_the_card_but_is_not_counted_as_new() {
+        // #4111: the same PDF came in by a file import without an account. It gets the card's
+        // account (the apps reload their lists after every import call) but is no new statement.
         let dir = crate::test_support::TempDir::new("girocrab-portal-statements-copy");
         let v = Vault::open(
             dir.join("v.db").to_string_lossy().to_string(),
@@ -713,8 +713,8 @@ mod tests {
             v.import_portal_statements(conn, String::new(), String::new(), vec![statement()])
                 .unwrap()
         };
-        assert_eq!(import(), 1);
-        assert_eq!(import(), 0, "the copy has its account now");
+        assert_eq!(import(), 0, "a copy is not counted");
+        assert_eq!(import(), 0);
         let accounts: Vec<Option<i64>> = v
             .db()
             .unwrap()

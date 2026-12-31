@@ -180,8 +180,8 @@ pub(crate) fn sources_with_prefix(conn: &Connection, prefix: &str) -> CoreResult
 
 /// [`insert_doc`] for a document a connector or an import brings in: a stored copy of the
 /// same content is the document (#4111), it gets the account if it has none and nothing is
-/// stored. `None` as for a known `source_url`, but the copy's id if it got the account: it is
-/// new at that account, so the apps show it like a stored one.
+/// stored: `None` as for a known `source_url`, so it is not counted as new. The apps reload
+/// their document lists after every import call, which shows a copy that got its account.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn insert_doc_once(
     conn: &Connection,
@@ -196,12 +196,10 @@ pub(crate) fn insert_doc_once(
     date: &str,
 ) -> CoreResult<Option<i64>> {
     let sha = sync::content_sha256(bytes);
-    if !bytes.is_empty()
-        && let Some(assigned) = adopt_copy(conn, &sha, booking_id, account_id)?
-    {
+    if !bytes.is_empty() && adopt_copy(conn, &sha, booking_id, account_id)?.is_some() {
         // the connector knows it by this name from now on
         remember_source(conn, &sha, source_url)?;
-        return Ok(assigned.first().copied());
+        return Ok(None);
     }
     insert_doc(
         conn, booking_id, account_id, title, doc_type, mime, file_name, bytes, source_url, date,
