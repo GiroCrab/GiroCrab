@@ -606,6 +606,27 @@ final class BookingGroupingModelTests: XCTestCase {
         XCTAssertEqual(model.grouping.path.map(\.key), picked)
     }
 
+    func testBackSkipsAGroupWhoseCategoryWasDeleted() async throws {
+        let model = demo()
+        await settle(model)
+        model.showGroups(true)
+        model.groupBookings(by: .category)
+        let top = try await page(model)
+        let group = try XCTUnwrap(top.groups.groups.first { if case .category = $0.key { true } else { false } })
+        guard case .category(let id, _) = group.key else { return XCTFail("a category") }
+        await open(group, in: top, model)
+        model.goUpInGroups(to: 0)
+        await settle(model)
+        XCTAssertTrue(model.canGoBack, "back leads to the opened group")
+        model.deleteCategory(id)
+        await settle(model)
+        XCTAssertNil(model.categoryTree.node(id))
+        model.goBack()
+        await settle(model)
+        XCTAssertFalse(model.grouping.path.contains { $0.key == group.key })
+        XCTAssertTrue(model.currentFilter.categoryIds.isEmpty)
+    }
+
     func testBackDoesNotReopenASubcategoryThatIsSwitchedOff() async throws {
         let model = demo()
         let parent = try XCTUnwrap(model.categoryTree.first { $0.children?.isEmpty == false && $0.category.totalCents < 0 })
