@@ -197,6 +197,13 @@ fn a_c24_account_with_restored_access_fetches_older_statements() {
         .unwrap();
     fetch(&["1", "2"]);
     assert_eq!(v.get_setting(postbox_last_key(c)).unwrap(), None);
+    let older = FetchResult {
+        postbox_fetched: true,
+        documents_only: true,
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::EnableBanking, c, older).unwrap();
+    assert_eq!(v.get_setting(postbox_last_key(c)).unwrap(), None);
 }
 
 #[test]

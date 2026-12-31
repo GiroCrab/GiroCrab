@@ -3114,10 +3114,7 @@ fn store_fetch_inner(
         // A newly linked C24 account needs its older statements: forget the window.
         let widen = c24 && fetched_before && !linked(&tx)?.is_subset(&linked_before);
         if widen {
-            tx.execute(
-                "DELETE FROM settings WHERE key = ?1",
-                [postbox_last_key(connection_id)],
-            )?;
+            reset_c24_window(&tx, connection_id)?;
         }
         if postbox_listed
             && Vault::postbox_done(
@@ -3126,7 +3123,6 @@ fn store_fetch_inner(
                 &data.postbox_failed,
                 data.postbox_partial,
             )?
-            && !widen
             && Vault::setting_inner(&tx, &c24_window_reset_key(connection_id))?
                 == data.c24_window_generation
         {
@@ -3622,6 +3618,16 @@ impl Vault {
     ) -> Result<(), CoreError> {
         let db = self.db()?;
         if !enabled {
+            let c24: Option<bool> = db
+                .query_row(
+                    "SELECT connector = ?2 FROM bank_connections WHERE id = ?1",
+                    params![connection_id, super::c24_postbox::C24_KEY],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if c24 == Some(true) {
+                reset_c24_window(&db, connection_id)?;
+            }
             db.execute(
                 "DELETE FROM settings WHERE key IN (?1, ?2, ?3)",
                 params![
