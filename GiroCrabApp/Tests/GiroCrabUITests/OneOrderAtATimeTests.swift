@@ -450,6 +450,45 @@ final class OneOrderAtATimeTests: XCTestCase {
         }
     }
 
+    /// A running order of the demo is given up when another vault comes: its form does not come back there, and an
+    /// outcome that is not certain is told.
+    func testAnotherVaultEndsTheRunningOrderOfTheDemo() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("GiroCrab-Order-\(UUID().uuidString)")
+        addTeardownBlock { for s in ["", "-wal", "-shm", ".lock"] { try? FileManager.default.removeItem(atPath: url.path + s) } }
+        let own = try AppModel.openSeededDemoVault(at: url, key: Data(repeating: 9, count: 32))
+        for order in Order.allCases {
+            for late in Late.allCases {
+                let session = try await run(order)
+                model.useVault(own, demo: false)
+                model.stopAutoSync()
+                XCTAssertNil(model.activeTransfer, "\(order) \(late)")
+                try await answer(session, late)
+                XCTAssertEqual(session.cancels, 1, "\(order) \(late)")
+                XCTAssertFalse(Order.allCases.contains { sheet($0) || isFilled($0) }, "\(order) \(late)")
+                XCTAssertEqual(model.transferCancelNotice != nil, late != .error, "\(order) \(late)")
+                try await reset()
+            }
+        }
+    }
+
+    /// A running order of the own vault keeps its vault: neither the demo nor a restore takes its place.
+    func testTheOwnVaultStaysWhileItsOrderRuns() async throws {
+        model.demoActive = false
+        model.stopAutoSync()
+        try await fill(.transfer)
+        model.transferDraft.pin = "1"
+        model.startTransfer()
+        try await waitUntil("the start") { sessions.count == 1 }
+        let shown = model.vault
+        model.showDemo()
+        XCTAssertTrue(model.vault === shown && model.activeTransfer === sessions[0])
+        XCTAssertNotNil(model.toast)
+        model.toast = nil
+        let preview = await model.restorePreview()
+        XCTAssertNil(preview)
+        XCTAssertEqual(model.toast?.contains("Auftrag"), true)
+    }
+
     /// „Demo ansehen“ opens its vault on a way of its own: the own order's reference and button stay behind too.
     func testTheNoticeLeavesTheReferenceWhenTheDemoIsShown() async throws {
         let session = try await run(.transfer)
