@@ -178,7 +178,7 @@ extension AppModel {
             try vault.updateManualLoan(accountId: accountId, setup: setup)
             id = accountId
             if let old, let um = windowUndoManager {
-                um.registerUndo(withTarget: self) { m in _ = try? m.saveLoan(old, accountId: accountId) }
+                um.registerUndo(withTarget: self) { m in m.undoLoanChange(accountId, before: old, after: setup) }
                 um.setActionName(String(localized: "Darlehen ändern"))
             }
         } else {
@@ -191,6 +191,27 @@ extension AppModel {
         }
         reloadAccounts(); reloadLoansNow(); reloadBookings(); reloadHistory()
         return id
+    }
+
+    /// Undo and redo of "Darlehen ändern": takes back only what that change set, and nothing if one of
+    /// these values was changed since, here or by a sync (#4049).
+    private func undoLoanChange(_ id: Int64, before: LoanSetup, after: LoanSetup) {
+        guard let vault else { return }
+        do {
+            if try vault.undoLoanChange(accountId: id, before: before, after: after) {
+                if let um = windowUndoManager {
+                    um.registerUndo(withTarget: self) { m in m.undoLoanChange(id, before: after, after: before) }
+                    um.setActionName(String(localized: "Darlehen ändern"))
+                }
+            } else {
+                showError(String(localized: "Änderung nicht zurückgenommen"),
+                          String(localized: "Das Darlehen wurde seitdem noch einmal geändert, hier oder auf einem anderen Gerät. Damit nichts verloren geht, bleibt es, wie es ist."))
+            }
+        } catch {
+            errorMessage = describe(error)
+            return
+        }
+        reloadAccounts(); reloadLoansNow(); reloadBookings(); reloadHistory()
     }
 
     /// Undo of "Neues Darlehen": removes the loan again (redo creates it anew), unless it was

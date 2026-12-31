@@ -1316,3 +1316,72 @@ fn an_untouched_loan_is_deleted_with_its_links() {
         Err(CoreError::NotFound { .. })
     ));
 }
+
+/// #4049: undoing a change of a loan leaves what another device changed meanwhile, on both devices.
+#[test]
+fn undoing_a_loan_change_keeps_what_a_sync_brought() {
+    let before = setup("2026-08-01", 8_400_00, None, "Autobank");
+    let mut rate = before.clone();
+    rate.interest_rate_ppm = Some(49_900);
+    let mut renamed = before.clone();
+    renamed.name = " Kredit Mac ".into();
+    let mut no_amount = before.clone();
+    no_amount.original_cents = None;
+    // the change on the Mac; whether its undo goes through after the iPhone changed name and amount
+    for (after, undone) in [(rate, true), (renamed, false), (no_amount, false)] {
+        let ((mac, mac_dir), (phone, phone_dir)) = (temp_vault(), temp_vault());
+        let merge = |into: &Vault, from: &crate::test_support::TempDir| {
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            let p = from.join("loans.db").to_string_lossy().to_string();
+            into.merge_other_vault(p, vec![7u8; 32]).unwrap();
+        };
+        let loan = |v: &Vault| v.list_manual_loans().unwrap().remove(0);
+        let id = mac.create_manual_loan(before.clone()).unwrap();
+        mac.update_manual_loan(id, after.clone()).unwrap();
+        merge(&phone, &mac_dir);
+        let there = loan(&phone).account_id;
+        phone.rename_account(there, "Kredit iPhone".into()).unwrap();
+        phone
+            .set_account_initial_balance(there, Some(16_000_00))
+            .unwrap();
+        merge(&mac, &phone_dir);
+        let synced = loan(&mac).setup;
+
+        let done = mac.undo_loan_change(id, before.clone(), after).unwrap();
+        assert_eq!(done, undone);
+        merge(&phone, &mac_dir);
+        for v in [&mac, &phone] {
+            let now = loan(v).setup;
+            assert_eq!(now.name, "Kredit iPhone");
+            assert_eq!(now.original_cents, Some(16_000_00));
+        }
+        let mut expected = synced;
+        if undone {
+            expected.interest_rate_ppm = None;
+        }
+        assert_eq!(loan(&mac).setup, expected);
+    }
+}
+
+/// Without a change in between undo and redo restore every value, also a cleared amount.
+#[test]
+fn undo_and_redo_of_a_loan_change_restore_every_value() {
+    let (v, _dir) = temp_vault();
+    seed(&v);
+    let first = setup("2026-08-01", 8_400_00, None, "Autobank");
+    let id = v.create_manual_loan(first.clone()).unwrap();
+    let mut other = setup("2026-09-01", 0, Some(49_900), " Kreditvertrag ");
+    other.name = "Umbenannt".into();
+    other.original_cents = None;
+    v.update_manual_loan(id, other.clone()).unwrap();
+    let state = v.loan_state(id).unwrap();
+    let undo = |before: &LoanSetup, after: &LoanSetup| {
+        v.undo_loan_change(id, before.clone(), after.clone())
+            .unwrap()
+    };
+    assert!(undo(&first, &other));
+    assert_eq!(v.list_manual_loans().unwrap()[0].setup, first);
+    assert!(!undo(&first, &other), "already taken back");
+    assert!(undo(&other, &first));
+    assert_eq!(v.loan_state(id).unwrap(), state);
+}
