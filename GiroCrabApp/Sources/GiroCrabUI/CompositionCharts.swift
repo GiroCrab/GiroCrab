@@ -377,7 +377,7 @@ struct CompositionTreemap: View {
                 .padding(8)
                 .frame(width: max(r.width, 0), alignment: .leading)
             }
-            .position(x: r.midX, y: r.midY)
+            .contentShape(Rectangle())
             .onHover { inside in
                 if inside { hovered = s.id } else if hovered == s.id { hovered = nil }
             }
@@ -386,5 +386,7 @@ struct CompositionTreemap: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(summary))
             .accessibilityAddTraits(.isButton)
+            // last: a positioned view is as large as the whole chart, and the last tile would answer for all of them
+            .position(x: r.midX, y: r.midY)
     }
 }

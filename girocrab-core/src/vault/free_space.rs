@@ -20,10 +20,14 @@ use crate::i18n::tr;
 /// SQLCipher 4 writes the working copy with this page size. A backup cannot change the page size of
 /// a vault, so one from SQLCipher 3 stays as it is.
 const PAGE_SIZE: i64 = 4096;
-/// Name of the working copy after the vault's. Whatever has it is deleted on opening, so it is unlike
-/// any name someone chooses, and vaults and backups cannot get it (`refuse_reserved_name`).
-/// The app's reset knows it as well (`VaultResources.swift`).
+/// Part of the name of every working copy beside a vault. Whatever has such a name is deleted on
+/// opening, so it is unlike any name someone chooses, and vaults and backups cannot get it
+/// (`refuse_reserved_name`).
+const RESERVED: &str = "-7f3a9c52e1d8";
+/// The app's reset knows this one as well (`VaultResources.swift`).
 const STAGING_SUFFIX: &str = ".compact-7f3a9c52e1d8";
+pub(super) const BACKUP_SUFFIX: &str = ".backup-7f3a9c52e1d8";
+pub(super) const RESTORE_SUFFIX: &str = ".restore-7f3a9c52e1d8";
 /// Less than this is not worth rewriting the vault (decision in #4113).
 const MIN_UNUSED_BYTES: i64 = 20_000_000;
 /// Stays free on the disk beside the two copies the work needs for a moment.
@@ -49,9 +53,9 @@ fn broken_off(why: &str) -> CoreError {
 }
 
 /// The working copy of the vault at `path`; `None` for a vault in memory.
-fn staging_path(path: &str) -> Option<String> {
+pub(super) fn staging_path(path: &str, suffix: &str) -> Option<String> {
     let file = Vault::resolve_db_path(path)?;
-    Some(format!("{}{STAGING_SUFFIX}", file.to_string_lossy()))
+    Some(format!("{}{suffix}", file.to_string_lossy()))
 }
 
 /// No vault, backup or snapshot may lie where a working copy could: it would be deleted as one.
@@ -59,7 +63,7 @@ pub(super) fn refuse_reserved_name(path: &str) -> CoreResult<()> {
     let file = Vault::resolve_db_path(path);
     let name = file.as_deref().and_then(std::path::Path::file_name);
     // whatever the case: Windows and macOS take it for the same file
-    if name.is_some_and(|n| n.to_string_lossy().to_lowercase().contains(STAGING_SUFFIX)) {
+    if name.is_some_and(|n| n.to_string_lossy().to_lowercase().contains(RESERVED)) {
         return Err(CoreError::invalid(tr(
             "Dieser Dateiname ist für GiroCrab reserviert. Bitte einen anderen wählen.",
         )));
@@ -69,8 +73,10 @@ pub(super) fn refuse_reserved_name(path: &str) -> CoreResult<()> {
 
 /// What a crash left behind. Called with the vault's file lock held.
 pub(super) fn remove_leftovers(path: &str) {
-    if let Some(staging) = staging_path(path) {
-        remove_with_sidecars(&staging);
+    for suffix in [STAGING_SUFFIX, BACKUP_SUFFIX, RESTORE_SUFFIX] {
+        if let Some(staging) = staging_path(path, suffix) {
+            remove_with_sidecars(&staging);
+        }
     }
 }
 
@@ -82,7 +88,7 @@ impl Vault {
     /// thread. The contents and `change_count` stay the same, also after an error or a stop.
     /// `free_disk_bytes`: free space where the vault lies; with too little nothing happens.
     pub fn free_unused_space(&self, free_disk_bytes: u64) -> CoreResult<bool> {
-        let Some(staging) = staging_path(&self.path) else {
+        let Some(staging) = staging_path(&self.path, STAGING_SUFFIX) else {
             return Ok(false);
         };
         self.space_stopper.check()?;

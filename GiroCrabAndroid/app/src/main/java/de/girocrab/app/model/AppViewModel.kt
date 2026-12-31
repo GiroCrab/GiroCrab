@@ -6971,7 +6971,7 @@ class AppViewModel(
         if (vault != null) runWrite("Lastschriften laden", vault) { }
     }
 
-    /** Marks the built files' mandates as collected after an external submission (`mark_collected`). */
+    /** Marks the built files' mandates as collected after an external submission (`mark_files_collected`). */
     fun markCollectedFiles(dueDate: String) {
         val vault = ownVault
         val files = _state.value.collectionFiles
@@ -6988,14 +6988,13 @@ class AppViewModel(
             return
         }
         if (_state.value.transferBusy || debitRun != null || _state.value.collectionBusy) return
-        val ids = files.flatMap { it.mandateIds }.distinct()
         val gen = synchronized(recipientLock) {
             _state.update { it.copy(collectionBusy = true, collectionError = null) }
             collectionGen
         }
         lastWrite = viewModelScope.launch {
             val outcome = runWrite("Mandate markieren", vault, blockInPrivacy = true) {
-                it.markCollected(ids, dueDate)
+                it.markFilesCollected(files, dueDate)
             }
             synchronized(recipientLock) {
                 if (gen != collectionGen) return@launch
