@@ -868,6 +868,23 @@ final class SidebarTagsTests: XCTestCase {
         XCTAssertEqual(page.sum(of: model.grouping.pickedKey), 4_00)
     }
 
+    /// An opened account gives the printout its title; the tag the bookings carry is named below it then.
+    func testAPrintedGroupInATagNamesTheTag() async throws {
+        let model = demo()
+        let auto = try tag("Auto", model), group = try await openLargest(.account, in: auto, model)
+        let ids = model.exportScopeAccountIDs
+        XCTAssertEqual(group.key, .account(accountId: try XCTUnwrap(ids.first)))
+        let ofAccount = model.exportPDFRequest(accountIDs: ids, period: .current, bookingIDs: nil, options: ExportOptions())
+        XCTAssertEqual(ofAccount.title, group.name)
+        XCTAssertEqual(ofAccount.filterNotes, [PrintDirection.expenses.title, "Tags: Auto"])
+        XCTAssertEqual(ofAccount.filter.tagIds, [auto])
+        let printed = model.exportReport(bookings: [], accountIDs: nil, period: .current, bookingIDs: nil, options: nil)
+        XCTAssertEqual(printed.title, "Auto")
+        XCTAssertEqual(printed.filterNotes, [PrintDirection.expenses.title, group.name])
+        let loaded = try await model.loadExportPage(accountIDs: ids, period: .current, bookingIDs: nil, options: nil)
+        XCTAssertEqual(try XCTUnwrap(loaded).bookings.map(\.id), model.bookings.map(\.id))
+    }
+
     /// „Tags verwalten“ › bookings of one account, while a group is open in just that account.
     func testTheBookingsOfATagInAnAccountAreNotThoseOfAGroup() async throws {
         let model = demo()

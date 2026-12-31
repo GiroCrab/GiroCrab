@@ -125,7 +125,7 @@ extension AppModel {
             filter: filter, bookingIDs: bookingIDs.map { Array($0).sorted() }, options: options.asPrintOptions,
             paper: .a4, format: PrintReportBuilder.format(), title: exportTitle(accountIDs: accountIDs),
             periodLabel: exportPeriodLabel(period, bookingIDs: bookingIDs, options: options),
-            filterNotes: listFilterNotes(account: false), logoURL: nil, generatedAt: generatedAt)
+            filterNotes: listFilterNotes(account: false, accountIDs: accountIDs), logoURL: nil, generatedAt: generatedAt)
     }
 
     /// The list's bookings without the limit, with their KPI shares, from `vault`.
@@ -233,7 +233,7 @@ extension AppModel {
                       bookingIDs: Set<Int64>?, options: ExportOptions?, kpi: [Int64: BookingKpiShare] = [:]) -> PrintReport {
         PrintReport(title: exportTitle(accountIDs: accountIDs),
                     periodLabel: exportPeriodLabel(period, bookingIDs: bookingIDs, options: options),
-                    rows: bookings.map { PrintRow($0, kpi: kpi[$0.id]) }, filterNotes: listFilterNotes(account: accountIDs == nil))
+                    rows: bookings.map { PrintRow($0, kpi: kpi[$0.id]) }, filterNotes: listFilterNotes(account: accountIDs == nil, accountIDs: accountIDs))
     }
 
     /// The one exported account's name, else the sidebar selection's title.
@@ -246,7 +246,7 @@ extension AppModel {
 
     /// The list's own income/expense filter, the opened groups and the tag filter (#228), named in the report header.
     /// `account`: also an opened account; without it the title names the account, or the sheet chose others.
-    private func listFilterNotes(account: Bool) -> [String] {
+    private func listFilterNotes(account: Bool, accountIDs: [Int64]?) -> [String] {
         var notes: [String] = []
         switch directionFilter {
         case .all: break
@@ -264,6 +264,8 @@ extension AppModel {
         if listsOpenedGroup {
             notes += grouping.path.filter { account || $0.dimension != .account }.map(title)
         }
+        // a single account in the title took the place of the tag
+        if case .tag = shownSelection, exportTitle(accountIDs: accountIDs) != title { notes.append(String(localized: "Tags: \(title)")) }
         if let note = tagFilterNote { notes.append(note) }
         return notes
     }
