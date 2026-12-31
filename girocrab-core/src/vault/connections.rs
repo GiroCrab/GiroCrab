@@ -194,6 +194,14 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
         }
         crate::refunds::fold_booking(conn, o, k, same_amount, source_had_splits)?;
         crate::offline::loan_payments::retire_source(conn, o, k)?;
+        // a link the rules made on `keep` gives way to one the user set or excluded on the
+        // duplicate: a loan folded earlier in this run may have derived it just now
+        conn.execute(
+            "DELETE FROM loan_links WHERE transaction_id = ?1 AND part_uuid = '' AND source = 'rule'
+                AND EXISTS (SELECT 1 FROM loan_links
+                             WHERE transaction_id = ?2 AND part_uuid = '' AND source != 'rule')",
+            params![k, o],
+        )?;
         // a loan link of `keep` wins ((transaction_id, part_uuid) is the key); part-level links
         // only move along with their parts (#2345)
         if splits_moved {
@@ -1494,6 +1502,75 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM loan_links", [], |r| r.get(0))
             .unwrap();
         assert_eq!(links, 0);
+    }
+
+    #[test]
+    fn dedup_keeps_an_exclusion_over_a_link_the_rules_just_derived() {
+        let dir = crate::test_support::TempDir::new("girocrab-dedup-loan-excluded");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![5u8; 32],
+        )
+        .unwrap();
+        {
+            let db = v.db().unwrap();
+            db.execute("INSERT INTO account_groups(name) VALUES ('G')", [])
+                .unwrap();
+            let g = db.last_insert_rowid();
+            let (mut loans, mut rates) = (Vec::new(), Vec::new());
+            for _ in [1, 2] {
+                db.execute(
+                    "INSERT INTO bank_connections(connector, display_name, login_name)
+                     VALUES ('fints:52090000', 'VB', '1234567890')",
+                    [],
+                )
+                .unwrap();
+                let c = db.last_insert_rowid();
+                // the loan account comes first, so it is folded before the paying one
+                db.execute(
+                    "INSERT INTO accounts(connection_id, group_id, external_ref, name, kind) VALUES (?1, ?2, 'DE1', 'Darlehen', 'loan')",
+                    params![c, g],
+                )
+                .unwrap();
+                loans.push(db.last_insert_rowid());
+                db.execute(
+                    "INSERT INTO accounts(connection_id, group_id, external_ref, name, kind) VALUES (?1, ?2, 'giro', 'Giro', 'checking')",
+                    params![c, g],
+                )
+                .unwrap();
+                let giro = db.last_insert_rowid();
+                db.execute(
+                    "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose)
+                     VALUES (?1, 'r1', '2026-11-30', -50000, 'Musterbank', 'Rate Kreditvertrag')",
+                    [giro],
+                )
+                .unwrap();
+                rates.push(db.last_insert_rowid());
+            }
+            // the retired login holds the newer expression and an exclusion of the rate
+            for (acc, expr, ms) in [(loans[0], "", 1), (loans[1], "Kreditvertrag", 9)] {
+                db.execute(
+                    "INSERT INTO loan_match_rules(account_id, match_expr, updated_ms) VALUES (?1, ?2, ?3)",
+                    params![acc, expr, ms],
+                )
+                .unwrap();
+            }
+            db.execute(
+                "INSERT INTO loan_links(transaction_id, part_uuid, loan_account_id, source) VALUES (?1, '', ?2, 'excluded')",
+                params![rates[1], loans[1]],
+            )
+            .unwrap();
+        }
+        assert_eq!(v.deduplicate_bank_connections().unwrap(), 1);
+        let db = v.db().unwrap();
+        let sources: Vec<String> = db
+            .prepare("SELECT source FROM loan_links")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(sources, vec!["excluded"]);
     }
 
     #[test]
