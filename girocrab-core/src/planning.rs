@@ -79,9 +79,17 @@ pub(crate) fn is_split_in(
 /// Whether any live booking is in a currency other than EUR: the cheap check that lets the
 /// "Zusätzlich" queries return at once for the many vaults that have none.
 pub(crate) fn has_other_currencies(conn: &rusqlite::Connection) -> rusqlite::Result<bool> {
+    has_currencies_besides(conn, "EUR")
+}
+
+/// `has_other_currencies` for sums in `currency` instead of EUR.
+pub(crate) fn has_currencies_besides(
+    conn: &rusqlite::Connection,
+    currency: &str,
+) -> rusqlite::Result<bool> {
     conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM transactions WHERE deleted_ms IS NULL AND upper(currency) NOT IN ('', 'EUR'))",
-        [],
+        "SELECT EXISTS(SELECT 1 FROM transactions WHERE deleted_ms IS NULL AND upper(currency) NOT IN ('', upper(?1)))",
+        [currency],
         |r| r.get(0),
     )
 }

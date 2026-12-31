@@ -7971,6 +7971,17 @@
         }
       }
     },
+    "Auftraggeber" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Payer"
+          }
+        }
+      }
+    },
     "Aus" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -12111,6 +12122,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Show bookings in account"
+          }
+        }
+      }
+    },
+    "Buchungen in anderen Währungen: %lld" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bookings in other currencies: %lld"
           }
         }
       }
@@ -23454,6 +23476,17 @@
         }
       }
     },
+    "Gruppen unter null: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Groups below zero: %@"
+          }
+        }
+      }
+    },
     "Gruppenübersicht" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -23472,6 +23505,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Group"
+          }
+        }
+      }
+    },
+    "Gruppieren nach" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Group by"
           }
         }
       }
@@ -23891,6 +23935,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The recipients of your payments appear here once transactions with an IBAN have been retrieved."
+          }
+        }
+      }
+    },
+    "Hier kam mehr zurück, als ausgegeben oder eingenommen wurde. Die Summe zählt sie mit, das Diagramm zeigt sie nicht." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "More came back here than was spent or received. The sum counts them, the chart does not show them."
           }
         }
       }
@@ -27032,6 +27087,17 @@
         }
       }
     },
+    "Keine Ausgaben im Zeitraum" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No expenses in this period"
+          }
+        }
+      }
+    },
     "Keine Ausschüttungen gespeichert" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -27193,6 +27259,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No documents"
+          }
+        }
+      }
+    },
+    "Keine Einnahmen im Zeitraum" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No income in this period"
           }
         }
       }
@@ -33537,6 +33614,17 @@
         }
       }
     },
+    "Neutrale Buchungen: %lld" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Neutral bookings: %lld"
+          }
+        }
+      }
+    },
     "Nicht aktiv (kein Prüfschlüssel in diesem Build)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -36269,6 +36357,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Teal"
+          }
+        }
+      }
+    },
+    "Pfad" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Path"
           }
         }
       }
@@ -42939,6 +43038,17 @@
         }
       }
     },
+    "Umbuchungen und andere, die weder als Ausgabe noch als Einnahme zählen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transfers between your own accounts and others that count neither as spending nor as income."
+          }
+        }
+      }
+    },
     "Umfang" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -43480,6 +43590,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Include subcategories"
+          }
+        }
+      }
+    },
+    "Unterm Strich keine Ausgaben im Zeitraum" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On balance, no expenses in this period"
+          }
+        }
+      }
+    },
+    "Unterm Strich keine Einnahmen im Zeitraum" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On balance, no income in this period"
           }
         }
       }
@@ -44145,6 +44277,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sales"
+          }
+        }
+      }
+    },
+    "Verlauf" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "History"
           }
         }
       }
@@ -45394,6 +45537,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "What the change means"
+          }
+        }
+      }
+    },
+    "Was hier nicht mitzählt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "What is not counted here"
           }
         }
       }
@@ -47937,6 +48091,17 @@
         }
       }
     },
+    "Zurück zu %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Back to %@"
+          }
+        }
+      }
+    },
     "Zurück zu heute" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -48148,6 +48313,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Purpose"
+          }
+        }
+      }
+    },
+    "Zwischen Ausgaben und Einnahmen wechseln" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Switch between expenses and income"
           }
         }
       }
