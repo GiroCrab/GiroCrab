@@ -41,7 +41,7 @@ function world() {
         batchRowList: () => w.rows.map(r => ({ ...r })), copyDraft: d => ({ ...d }), showBatchSheet: true,
         standingDraft: { account_id: 1, pin: "", amountText: "12,34" }, showStandingSheet: true,
         standingRequest: d => ({ amount_cents: Math.round(Number(d.amountText.replace(",", ".")) * 100), recipient_iban: "DE1" }),
-        account: { id: 1 }, pinStored: true, debitRun: null, error: "", showCollectionSheet: true, collectionDue: new Date(0),
+        account: { id: 1 }, pinStored: true, debitRun: null, marking: false, error: "", showCollectionSheet: true, collectionDue: new Date(0),
         collectionFiles: [{ mandate_ids: [1], sequence: "RCUR" }], cents: 1234, collectionItems: () => [{ mandate_id: 1, amount_cents: w.cents }]
     });
     for (const [source, signatures] of [

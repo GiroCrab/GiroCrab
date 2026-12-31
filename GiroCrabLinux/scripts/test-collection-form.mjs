@@ -26,7 +26,7 @@ function world(mandates) {
     vm.createContext(w);
     Object.assign(w, {
         collectionLines: { get count() { return lines.length; }, get: i => lines[i], clear() { lines.length = 0; }, append: l => lines.push(l), set: (i, p) => Object.assign(lines[i], p) },
-        linesRevision: 0, collectionBuild: 0, collectionDue: null, collectionFiles: [], debitRun: null, error: "", showCollectionSheet: false,
+        linesRevision: 0, collectionBuild: 0, collectionDue: null, collectionFiles: [], debitRun: null, marking: false, error: "", showCollectionSheet: false,
         account: { id: 1 }, pinStored: true, changed() { w.reloads++; }, draftFrom: m => ({ ...m }), input: d => d, sequenceText: s => s,
         qsTr: t => ({ toString: () => t, arg: v => t.replace("%1", v) }), Payments: { plannedVersion: 0 },
         Fmt: { iso, medium: s => s, plain: c => String(c / 100), parseCents: t => { const n = Number(t); return t === "" || isNaN(n) ? null : Math.round(n * 100); } },
@@ -93,15 +93,38 @@ test("after the first file only the rest is offered, and its mandates are not ti
     assert.equal(w.showCollectionSheet, true);
 });
 
-test("an unclear file: its mandates are not ticked, no file is offered", () => {
+test("an unclear file goes, the ones after it stay and wait for another click (#4390)", () => {
     const w = world([mandate(1), mandate(2), mandate(3)]);
     w.submit([file(1), file(2), file(3)]);
     w.finishGroup();
     w.outcomeUnknown("keine Antwort");
-    assert.deepEqual(w.files(), []);
+    assert.deepEqual(w.files(), ["3"]);
     assert.deepEqual(w.ticked(), [3]);
+    assert.match(w.error, /Das betrifft „2“/);
+    assert.equal(w.begun.length, 2, "not by itself");
+    w.submitCollection(new Date(`${day(5)}T12:00`), false, "");
+    assert.equal(w.begun.length, 3);
+    assert.deepEqual(Array.from(w.begun[2].items, i => i.mandate_id), [3], "nothing of the unclear file");
+    w.outcomeUnknown("keine Antwort");
+    assert.deepEqual(w.files(), []);
+    assert.doesNotMatch(w.error, /Das betrifft/);
     assert.match(w.hint(1), /bereits eingereicht/);
     assert.match(w.hint(2), /Status unklar/);
+});
+
+test("a mandate changed meanwhile: the core refuses, and no file is offered any more", () => {
+    const app = readFileSync(new URL("../qml/AppModel.qml", import.meta.url), "utf8");
+    const at = app.indexOf("    function finishTransfer(err) {");
+    for (const kind of ["BankingBlocked", "Network"]) {
+        const w = world([mandate(1), mandate(2)]);
+        w.submit([file(1), file(2)]);
+        Object.assign(w, { pollTimer: { stop() {} }, setDraft() {}, activeTransferIsDebit: true, DirectDebits: w, parseCoreError: e => e });
+        vm.runInContext(app.slice(at, app.indexOf("\n    }", at) + 6), w);
+        w.finishTransfer({ kind, message: "Status" });
+        assert.deepEqual(w.files(), kind === "Network" ? ["1", "2"] : [], kind);
+        assert.equal(w.error, "Status");
+        assert.equal(w.showCollectionSheet, true);
+    }
 });
 
 test("files built from an older state come too late", () => {
@@ -136,6 +159,23 @@ test("marking that failed keeps the form open", () => {
     w.calls[1].done();
     assert.equal(w.showCollectionSheet, false);
     assert.equal(w.error, "");
+});
+
+test("marking one file keeps the others", () => {
+    const w = world([mandate(1), mandate(2)]);
+    w.openCollection();
+    w.collectionFiles = [file(1), file(2)];
+    w.markCollected([w.collectionFiles[0]], new Date(`${day(3)}T12:00`));
+    w.submitCollection(new Date(`${day(3)}T12:00`), false, "");
+    w.markCollected(w.collectionFiles, new Date(`${day(3)}T12:00`));
+    assert.ok(w.begun.length === 0 && w.calls.length === 1, "one after the other");
+    w.calls[0].done();
+    assert.deepEqual(w.files(), ["2"]);
+    assert.deepEqual(w.ticked(), [2]);
+    assert.equal(w.showCollectionSheet, true);
+    w.markCollected(w.collectionFiles, new Date(`${day(3)}T12:00`));
+    w.calls[1].done();
+    assert.equal(w.showCollectionSheet, false);
 });
 
 test("the last collection is marked with one call, the core switches the mandate off (#4406)", () => {

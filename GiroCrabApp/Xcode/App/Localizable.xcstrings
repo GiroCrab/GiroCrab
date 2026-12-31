@@ -5852,6 +5852,17 @@
         }
       }
     },
+    "Alle als eingezogen markieren" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mark All as Collected"
+          }
+        }
+      }
+    },
     "Alle als gelesen markieren" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -13174,6 +13185,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sharing via iCloud Keychain is now off on this device. If another key is stored there, it is kept for your other devices."
+          }
+        }
+      }
+    },
+    "Das betrifft „%@“. Die Dateien danach hat GiroCrab nicht gesendet." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This is about “%@”. GiroCrab has not sent the files after it."
           }
         }
       }
