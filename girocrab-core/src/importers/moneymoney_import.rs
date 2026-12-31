@@ -3263,6 +3263,15 @@ impl Vault {
         let suggested_account_id = suggest_account(&tx, &decode(&data), &rows, &file_name)?;
         // the samples look like the booking list: with the user's merchant changes (#1373)
         let merchants = self.merchant_rules(&tx)?;
+        // what the file holds, before its rows are joined into the bookings here
+        let mut cats: Vec<String> = rows
+            .iter()
+            .map(|r| r.category_path().join(" › "))
+            .filter(|c| !c.is_empty())
+            .collect();
+        cats.sort();
+        cats.dedup();
+        let notes_count = rows.iter().filter(|r| !r.note.is_empty()).count() as u32;
         let rows = super::own_export::restore_stored(self, &tx, rows, target_account_id)?;
         // Preview counts rows and duplicates without resolving categories so
         // ambiguous category paths do not block imports with categories off.
@@ -3272,18 +3281,11 @@ impl Vault {
             [st.account_id],
             |r| r.get(0),
         )?;
-        let mut cats: Vec<String> = rows
-            .iter()
-            .map(|r| r.category_path().join(" › "))
-            .filter(|c| !c.is_empty())
-            .collect();
-        cats.sort();
-        cats.dedup();
         let preview = MoneyMoneyImportPreview {
             total_rows: st.total,
             new_bookings: st.new,
             duplicates_skipped_or_enriched: st.duplicates,
-            notes_count: rows.iter().filter(|r| !r.note.is_empty()).count() as u32,
+            notes_count,
             date_range_start: rows.iter().map(|r| r.booking_date.clone()).min(),
             date_range_end: rows.iter().map(|r| r.booking_date.clone()).max(),
             detected_categories: cats,

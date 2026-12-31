@@ -64,7 +64,7 @@ fn content(v: &Vault) -> Vec<String> {
         .prepare(
             "SELECT t.id || '|' || t.counterparty || '|' || t.counterparty_iban || '|' || t.purpose
                     || '|' || t.amount_cents || '|' || t.note || '|' || IFNULL(c.name, '')
-                        || '|' || t.category_source
+                        || '|' || t.category_source || '|' || IFNULL(t.rule_id, '')
                FROM transactions t LEFT JOIN categories c ON c.id = t.category_id ORDER BY t.id",
         )
         .unwrap();
@@ -194,14 +194,21 @@ fn other_exports_keep_their_columns() {
     assert_eq!(rows[0].iban, IBAN);
 }
 
+/// A category from a rule, and a note.
 fn categorise(v: &Vault, booking: i64, name: &str) {
     let db = v.db().unwrap();
     db.execute("INSERT INTO categories(name) VALUES (?1)", [name])
         .unwrap();
+    let category = db.last_insert_rowid();
     db.execute(
-        "UPDATE transactions SET category_id = last_insert_rowid(), category_source = 'rule', note = ?2
+        "INSERT INTO rules(name, category_id, pattern) VALUES (?1, ?2, 'x')",
+        rusqlite::params![name, category],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE transactions SET category_id = ?2, category_source = 'rule', rule_id = ?3, note = ?4
           WHERE id = ?1",
-        rusqlite::params![booking, name],
+        rusqlite::params![booking, category, db.last_insert_rowid(), name],
     )
     .unwrap();
 }
@@ -399,6 +406,89 @@ fn a_booking_found_again_keeps_the_category_it_has_now() {
         "{:?}",
         content(&other)
     );
+}
+
+/// The first line of one booking can be the whole purpose of another one.
+#[test]
+fn shortened_purposes_that_look_like_whole_ones_find_their_bookings() {
+    for first_line_only in [false, true] {
+        let (_dir, v, id) = vault();
+        for text in ["Essen\nmit Anna", "Essen mit Anna\nmit Bob"] {
+            add(&v, id, ["Max", "", text], "2026-01-02", -5_000);
+        }
+        let order = BookingCsvRequest {
+            first_line_only,
+            ..Default::default()
+        };
+        assert_eq!(import(&v, id, export_with(&v, id, false, order)), 0);
+    }
+}
+
+/// The guard against formulas goes, an apostrophe of the text stays.
+#[test]
+fn texts_that_look_like_formulas_come_back_as_they_were() {
+    let (_dir, v, id) = vault();
+    for (n, text) in ["=1+1", "'=1+1", "''-x", "'normal"].into_iter().enumerate() {
+        let booking = add(
+            &v,
+            id,
+            ["Max", "", "Zweck"],
+            &format!("2026-01-0{}", n + 1),
+            -100,
+        );
+        categorise(&v, booking, text);
+    }
+    let data = export(&v, id, false);
+    assert_eq!(import(&v, id, data.clone()), 0);
+    let (_dir2, other, target) = vault();
+    assert_eq!(import(&other, target, data), 4);
+    let texts = |v: &Vault| -> Vec<String> {
+        let db = v.db().unwrap();
+        let mut q = db
+            .prepare(
+                "SELECT c.name || '|' || t.note FROM transactions t JOIN categories c
+                     ON c.id = t.category_id ORDER BY t.booking_date",
+            )
+            .unwrap();
+        let rows = q.query_map([], |r| r.get(0)).unwrap();
+        rows.collect::<Result<_, _>>().unwrap()
+    };
+    assert_eq!(texts(&other), texts(&v));
+}
+
+/// Next to a split booking a line of the same text and amount can be one of its parts.
+#[test]
+fn a_booking_never_takes_the_category_of_a_part() {
+    for newest_first in [false, true] {
+        let (_dir, v, id) = vault();
+        add(&v, id, ["Markt", "", "Einkauf"], "2026-01-02", -1_000);
+        let split = add(&v, id, ["Markt", "", "Einkauf"], "2026-01-02", -2_000);
+        split_into(&v, split, &[-1_000, -1_000]);
+        v.db()
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO categories(name) VALUES ('Garten');
+                 UPDATE transaction_splits
+                    SET category_id = last_insert_rowid(), note = 'Teil ' || position;",
+            )
+            .unwrap();
+        let before = content(&v);
+        let order = BookingCsvRequest {
+            newest_first,
+            ..Default::default()
+        };
+        let data = export_with(&v, id, false, order);
+        let p = v
+            .preview_moneymoney_import(data.clone(), "export.csv".into(), Some(id))
+            .unwrap();
+        // the preview names the categories of the file, also those no booking takes
+        assert_eq!(
+            (p.new_bookings, p.detected_categories),
+            (0, vec!["Garten".into()])
+        );
+        assert_eq!(import(&v, id, data), 0);
+        assert_eq!(content(&v), before, "newest first: {newest_first}");
+    }
 }
 
 /// Two lines are one split booking only in the same currency.
