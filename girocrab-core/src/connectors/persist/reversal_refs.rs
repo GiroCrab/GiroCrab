@@ -196,7 +196,10 @@ pub(super) fn separate_reversals(
     // Limits: the later of two equal refunds is still taken for the first when they are less than
     // a week apart and no fetch lists both, when the first is the only stored row (purchase never
     // fetched), when its bank date or the start is not known, and when the bank lists less than it
-    // was asked for. A correction by a week or more across the start adds a row.
+    // was asked for. A correction by a week or more across the start adds a row, and so does one that
+    // puts a refund on the day another one had before the bank moved that one: the first pass goes
+    // by the stored date. Going by the bank's day there instead would keep two refunds swapped for
+    // good, which this pass puts right as soon as a fetch lists both.
     let another = |r: &StoredRow, t: &RemoteTransaction| {
         let key = (t.account_ref.clone(), t.external_id.clone());
         (by_base[&key].len() > 1 || listed[&key] > 1)

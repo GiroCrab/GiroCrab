@@ -1149,6 +1149,25 @@ fn a_corrected_date_adds_no_booking_on_another_device() {
     }
 }
 
+/// Two equal refunds less than a week apart: a fetch that lists only the later one takes it for the
+/// first. As soon as one lists both, each has its row, and the note is with its refund.
+#[test]
+fn a_fetch_that_lists_both_refunds_sorts_out_a_mix_up() {
+    let (v, conn, _dir) = setup();
+    purchase(&v, conn);
+    let refund = |date| on(date, 10_000);
+    fetch_since(&v, conn, "2026-03-01", vec![refund("03-13")]);
+    set_note(&v, 10_000, "Jacke");
+    fetch_since(&v, conn, "2026-03-14", vec![refund("03-16")]);
+    assert_eq!(amounts(&v), [-60_000, 10_000]);
+    let both = vec![refund("03-16"), refund("03-13"), on("03-10", -60_000)];
+    fetch_since(&v, conn, "2026-03-01", both);
+    assert_eq!(
+        dated(&v),
+        ["03-10 -60000", "03-13 10000 Jacke", "03-16 10000"]
+    );
+}
+
 /// Random daily fetches, the bank also correcting dates by one to three days: never more or
 /// fewer rows than bookings. Which of two equal refunds keeps which row is not checked: it can
 /// be the wrong one when a correction and a new refund arrive in one fetch.
