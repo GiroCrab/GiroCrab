@@ -619,7 +619,7 @@ struct MerchantFocusReturn {
     let status: StatusFilter
     let direction: BookingDirection
     let search: String
-    let tags: BookingTagFilter
+    var tags: BookingTagFilter
     /// Set when the list was switched to all periods for the merchant list (a subscription's bookings).
     var period: Period?
     var amount: AmountFilter?
@@ -631,6 +631,9 @@ struct BookingTagFilter: Equatable {
     var tagIDs: Set<Int64> = []
     var untagged = false
     var isActive: Bool { untagged || !tagIDs.isEmpty }
+
+    /// Leaves out tags that are gone; no list could show their bookings.
+    func only(_ live: Set<Int64>) -> Self { Self(tagIDs: tagIDs.intersection(live), untagged: untagged) }
 }
 
 struct DayJump: Equatable {

@@ -390,6 +390,67 @@ final class SidebarTagsTests: XCTestCase {
         XCTAssertNotEqual(model.sidebarSelection, .tag(auto), "back never opens a tag that is gone")
     }
 
+    /// The filters of the account views wait while a tag is shown; they must not bring a deleted tag back.
+    func testADeletedTagLeavesTheWaitingFilters() throws {
+        let model = demo()
+        let auto = try tag("Auto", model), all = model.bookings.count
+        model.toggleTagFilter(auto)
+        XCTAssertLessThan(model.bookings.count, all, "control")
+        model.sidebarSelection = .tag(auto)
+        model.deleteTags([auto])
+        XCTAssertEqual(model.sidebarSelection, .allAccounts)
+        XCTAssertFalse(model.tagFilter.isActive)
+        XCTAssertEqual(model.bookings.count, all)
+    }
+
+    /// The deletion worked, reading the list afterwards does not: nothing of the tag stays under „Alle Konten“.
+    func testADeletedTagLeavesNoListWhenReadingFails() throws {
+        let model = demo()
+        let vault = ListlessVault(unsafeFromHandle: try XCTUnwrap(model.vault).uniffiCloneHandle())
+        model.useVault(vault, demo: true)
+        model.period = .all
+        let auto = try tag("Auto", model)
+        model.sidebarSelection = .tag(auto)
+        XCTAssertFalse(model.bookings.isEmpty, "control")
+        vault.fails = true
+        model.deleteTags([auto])
+        XCTAssertEqual(model.shownSelection, .allAccounts)
+        XCTAssertNil(model.page)
+        XCTAssertTrue(model.bookings.isEmpty)
+        XCTAssertNotNil(model.errorMessage)
+    }
+
+    /// Two lists lead back to the tag they were opened from; it may be gone by then.
+    func testNothingLeadsBackToADeletedTag() throws {
+        for merchant in [false, true] {
+            let model = demo()
+            let auto = try tag("Auto", model)
+            model.sidebarSelection = .tag(auto)
+            if merchant {
+                model.focusMerchant(of: try XCTUnwrap(model.bookings.first { !$0.merchant.key.isEmpty }))
+            } else {
+                model.toggleUncategorizedPill()
+            }
+            XCTAssertNotEqual(model.sidebarSelection, .tag(auto), "control")
+            model.deleteTags([auto])
+            if merchant { model.leaveMerchantFocus() } else { model.toggleUncategorizedPill() }
+            XCTAssertEqual(model.sidebarSelection, .allAccounts, "merchant: \(merchant)")
+            XCTAssertFalse(model.bookings.isEmpty)
+        }
+    }
+
+    /// In the list of a tag the chooser counts what ticking another one leaves of it.
+    func testTheTagChoiceInATagCountsWhatItShows() async throws {
+        let model = demo()
+        let auto = try tag("Auto", model), urlaub = try tag("Urlaub", model)
+        let everywhere = await model.loadTagTotals()
+        model.sidebarSelection = .tag(auto)
+        let counted = await model.loadTagTotals()
+        model.toggleTagFilter(urlaub)
+        XCTAssertEqual(counted?[urlaub].map { Int($0.bookingCount) }, model.bookings.count)
+        XCTAssertNotEqual(counted?[urlaub]?.bookingCount, everywhere?[urlaub]?.bookingCount, "control: the tag has other bookings, too")
+    }
+
     /// A tag can name a person or a place: privacy mode and bug reports hide it in the header, too.
     func testTheTitleIsAsPrivateAsATagName() throws {
         let model = demo()
@@ -585,6 +646,17 @@ final class SidebarTagsTests: XCTestCase {
         let tag = SidebarItem.tag(1)
         XCTAssertEqual(SidebarItem.combining([.account(1), tag], previous: .account(1)), tag)
         XCTAssertEqual(SidebarItem.combining([.category(1), tag], previous: .category(1)), tag)
+    }
+}
+
+/// The demo vault, whose list cannot be read while `fails`.
+private final class ListlessVault: Vault, @unchecked Sendable {
+    private struct Failure: Error {}
+    var fails = false
+
+    override func listTransactions(filter: BookingFilter) throws -> BookingPage {
+        if fails { throw Failure() }
+        return try super.listTransactions(filter: filter)
     }
 }
 #endif

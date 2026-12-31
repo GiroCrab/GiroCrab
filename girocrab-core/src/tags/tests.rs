@@ -513,6 +513,48 @@ pub(super) fn totals(v: &Vault, filter: BookingFilter) -> Vec<(Option<i64>, u32,
         .collect()
 }
 
+/// In the list of a tag, every other tag shows what ticking it leaves there; a split booking counts by its parts.
+#[test]
+fn totals_within_a_tag_are_those_of_both() {
+    let dir = TempDir::new("tags-totals-within");
+    let v = open(&dir, "a.db");
+    let ids = seed(&v, 4);
+    let trip = v.create_tag("Urlaub".into(), String::new()).unwrap().id;
+    let tax = v.create_tag("Steuer".into(), String::new()).unwrap().id;
+    v.set_booking_tags(ids[0], vec![trip, tax]).unwrap();
+    v.set_booking_tags(ids[1], vec![trip]).unwrap();
+    v.set_booking_tags(ids[2], vec![tax]).unwrap();
+    // one part with each tag: no part has both
+    let part = |cents: i64| TransactionSplitInput {
+        uuid: None,
+        category_id: None,
+        amount_cents: cents,
+        note: String::new(),
+    };
+    v.set_transaction_splits(ids[3], vec![part(-3_00), part(-1_00)])
+        .unwrap();
+    let parts = v.list_transaction_splits(ids[3]).unwrap();
+    v.set_split_tags(ids[3], parts[0].uuid.clone(), vec![trip])
+        .unwrap();
+    v.set_split_tags(ids[3], parts[1].uuid.clone(), vec![tax])
+        .unwrap();
+
+    let rows = |tag| -> Vec<(Option<i64>, u32, i64)> {
+        v.tag_totals_within(BookingFilter::default(), tag)
+            .unwrap()
+            .into_iter()
+            .map(|t| (t.tag_id, t.booking_count, t.sum_cents))
+            .collect()
+    };
+    assert_eq!(rows(trip), [(Some(trip), 3, -6_00), (Some(tax), 1, -1_00)]);
+    assert_eq!(rows(tax), [(Some(trip), 1, -1_00), (Some(tax), 3, -5_00)]);
+    let both = BookingFilter {
+        tag_ids: vec![trip, tax],
+        ..Default::default()
+    };
+    assert_eq!(listed(&v, both).len(), 1);
+}
+
 #[test]
 fn totals_per_tag_follow_the_filter_but_not_its_tags() {
     let dir = TempDir::new("tags-totals");

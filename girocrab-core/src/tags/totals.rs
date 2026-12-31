@@ -63,28 +63,17 @@ impl Vault {
     /// several parts carry the tag; tags without matching bookings have no row. Rows are
     /// ordered by tag id, the untagged row last.
     pub fn tag_totals(&self, filter: BookingFilter) -> Result<Vec<TagTotal>, CoreError> {
-        let filter = BookingFilter {
-            tag_ids: Vec::new(),
-            untagged_only: false,
-            limit: 0,
-            offset: 0,
-            whole_days: false,
-            ..filter
-        };
-        let db = self.db()?;
-        // Entries and shares of the filter, then one pass over the tag links: no lookup of a
-        // booking row per link (that read ~200 ms on 41k bookings with a third tagged). A split
-        // booking counts by the parts the filter keeps (loan views: only the linked ones, #2345;
-        // with a category filter only that category's), each under its own tags (#2773).
-        let kept = self.kept_entries(&db, &filter)?;
-        let scope = SumsScope::every_booking(sum_account_count(&filter.account_ids));
-        totals_of(
-            &db,
-            kept,
-            &scope,
-            &totals_set(&db, &filter)?,
-            &NetCurrencies::read(&db, &filter)?,
-        )
+        self.tag_totals_of(filter, Vec::new())
+    }
+
+    /// `tag_totals` among the bookings of tag `tag_id`, for a list that shows only these: every
+    /// other tag counts what carries both.
+    pub fn tag_totals_within(
+        &self,
+        filter: BookingFilter,
+        tag_id: i64,
+    ) -> Result<Vec<TagTotal>, CoreError> {
+        self.tag_totals_of(filter, vec![tag_id])
     }
 
     /// The live bookings of tag `tag_id` per account, most bookings first; these
@@ -148,6 +137,38 @@ impl Vault {
             }
         }
         Ok(out)
+    }
+}
+
+impl Vault {
+    /// The totals under `filter`, its own tag choice replaced by `tag_ids`.
+    fn tag_totals_of(
+        &self,
+        filter: BookingFilter,
+        tag_ids: Vec<i64>,
+    ) -> Result<Vec<TagTotal>, CoreError> {
+        let filter = BookingFilter {
+            tag_ids,
+            untagged_only: false,
+            limit: 0,
+            offset: 0,
+            whole_days: false,
+            ..filter
+        };
+        let db = self.db()?;
+        // Entries and shares of the filter, then one pass over the tag links: no lookup of a
+        // booking row per link (that read ~200 ms on 41k bookings with a third tagged). A split
+        // booking counts by the parts the filter keeps (loan views: only the linked ones, #2345;
+        // with a category filter only that category's), each under its own tags (#2773).
+        let kept = self.kept_entries(&db, &filter)?;
+        let scope = SumsScope::every_booking(sum_account_count(&filter.account_ids));
+        totals_of(
+            &db,
+            kept,
+            &scope,
+            &totals_set(&db, &filter)?,
+            &NetCurrencies::read(&db, &filter)?,
+        )
     }
 }
 

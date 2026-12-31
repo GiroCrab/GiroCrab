@@ -14,11 +14,17 @@ extension AppModel {
         tagsRevision &+= 1
         guard let vault else { tags = []; return }
         runCore { tags = try vault.listTags() }
-        // a deleted or merged tag leaves the list filter
-        let live = tagFilter.tagIDs.intersection(tags.map(\.id))
-        if live != tagFilter.tagIDs { tagFilter.tagIDs = live }
+        // a deleted or merged tag leaves the list filters, first those that the next selection brings back
+        let live = Set(tags.map(\.id))
+        parkedAccountFilters.tags = parkedAccountFilters.tags.only(live)
+        globalCategoryFilters.tags = globalCategoryFilters.tags.only(live)
+        if let left = merchantFocusReturn?.tags { merchantFocusReturn?.tags = left.only(live) }
+        if tagFilter != tagFilter.only(live) { tagFilter = tagFilter.only(live) }
         // and the sidebar's selection
-        if case .tag(let id) = sidebarSelection, !tags.contains(where: { $0.id == id }) { sidebarSelection = .allAccounts }
+        if case .tag(let id) = sidebarSelection, !live.contains(id) {
+            showAllAccountsBeforeReload()  // should the reload below fail
+            sidebarSelection = .allAccounts
+        }
     }
 
     // MARK: - Tags in the sidebar
@@ -119,12 +125,15 @@ extension AppModel {
     }
 
     /// Bookings and sum per tag (`tagID` nil = untagged) for the list's current filter without its
-    /// tag choice: what ticking each tag would show. An aggregate over the whole filter (~80 ms on
+    /// tag choice: what ticking each tag would show, in the list of a tag among its bookings. An aggregate over the whole filter (~80 ms on
     /// 31k bookings), so off the main thread; nil when the vault is locked or was swapped.
     func loadTagTotals() async -> [Int64?: TagChoiceTotal]? {
         let filter = currentFilter
         let listed = sumCurrency(forAccounts: filter.accountIds), lead = flowCurrency(forAccounts: filter.accountIds)
-        guard let rows = try? await vaultOffMain({ try $0.tagTotals(filter: filter) }) else { return nil }
+        let within: Int64? = if case .tag(let id) = sidebarSelection { id } else { nil }
+        guard let rows = try? await vaultOffMain({ vault in
+            try within.map { try vault.tagTotalsWithin(filter: filter, tagId: $0) } ?? vault.tagTotals(filter: filter)
+        }) else { return nil }
         return Dictionary(rows.map { ($0.tagId, TagChoiceTotal($0, listed: listed, lead: lead)) }, uniquingKeysWith: { a, _ in a })
     }
 

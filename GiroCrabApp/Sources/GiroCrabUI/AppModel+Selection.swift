@@ -595,7 +595,7 @@ extension AppModel {
     /// „Ohne Kategorie“ pill: opens the sidebar's „Ohne Kategorie“ list; clicked again, it returns to the view it came from.
     func toggleUncategorizedPill() {
         if sidebarSelection == .uncategorized {
-            let back = uncategorizedPillReturn ?? .allAccounts
+            let back = remaining(uncategorizedPillReturn) ?? .allAccounts
             uncategorizedPillReturn = nil
             interactiveSidebarSelection = back
         } else {
@@ -652,7 +652,7 @@ extension AppModel {
         merchantFocus = nil
         merchantFocusReturn = nil
         guard let back else { reloadBookings(); return }
-        applyMerchantFocusSelection(back.selection)
+        applyMerchantFocusSelection(remaining(back.selection))
         scope = back.scope
         statusFilter = back.status
         directionFilter = back.direction
@@ -660,6 +660,11 @@ extension AppModel {
         if let previous = back.period { period = previous }
         if let previous = back.amount { amountFilter = previous }
         if searchText != back.search { searchText = back.search }
+    }
+
+    /// The view to return to, or „Alle Konten“ if its tag, category or account was deleted meanwhile.
+    private func remaining(_ selection: SidebarItem?) -> SidebarItem? {
+        selection.map { exists(ViewLocation(item: $0)) ? $0 : .allAccounts }
     }
 
     private func applyMerchantFocusSelection(_ selection: SidebarItem?) {
