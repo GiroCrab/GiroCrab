@@ -30,6 +30,8 @@ struct Bank {
     asked: Arc<Mutex<Vec<&'static str>>>,
     submitted: bool,
     cancel_hangs: bool,
+    /// The name check comes with an approval that is open in the bank's app.
+    app_open: bool,
 }
 
 impl Bank {
@@ -102,6 +104,9 @@ impl BankConnector for Bank {
     fn order_submitted(&self) -> bool {
         self.submitted
     }
+    fn approval_open_in_app(&self) -> bool {
+        self.app_open
+    }
 }
 
 type Asked = Arc<Mutex<Vec<&'static str>>>;
@@ -112,6 +117,7 @@ fn bank(says: impl IntoIterator<Item = Says>) -> Bank {
         asked: Asked::default(),
         submitted: false,
         cancel_hangs: false,
+        app_open: false,
     }
 }
 
@@ -358,4 +364,82 @@ async fn nothing_but_the_users_answer_gets_past_the_name_check() {
     ));
     assert_eq!(asked(&log), ["confirm"]);
     assert!(matches!(s.poll().await, Ok(TransferStep::Finished { .. })));
+}
+
+/// The bookings a transfer left, by their text.
+fn booked(v: &Vault) -> Vec<String> {
+    let db = v.db().unwrap();
+    let mut q = db
+        .prepare(
+            "SELECT booking_text FROM transactions WHERE counterparty = 'B' AND deleted_ms IS NULL",
+        )
+        .unwrap();
+    let rows = q.query_map([], |r| r.get(0)).unwrap();
+    rows.collect::<Result<_, _>>().unwrap()
+}
+
+/// The user may have approved it in the bank's app before cancelling here: never "nothing was
+/// sent", or the same form goes out a second time.
+#[tokio::test]
+async fn a_transfer_cancelled_while_the_app_approval_is_open_is_unclear() {
+    for polled in [false, true] {
+        let (v, _dir) = vault();
+        let (s, log) = transfer(&v, bank([Ready, PUSH, Waits]));
+        s.start().await.unwrap();
+        if polled {
+            s.poll().await.unwrap();
+        }
+        assert!(booked(&v).is_empty(), "control: not before the cancel");
+        for _ in 0..2 {
+            let outcome = s.cancel().await;
+            assert!(
+                matches!(outcome, CancelOutcome::CancellationUnknown { .. }),
+                "{outcome:?}"
+            );
+        }
+        assert_eq!(booked(&v), ["Überweisung (Status unklar)"]);
+        assert_eq!(asked(&log).last(), Some(&"end"), "the dialog is closed");
+        assert!(matches!(s.poll().await, Err(CoreError::SessionClosed)));
+    }
+}
+
+/// The bank can ask for the approval in its app and for the name at once.
+#[tokio::test]
+async fn a_name_check_next_to_an_open_app_approval_is_unclear() {
+    let (v, _dir) = vault();
+    let mut bank = bank([Ready, OtherName]);
+    bank.app_open = true;
+    let (s, _) = transfer(&v, bank);
+    let step = s.start().await;
+    assert!(matches!(
+        step,
+        Ok(TransferStep::NeedsPayeeConfirmation { .. })
+    ));
+    let outcome = s.cancel().await;
+    assert!(matches!(outcome, CancelOutcome::CancellationUnknown { .. }));
+    assert_eq!(booked(&v), ["Überweisung (Status unklar)"]);
+}
+
+/// The caller gave up while the TAN was on its way; it may have arrived.
+#[tokio::test(start_paused = true)]
+async fn a_transfer_cancelled_after_a_tan_without_an_answer_is_unclear() {
+    let (v, _dir) = vault();
+    let (s, _) = transfer(&v, bank([Ready, TAN, Nothing]));
+    s.start().await.unwrap();
+    assert!(cut(s.submit_code("123456".into())).await.is_none());
+    let outcome = s.cancel().await;
+    assert!(matches!(outcome, CancelOutcome::CancellationUnknown { .. }));
+    assert_eq!(booked(&v), ["Überweisung (Status unklar)"]);
+}
+
+/// Without the TAN, before the order left, or with the name check open the bank executes nothing.
+#[tokio::test]
+async fn a_transfer_the_bank_cannot_execute_yet_is_cancelled() {
+    for says in [vec![PUSH], vec![Ready, TAN], vec![Ready, OtherName]] {
+        let (v, _dir) = vault();
+        let (s, _) = transfer(&v, bank(says));
+        s.start().await.unwrap();
+        assert_eq!(s.cancel().await, CancelOutcome::Cancelled);
+        assert!(booked(&v).is_empty());
+    }
 }

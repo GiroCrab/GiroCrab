@@ -927,6 +927,11 @@ pub trait BankConnector: Send {
     fn order_submitted(&self) -> bool {
         false
     }
+    /// true while the name check is on screen, but the bank already waits for the approval of the
+    /// order in its app: the user may give it there.
+    fn approval_open_in_app(&self) -> bool {
+        false
+    }
     /// true while the bank may still hold an order that could be paid
     /// (bunq: draft not confirmed rejected). Lets `cancel()` retry. false after
     /// `CancellationFailed` means the bank had already accepted the order.

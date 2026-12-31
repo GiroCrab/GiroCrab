@@ -80,8 +80,8 @@ struct TransferState {
     order: OrderKind,
     account_id: i64,
     stage: Stage,
-    /// A collection, or its TAN, may be at the bank and no answer told what became of it. Also true
-    /// after a step the caller dropped.
+    /// The order, or its TAN, may be at the bank and no answer told what became of it. Also true
+    /// after a step the caller dropped. For a collection the vault holds a note as long.
     in_flight: bool,
     /// The name check the user has not answered yet.
     payee_check: Option<PayeeCheck>,
@@ -159,8 +159,8 @@ impl TransferSession {
         }
     }
 
-    /// Before a collection, or its TAN, leaves for the bank: stored, because the app may end before the answer.
-    /// An error means that it must not leave. Once the bank may act on its own, a failed write stops nothing:
+    /// Before an order, or its TAN, leaves for the bank. A collection is stored, because the app may end before
+    /// the answer. An error means that it must not leave. Once the bank may act on its own, a failed write stops nothing:
     /// the next step tries again.
     fn mark_in_flight(&self, st: &mut TransferState) -> CoreResult<()> {
         if let OrderKind::Debit(d) = &st.order {
@@ -169,6 +169,8 @@ impl TransferSession {
                 Err(e) => eprintln!("transfer: direct debit on its way, not recorded: {e}"),
                 Ok(()) => st.in_flight = true,
             }
+        } else {
+            st.in_flight = true;
         }
         Ok(())
     }
@@ -192,10 +194,11 @@ impl TransferSession {
         })
     }
 
-    /// The bank certainly does not have the collection, or executes nothing before the next step.
+    /// The bank certainly does not have the order, or executes nothing before the next step.
     fn withdraw_in_flight(&self, st: &mut TransferState) {
+        let was_in_flight = std::mem::take(&mut st.in_flight);
         if let OrderKind::Debit(d) = &st.order
-            && std::mem::take(&mut st.in_flight)
+            && was_in_flight
             && let Err(e) = self.vault.withdraw_sending_debit(d)
         {
             eprintln!("transfer: direct debit not sent, still recorded: {e}");
@@ -277,6 +280,10 @@ impl TransferSession {
                     return Ok(TransferStep::StillWaiting { challenge: c });
                 }
                 Ok(Phase::ConfirmPayee(check)) => {
+                    // held until the user answers, unless the bank's app asks for the approval already
+                    if !st.connector.approval_open_in_app() {
+                        self.withdraw_in_flight(st);
+                    }
                     st.payee_check = Some(check.clone());
                     return Ok(TransferStep::NeedsPayeeConfirmation { check });
                 }
@@ -486,9 +493,10 @@ impl TransferSession {
     /// out to have accepted counts as executed from then on: every later
     /// call answers `CancellationFailed`. After `OutcomeUnknown`
     /// with no order left to withdraw, it always answers `CancellationUnknown`:
-    /// only the account shows whether the order went through. The same for a
-    /// direct debit that waits for its approval in the bank's app: the bank is
-    /// not asked again, since the question itself might complete the order.
+    /// only the account shows whether the order went through. The same for an
+    /// order that waits for its approval in the bank's app and that the bank
+    /// cannot withdraw: it is not asked again, since the question itself might
+    /// complete the order.
     pub async fn cancel(&self) -> CancelOutcome {
         let mut st = self.state.lock().await;
         match st.stage {
@@ -512,12 +520,12 @@ impl TransferSession {
             Stage::Closed if !st.connector.has_open_order() => return CancelOutcome::Cancelled,
             _ => {}
         }
-        // The user may already have approved this collection in the bank's app. Without a TAN that is typed here,
-        // in contrast, the bank executes nothing.
-        if matches!(st.order, OrderKind::Debit(_))
-            && st.stage == Stage::Submitted
+        // The user may already have approved this order in the bank's app. Without a TAN that is typed here,
+        // in contrast, the bank executes nothing. An open order (bunq) can be withdrawn below.
+        if st.stage == Stage::Submitted
             && st.connector.order_submitted()
             && st.in_flight
+            && !st.connector.has_open_order()
         {
             // stored before the dialog ends: that waits for the network
             let reason = st.unclear_reason();
