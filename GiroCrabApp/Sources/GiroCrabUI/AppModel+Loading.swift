@@ -911,7 +911,7 @@ extension AppModel {
 
     private var listsDepotFolder: Bool {
         #if os(macOS)
-        DepotFolderOverview.depots(self, of: sidebarSelection) != nil
+        securitiesDepots(of: sidebarSelection) != nil
         #else
         false
         #endif
@@ -1495,7 +1495,7 @@ extension AppModel {
     }
 
     /// Accounts behind the header chart (balance history, expense pie #634) of a selection.
-    func chartAccountIDs(_ selection: SidebarItem?) -> [Int64] {
+    private func chartAccountIDs(_ selection: SidebarItem?) -> [Int64] {
         let ids: [Int64]
         switch selection {
         case .account(let id): ids = [id]
@@ -1513,6 +1513,17 @@ extension AppModel {
 
     /// Accounts behind the header's expense pie: those of the selection shown (#1413).
     var headerChartAccountIDs: [Int64] { chartAccountIDs(shownSelection) }
+
+    /// The accounts of a selected group when all of them are live securities depots; nil otherwise.
+    func securitiesDepots(of selection: SidebarItem?) -> [Account]? {
+        switch selection {
+        case .group, .bank, .userGroup: break
+        default: return nil
+        }
+        let accounts = chartAccountIDs(selection).compactMap { account(for: $0) }
+        guard !accounts.isEmpty, accounts.allSatisfy({ depotKind(of: $0.id) == .securities }) else { return nil }
+        return accounts
+    }
 
     static func trimmedHistory(_ all: [DailyBalance], from: String?, to: String?) -> [DailyBalance] {
         var points = all

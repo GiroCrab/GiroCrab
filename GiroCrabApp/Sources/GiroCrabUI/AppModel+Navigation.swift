@@ -30,9 +30,19 @@ extension AppModel {
         arrival = nil
     }
 
-    /// Whether the account, group or category of a visited view is still there.
+    /// Whether a visited view is still there: its account, group or category, and every group opened in it.
     func exists(_ location: ViewLocation) -> Bool {
-        switch location.item {
+        exists(location.item) && location.grouping.path.allSatisfy { step in
+            switch step.key {
+            case .category(let id, _): categoryTree.node(id) != nil
+            case .account(let id): account(for: id) != nil
+            case .counterparty, .uncategorized: true
+            }
+        }
+    }
+
+    private func exists(_ item: SidebarItem) -> Bool {
+        switch item {
         case .account(let id): account(for: id) != nil
         case .accounts(let ids): ids.allSatisfy { account(for: $0) != nil }
         case .category(let id): categoryTree.node(id) != nil
