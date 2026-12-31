@@ -1143,8 +1143,8 @@ fn tag_totals_keeps_count_and_skips_other_currencies_in_sum() {
     assert_eq!(others(vec![eur, usd]), usd_sums);
     assert_eq!(others(vec![usd]), [vec![], vec![]]);
 
-    // a loan's list shows the rates that name its number: euros are not in its sum but beside
-    // it, in the row as in the sum of the list
+    // a loan's list shows the rates that name its number: euros are the row's sum, though the loan
+    // is in another currency and the list names them beside its own sum
     let iban = "DE02120300000000202051";
     let loan = v
         .create_offline_loan("Kredit".into(), "CHF".into(), 1_000_00, 900_00)
@@ -1168,11 +1168,11 @@ fn tag_totals_keeps_count_and_skips_other_currencies_in_sum() {
     let page = v.list_transactions(filter.clone()).unwrap();
     assert_eq!((page.total_count, page.net_cents), (1, 0));
     let row = &v.tag_totals(filter).unwrap()[0];
-    assert_eq!((row.net_cents, row.booking_count), (0, 1));
+    assert_eq!((row.net_cents, row.booking_count), (-500_00, 1));
     // `sum_cents` takes every currency of the one account: front ends without the net sums show it
     assert_eq!(row.sum_cents, -500_00);
     let euros = [("EUR".to_string(), -500_00)];
-    assert_eq!(others(vec![loan])[0], euros);
+    assert!(others(vec![loan])[0].is_empty());
     let beside = page.net_other_currencies.into_iter();
     assert_eq!(
         beside.map(|c| (c.currency, c.cents)).collect::<Vec<_>>(),

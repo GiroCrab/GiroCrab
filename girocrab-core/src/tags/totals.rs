@@ -25,8 +25,8 @@ pub struct TagTotal {
     /// carry the tag (#2773), with a category filter only those of that category,
     /// like the list's sums.
     pub sum_cents: i64,
-    /// The same as `BookingPage::net_cents`: only bookings in the account's currency if exactly one
-    /// is chosen, else in EUR. `sum_cents` also takes other currencies booked on that one account.
+    /// Only bookings in the account's currency if exactly one is chosen, else in EUR, like
+    /// `BookingPage::net_cents`. For a loan EUR, too: its rates are booked on other accounts. `sum_cents` also takes other currencies booked on that one account.
     #[uniffi(default)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub net_cents: i64,
@@ -78,12 +78,14 @@ impl Vault {
         // with a category filter only that category's), each under its own tags (#2773).
         let kept = self.kept_entries(&db, &filter)?;
         let scope = SumsScope::every_booking(sum_account_count(&filter.account_ids));
+        let net_scope = totals_set(&db, &filter)?;
+        let net = net_scope.currency.clone().unwrap_or_else(|| "EUR".into());
         totals_of(
             &db,
             kept,
             &scope,
-            &totals_set(&db, &filter)?,
-            &NetCurrencies::read(&db, &filter)?,
+            &net_scope,
+            &NetCurrencies::read(&db, net)?,
         )
     }
 
