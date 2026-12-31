@@ -20,6 +20,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::moneymoney_db::{MoneyMoneyDbBookingIssue, MoneyMoneyDbIssueKind, row_issue};
 use super::portal_import::{parse_date, split_csv};
+use crate::booking_category::{Assignment, Stamp, write_category};
 use crate::dates::now_ms;
 use crate::error::{CoreError, CoreResult};
 use crate::fnv::fnv1a64;
@@ -2320,11 +2321,7 @@ pub(crate) fn merge_rows(
                 remember_source(conn, st.account_id, r, e.id)?;
             }
             if let Some(c) = cat_id.filter(|_| e.category_source != "manual") {
-                conn.execute(
-                    "UPDATE transactions SET category_id = ?1, rule_id = NULL, category_source = 'manual',
-                            category_ms = next_version_stamp(category_ms) WHERE id = ?2",
-                    params![c, e.id],
-                )?;
+                write_category(conn, e.id, Assignment::Manual(c), Stamp::Edit)?;
                 changed = true;
             }
             // #877: a booking already here (e.g. from the bank) becomes the split

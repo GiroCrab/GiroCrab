@@ -20,6 +20,7 @@ use std::collections::HashSet;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::booking_category::{Assignment, Stamp, Stored, clear_categories, write_category};
 use crate::connectors::group_for;
 use crate::dates::{now_ms, today_iso as today};
 use crate::error::{CoreError, CoreResult};
@@ -479,13 +480,9 @@ impl Vault {
                     )?;
                 }
                 if old.0 != setup.category_id {
-                    tx.execute(
-                        // never below the stored stamp: a split's sweep may have stamped a peer's clock (#1662)
-                        "UPDATE transactions SET category_id = ?1, rule_id = NULL, category_ms = next_version_stamp(category_ms),
-                                category_source = CASE WHEN ?1 IS NULL THEN 'none' ELSE 'manual' END
-                          WHERE id = ?2",
-                        params![setup.category_id, id],
-                    )?;
+                    // never below the stored stamp: a split's sweep may have stamped a peer's clock (#1662)
+                    let category = Assignment::by_hand(setup.category_id);
+                    write_category(&tx, id, category, Stamp::Edit)?;
                 }
                 id
             }
@@ -520,9 +517,9 @@ impl Vault {
                   WHERE id = ?1",
                 [id],
             )?;
-            tx.execute(
-                "UPDATE transactions SET category_id = NULL, rule_id = NULL, category_source = 'none'
-                  WHERE id = ?1 AND category_source = 'rule'
+            clear_categories(
+                &tx,
+                "id = ?1 AND category_source = 'rule'
                     AND NOT EXISTS (SELECT 1 FROM transaction_splits WHERE transaction_id = ?1)",
                 [id],
             )?;
@@ -534,14 +531,10 @@ impl Vault {
             )?;
         }
         finish(&tx, account_id, &for_rules, &open)?;
-        if open.contains(&id) {
+        if open.contains(&id) && Stored::read(&tx, id)?.cleared_by_hand() {
             // No rule fits the new amount. A time left by an applied rule would say the user removed
             // the category. The merge needs none: a rule result there goes with its amount.
-            tx.execute(
-                "UPDATE transactions SET category_ms = 0
-                  WHERE id = ?1 AND category_source = 'none' AND category_ms > 1000000000",
-                [id],
-            )?;
+            write_category(&tx, id, Assignment::None, Stamp::Exactly(0))?;
         }
         tx.commit()?;
         Ok(id)

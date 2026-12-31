@@ -24,6 +24,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
+use crate::booking_category::clear_categories;
 use crate::dates::now_ms;
 use crate::error::{CoreError, CoreResult};
 use crate::models::ConnectorKind;
@@ -396,9 +397,9 @@ pub(crate) fn soft_delete_categories(conn: &Connection, root: i64) -> CoreResult
         [root],
     )?;
     let r = (|| -> CoreResult<()> {
-        conn.execute(
-            "UPDATE transactions SET category_id = NULL, rule_id = NULL, category_source = 'none'
-             WHERE category_id IN (SELECT id FROM doomed_categories)
+        clear_categories(
+            conn,
+            "category_id IN (SELECT id FROM doomed_categories)
                 OR rule_id IN (SELECT id FROM rules WHERE category_id IN (SELECT id FROM doomed_categories))",
             [],
         )?;
