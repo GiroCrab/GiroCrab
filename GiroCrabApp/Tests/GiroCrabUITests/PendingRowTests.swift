@@ -101,7 +101,7 @@ final class PendingRowTests: XCTestCase {
         var failsWhenBooked = Set<String>()
         for surface in AppSurfaceStyle.allCases {
             for scheme in [ColorScheme.light, .dark] {
-                for shade in [Theme.surfaces(surface).row, Theme.surfaces(surface).rowAlternate] {
+                for shade in [Theme.surfaces(surface).row, Theme.surfaces(surface).bookingAlternate] {
                     for (name, minimum, view) in texts {
                         func contrast(_ booking: Booking) throws -> Double {
                             try draw(view.background(shade.color).modifier(PendingRow(booking: booking, ground: shade.color)),

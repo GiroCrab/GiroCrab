@@ -39,7 +39,7 @@ struct PendingRow: ViewModifier {
     /// Everything a row can lie on.
     static let grounds: [ThemeShade] = {
         #if os(macOS)
-        AppSurfaceStyle.allCases.map(Theme.surfaces).flatMap { [$0.row, $0.rowAlternate] }
+        AppSurfaceStyle.allCases.map(Theme.surfaces).flatMap { [$0.row, $0.bookingAlternate] }
         #else
         // the system background, also the raised one of an iPad sheet
         [ThemeShade(light: "#FFFFFF", dark: "#000000"), ThemeShade(light: "#FFFFFF", dark: "#1C1C1E", darkHighContrast: "#242426")]

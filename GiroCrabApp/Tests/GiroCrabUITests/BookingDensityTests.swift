@@ -562,5 +562,22 @@ final class BookingDensityTests: XCTestCase {
             }
         }
     }
+
+    /// Tinted rows stand without a line; „Kontrast erhöhen“ and lists without row tints („Neue Umsätze“) keep it.
+    func testRowTintsReplaceTheLineWithoutMovingARow() throws {
+        XCTAssertFalse(DayCardRow.showsLine(striped: true, contrast: .standard))
+        XCTAssertFalse(DayCardRow.showsLine(striped: false, contrast: .standard))
+        XCTAssertTrue(DayCardRow.showsLine(striped: false, contrast: .increased))
+        XCTAssertTrue(DayCardRow.showsLine(striped: nil, contrast: .standard))
+
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let booking = try XCTUnwrap(model.bookings.first)
+        func height(striped: Bool?, isLast: Bool = false) -> CGFloat {
+            NSHostingView(rootView: DayCardRow(booking: booking, isLast: isLast, striped: striped)
+                .environment(model).environment(\.bookingDensity, .standard).frame(width: 900)).fittingSize.height
+        }
+        XCTAssertEqual(height(striped: true), height(striped: nil))
+        XCTAssertGreaterThan(height(striped: true), height(striped: true, isLast: true), "control: the line has its own height")
+    }
     #endif
 }

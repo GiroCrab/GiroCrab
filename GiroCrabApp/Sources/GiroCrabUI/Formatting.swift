@@ -152,6 +152,7 @@ enum Theme {
         case .neutral:
             palette = SurfacePalette(row: ThemeShade(light: "#FFFFFF", dark: "#1E2024"),
                            rowAlternate: ThemeShade(light: "#F7F8FA", dark: "#22252A"),
+                           bookingAlternate: ThemeShade(light: "#F1F4F8", dark: "#24292F"),
                            dayBand: ThemeShade(light: "#F1F4F8", dark: "#282C33"),
                            sidebar: ThemeShade(light: "#F2F3F6", dark: "#18191C"),
                            inspectorBackground: ThemeShade(light: "#FBFCFD", dark: "#202226"),
@@ -159,6 +160,7 @@ enum Theme {
         case .tinted:
             palette = SurfacePalette(row: ThemeShade(light: "#FFFFFF", dark: "#18202D"),
                            rowAlternate: ThemeShade(light: "#F7F8FA", dark: "#1C2534"),
+                           bookingAlternate: ThemeShade(light: "#F1F4F8", dark: "#1E293B"),
                            dayBand: ThemeShade(light: "#F1F4F8", dark: "#222D3E"),
                            sidebar: ThemeShade(light: "#F2F3F6", dark: "#131923"),
                            inspectorBackground: ThemeShade(light: "#FBFCFD", dark: "#192230"),
@@ -168,6 +170,7 @@ enum Theme {
         // The three main columns share one base surface (#932). Zebra rows,
         // day bands and the header band still provide structure.
         return SurfacePalette(row: palette.row, rowAlternate: palette.rowAlternate,
+                              bookingAlternate: palette.bookingAlternate,
                               dayBand: palette.dayBand, sidebar: palette.row,
                               inspectorBackground: palette.row,
                               rowSelection: palette.rowSelection)
@@ -179,13 +182,17 @@ enum Theme {
 
 /// Opaque surfaces of one `AppSurfaceStyle`.
 struct SurfacePalette {
-    let row, rowAlternate, dayBand, sidebar, inspectorBackground: ThemeShade
+    let row, rowAlternate: ThemeShade
+    /// Every second booking row: stronger than `rowAlternate`, no lines part these rows. In dark mode not lighter
+    /// than `ReadableColor.darkSurface`, or category names fall below 4.5:1.
+    let bookingAlternate: ThemeShade
+    let dayBand, sidebar, inspectorBackground: ThemeShade
     /// Accent swatch in the mobile colour preview. Mac selections use `ListSelectionPalette`.
     let rowSelection: ThemeShade
 
     /// Surfaces text is drawn on, for the contrast audit.
     var textSurfaces: [(name: String, shade: ThemeShade)] {
-        [("row", row), ("rowAlternate", rowAlternate), ("dayBand", dayBand),
+        [("row", row), ("rowAlternate", rowAlternate), ("bookingAlternate", bookingAlternate), ("dayBand", dayBand),
          ("sidebar", sidebar), ("inspectorBackground", inspectorBackground)]
     }
 }

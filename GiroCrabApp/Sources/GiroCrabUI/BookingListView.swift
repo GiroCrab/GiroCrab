@@ -763,10 +763,11 @@ struct DayCardRow: View {
     let isLast: Bool
     /// Balance after this booking (#577); nil = none shown.
     var balance: RunningBalance?
-    /// Every second row of the list gets the darker of the two row tints.
-    var striped = false
+    /// Every second row of the list gets the darker of the two row tints; nil: a list without row tints.
+    var striped: Bool?
     var hasDatedDayHeader = false
     var hasRunningBalanceColumn = false
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var compactDetailsCollapsed = false
     @Environment(\.inspectorReplacesRowDetails) private var inspectorReplacesDetails
     #if os(macOS)
@@ -825,7 +826,7 @@ struct DayCardRow: View {
         let b = booking
         return VStack(spacing: 0) {
                 BookingRow(booking: b, compactDetailsCollapsed: compactDetailsCollapsed, balance: balance,
-                           striped: striped, hasDatedDayHeader: hasDatedDayHeader,
+                           striped: striped ?? false, hasDatedDayHeader: hasDatedDayHeader,
                            hasRunningBalanceColumn: hasRunningBalanceColumn) {
                     selectRow(togglesDetails: false)
                 }
@@ -861,6 +862,8 @@ struct DayCardRow: View {
             if !isLast || density == .compact {
                 Divider()
                     .padding(.leading, density == .compact ? ViewLayout.streamRowInset : 0)
+                    // only invisible: rows keep their height, whatever the contrast setting
+                    .opacity(Self.showsLine(striped: striped, contrast: contrast) ? 1 : 0)
             }
         }
         .modifier(DayCardSegment())
@@ -886,6 +889,15 @@ struct DayCardRow: View {
             #endif
             compactDetailsCollapsed = false
         }
+    }
+
+    /// The Mac's row tints part the rows without a line. „Kontrast erhöhen“ brings it back, the tints are faint.
+    static func showsLine(striped: Bool?, contrast: ColorSchemeContrast) -> Bool {
+        #if os(macOS)
+        striped == nil || contrast == .increased
+        #else
+        true
+        #endif
     }
 
     private func selectRow(toggle: Bool = false, extend: Bool = false, togglesDetails: Bool = true) {
@@ -1509,7 +1521,7 @@ struct BookingRow: View {
     /// What lies behind the row: on the Mac alternating row tints, like a ledger.
     private var ground: Color {
         #if os(macOS)
-        (striped ? Theme.surfaces(surfaceStyle).rowAlternate : Theme.surfaces(surfaceStyle).row).color
+        (striped ? Theme.surfaces(surfaceStyle).bookingAlternate : Theme.surfaces(surfaceStyle).row).color
         #else
         Theme.systemBackground
         #endif

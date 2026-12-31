@@ -32,7 +32,7 @@ struct ColorLookPreview: View {
                 .padding(.horizontal, 12).padding(.vertical, 3)
                 .background(surfaces.dayBand.color)
             row("Supermarkt", Self.amount(-23.40), fill: surfaces.row.color)
-            row("Gehalt", Self.amount(2400, signed: true), fill: surfaces.rowAlternate.color)
+            row("Gehalt", Self.amount(2400, signed: true), fill: surfaces.bookingAlternate.color)
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))

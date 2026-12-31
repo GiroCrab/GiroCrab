@@ -50,6 +50,14 @@ final class ThemeContrastTests: XCTestCase {
                 defaults.string(forKey: HeaderBandScheme.legacyDefaultsKey))
     }
 
+    /// `Color.readable` lightens category colours for `darkSurface`: a lighter booking row would undercut 4.5:1.
+    func testDarkBookingRowsKeepCategoryNamesReadable() {
+        for style in AppSurfaceStyle.allCases {
+            XCTAssertLessThanOrEqual(ReadableColor.luminance(hex: Theme.surfaces(style).bookingAlternate.dark),
+                                     ReadableColor.luminance(hex: ReadableColor.darkSurface), "\(style)")
+        }
+    }
+
     /// One colour choice: Graphit = Neutral surfaces, Schiefer = tinted; the default is Schiefer + Akzent.
     func testColourLookCoversEveryCombinationAndDefaultsToSlateAccent() {
         XCTAssertEqual(AppColorLook.defaultValue, AppColorLook(surface: .tinted, emphasis: .accent))
