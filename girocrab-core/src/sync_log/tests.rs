@@ -174,6 +174,7 @@ fn logs_lists_newest_first_and_filters() {
         // #1627: stored what it could, but not the bookings: a problem, not a success
         (b, SyncLogOutcome::Partial, "Girokonto: Umsätze – TAN nötig"),
         (b, SyncLogOutcome::Cancelled, ""),
+        (b, SyncLogOutcome::Skipped, "Freigabe nötig"),
     ]
     .into_iter()
     .enumerate()
@@ -187,11 +188,12 @@ fn logs_lists_newest_first_and_filters() {
         .unwrap();
     }
     let log = all(&v);
-    assert_eq!(log.len(), 5);
-    assert_eq!(log[0].outcome, SyncLogOutcome::Cancelled);
-    assert_eq!(log[0].connection_name, "ING");
-    assert_eq!(log[1].outcome, SyncLogOutcome::Partial);
-    assert_eq!(log[1].message, "Girokonto: Umsätze – TAN nötig");
+    assert_eq!(log.len(), 6);
+    assert_eq!(log[0].outcome, SyncLogOutcome::Skipped);
+    assert_eq!(log[1].outcome, SyncLogOutcome::Cancelled);
+    assert_eq!(log[1].connection_name, "ING");
+    assert_eq!(log[2].outcome, SyncLogOutcome::Partial);
+    assert_eq!(log[2].message, "Girokonto: Umsätze – TAN nötig");
     // the login never reaches the log
     assert!(log.iter().all(|e| !e.message.contains("kunde-a")));
 
@@ -201,7 +203,7 @@ fn logs_lists_newest_first_and_filters() {
             ..Default::default()
         })
         .unwrap();
-    // failed and partial syncs, not the cancelled one
+    // failed and partial syncs, not the cancelled or skipped one
     assert_eq!(errors.len(), 3);
     let of_a = v
         .list_sync_log(SyncLogFilter {

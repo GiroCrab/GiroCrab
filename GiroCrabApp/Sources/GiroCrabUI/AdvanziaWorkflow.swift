@@ -5,10 +5,14 @@ import GiroCrabCore
 @MainActor
 @Observable
 final class AdvanziaWorkflow {
-    enum Phase { case preparing, signingIn, credentials, sms, app, authorizing, importing, statements, failed, finished }
+    enum Phase: CaseIterable { case preparing, signingIn, credentials, sms, app, authorizing, importing, statements, failed, finished }
     private(set) var phase = Phase.preparing
     private(set) var session: (any AdvanziaSessionDriving)?
     private(set) var error: String?
+    /// Why the last try to go on was refused; beside `error`, whose reason or instruction still holds.
+    private var refused = false
+    /// Gone by itself once the order has ended.
+    var refusal: String? { refused ? model?.advanziaRefusal : nil }
     private(set) var submittingCode = false
     var showPrompt = false
     var showBrowser = false
@@ -18,7 +22,7 @@ final class AdvanziaWorkflow {
     private let pin: VaultPin
     private let statementAccount: Int64?
     private let months: UInt8
-    private let refreshAccountID: Int64?
+    let refreshAccountID: Int64?
     private let makeSession: @MainActor (AdvanziaProfile, VaultPin, String?) -> any AdvanziaSessionDriving
     private let keychain: AdvanziaKeychainClient
     private var initialPassword: String?
@@ -50,6 +54,10 @@ final class AdvanziaWorkflow {
         active && phase == .credentials && !submittingCode
             && (previousAuthentication == .credentials || previousAuthentication == .rejected)
     }
+    /// No order runs beside it (`fetchUsesBankDialog`): from its creation on, also while it waits for a code behind a
+    /// closed prompt. A failed one waits for the user for good, so it does not count; only `mayRun` brings it back.
+    var usesBank: Bool { active && phase != .failed && phase != .finished }
+    private var canAdvance: Bool { usesBank && !submittingCode }
 
     init(connection: BankConnection, model: AppModel, pin: VaultPin,
          password: String? = nil, statementAccount: Int64? = nil, months: UInt8 = 0,
@@ -65,6 +73,7 @@ final class AdvanziaWorkflow {
     }
     func start() {
         guard task == nil, active else { return }
+        guard mayRun() else { cancel(); return }  // nothing would start it later
         task = Task { [weak self] in await self?.run() }
     }
     private func run() async {
@@ -108,10 +117,10 @@ final class AdvanziaWorkflow {
     }
     /// One tick is also used by fictional session drivers in regression tests.
     func advance() async {
-        guard active, let session, phase != .failed, phase != .finished, !submittingCode else { return }
+        guard canAdvance, let session else { return }
         await session.tick(loginName: connection.loginName)
-        // sent while the page was being read: what it said is outdated
-        guard active, !Task.isCancelled, !submittingCode else { return }
+        // a code sent during the tick makes its answer outdated, and may have failed: that must stay
+        guard canAdvance, !Task.isCancelled else { return }
         if let failure = session.error { fail(failure); return }
         if session.ready {
             stalledTicks = 0
@@ -256,7 +265,9 @@ final class AdvanziaWorkflow {
         defer {
             if let model, model.isCurrent(pin), attempted || failed > 0 {
                 let outcome: SyncLogOutcome = failed == 0 ? .ok : (added > 0 ? .partial : .error)
-                model.logSync(connectionID: connection.id, source: .statements, outcome: completed ? outcome : .cancelled,
+                // closed on the way: what was stored until then stays (#4114)
+                let interrupted: SyncLogOutcome = added > 0 ? .partial : .cancelled
+                model.logSync(connectionID: connection.id, source: .statements, outcome: completed ? outcome : interrupted,
                               message: statementResult(added: added, failed: failed))
                 if added > 0 { model.documentsVersion += 1 }
             }
@@ -284,7 +295,6 @@ final class AdvanziaWorkflow {
                                 bankAccountId: account, profileId: profile, targetAccountId: target, statement: statement,
                                 pdfBase64: bytes) }
                             if stored { added += 1 }
-                            guard active, !Task.isCancelled else { return }
                         } catch is CancellationError { return }
                         catch let error as AdvanziaBrowserError where ["AUTH", "ACCOUNT", "TIMEOUT"].contains(error.code) {
                             failed += pending.count - index
@@ -295,11 +305,11 @@ final class AdvanziaWorkflow {
             }
         } catch is CancellationError { return }
         catch { failed += 1 }
+        completed = true // everything is loaded: closing the window now cancels nothing (#4114)
         guard active, !Task.isCancelled else { return }
         let result = attempted || failed > 0 ? statementResult(added: added, failed: failed) : nil
         model?.toast = [note, result ?? (note == nil ? String(localized: "Dokumentenabruf aus") : nil)]
             .compactMap { $0 }.joined(separator: " · ")
-        completed = true
         automatic.finish(success: true); phase = .finished
         cancel()
     }
@@ -322,12 +332,17 @@ final class AdvanziaWorkflow {
         automatic.finish(success: false)
     }
     func resumeInBrowser() {
-        guard active else { return }
+        guard active, phase != .failed || mayRun() else { return }
         showBrowser = true; showPrompt = true
         if phase == .failed { phase = .signingIn; automatic.retry(); stalledTicks = 0; credentialTicks = 0; formAppeared = false; submittedCode = false }
     }
+    /// Asked by whatever sets it going. During an order it stays as it is and says so in its prompt too, which covers the toast.
+    private func mayRun() -> Bool {
+        refused = model?.canRunAdvanzia(connection) != true
+        return !refused
+    }
     func restart() {
-        guard let model else { return }
+        guard mayRun(), let model else { return }  // else this one stays, to try again later
         cancel()
         model.startAdvanzia(connection, statementAccount: statementAccount, months: months,
                             refreshAccountID: refreshAccountID)

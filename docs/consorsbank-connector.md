@@ -96,6 +96,12 @@ Anything not marked as confirmed is unverified.
 4. **KTI must be complete** (IBAN, BIC, account number, sub-account, country and BLZ);
    the IBAN:BIC-only form is answered with `9050` + `9010` on the segment (confirmed live).
 5. **`9075` on HKKAZ without HKTAN**, see above.
+6. **The date of the balance (HISAL) can lag behind its amount** (#3770; a user saw today's
+   balance dated the day before, no raw reply seen): it already contains today's bookings.
+   GiroCrab moves the date forward to the newest booking listed if the amount equals the last
+   closing balance (`:62F:`), the first opening balance plus all bookings adds up to it, every
+   booking lies between the two balances of its statement, and the oldest statement comes first.
+   Not for depots.
 
 ---
 

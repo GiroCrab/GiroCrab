@@ -78,6 +78,364 @@ fn the_newest_of_two_edits_of_a_hidden_part_wins() {
     );
 }
 
+/// A folds both parts into the booking without knowing B's tag edit. B's later
+/// split keeps both parts. C can still have the original split (#4343).
+#[test]
+fn undoing_a_split_does_not_stamp_the_union_as_a_tag_edit() {
+    const REFUND: i64 = 70003;
+    let prepare = |v: &Vault| {
+        v.db().unwrap().execute(
+            "INSERT INTO tags(id,uuid,name,updated_ms) VALUES (70003,'refund','Sync-Erstattung',100)",
+            [],
+        ).unwrap();
+        v.set_part_tags(BOOKING, "first".into(), vec![WORK])
+            .unwrap();
+        pin(v, "first", 150);
+    };
+    let edit = |a: &Vault, b: &Vault| {
+        prepare(a);
+        prepare(b);
+        b.set_part_tags(BOOKING, "first".into(), vec![WORK, REFUND])
+            .unwrap();
+        pin(b, "first", 200);
+        resplit(a, 300, &[]);
+        resplit(b, 400, &RESIZED);
+    };
+    let verify = |v: &Vault| {
+        check(
+            v,
+            [vec!["Sync-Arbeit", "Sync-Erstattung"], vec!["Sync-Urlaub"]],
+            &[(TRIP, -4000), (WORK, -6000)],
+        );
+        assert!(
+            totals(v, BookingFilter::default())
+                .iter()
+                .any(|&(id, _, amount)| id == Some(REFUND) && amount == -6000)
+        );
+    };
+    both_orders("", edit, verify);
+    three_devices(
+        [""; 3],
+        |v| {
+            prepare(&v[2]);
+            edit(&v[0], &v[1]);
+        },
+        verify,
+    );
+}
+
+/// Even an empty union is not a deletion of all tags at the last part's stamp.
+#[test]
+fn undoing_a_tagless_split_does_not_clear_another_parts_edit() {
+    both_orders(
+        "",
+        |a, b| {
+            for v in [a, b] {
+                v.set_part_tags(BOOKING, "second".into(), vec![]).unwrap();
+                pin(v, "second", 150);
+            }
+            a.set_part_tags(BOOKING, "first".into(), vec![]).unwrap();
+            pin(a, "first", 500);
+            b.set_part_tags(BOOKING, "second".into(), vec![WORK])
+                .unwrap();
+            pin(b, "second", 300);
+            resplit(a, 600, &[]);
+            resplit(b, 700, &RESIZED);
+        },
+        |v| check(v, [vec![], vec!["Sync-Arbeit"]], &[(WORK, -4000)]),
+    );
+}
+
+#[test]
+fn two_undone_splits_show_the_union_of_the_later_one() {
+    both_orders(
+        "",
+        |a, b| {
+            a.set_part_tags(BOOKING, "first".into(), vec![WORK])
+                .unwrap();
+            pin(a, "first", 150);
+            resplit(a, 200, &[]);
+            b.set_part_tags(BOOKING, "first".into(), vec![]).unwrap();
+            pin(b, "first", 250);
+            resplit(b, 300, &[]);
+        },
+        |v| {
+            let booking = super::super::booking(v, BookingFilter::default(), BOOKING).unwrap();
+            assert!(booking.parts.is_empty());
+            assert_eq!(super::super::names(&booking.tags), ["Sync-Urlaub"]);
+        },
+    );
+}
+
+#[test]
+fn an_untouched_copy_cannot_clear_the_union_of_an_undone_split() {
+    both_orders(
+        "",
+        |a, b| {
+            a.set_part_tags(BOOKING, "first".into(), vec![WORK])
+                .unwrap();
+            pin(a, "first", 150);
+            resplit(a, 200, &[]);
+            // An old copy from before the booking got any parts or tags.
+            b.db()
+                .unwrap()
+                .execute_batch(
+                    "DELETE FROM transaction_tags WHERE transaction_id=70001;
+                 DELETE FROM transaction_splits WHERE transaction_id=70001;
+                 UPDATE transactions SET tags_ms=0, splits_ms=0 WHERE id=70001;",
+                )
+                .unwrap();
+        },
+        |v| {
+            let booking = super::super::booking(v, BookingFilter::default(), BOOKING).unwrap();
+            assert!(booking.parts.is_empty());
+            assert_eq!(
+                super::super::names(&booking.tags),
+                ["Sync-Arbeit", "Sync-Urlaub"]
+            );
+        },
+    );
+}
+
+#[test]
+fn a_new_split_of_an_empty_union_does_not_revive_the_old_whole_tag() {
+    both_orders(
+        "",
+        |a, _| {
+            a.db()
+                .unwrap()
+                .execute(
+                    r#"INSERT INTO hidden_part_tags VALUES (70001, '', 50, '["trip"]')"#,
+                    [],
+                )
+                .unwrap();
+            for part in ["first", "second"] {
+                a.set_part_tags(BOOKING, part.into(), vec![]).unwrap();
+            }
+            resplit(a, 200, &[]);
+            resplit(a, 300, &[(None, -6000), (None, -4000)]);
+        },
+        |v| check(v, [vec![], vec![]], &[]),
+    );
+}
+
+#[test]
+fn a_later_part_edit_survives_a_whole_edit_unknown_at_split_undo() {
+    let edit = |a: &Vault, b: &Vault, whole_ms: i64| {
+        // B never saw the split. Its whole edit supersedes the old trip tag.
+        b.db()
+            .unwrap()
+            .execute_batch(
+                "DELETE FROM transaction_tags WHERE transaction_id=70001;
+                 DELETE FROM transaction_splits WHERE transaction_id=70001;
+                 UPDATE transactions SET tags_ms=0, splits_ms=0 WHERE id=70001;
+                 INSERT INTO tags(id,uuid,name,updated_ms) VALUES (70003,'refund','Sync-Erstattung',100);",
+            )
+            .unwrap();
+        b.set_booking_tags(BOOKING, vec![70003]).unwrap();
+        b.db()
+            .unwrap()
+            .execute(
+                "UPDATE transactions SET tags_ms=?1 WHERE id=70001",
+                [whole_ms],
+            )
+            .unwrap();
+        a.set_part_tags(BOOKING, "first".into(), vec![WORK])
+            .unwrap();
+        pin(a, "first", 300);
+        resplit(a, 400, &[]);
+    };
+    let verify = |v: &Vault| {
+        let b = super::super::booking(v, BookingFilter::default(), BOOKING).unwrap();
+        assert!(b.parts.is_empty());
+        assert_eq!(
+            super::super::names(&b.tags),
+            ["Sync-Arbeit", "Sync-Erstattung"]
+        );
+    };
+    both_orders("", |a, b| edit(a, b, 200), verify);
+    three_devices([""; 3], |v| edit(&v[0], &v[1], 200), verify);
+    // A real undo that knew B's edit outranks the combined display, even
+    // if A and B have already merged at the higher split stamp of 400.
+    three_devices(
+        [""; 3],
+        |v| {
+            edit(&v[0], &v[1], 200);
+            v[2].db().unwrap().execute_batch(
+                r#"INSERT INTO tags(id,uuid,name,updated_ms) VALUES (70003,'refund','Sync-Erstattung',100);
+                   INSERT INTO hidden_part_tags VALUES (70001, '', 200, '["refund"]');"#,
+            ).unwrap();
+            resplit(&v[2], 350, &[]);
+        },
+        |v| {
+            let b = super::super::booking(v, BookingFilter::default(), BOOKING).unwrap();
+            assert_eq!(super::super::names(&b.tags), ["Sync-Urlaub"]);
+        },
+    );
+    // The undo itself is no edit. A newer whole edit still covers both parts.
+    both_orders(
+        "",
+        |a, b| edit(a, b, 350),
+        |v| {
+            let b = super::super::booking(v, BookingFilter::default(), BOOKING).unwrap();
+            assert_eq!(super::super::names(&b.tags), ["Sync-Erstattung"]);
+        },
+    );
+}
+
+#[test]
+fn an_amount_edit_before_the_first_sync_does_not_redate_an_undo() {
+    both_orders(
+        "",
+        |a, b| {
+            for v in [a, b] {
+                v.db()
+                    .unwrap()
+                    .execute(
+                        "UPDATE transactions SET external_id='manual-undo' WHERE id=70001",
+                        [],
+                    )
+                    .unwrap();
+            }
+            a.set_part_tags(BOOKING, "first".into(), vec![WORK])
+                .unwrap();
+            pin(a, "first", 150);
+            resplit(a, 200, &[]);
+            resplit(b, 300, &[]);
+            // The offline editor advances splits_ms for the amount, not for a new undo.
+            a.save_manual_booking(
+                70001,
+                Some(BOOKING),
+                crate::offline::ManualBookingSetup {
+                    booking_date: "2026-01-01".into(),
+                    amount_cents: -9900,
+                    counterparty: "Laden".into(),
+                    purpose: String::new(),
+                    category_id: None,
+                    note: String::new(),
+                },
+            )
+            .unwrap();
+        },
+        |v| {
+            let b = super::super::booking(v, BookingFilter::default(), BOOKING).unwrap();
+            assert!(b.parts.is_empty());
+            assert_eq!(super::super::names(&b.tags), ["Sync-Urlaub"]);
+            let amount: i64 = v
+                .db()
+                .unwrap()
+                .query_row(
+                    "SELECT amount_cents FROM transactions WHERE id=70001",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(amount, -9900);
+        },
+    );
+}
+
+#[test]
+fn a_tag_on_another_part_cannot_validate_an_older_undo_tag() {
+    check_concurrent_undos(150, 400, None, &["Sync-Erstattung"]);
+}
+
+#[test]
+fn an_intermediate_combined_display_does_not_replace_the_original_undo() {
+    check_concurrent_undos(300, 400, Some(500), &["Sync-Erstattung", "Sync-Hobby"]);
+    // Even when the winning undo contributes no tag, it still outranks the other one.
+    check_concurrent_undos(150, 500, Some(400), &["Sync-Erstattung"]);
+}
+
+fn check_concurrent_undos(first: i64, undo_a: i64, undo_c: Option<i64>, expected: &[&str]) {
+    let verify = |v: &Vault| {
+        let b = super::super::booking(v, BookingFilter::default(), BOOKING).unwrap();
+        assert!(b.parts.is_empty());
+        assert_eq!(super::super::names(&b.tags), expected);
+    };
+    for [i, j, k] in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let dir = TempDir::new("split-tag-undo-order");
+        let v = ["a.db", "b.db", "c.db"].map(|name| {
+            let path = dir.join(name);
+            legacy_copy(&path, "");
+            Vault::open(path.to_string_lossy().into(), KEY.to_vec()).unwrap()
+        });
+        let [a, b, c] = &v;
+        a.set_part_tags(BOOKING, "first".into(), vec![WORK])
+            .unwrap();
+        pin(a, "first", first);
+        resplit(a, undo_a, &[]);
+        b.db().unwrap().execute_batch(
+            "DELETE FROM transaction_tags WHERE transaction_id=70001;
+             DELETE FROM transaction_splits WHERE transaction_id=70001;
+             UPDATE transactions SET tags_ms=200, splits_ms=0 WHERE id=70001;
+             INSERT INTO tags(id,uuid,name,updated_ms) VALUES (70003,'refund','Sync-Erstattung',100);
+             INSERT INTO transaction_tags(transaction_id,tag_id) VALUES (70001,70003);"
+        ).unwrap();
+        if let Some(ms) = undo_c {
+            c.db().unwrap().execute(
+                "INSERT INTO tags(id,uuid,name,updated_ms) VALUES (70004,'hobby','Sync-Hobby',100)", []
+            ).unwrap();
+            c.set_part_tags(BOOKING, "second".into(), vec![70004])
+                .unwrap();
+            pin(c, "second", 310);
+            resplit(c, ms, &[]);
+        } else {
+            c.set_part_tags(BOOKING, "second".into(), vec![WORK])
+                .unwrap();
+            pin(c, "second", 300);
+        }
+        // Check the first pass, before a further exchange could hide an order dependency.
+        merge_into(&v[i], &v[j]);
+        merge_into(&v[i], &v[k]);
+        verify(&v[i]);
+        for peer in [j, k] {
+            merge_into(&v[peer], &v[i]);
+            verify(&v[peer]);
+            assert_eq!(state(&v[peer]), state(&v[i]));
+            assert_eq!(merge_into(&v[i], &v[peer]), 0);
+        }
+    }
+}
+
+#[test]
+fn a_folded_union_keeps_its_own_split_stamp_across_intermediate_merges() {
+    three_devices(
+        [""; 3],
+        |v| {
+            // A has the newest split but predates the whole edit B and C know.
+            // B adds work, C later keeps only trip. B must not borrow A's stamp.
+            for (i, prior, split) in [(0, 50, 500), (1, 100, 300), (2, 100, 400)] {
+                v[i].db()
+                    .unwrap()
+                    .execute(
+                        r#"INSERT INTO hidden_part_tags VALUES (70001, '', ?1, '["trip"]')"#,
+                        [prior],
+                    )
+                    .unwrap();
+                if i != 2 {
+                    v[i].set_part_tags(BOOKING, "first".into(), vec![WORK])
+                        .unwrap();
+                    pin(&v[i], "first", 150);
+                }
+                resplit(&v[i], split, &[]);
+            }
+        },
+        |v| {
+            let b = super::super::booking(v, BookingFilter::default(), BOOKING).unwrap();
+            assert!(b.parts.is_empty());
+            assert_eq!(super::super::names(&b.tags), ["Sync-Urlaub"]);
+        },
+    );
+}
+
 #[test]
 fn an_edit_of_the_whole_booking_reaches_the_parts_of_a_later_split() {
     three_devices(
@@ -417,6 +775,12 @@ fn random_edit(v: &Vault, dice: &mut Dice) {
               WHERE ms < 1000000",
         ),
     );
+    let splits_ms = 100 + dice.roll(60) as i64;
+    db.execute(
+        "UPDATE hidden_part_tags SET tags_ms=?1 WHERE part_uuid='@folded-split' AND tags_ms >= 1000000",
+        [splits_ms],
+    )
+    .unwrap();
     for table in ["transactions", "transaction_splits", "hidden_part_tags"] {
         db.execute(
             &format!("UPDATE {table} SET tags_ms=?1 WHERE tags_ms >= 1000000"),
@@ -426,7 +790,7 @@ fn random_edit(v: &Vault, dice: &mut Dice) {
     }
     db.execute(
         "UPDATE transactions SET splits_ms=?1 WHERE splits_ms >= 1000000",
-        [100 + dice.roll(60) as i64],
+        [splits_ms],
     )
     .unwrap();
 }

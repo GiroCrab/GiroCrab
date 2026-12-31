@@ -88,6 +88,33 @@ final class VaultBackupTests: XCTestCase {
         XCTAssertEqual(model.allAccounts.count, Int(accounts))
     }
 
+    /// An open form is not lost to a restore, and one opened meanwhile does not act on the restored contents.
+    func testARestoreAndAnOpenForm() async throws {
+        let (url, _) = try demoBackup()
+        let shown = await model.restorePreview()
+        let preview = try XCTUnwrap(shown)
+        model.showCollectionSheet = true
+        let refused = await model.restoreBackup(from: url, password: password, confirmed: preview)
+        XCTAssertEqual(refused, .failed)
+        XCTAssertTrue(model.showCollectionSheet)
+        XCTAssertNotNil(model.toast)
+        model.showCollectionSheet = false
+
+        var started = false
+        let restore = Task {
+            started = true
+            return await model.restoreBackup(from: url, password: password, confirmed: preview)
+        }
+        while !started { await Task.yield() }
+        model.mandateDraft = MandateDraft(accountID: 1)
+        model.showCollectionSheet = true
+        model.showTransferSheet = true
+        let outcome = await restore.value
+        XCTAssertEqual(outcome, .restored)
+        XCTAssertNil(model.mandateDraft)
+        XCTAssertFalse(model.orderFormOpen)
+    }
+
     func testLockingDuringARestoreStaysLocked() async throws {
         let (url, _) = try demoBackup()
         let shown = await model.restorePreview()
@@ -164,7 +191,7 @@ final class VaultBackupTests: XCTestCase {
         let file = temp("own")
         try XCTUnwrap(data).write(to: file)
         let other = try Vault.open(path: temp("device").path, key: Data(repeating: 4, count: 32))
-        try other.restoreBackup(backupPath: file.path, password: password)
+        XCTAssertTrue(try other.restoreBackup(file, password: password))
         XCTAssertEqual(Int(try other.accountCount()), model.allAccounts.count)
     }
 
@@ -278,5 +305,12 @@ final class VaultBackupTests: XCTestCase {
         var c = DateComponents(); c.year = 2026; c.month = 11; c.day = 15; c.hour = 12
         let date = Calendar.current.date(from: c)!
         XCTAssertEqual(VaultBackup.fileName(date: date), "GiroCrab-Sicherung 2026-11-15.girocrab-backup")
+    }
+}
+
+extension Vault {
+    /// Restores over whatever the vault holds now; `false`: it changed meanwhile and nothing was replaced.
+    func restoreBackup(_ url: URL, password: String) throws -> Bool {
+        try restoreConfirmedBackup(backupPath: url.path, password: password, expectedState: restorePreview().state)
     }
 }

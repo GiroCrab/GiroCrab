@@ -1,0 +1,123 @@
+// Restoring a backup asks about everything it replaces, not only about accounts (#4049): RestoreQuestion.qml
+// with BackupModel.qml. What goes and whether to ask comes from the core.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+import { test } from "node:test";
+
+const read = name => readFileSync(new URL("../qml/" + name, import.meta.url), "utf8");
+const question = read("RestoreQuestion.qml"), backup = read("BackupModel.qml");
+function block(text, marker) {
+    assert.ok(text.includes(marker), marker);
+    const from = text.indexOf(marker);
+    let end = text.indexOf("{", from) + 1;
+    for (let depth = 1; depth; end++) depth += text[end] === "{" ? 1 : text[end] === "}" ? -1 : 0;
+    return text.slice(from, end);
+}
+const NONE = { needs_confirmation: false, accounts: 0, bookings: 0, categories: 0, rules: 0, tags: 0, documents: 0, other: false, state: "s1" };
+
+/// `answers`: per core call what comes back, `{ ok }` or `{ err }`, in this order.
+function sheet(answers) {
+    const calls = [], done = [], later = [], late = [];
+    const s = {
+        pending: null, message: "", isOpen: false, busy: false, locks: 0,
+        open() { s.isOpen = true },
+        close() { if (!s.isOpen) return; s.isOpen = false; vm.runInContext(block(question, "onAboutToHide: {").slice("onAboutToHide: ".length), s) },
+        Qt: { callLater: f => later.push(f), locale: () => "de" },
+        qsTr: t => t,
+        AppModel: {
+            hasOwnVault: true, isUnlocked: true, toast: "", useVault() {},
+            parseCoreError: e => ({ message: e }),
+            coreAsync(method, args, ok, failed) {
+                calls.push([method, args]);
+                const a = answers.shift();
+                const reply = () => a.err ? failed(a.err) : ok(a.ok);
+                if (a.late) late.push(reply); else reply();
+            },
+        },
+    };
+    s.question = s;
+    vm.createContext(s);
+    const functions = ["restore(path", "proceed(", "replace(", "lines(", "text(", "closedOver("].map(f => block(question, "function " + f));
+    vm.runInContext(functions.join("\n") + `
+        var BackupModel = {};
+        (function () { ${block(backup, "function restorePreview(")} ${block(backup, "function restoreBackup(")}
+            BackupModel.restorePreview = restorePreview; BackupModel.restoreBackup = restoreBackup })();
+        function confirmed() ${block(question, "onConfirmed: {").slice("onConfirmed: ".length)}
+        function locked() { ${block(question, "function onIsUnlockedChanged()")} onIsUnlockedChanged() }`, s);
+    s.restore("/b", "pw", (ok, error) => done.push([ok, error]));
+    // ConfirmDialog.qml: „Ersetzen“ closes, then confirms
+    const flush = () => { while (later.length) later.shift()() };
+    return { s, calls, done, answer() { late.shift()() }, cancel() { s.close(); flush() }, replace() { s.close(); s.confirmed(); flush() },
+             lock() { s.AppModel.isUnlocked = false; s.locked(); flush() },
+             unlock() { s.AppModel.isUnlocked = true; s.locked(); flush() } };
+}
+const restored = state => ["restore_confirmed_backup", { backup_path: "/b", password: "pw", expected_state: state }];
+
+test("a vault with nothing of the user's is restored at once", () => {
+    const { s, calls, done } = sheet([{ ok: NONE }, { ok: true }]);
+    assert.equal(s.isOpen, false);
+    assert.deepEqual(JSON.parse(JSON.stringify(calls)), [["restore_preview", {}], restored("s1")]);
+    assert.deepEqual(done, [[true, ""]]);
+});
+
+test("rules, categories, tags or receipts alone are asked about, and only „Ersetzen“ replaces them", () => {
+    for (const [kind, line] of [["rules", "Regeln: 2"], ["categories", "Kategorien: 2"], ["tags", "Tags: 2"], ["documents", "Belege: 2"]]) {
+        const open = () => sheet([{ ok: { ...NONE, needs_confirmation: true, [kind]: 2 } }, { ok: true }]);
+        const asked = open();
+        assert.equal(asked.s.isOpen, true, kind);
+        assert.ok(asked.s.message.includes("ersetzt:\n" + line + "\n\n"), asked.s.message);
+        assert.doesNotMatch(asked.s.message, /Konten:|Weitere eigene Daten/);
+        assert.equal(asked.calls.length, 1, "nothing replaced yet");
+        asked.cancel();
+        assert.equal(asked.calls.length, 1);
+        assert.deepEqual(asked.done, [[false, ""]]);
+        assert.equal(asked.s.pending, null, "the password is gone");
+
+        const confirmed = open();
+        confirmed.replace();
+        assert.deepEqual(JSON.parse(JSON.stringify(confirmed.calls[1])), restored("s1"));
+        assert.deepEqual(confirmed.done, [[true, ""]]);
+    }
+});
+
+test("data changed while the question was open: nothing is replaced, it asks again with the new figures", () => {
+    const asked = sheet([{ ok: { ...NONE, needs_confirmation: true, rules: 1 } }, { ok: false },
+                         { ok: { ...NONE, needs_confirmation: true, rules: 2, state: "s2" } }, { ok: true }]);
+    asked.replace();
+    assert.equal(asked.s.isOpen, true);
+    assert.deepEqual(asked.done, []);
+    assert.match(asked.s.message, /^Die Daten in diesem Tresor haben sich gerade geändert\.[^]*Regeln: 2/);
+    asked.replace();
+    assert.deepEqual(JSON.parse(JSON.stringify(asked.calls[3])), restored("s2"));
+    assert.deepEqual(asked.done, [[true, ""]]);
+});
+
+test("locking the vault or an error ends the question without replacing anything", () => {
+    const locked = sheet([{ ok: { ...NONE, needs_confirmation: true, other: true } }]);
+    assert.match(locked.s.message, /Weitere eigene Daten/);
+    locked.lock();
+    assert.equal(locked.s.isOpen, false);
+    assert.equal(locked.calls.length, 1);
+    assert.deepEqual(locked.done, [[false, ""]]);
+    assert.deepEqual(sheet([{ err: "kaputt" }]).done, [[false, "kaputt"]]);
+});
+
+test("locked and unlocked before the core answers: the restore ends there", () => {
+    for (const preview of [NONE, { ...NONE, needs_confirmation: true, tags: 1 }]) {
+        const early = sheet([{ ok: preview, late: true }]);
+        early.lock();
+        early.unlock();
+        early.answer();
+        assert.equal(early.s.isOpen, false);
+        assert.equal(early.calls.length, 1, "nothing replaced");
+        assert.deepEqual(early.done, [[false, ""]]);
+    }
+});
+
+test("both ways to restore go through the question", () => {
+    for (const [file, call] of [["VaultBackupSection.qml", "restoreQuestion.restore("], ["BackupImportView.qml", "question.restore("]]) {
+        assert.ok(read(file).includes(call), file);
+        assert.ok(!read(file).includes("BackupModel.restoreBackup("), file);
+    }
+});

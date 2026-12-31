@@ -26,6 +26,8 @@ bearbeiten …“ (`GroupManagerSheet`). Änderungen gelten sofort, „Fertig“
   `IconColorPopover` wie bei Gruppen), Übergeordnete Kategorie (ohne die Kategorie selbst und ihre Unterkategorien,
   `categoryMoveTargets`), Monatsbudget (leer = kein Budget; nur sichtbar, wenn Budgets angezeigt werden),
   Rolle in Auswertungen (Einträge vom Kern), Nach oben/unten, Duplizieren, Neue Unterkategorie, Löschen.
+- **Neu angelegt (macOS):** Nach +, „Neue Unterkategorie“ und „Duplizieren“ steht der Fokus im Namen. Eine Kategorie, die
+  der Abgleich bringt, wird nur ausgewählt; der Fokus bleibt, wo er ist.
 - **Löschen** fragt wie die Seitenleiste nach (Unterkategorien und Regeln werden mit gelöscht, Buchungen bleiben).
 - Die Kontextmenüs der Seitenleiste bleiben und rufen dieselben `AppModel`-Funktionen auf (`AppModel+Editing.swift`,
   `AppModel+CategoryDuplicate.swift`); Neuladen (`reloadCategories`, Rollen: Summen/Dashboard) geschieht dort.

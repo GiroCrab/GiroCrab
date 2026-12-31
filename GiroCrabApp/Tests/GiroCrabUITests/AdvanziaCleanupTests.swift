@@ -165,7 +165,7 @@ final class AdvanziaCleanupTests: XCTestCase {
         let removeStore: @MainActor (UUID) async -> Bool = { store in
             removed.append(store.uuidString.lowercased())
             if removed.count == 2 {
-                XCTAssertNotNil(try? vault.restoreBackup(backupPath: backup.path, password: "password-123"))
+                XCTAssertEqual(try? vault.restoreBackup(backup, password: "password-123"), true)
                 XCTAssertNotNil(try? vault.deleteBankConnection(connectionId: id))
             }
             return true
@@ -298,7 +298,7 @@ final class AdvanziaCleanupTests: XCTestCase {
 
         let model = try XCTUnwrap(model), vault = try XCTUnwrap(vault), client = fake.client
         await cleanUp(removeStore: { _ in
-            XCTAssertNotNil(try? vault.restoreBackup(backupPath: backup.path, password: "password-123"))
+            XCTAssertEqual(try? vault.restoreBackup(backup, password: "password-123"), true)
             model.useVault(vault, demo: true)  // as `restoreBackup` does, with the same vault object
             XCTAssertNotNil(try? AdvanziaLocalSecrets.save(password: "new", for: profile, using: client))
             return true
@@ -320,7 +320,7 @@ final class AdvanziaCleanupTests: XCTestCase {
 
         let vault = try XCTUnwrap(vault), revision = model.vaultRevision
         await cleanUp(removeStore: { _ in
-            XCTAssertNotNil(try? vault.restoreBackup(backupPath: backup.path, password: "password-123"))
+            XCTAssertEqual(try? vault.restoreBackup(backup, password: "password-123"), true)
             return true
         })
         XCTAssertEqual(model.vaultRevision, revision)
@@ -346,7 +346,7 @@ final class AdvanziaCleanupTests: XCTestCase {
         var removed: [String] = []
         await cleanUp(removeStore: { store in
             if removed.isEmpty {
-                XCTAssertNotNil(try? vault.restoreBackup(backupPath: backup.path, password: "password-123"))
+                XCTAssertEqual(try? vault.restoreBackup(backup, password: "password-123"), true)
             }
             removed.append(store.uuidString)
             return true

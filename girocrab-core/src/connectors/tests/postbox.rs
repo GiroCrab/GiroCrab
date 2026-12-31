@@ -80,6 +80,239 @@ fn postbox_needs_comdirect_fints_and_api_credentials() {
 }
 
 #[test]
+fn reactivating_a_c24_account_fetches_everything_again() {
+    let (_dir, v) = vault("girocrab-c24-reactivate");
+    let c = connection(&v, "enablebanking:DE:C24");
+    let _ = store_fetch(
+        &v,
+        ConnectorKind::FinTsGeneric,
+        c,
+        FetchResult {
+            accounts: vec![RemoteAccount {
+                external_ref: "DE02200411550123456700".into(),
+                name: "Girokonto".into(),
+                owner: String::new(),
+                iban: "DE02200411550123456700".into(),
+                account_number: "123456700".into(),
+                currency: "EUR".into(),
+                kind: AccountKind::Checking,
+                balance_cents: 0,
+                balance_date: "2026-11-17".into(),
+            }],
+            ..Default::default()
+        },
+    );
+    let account: i64 = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT id FROM accounts WHERE connection_id = ?1",
+            [c],
+            |r| r.get(0),
+        )
+        .unwrap();
+    v.set_setting(postbox_last_key(c), "2026-11-01".into())
+        .unwrap();
+    v.set_account_archived(account, true).unwrap();
+    assert!(v.get_setting(postbox_last_key(c)).unwrap().is_some());
+    v.set_account_archived(account, false).unwrap();
+    assert_eq!(v.get_setting(postbox_last_key(c)).unwrap(), None);
+}
+
+#[test]
+fn switching_the_c24_account_selection_fetches_everything_again() {
+    let (_dir, v) = vault("girocrab-c24-selection");
+    let c = connection(&v, "c24");
+    for all in [true, false] {
+        v.set_setting(postbox_last_key(c), "2026-11-01".into())
+            .unwrap();
+        v.set_c24_all_accounts(c, all).unwrap();
+        assert_eq!(v.c24_all_accounts(c).unwrap(), all);
+        assert_eq!(v.get_setting(postbox_last_key(c)).unwrap(), None);
+    }
+}
+
+#[test]
+fn a_newly_linked_c24_account_fetches_older_statements() {
+    let (_dir, v) = vault("girocrab-c24-new-account");
+    let c = connection(&v, "enablebanking:DE:C24");
+    let account = |number: &str| RemoteAccount {
+        external_ref: number.into(),
+        name: "Girokonto".into(),
+        owner: String::new(),
+        iban: String::new(),
+        account_number: number.into(),
+        currency: "EUR".into(),
+        kind: AccountKind::Checking,
+        balance_cents: 0,
+        balance_date: "2026-11-17".into(),
+    };
+    let fetch = |numbers: &[&str]| {
+        let data = FetchResult {
+            accounts: numbers.iter().map(|n| account(n)).collect(),
+            ..Default::default()
+        };
+        store_fetch(&v, ConnectorKind::EnableBanking, c, data).unwrap();
+    };
+    fetch(&["1"]);
+    v.set_setting(postbox_last_key(c), "2026-11-01".into())
+        .unwrap();
+    fetch(&["1"]);
+    assert!(v.get_setting(postbox_last_key(c)).unwrap().is_some());
+    fetch(&["1", "2"]);
+    assert_eq!(v.get_setting(postbox_last_key(c)).unwrap(), None);
+}
+
+#[test]
+fn a_c24_account_with_restored_access_fetches_older_statements() {
+    let (_dir, v) = vault("girocrab-c24-restored");
+    let c = connection(&v, "enablebanking:DE:C24");
+    let account = |number: &str| RemoteAccount {
+        external_ref: number.into(),
+        name: "Girokonto".into(),
+        owner: String::new(),
+        iban: String::new(),
+        account_number: number.into(),
+        currency: "EUR".into(),
+        kind: AccountKind::Checking,
+        balance_cents: 0,
+        balance_date: "2026-11-17".into(),
+    };
+    let fetch = |numbers: &[&str]| {
+        let data = FetchResult {
+            accounts: numbers.iter().map(|n| account(n)).collect(),
+            ..Default::default()
+        };
+        store_fetch(&v, ConnectorKind::EnableBanking, c, data).unwrap();
+    };
+    fetch(&["1", "2"]);
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE accounts SET access_revoked = 1 WHERE external_ref = '2'",
+            [],
+        )
+        .unwrap();
+    v.set_setting(postbox_last_key(c), "2026-11-01".into())
+        .unwrap();
+    fetch(&["1", "2"]);
+    assert_eq!(v.get_setting(postbox_last_key(c)).unwrap(), None);
+    let older = FetchResult {
+        postbox_fetched: true,
+        documents_only: true,
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::EnableBanking, c, older).unwrap();
+    assert_eq!(v.get_setting(postbox_last_key(c)).unwrap(), None);
+}
+
+#[test]
+fn a_c24_account_restored_on_another_device_fetches_older_statements() {
+    let (_dir_a, a) = vault("girocrab-c24-sync-a");
+    let (_dir_b, b) = vault("girocrab-c24-sync-b");
+    let c = connection(&a, "enablebanking:DE:C24");
+    let data = FetchResult {
+        accounts: vec![RemoteAccount {
+            external_ref: "1".into(),
+            name: "Girokonto".into(),
+            owner: String::new(),
+            iban: String::new(),
+            account_number: "1".into(),
+            currency: "EUR".into(),
+            kind: AccountKind::Checking,
+            balance_cents: 0,
+            balance_date: "2026-11-17".into(),
+        }],
+        ..Default::default()
+    };
+    store_fetch(&a, ConnectorKind::EnableBanking, c, data).unwrap();
+    let account = |v: &Vault| -> (i64, i64) {
+        v.db()
+            .unwrap()
+            .query_row("SELECT id, connection_id FROM accounts", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap()
+    };
+    let merge = || {
+        b.merge_other_vault(a.file_path(), vec![7u8; 32]).unwrap();
+    };
+    a.set_account_archived(account(&a).0, true).unwrap();
+    merge();
+    let key = postbox_last_key(account(&b).1);
+    b.set_setting(key.clone(), "2026-11-01".into()).unwrap();
+    a.set_account_archived(account(&a).0, false).unwrap();
+    merge();
+    assert_eq!(b.get_setting(key).unwrap(), None);
+}
+
+#[test]
+fn a_c24_window_reset_during_a_retrieval_is_not_overwritten() {
+    let (_dir, v) = vault("girocrab-c24-reset-running");
+    let c = connection(&v, "enablebanking:DE:C24");
+    v.set_c24_all_accounts(c, true).unwrap();
+    let data = |generation: Option<&str>| FetchResult {
+        postbox_fetched: true,
+        documents_only: true,
+        c24_window_generation: generation.map(Into::into),
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::EnableBanking, c, data(None)).unwrap();
+    assert_eq!(v.get_setting(postbox_last_key(c)).unwrap(), None);
+    store_fetch(&v, ConnectorKind::EnableBanking, c, data(Some("1"))).unwrap();
+    assert!(v.get_setting(postbox_last_key(c)).unwrap().is_some());
+}
+
+#[test]
+fn a_c24_account_switched_off_during_a_retrieval_gets_no_statement() {
+    let (_dir, v) = vault("girocrab-c24-switched-off");
+    let c = connection(&v, "enablebanking:DE:C24");
+    let account = |number: &str| RemoteAccount {
+        external_ref: number.into(),
+        name: "Girokonto".into(),
+        owner: String::new(),
+        iban: String::new(),
+        account_number: number.into(),
+        currency: "EUR".into(),
+        kind: AccountKind::Checking,
+        balance_cents: 0,
+        balance_date: "2026-11-17".into(),
+    };
+    let data = FetchResult {
+        accounts: vec![account("1"), account("2")],
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::EnableBanking, c, data).unwrap();
+    v.clone()
+        .set_connection_account_choices(c, vec!["1".into()])
+        .unwrap();
+    let second: i64 = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT id FROM accounts WHERE external_ref = '2'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    v.set_account_archived(second, false).unwrap();
+    let data = FetchResult {
+        accounts: vec![account("1"), account("2")],
+        documents: vec![doc("2", "off")],
+        postbox_fetched: true,
+        documents_only: true,
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::EnableBanking, c, data).unwrap();
+    let stored: i64 = v
+        .db()
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM booking_documents", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(stored, 0);
+}
+
+#[test]
 fn postbox_and_statements_are_refused_while_document_retrieval_is_off() {
     let (_dir, v) = vault("girocrab-postbox-docs-off");
     let c = connection(&v, "fints:20041155");
@@ -332,6 +565,85 @@ fn documents_can_be_moved_to_another_account_or_none() {
     assert_eq!(account_of(), None);
     assert!(v.set_document_account(doc_id, Some(9999)).is_err());
     assert!(v.set_document_account(9999, Some(depot)).is_err());
+}
+
+/// Rule 6 of the document connectors (#4112): a document gets an account only
+/// when the bank names one this login has; otherwise it is kept without one.
+#[test]
+fn a_document_of_an_unknown_account_stays_without_one() {
+    let (_dir, v) = vault("girocrab-postbox-unknown-ref");
+    let c = connection(&v, "fints:20041155");
+    let acc = |r: &str, kind| RemoteAccount {
+        external_ref: r.into(),
+        name: r.into(),
+        owner: String::new(),
+        iban: String::new(),
+        account_number: String::new(),
+        currency: "EUR".into(),
+        kind,
+        balance_cents: 0,
+        balance_date: "2026-11-17".into(),
+    };
+    let first = FetchResult {
+        accounts: vec![
+            acc("giro", AccountKind::Checking),
+            acc("depot", AccountKind::Brokerage),
+        ],
+        documents: vec![doc("giro", "own"), doc("tagesgeld", "other")],
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::FinTsGeneric, c, first).unwrap();
+    // a fetch without accounts (documents only) still keeps its documents
+    let docs_only = FetchResult {
+        documents: vec![doc("giro", "later"), doc("tagesgeld", "lone")],
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::FinTsGeneric, c, docs_only).unwrap();
+    let account_of = |id: &str| -> Option<String> {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT a.external_ref FROM booking_documents d
+                   LEFT JOIN accounts a ON a.id = d.account_id WHERE d.source_url = ?1",
+                [format!("comdirect:postbox:{id}")],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(account_of("own").as_deref(), Some("giro"));
+    assert_eq!(
+        account_of("other"),
+        None,
+        "not another account of the fetch"
+    );
+    assert_eq!(account_of("later").as_deref(), Some("giro"));
+    assert_eq!(account_of("lone"), None, "kept, not dropped");
+
+    // the user's choice stays when the bank names the document's account again
+    let (doc_id, depot): (i64, i64) = {
+        let db = v.db().unwrap();
+        (
+            db.query_row(
+                "SELECT id FROM booking_documents WHERE source_url = 'comdirect:postbox:own'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap(),
+            db.query_row(
+                "SELECT id FROM accounts WHERE external_ref = 'depot'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap(),
+        )
+    };
+    v.set_document_account(doc_id, Some(depot)).unwrap();
+    let again = FetchResult {
+        documents: vec![doc("giro", "own")],
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::FinTsGeneric, c, again).unwrap();
+    assert_eq!(account_of("own").as_deref(), Some("depot"));
 }
 
 /// Consorsbank Online-Archiv (#1024): same switch, no API credentials; documents

@@ -180,6 +180,111 @@ pub(crate) type PartStamps = BTreeMap<String, i64>;
 /// the stamp of its last edit.
 pub(crate) type EntryTags = BTreeMap<String, (i64, BTreeSet<String>)>;
 
+/// Reserved non-UUIDs in hidden_part_tags. These describe one undo, never tag edits.
+pub(crate) const FOLDED_PATTERN: &str = "@folded-*";
+const FOLDED_SPLIT: &str = "@folded-split";
+const FOLDED_BASE: &str = "@folded-base";
+const FOLDED_PART: &str = "@folded-part:";
+
+/// A new allocation or undo supersedes the previous undo. Before removing the
+/// parts, capture just the links still visible on them, with their own stamps.
+pub(crate) fn reset_fold(conn: &Connection, id: i64, undo: bool) -> CoreResult<()> {
+    conn.execute(
+        "DELETE FROM hidden_part_tags WHERE transaction_id = ?1 AND part_uuid GLOB ?2",
+        params![id, FOLDED_PATTERN],
+    )?;
+    if undo {
+        conn.execute(
+            "INSERT INTO hidden_part_tags(transaction_id, part_uuid, tags_ms, tag_uuids)
+             SELECT ?1, ?2 || part, stamp, json_group_array(tag) FROM (
+                SELECT s.uuid AS part, COALESCE(s.tags_ms, t.tags_ms) AS stamp, g.uuid AS tag
+                FROM transactions t JOIN transaction_splits s ON s.transaction_id = t.id
+                JOIN transaction_tags x ON x.transaction_id = t.id AND x.part_uuid = s.uuid
+                JOIN tags g ON g.id = x.tag_id AND g.deleted_ms IS NULL
+                WHERE t.id = ?1 ORDER BY s.uuid, g.uuid)
+             GROUP BY part, stamp",
+            params![id, FOLDED_PART],
+        )?;
+    }
+    Ok(())
+}
+
+/// Called once the undo has its stamp and the links have moved to the booking.
+/// A later amount edit also advances splits_ms, even before the first sync.
+pub(crate) fn record_fold(conn: &Connection, id: i64) -> CoreResult<()> {
+    conn.execute(
+        "INSERT INTO hidden_part_tags(transaction_id, part_uuid, tags_ms, tag_uuids)
+         SELECT t.id, ?2, t.splits_ms,
+                (SELECT json_group_array(uuid) FROM
+                    (SELECT g.uuid FROM transaction_tags x JOIN tags g ON g.id = x.tag_id
+                      WHERE x.transaction_id = t.id AND x.part_uuid = '' AND g.deleted_ms IS NULL
+                      ORDER BY g.uuid))
+           FROM transactions t WHERE t.id = ?1",
+        params![id, FOLDED_SPLIT],
+    )?;
+    Ok(())
+}
+
+/// Choose an undo as a unit (#4343). An undo that saw the winning whole
+/// edit takes precedence, then the later undo. Never rank the derived display.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct FoldedSplit {
+    base: (i64, BTreeSet<String>),
+    split: (i64, BTreeSet<String>),
+    parts: EntryTags,
+}
+
+impl FoldedSplit {
+    fn read(shown: &EntryTags, hidden: &EntryTags, splits_ms: i64) -> Option<Self> {
+        let saved = hidden.get(FOLDED_SPLIT);
+        let split = match shown.get("") {
+            // Older snapshots can lack a separate undo stamp.
+            Some((0, tags)) if !hidden.is_empty() => {
+                saved.cloned().unwrap_or_else(|| (splits_ms, tags.clone()))
+            }
+            Some(_) => return None,
+            None => saved?.clone(),
+        };
+        let base = hidden
+            .get(FOLDED_BASE)
+            .or_else(|| hidden.get(""))
+            .cloned()
+            .unwrap_or_default();
+        let parts = hidden
+            .iter()
+            .filter_map(|(key, state)| {
+                Some((key.strip_prefix(FOLDED_PART)?.to_owned(), state.clone()))
+            })
+            .collect();
+        Some(Self { base, split, parts })
+    }
+
+    fn display(&self, known: &EntryTags) -> BTreeSet<String> {
+        let Some(whole) = known.get("").filter(|edit| **edit != self.base) else {
+            return self.split.1.clone();
+        };
+        // A concurrent whole edit covers the older parts. A tag must have been
+        // visible on this very part at undo and still belong to it after sync.
+        let mut tags = whole.1.clone();
+        for (part, (ms, visible)) in &self.parts {
+            if *ms > whole.0
+                && let Some((_, current)) = known.get(part)
+            {
+                tags.extend(visible.intersection(current).cloned());
+            }
+        }
+        tags
+    }
+
+    fn save(self, known: &mut EntryTags) {
+        known.insert(FOLDED_BASE.to_owned(), self.base);
+        known.insert(FOLDED_SPLIT.to_owned(), self.split);
+        for (part, state) in self.parts {
+            known.insert(format!("{FOLDED_PART}{part}"), state);
+        }
+    }
+}
+
 /// The entries of a booking with the parts `parts`.
 pub(crate) fn entry_tags(
     parts: &[String],
@@ -210,15 +315,25 @@ pub(crate) fn entry_tags(
 /// edit of the whole booking reaches every part. A removed part takes its tags with it, even
 /// if a peer edited them later: they come back only with the part. Last in the result: the
 /// tags of the entries the booking does not show, for the next merge (#3974).
-/// `newest_ms` is the newer of the two bookings' stamps.
+/// `newest_ms` is the newer tag stamp. `splits_ms` ranks two undone splits.
 pub(crate) fn merge_part_tags(
     shown: [&EntryTags; 2],
     hidden: [&EntryTags; 2],
     parts: &[String],
     newest_ms: i64,
+    splits_ms: [i64; 2],
 ) -> (TagSet, i64, PartStamps, EntryTags) {
     let mut known = EntryTags::new();
-    for (e, state) in shown.into_iter().chain(hidden).flatten() {
+    // Undoing a split shows a union with no edit stamp (#4343). Only the real whole
+    // edit kept alongside it can compete with the individual parts when they return.
+    let undo = [0, 1].map(|i| FoldedSplit::read(shown[i], hidden[i], splits_ms[i]));
+    let edits = (0..2)
+        .filter(|&i| undo[i].is_none() || !shown[i].contains_key(""))
+        .map(|i| shown[i]);
+    for (e, state) in edits.chain(hidden).flatten() {
+        if e.starts_with("@folded-") {
+            continue;
+        }
         let newest = known.entry(e.clone()).or_default();
         if state > newest {
             newest.clone_from(state);
@@ -238,10 +353,18 @@ pub(crate) fn merge_part_tags(
     } else {
         parts
     };
+    let undo = undo.into_iter().flatten().max();
+    let display = undo
+        .as_ref()
+        .filter(|_| parts.is_empty() && shown.iter().any(|s| s.contains_key("")))
+        .map(|u| u.display(&known));
     let merged: EntryTags = entries
         .iter()
         .map(|e| {
-            let state = known.remove(e).max(whole.clone()).unwrap_or_default();
+            let state = display
+                .as_ref()
+                .map(|tags| (0, tags.clone()))
+                .unwrap_or_else(|| known.remove(e).max(whole.clone()).unwrap_or_default());
             (e.clone(), state)
         })
         .collect();
@@ -265,6 +388,11 @@ pub(crate) fn merge_part_tags(
         .into_iter()
         .flat_map(|(e, (_, set))| set.into_iter().map(move |tag| (e.clone(), tag)))
         .collect();
+    if let Some(undo) = undo
+        && (!parts.is_empty() || display.is_some())
+    {
+        undo.save(&mut known);
+    }
     (tags, tags_ms, stamps, known)
 }
 
@@ -439,7 +567,8 @@ mod tests {
         let parts = ["p".to_string()];
         let merge = |a: &EntryTags, b: &EntryTags| {
             let none = EntryTags::new();
-            let (tags, tags_ms, part_ms, _) = merge_part_tags([a, b], [&none, &none], &parts, 200);
+            let (tags, tags_ms, part_ms, _) =
+                merge_part_tags([a, b], [&none, &none], &parts, 200, [0; 2]);
             entry_tags(&parts, &tags, tags_ms, &part_ms)
         };
         let (whole, part, older) = (
@@ -463,7 +592,7 @@ mod tests {
             ([&a, &b], [&whole, &EntryTags::new()]),
             ([&b, &a], [&EntryTags::new(), &whole]),
         ] {
-            let (tags, tags_ms, ..) = merge_part_tags(shown, hidden, &[], 5);
+            let (tags, tags_ms, ..) = merge_part_tags(shown, hidden, &[], 5, [0; 2]);
             assert_eq!((tags, tags_ms), (vec![tag("x"), tag("y")], 5));
         }
     }

@@ -33,6 +33,8 @@ extension AppModel {
         var parts = [s.transactionsImported == 0 ? String(localized: "Keine neuen Buchungen")
                      : String(localized: "\(Int(s.transactionsImported)) neue Buchungen")]
         if s.documentsImported > 0 { parts.append(String(localized: "\(Int(s.documentsImported)) neue Dokumente")) }
+        // content the vault already had under another name: not stored again (#4111)
+        if s.documentsDuplicate > 0 { parts.append(duplicatesText(s)) }
         if s.securityTransactions > 0 { parts.append(String(localized: "\(Int(s.securityTransactions)) Wertpapiergeschäfte")) }
         if s.holdings > 0 { parts.append(String(localized: "\(Int(s.holdings)) Positionen")) }
         // the log must show why no document came: the retrieval is switched off for this login
@@ -43,6 +45,16 @@ extension AppModel {
         }
         parts.append(contentsOf: s.warnings + s.hints)
         return parts.joined(separator: " · ")
+    }
+
+    /// The log text of a sync other than Trade Republic: skipped duplicates (#4111), then the
+    /// warnings and hints.
+    static func syncLogNotes(_ s: SyncSummary) -> String {
+        ((s.documentsDuplicate > 0 ? [duplicatesText(s)] : []) + s.warnings + s.hints).joined(separator: " / ")
+    }
+
+    private static func duplicatesText(_ s: SyncSummary) -> String {
+        String(localized: "\(Int(s.documentsDuplicate)) Dubletten übersprungen")
     }
 
     /// CSV of the rows the log window shows.
@@ -67,6 +79,7 @@ extension SyncLogOutcome {
         case .partial: String(localized: "Teilweise")
         case .error: String(localized: "Fehler")
         case .cancelled: String(localized: "Abgebrochen")
+        case .skipped: String(localized: "Übersprungen")
         }
     }
 
@@ -77,6 +90,7 @@ extension SyncLogOutcome {
         case .partial: "exclamationmark.circle.fill"
         case .error: "exclamationmark.triangle.fill"
         case .cancelled: "minus.circle.fill"
+        case .skipped: "forward.circle.fill"
         }
     }
 
@@ -85,7 +99,7 @@ extension SyncLogOutcome {
         case .ok: .green
         case .partial: .orange
         case .error: .red
-        case .cancelled: .secondary
+        case .cancelled, .skipped: .secondary
         }
     }
 }

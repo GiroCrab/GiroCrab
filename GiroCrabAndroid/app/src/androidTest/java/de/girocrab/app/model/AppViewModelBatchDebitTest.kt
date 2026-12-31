@@ -455,11 +455,37 @@ class AppViewModelBatchDebitTest {
         vm.markCollectedFiles("2026-12-28")
         awaitWrite(vm)
 
-        assertEquals(listOf(listOf(11L, 12L) to "2026-12-28"), vault.marked)
+        assertEquals(listOf(vault.buildResult to "2026-12-28"), vault.marked)
         assertEquals("Mandate als eingezogen markiert", vm.state.value.notice)
         assertFalse(vm.state.value.collectionOpen)
         assertTrue(vm.state.value.collectionFiles.isEmpty())
         assertTrue(vault.reloads >= 1)
+    }
+
+    /** Nothing was stored (e.g. a mandate is gone): the form stays with its files and says why. */
+    @Test
+    fun aRefusedMarkingKeepsTheSheetAndSaysWhy() {
+        val vm = AppViewModel()
+        val vault = PaymentVault(
+            current = snapshot(),
+            buildResult = listOf(file("lastschrift-CORE-FNAL-2026-12-28.xml", MandateScheme.Core, "FNAL", 11L)),
+            markError = IllegalStateException("Das Mandat gibt es nicht mehr."),
+            creditorIdValue = "DE98ZZZ09999999999",
+        )
+        vm.adoptOwnVault(snapshot(), vault)
+        vm.openCollection("1")
+        awaitCondition { vm.state.value.creditorId != null }
+        vm.buildCollectionFiles(1L, listOf(CollectionItem(11L, 1250L, "Beitrag", true)), "2026-12-28")
+        awaitCondition { vm.state.value.collectionFiles.isNotEmpty() }
+
+        vm.markCollectedFiles("2026-12-28")
+        awaitWrite(vm)
+
+        assertTrue(vm.state.value.collectionError!!.contains("Das Mandat gibt es nicht mehr."))
+        assertTrue(vm.state.value.collectionOpen)
+        assertFalse(vm.state.value.collectionBusy)
+        assertEquals(vault.buildResult, vm.state.value.collectionFiles)
+        assertNull(vm.state.value.notice)
     }
 
     @Test
@@ -676,6 +702,7 @@ class AppViewModelBatchDebitTest {
         private val debitError: Exception? = null,
         val buildResult: List<DebitFile> = emptyList(),
         private val buildError: Exception? = null,
+        private val markError: Exception? = null,
         private val beginGate: CountDownLatch? = null,
         private val buildGate: CountDownLatch? = null,
         var creditorIdValue: String = "",
@@ -688,7 +715,7 @@ class AppViewModelBatchDebitTest {
         val debitSecrets = mutableListOf<String>()
         val buildCalls = mutableListOf<Pair<Long, String>>()
         val buildFinished = CountDownLatch(1)
-        val marked = mutableListOf<Pair<List<Long>, String>>()
+        val marked = mutableListOf<Pair<List<DebitFile>, String>>()
         val setCreditorCalls = mutableListOf<Pair<Long, String>>()
         val codes = mutableListOf<String>()
         val stepLoopers = mutableListOf<Looper?>()
@@ -751,8 +778,9 @@ class AppViewModelBatchDebitTest {
             creditorIdValue = creditorId
         }
 
-        override fun markCollected(mandateIds: List<Long>, dueDate: String) {
-            marked += mandateIds to dueDate
+        override fun markFilesCollected(files: List<DebitFile>, dueDate: String) {
+            markError?.let { throw it }
+            marked += files to dueDate
         }
 
         override fun snapshot(): VaultSnapshot {
@@ -789,7 +817,6 @@ class AppViewModelBatchDebitTest {
         override val accountCount: Int get() = 1
         override val accountNames: List<String> get() = listOf("Girokonto")
         override fun writeBackup(destPath: String, password: String) = unused("writeBackup")
-        override fun restoreBackup(backupPath: String, password: String) = unused("restoreBackup")
         override fun createOfflineAccount(name: String, kind: String, currency: String, openingCents: Long): Long =
             unused("createOfflineAccount")
         override fun checkpoint() = Unit

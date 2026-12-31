@@ -542,6 +542,7 @@ fn texts_fill_gaps_from_the_other_entry_and_the_salary_override_stays() {
 
 #[test]
 fn every_merged_field_gets_the_merge_stamp() {
+    let edited = 2_000_000_000;
     let (_d, v) = vault();
     let acc = account(&v);
     let bank = row(&v, acc, "fints-1", "2026-04-01", -500, "A", "x");
@@ -549,9 +550,10 @@ fn every_merged_field_gets_the_merge_stamp() {
     v.db()
         .unwrap()
         .execute(
-            "UPDATE transactions SET category_ms = 10, note_ms = 10, checked_ms = 10, tags_ms = 10, text_ms = 10
+            // set and cleared again by the user: no value, but a time
+            "UPDATE transactions SET category_ms = ?2, note_ms = ?2, checked_ms = ?2, tags_ms = ?2, text_ms = ?2
               WHERE id = ?1",
-            [mm],
+            [mm, edited],
         )
         .unwrap();
     v.merge_possible_duplicate(bank, mm, false).unwrap();
@@ -564,7 +566,7 @@ fn every_merged_field_gets_the_merge_stamp() {
             |r| Ok(vec![r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?]),
         )
         .unwrap();
-    assert!(stamps.iter().all(|&s| s > 10), "{stamps:?}");
+    assert!(stamps.iter().all(|&s| s > edited), "{stamps:?}");
 }
 
 #[test]
@@ -681,6 +683,77 @@ fn tags_edited_by_hand_stay_closed_to_rule_tags_after_the_merge() {
         )
         .unwrap();
     assert_eq!(tagged, 0, "a tag removed by hand stays removed");
+}
+
+#[test]
+fn a_rule_does_not_restore_a_tag_removed_on_a_folded_duplicate() {
+    let (_d, v) = vault();
+    let acc = account(&v);
+    let bank = row(&v, acc, "fints-1", "2026-01-12", -200, "UBER", "");
+    let mm = row(&v, acc, "mm-1", "2026-01-12", -200, "UBER", "");
+    let tag = v.create_tag("Fahrt".into(), String::new()).unwrap().id;
+    {
+        let db = v.db().unwrap();
+        let uuids = crate::tags::rule_tag_uuids(&db, &[tag]).unwrap();
+        db.execute(
+            "INSERT INTO rules(name, pattern, tag_uuids) VALUES ('Uber', 'UBER', ?1)",
+            [uuids],
+        )
+        .unwrap();
+        // The bank row shows an empty union after a manual removal and split undo.
+        db.execute(
+            "INSERT INTO hidden_part_tags VALUES (?1, 'old', 100, '[]')",
+            [bank],
+        )
+        .unwrap();
+    }
+    v.merge_possible_duplicate(bank, mm, true).unwrap();
+    let n: i64 = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM transaction_tags WHERE transaction_id = ?1",
+            [mm],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 0);
+}
+
+#[test]
+fn a_folded_split_stamp_alone_does_not_block_rule_tags() {
+    let (_d, v) = vault();
+    let acc = account(&v);
+    let bank = row(&v, acc, "fints-1", "2026-01-12", -200, "UBER", "");
+    let mm = row(&v, acc, "mm-1", "2026-01-12", -200, "UBER", "");
+    let tag = v.create_tag("Fahrt".into(), String::new()).unwrap().id;
+    {
+        let db = v.db().unwrap();
+        let uuids = crate::tags::rule_tag_uuids(&db, &[tag]).unwrap();
+        db.execute(
+            "INSERT INTO rules(name, pattern, tag_uuids) VALUES ('Uber', 'UBER', ?1)",
+            [uuids],
+        )
+        .unwrap();
+        // Only the split has a stamp. Both the duplicate check and the rule
+        // applied to the surviving row must still treat its tags as untouched.
+        db.execute(
+            "INSERT INTO hidden_part_tags VALUES (?1, 'old', 0, '[]'), (?1, '@folded-split', 200, '[]'),
+                (?1, '@folded-base', 50, '[]'), (?1, '@folded-part:old', 100, '[]')",
+            [mm],
+        ).unwrap();
+    }
+    v.merge_possible_duplicate(bank, mm, true).unwrap();
+    let n: i64 = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM transaction_tags WHERE transaction_id = ?1 AND tag_id = ?2",
+            params![mm, tag],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 1);
 }
 
 // ---- the same booking fetched twice under two bank ids (#2576) ----
@@ -986,6 +1059,34 @@ fn reservations_are_no_bank_twins() {
     );
     row(&v, acc, "fints-9", "2026-10-15", -500, "Shop", "EREF: 9");
     assert!(v.possible_duplicates().unwrap().is_empty());
+}
+
+/// Merging stamps what it decided. What nobody ever set must not look as if the user had cleared
+/// it, or the merged booking refuses the entries of a card hold.
+#[test]
+fn a_merged_booking_nobody_edited_still_takes_the_entries_of_its_hold() {
+    let (_d, v) = vault();
+    let acc = account(&v);
+    let bank = row(&v, acc, "fints-1", "2026-01-12", -200, "UBER", "");
+    let mm = row(&v, acc, "mm-1", "2026-01-12", -200, "UBER", "");
+    let hold = row(&v, acc, "pending-hold-1", "2026-01-12", -200, "UBER", "");
+    let category = v
+        .create_category("Fahrten".into(), None, String::new(), String::new())
+        .unwrap();
+    v.set_transaction_category(hold, Some(category)).unwrap();
+    v.update_transaction_note(hold, "Notiz".into()).unwrap();
+    v.set_transaction_checked(hold, true).unwrap();
+    v.merge_possible_duplicate(bank, mm, true).unwrap();
+    let db = v.db().unwrap();
+    crate::importers::portal_import::hand_over(&db, hold, mm).unwrap();
+    let taken: (Option<i64>, String, bool) = db
+        .query_row(
+            "SELECT category_id, note, checked FROM transactions WHERE id = ?1",
+            [mm],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(taken, (Some(category), "Notiz".into(), true));
 }
 
 /// #3974: the tags of the merged booking are newer than those either row only remembers, also

@@ -213,7 +213,7 @@ struct DepotDetailView: View {
 
     private func shownPositions(_ data: DepotData) -> [DepotPosition] {
         let positions = DepotPosition.make(data.assets)
-        return DepotPosition.sorted(DepotPosition.filtered(DepotPosition.filtered(positions, query: query), keys: compositionFilter, inventory: positions), by: sort)
+        return DepotPosition.sorted(DepotPosition.filtered(DepotPosition.filtered(positions, query: query), keys: DepotComposition.effective(compositionFilter, in: data.assets), inventory: positions), by: sort)
     }
 
     private func shownActivities(_ data: DepotData) -> [SecurityTransaction] {
@@ -391,7 +391,7 @@ extension DepotDetailView {
                     }
                 }
                 Spacer(minLength: 8)
-                Button("Weiter abrufen") { model.requestSync(connection) }
+                Button("Weiter abrufen") { model.requestFullSync(connection) }
                     .disabled(model.syncingConnectionID != nil)
             }
             .padding(10)
@@ -505,7 +505,7 @@ extension DepotDetailView {
     private func positionsTab(_ data: DepotData, wide: Bool) -> some View {
         heldPositions(data, wide: wide)
         let sold = data.soldPositions.map { SoldPosition(accountId: account.id, value: $0) }.filter { $0.matches(query) }
-        if !sold.isEmpty, compositionFilter == nil {
+        if !sold.isEmpty, DepotComposition.effective(compositionFilter, in: data.assets) == nil {
             SoldPositionsSection(positions: sold) { historyRequest = PriceHistoryRequest(position: $0.value, account: $0.accountId) }
         }
     }
