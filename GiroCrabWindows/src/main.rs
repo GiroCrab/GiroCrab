@@ -4268,6 +4268,7 @@ mod tests {
             history_total: 0,
             documents_off: false,
             approval_skipped: false,
+            documents_elsewhere: 0,
         };
         assert_eq!(sync_log_text(&s), "W");
         s.documents_duplicate = 2;

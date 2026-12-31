@@ -32,6 +32,12 @@ final class SyncLogMessageTests: XCTestCase {
                        "Keine neuen Buchungen · 1 neue Dokumente · 2 Dubletten übersprungen")
     }
 
+    func testOtherBanksNameTheDuplicatesBeforeTheWarnings() {
+        XCTAssertEqual(AppModel.syncLogNotes(summary(duplicates: 2, warnings: ["W"], hints: ["H"])),
+                       "2 Dubletten übersprungen / W / H")
+        XCTAssertEqual(AppModel.syncLogNotes(summary(warnings: ["W"])), "W")
+    }
+
     func testAnIncompleteHistoryIsSaidInTheLogAndTheNotice() {
         XCTAssertEqual(AppModel.syncLogMessage(summary(holdings: 32, incomplete: true)),
                        "Keine neuen Buchungen · 32 Positionen · Historie noch nicht vollständig")
