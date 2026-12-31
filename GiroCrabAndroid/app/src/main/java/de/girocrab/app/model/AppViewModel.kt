@@ -628,6 +628,8 @@ data class BackupUiState(
     val restoreFileName: String? = null,
     /** Non-empty when adopting legacy RAH-10 keys requires explicit confirmation (GCI-FD-2). */
     val legacyRah10Prompt: String? = null,
+    /** Asked before a restore replaces the user's data (#4049); [AppViewModel.confirmRestore] answers. */
+    val restoreQuestion: RestoreQuestion? = null,
 )
 
 /**
@@ -762,6 +764,19 @@ class AppViewModel(
     private var pendingRestoreFile: File? = null
     /** Staged backup and password waiting for an explicit RAH-10 decision (GCI-FD-2). */
     private var pendingLegacyRah10Restore: Pair<File, String>? = null
+
+    /** A restore that waits for the answer to [BackupUiState.restoreQuestion]. */
+    private var pendingRestore: PendingRestore? = null
+
+    /** Counts background locks: one during the check drops the question, also once unlocked again. */
+    private var backgroundLockCount = 0
+
+    private class PendingRestore(
+        val file: File,
+        val password: String,
+        val state: String?,
+        val confirmLegacyRah10: Boolean? = null,
+    )
 
     /** Zwischenkopie der ausgewählten Tresordatei; der Kern migriert sie beim Öffnen in place. */
     private var pendingMergeFile: File? = null
@@ -1624,6 +1639,9 @@ class AppViewModel(
             pendingBackgroundLock = true
             return
         }
+        // The question would stay usable above the lock screen (#4478 review).
+        if (pendingRestore != null) cancelBackupRestore()
+        ++backgroundLockCount
         _state.update { it.copy(backgroundLocked = true) }
     }
 
@@ -1642,6 +1660,7 @@ class AppViewModel(
         // cancellation — the bank is told nothing here.
         retireTransfer()
         retireSync()
+        if (pendingRestore != null) cancelBackupRestore()
         // Order matters: the handle has to go before the state, because closing fails when the
         // core no longer answers and the lock must not depend on it. The vault file is replaced by
         // "Wiederherstellen" right after this call — an open handle would still hold it.
@@ -1658,9 +1677,18 @@ class AppViewModel(
             // another vault it must never be confirmed into that fresh session (GCI-FD-2).
             pendingLegacyRah10Restore?.first?.delete()
             pendingLegacyRah10Restore = null
+            pendingRestore?.file?.delete()
+            pendingRestore = null
             pendingRestoreFile?.delete()
             pendingRestoreFile = null
-            _backup.update { it.copy(busy = false, legacyRah10Prompt = null, restoreFileName = null) }
+            _backup.update {
+                it.copy(
+                    busy = false,
+                    legacyRah10Prompt = null,
+                    restoreQuestion = null,
+                    restoreFileName = null,
+                )
+            }
             closeOwnVault()
             ownSnapshot = null
             cancelOfflineAccountCreation()
@@ -2332,8 +2360,9 @@ class AppViewModel(
 
     @MainThread
     fun cancelBackupRestore() {
-        val staged = pendingRestoreFile ?: return
+        val staged = pendingRestoreFile ?: pendingRestore?.file ?: return
         pendingRestoreFile = null
+        pendingRestore = null
         staged.delete()
         finishBackup()
     }
@@ -2349,41 +2378,31 @@ class AppViewModel(
         val staged = pendingRestoreFile ?: return null
         pendingRestoreFile = null
         _backup.update { it.copy(restoreFileName = null) }
-        return viewModelScope.launch {
-            val vault = ownVault
-            if (vault == null) {
-                staged.delete()
-                finishBackup("Kein Tresor geöffnet — Wiederherstellen nicht möglich.")
-                return@launch
-            }
-            val prompt = try {
-                withContext(ioDispatcher) {
-                    vault.legacyRah10ConfirmationMessage(staged.path, password)
-                }
-            } catch (e: CancellationException) {
-                staged.delete()
-                throw e
-            } catch (e: Exception) {
-                staged.delete()
-                finishBackup("Sicherung ließ sich nicht einspielen (${e.javaClass.simpleName}: ${e.message}).")
-                return@launch
-            }
-            if (prompt.isNotEmpty()) {
-                pendingLegacyRah10Restore = staged to password
-                _backup.update { it.copy(legacyRah10Prompt = prompt) }
-            } else {
-                performBackupRestore(staged, password, confirmLegacyRah10 = false)
-            }
-        }
+        return runRestore(PendingRestore(staged, password, state = null))
     }
 
-    /** Called after the user explicitly confirmed or rejected RAH-10 key adoption (GCI-FD-2). */
+    /** The user confirmed [BackupUiState.restoreQuestion]. */
+    @MainThread
+    fun confirmRestore(): Job? {
+        val request = pendingRestore ?: return null
+        pendingRestore = null
+        _backup.update { it.copy(restoreQuestion = null) }
+        return runRestore(request)
+    }
+
+    /**
+     * Resolves the pending restore after the user's explicit RAH-10 decision (GCI-FD-2).
+     * The staged backup stays until the restore either replaces the vault or asks the
+     * restore question; cancelling drops it and leaves the vault untouched.
+     */
     @MainThread
     fun confirmLegacyRah10Restore(confirm: Boolean): Job? {
         val pending = pendingLegacyRah10Restore ?: return null
         pendingLegacyRah10Restore = null
         _backup.update { it.copy(legacyRah10Prompt = null) }
-        return viewModelScope.launch { performBackupRestore(pending.first, pending.second, confirm) }
+        return runRestore(
+            PendingRestore(pending.first, pending.second, state = null, confirmLegacyRah10 = confirm),
+        )
     }
 
     /** Dismissed without a choice: the vault is left untouched. */
@@ -2396,34 +2415,73 @@ class AppViewModel(
         finishBackup()
     }
 
-    private suspend fun performBackupRestore(staged: File, password: String, confirmLegacyRah10: Boolean): String? =
-        performBackup("Sicherung ließ sich nicht einspielen") {
-            val vault = ownVault
+    private fun runRestore(request: PendingRestore): Job = runBackup("Sicherung ließ sich nicht einspielen") {
+        val vault = ownVault
+        val locksBefore = backgroundLockCount
+        try {
+            if (vault == null) return@runBackup "Kein Tresor geöffnet — Wiederherstellen nicht möglich."
+            var question: RestoreQuestion? = null
+            var prompt: String? = null
+            var notice: String? = null
             try {
-                if (vault == null) return@performBackup "Kein Tresor geöffnet — Wiederherstellen nicht möglich."
-                val result = try {
-                    writeLock.withLock {
-                        withContext(ioDispatcher) {
-                            vault.restoreBackupWithLegacyRah10Confirmation(
-                                staged.path,
-                                password,
-                                confirmLegacyRah10,
-                            )
+                writeLock.withLock {
+                    withContext(ioDispatcher) {
+                        // The core never adopts device-bound RAH-10 keys without an explicit
+                        // answer (GCI-FD-2): ask before the first preview/restore attempt.
+                        val legacyPrompt = if (request.confirmLegacyRah10 == null) {
+                            vault.legacyRah10ConfirmationMessage(request.file.path, request.password)
+                        } else {
+                            ""
+                        }
+                        if (legacyPrompt.isNotEmpty()) {
+                            prompt = legacyPrompt
+                        } else {
+                            val confirmLegacyRah10 = request.confirmLegacyRah10 ?: false
+                            question = restoreOrAsk(request.state, vault::restorePreview) { state ->
+                                val outcome = vault.restoreConfirmedBackupWithLegacyRah10Confirmation(
+                                    request.file.path,
+                                    request.password,
+                                    state,
+                                    confirmLegacyRah10,
+                                )
+                                notice = outcome.notice
+                                outcome.replaced
+                            }
                         }
                     }
-                } finally {
-                    // Der Kern kann die Datenbank bereits verändert haben, wenn er einen Fehler
-                    // meldet (#2706). Den betroffenen Tresor schließen und beim Entsperren neu lesen.
-                    if (ownVault === vault) lock()
                 }
+            } finally {
+                // Der Kern kann die Datenbank bereits verändert haben, wenn er einen Fehler
+                // meldet (#2706). Den betroffenen Tresor schließen und beim Entsperren neu lesen.
+                if (question == null && prompt == null && ownVault === vault) lock()
+            }
+            // Locked meanwhile, also in the background: the restore has to be started again.
+            if ((question != null || prompt != null) && ownVault === vault &&
+                !_state.value.backgroundLocked && backgroundLockCount == locksBefore
+            ) {
+                if (prompt != null) {
+                    pendingLegacyRah10Restore = request.file to request.password
+                    _backup.update { it.copy(legacyRah10Prompt = prompt) }
+                } else {
+                    pendingRestore = PendingRestore(
+                        request.file,
+                        request.password,
+                        question!!.preview.state,
+                        request.confirmLegacyRah10,
+                    )
+                    _backup.update { it.copy(restoreQuestion = question) }
+                }
+            }
+            if (notice != null) {
                 if (_backup.value.notice != null) clearBackupNotice()
                 // Shown as a dialog by MainActivity: keys were skipped, re-setup may be needed.
-                _backup.update { it.copy(notice = result.takeIf { n -> n.isNotEmpty() }) }
-                null
-            } finally {
-                staged.delete()
+                _backup.update { it.copy(notice = notice) }
             }
+            null
+        } finally {
+            if (pendingRestore == null && pendingLegacyRah10Restore == null) request.file.delete()
         }
+    }
 
     fun clearBackupProblem() = _backup.update { it.copy(problem = null) }
     fun clearBackupNotice() = _backup.update { it.copy(notice = null) }
@@ -2967,7 +3025,7 @@ class AppViewModel(
     }
 
     private fun finishBackup(problem: String? = null) {
-        _backup.update { it.copy(busy = false, problem = problem ?: it.problem, restoreFileName = null) }
+        _backup.update { it.copy(busy = false, problem = problem ?: it.problem, restoreFileName = null, restoreQuestion = null) }
     }
 
     private fun reportInterruptedPicker(uri: Uri?) {
@@ -2990,7 +3048,8 @@ class AppViewModel(
         } catch (e: Exception) {
             problem = "$failure (${e.javaClass.simpleName}: ${e.message})."
         } finally {
-            finishBackup(problem)
+            // An open question keeps the restore going, no other backup may start meanwhile.
+            if (pendingRestore == null) finishBackup(problem)
         }
         return problem
     }
@@ -3079,6 +3138,8 @@ class AppViewModel(
         pendingRestoreFile = null
         pendingLegacyRah10Restore?.first?.delete()
         pendingLegacyRah10Restore = null
+        pendingRestore?.file?.delete()
+        pendingRestore = null
         pendingMergeFile?.delete()
         pendingMergeFile = null
         synchronized(recipientLock) { discardActiveMergeStage() }
@@ -6052,8 +6113,14 @@ class AppViewModel(
                             }
                         }
                     }
-                    else -> _state.update {
-                        it.copy(transferBusy = false, transferCancelNotice = outcome, transferChallenge = null)
+                    else -> if (outcome is TransferCancel.Unknown && _state.value.transferPayee != null) {
+                        // Only FinTS checks the name. With the approval already open in the bank's app
+                        // the order may be out, and asking again tells no more (#4464).
+                        endUnclearOrder(outcome.reason, "", ownVault)
+                    } else {
+                        _state.update {
+                            it.copy(transferBusy = false, transferCancelNotice = outcome, transferChallenge = null)
+                        }
                     }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -6146,32 +6213,38 @@ class AppViewModel(
                     return
                 }
                 is TransferStep.OutcomeUnknown -> {
-                    val standing = activeTransferIsStanding || _state.value.transferIsStanding
                     if (activeTransferKind == ActiveTransferKind.Debit) {
                         debitOutcomeUnknown(current.reason, current.endToEndId, vault)
-                        return
+                    } else {
+                        endUnclearOrder(current.reason, current.endToEndId, vault)
                     }
-                    // A batch the bank may have accepted must not keep its rows in memory: a
-                    // reopened sheet plus a fresh begin would create new end-to-end ids and could
-                    // send the same payments again. Failures that confirm nothing was sent keep it.
-                    val wasBatch = activeTransferKind == ActiveTransferKind.Batch
-                    closeTransfer()
-                    activeTransferKind = ActiveTransferKind.Single
-                    _state.update {
-                        it.copy(
-                            transferBusy = false,
-                            transferChallenge = null,
-                            transferUnknown = TransferUnknown(current.reason, current.endToEndId),
-                            transferIsStanding = standing,
-                            batchDraft = if (wasBatch) null else it.batchDraft,
-                        )
-                    }
-                    // The core stored a booking marked "Status unklar" unless that write failed too.
-                    if (vault != null) runWrite(if (standing) "Dauerauftrag laden" else "Überweisung laden", vault) { }
                     return
                 }
             }
         }
+    }
+
+    /** The bank may have the order: ends the run, and nothing of it stays to be sent again. */
+    private suspend fun endUnclearOrder(reason: String, endToEndId: String, vault: OwnVault?) {
+        val standing = activeTransferIsStanding || _state.value.transferIsStanding
+        // A batch the bank may have accepted must not keep its rows in memory: a
+        // reopened sheet plus a fresh begin would create new end-to-end ids and could
+        // send the same payments again. Failures that confirm nothing was sent keep it.
+        val wasBatch = activeTransferKind == ActiveTransferKind.Batch
+        closeTransfer()
+        activeTransferKind = ActiveTransferKind.Single
+        _state.update {
+            it.copy(
+                transferBusy = false,
+                transferChallenge = null,
+                transferPayee = null,
+                transferUnknown = TransferUnknown(reason, endToEndId),
+                transferIsStanding = standing,
+                batchDraft = if (wasBatch) null else it.batchDraft,
+            )
+        }
+        // The core stored a booking marked "Status unklar" unless that write failed too.
+        if (vault != null) runWrite(if (standing) "Dauerauftrag laden" else "Überweisung laden", vault) { }
     }
 
     /** Waits the interval the bank asked for, then polls until the answer is not "still waiting". */

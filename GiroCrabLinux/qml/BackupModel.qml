@@ -3,7 +3,7 @@ import QtQuick
 
 // VaultBackupUI.swift › VaultBackup + AppModel+Backup.swift: „Tresor sichern …“ /
 // „Tresor wiederherstellen …“ (Einstellungen › Sicherheit, and „Vorhandene Daten importieren“
-// › Datenbank › GiroCrab). Always the own vault (core `write_backup` / `restore_backup` in
+// › Datenbank › GiroCrab). Always the own vault (core `write_backup` / `restore_confirmed_backup` in
 // src/dispatch.rs), also while the demo is shown.
 QtObject {
     id: backup
@@ -45,11 +45,22 @@ QtObject {
         })
     }
 
+    /// AppModel.restorePreview: what a restore would replace in the own vault, or null and why not.
+    function restorePreview(done) {
+        if (busy) { done(null, qsTr("Eine Sicherung läuft gerade. Bitte warten Sie, bis sie fertig ist.")); return }
+        if (!AppModel.hasOwnVault) { done(null, qsTr("Bitte zuerst Ihren eigenen Tresor öffnen, dann die Sicherung wiederherstellen.")); return }
+        busy = true
+        AppModel.coreAsync("restore_preview", {}, preview => { busy = false; done(preview, "") },
+                           err => { busy = false; done(null, AppModel.parseCoreError(err).message) })
+    }
+
     /// AppModel.restoreBackup: replaces the own vault's contents with the backup and shows
-    /// it. Asks the core whether device-bound RAH-10 keys need explicit confirmation first
-    /// (GCI-FD-2); `done(ok, error)`. When a prompt is shown, `legacyRah10Pending` holds the
-    /// staged restore until `resolveLegacyRah10Pending` or `cancelLegacyRah10Pending`.
-    function restoreBackup(path, password, done) {
+    /// it; call it through RestoreQuestion.qml. `state`: of the preview the user confirmed, the core
+    /// replaces nothing else (#4049). `confirmLegacyRah10`: the user's explicit decision about
+    /// device-bound RAH-10 keys (GCI-FD-2). `done(ok, error, changed)`; on failure `error` says why
+    /// (the Mac shows it as a toast, the import assistant below its form). `changed`: the vault
+    /// holds other data by now, nothing was replaced, ask again.
+    function restoreBackup(path, password, state, confirmLegacyRah10, done) {
         if (busy) { if (done) done(false, qsTr("Eine Sicherung läuft gerade. Bitte warten Sie, bis sie fertig ist.")); return }
         if (!AppModel.hasOwnVault) {
             const msg = qsTr("Bitte zuerst Ihren eigenen Tresor öffnen, dann die Sicherung wiederherstellen.")
@@ -57,13 +68,15 @@ QtObject {
             return
         }
         busy = true
+        // A legacy backup's device-bound RAH-10 keys need the user's explicit decision
+        // (GCI-FD-2) before anything may be replaced. Ask before the preview/restore attempt;
+        // `legacyRah10Pending` stays busy until resolveLegacyRah10Pending or
+        // cancelLegacyRah10Pending answers, so no other restore can race the decision.
         AppModel.coreAsync("legacy_rah10_confirmation_message", { backup_path: path, password: password }, prompt => {
             if (prompt && prompt.length > 0) {
-                // Keep busy until resolveLegacyRah10Pending or cancelLegacyRah10Pending:
-                // clearing it here would let another restore race this staged decision.
-                legacyRah10Pending = { path: path, password: password, prompt: prompt, done: done }
+                legacyRah10Pending = { path: path, password: password, state: state, prompt: prompt, done: done }
             } else {
-                performRestore(path, password, false, done)
+                restoreConfirmed(path, password, state, false, done)
             }
         }, err => {
             busy = false
@@ -76,7 +89,7 @@ QtObject {
         const p = legacyRah10Pending
         if (!p) return
         legacyRah10Pending = null
-        performRestore(p.path, p.password, confirm, p.done)
+        restoreConfirmed(p.path, p.password, p.state, confirm, p.done)
     }
 
     /// Called when the confirmation dialog is dismissed without a choice: nothing is restored.
@@ -88,17 +101,18 @@ QtObject {
         if (p.done) p.done(false, "")
     }
 
-    function performRestore(path, password, confirm, done) {
+    function restoreConfirmed(path, password, state, confirmLegacyRah10, done) {
         busy = true
-        AppModel.coreAsync("restore_backup_with_legacy_rah10_confirmation",
-            { backup_path: path, password: password, confirm_legacy_rah10: confirm },
-            notice => {
+        AppModel.coreAsync("restore_confirmed_backup_with_legacy_rah10_confirmation",
+            { backup_path: path, password: password, expected_state: state, confirm_legacy_rah10: confirmLegacyRah10 },
+            outcome => {
                 busy = false
+                if (!outcome.replaced) { if (done) done(false, "", true); return }
                 // also from the demo an empty vault shows on a new device. The Mac then calls
                 // syncNow() (iCloud merge); Linux has no folder sync yet, so nothing follows.
                 if (AppModel.hasOwnVault) AppModel.useVault(false)
                 const text = qsTr("Tresor aus der Sicherung wiederhergestellt")
-                AppModel.toast = notice ? (text + "\n" + notice) : text
+                AppModel.toast = outcome.notice ? (text + "\n" + outcome.notice) : text
                 if (done) done(true, "")
             }, err => {
                 busy = false

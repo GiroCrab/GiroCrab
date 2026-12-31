@@ -22,7 +22,7 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use crate::announcements::{self, Announcement};
 use crate::nav::ExportScope;
 use crate::settings_import::{self as view, Line};
-use crate::{MainWindow, SettingsImportState, SiRow, german_date, money, privacy_on};
+use crate::{MainWindow, SettingsImportState, SiRow, german_date, money, privacy_on, restore};
 
 type VaultSlot = Arc<Mutex<Option<Arc<Vault>>>>;
 
@@ -51,7 +51,8 @@ struct Ui {
     log: Vec<SyncLogEntry>,
     /// Counts the log loads: only the latest one may fill the dialog.
     log_load: u64,
-    restore_armed: bool,
+    /// A restore that waits for the user's answer (#4049).
+    restore: Option<restore::Question>,
     clear_armed: bool,
     cancel: Option<Arc<AtomicBool>>,
     /// Announcements shown in the Mitteilungen tab (not dismissed).
@@ -121,6 +122,7 @@ pub fn on_lock(win: &MainWindow) {
     gs.set_db_password(SharedString::new());
     gs.set_backup_password(SharedString::new());
     gs.set_backup_repeat(SharedString::new());
+    gs.set_restore_question(SharedString::new());
     gs.set_setting_value(SharedString::new());
     gs.set_net_refunds(false);
     gs.set_scope_label(SharedString::new());
@@ -189,6 +191,78 @@ pub(super) fn spawn<T: Send + 'static>(
             }
         });
     });
+}
+
+/// Drops the open question about a restore; nothing is replaced.
+fn forget_restore(win: &slint::Weak<MainWindow>) -> Option<restore::Question> {
+    win.upgrade()?
+        .global::<SettingsImportState>()
+        .set_restore_question(SharedString::new());
+    with_ui(|u| u.restore.take())
+}
+
+/// Runs a restore into `vault`, or shows the question it ends with.
+fn restore(
+    win: &MainWindow,
+    vault: Arc<Vault>,
+    work: impl FnOnce() -> Result<Option<restore::Stop>, String> + Send + 'static,
+) {
+    spawn(
+        win,
+        "Sicherung wird eingespielt …",
+        work,
+        move |win, stop| {
+            // locked meanwhile: the figures of a locked vault stay hidden
+            if !vault_now().is_some_and(|now| Arc::ptr_eq(&now, &vault)) {
+                return;
+            }
+            let gs = win.global::<SettingsImportState>();
+            match stop {
+                Some(restore::Stop::Question(question)) => {
+                    gs.set_restore_question(question.text.as_str().into());
+                    with_ui(|u| u.restore = Some(question));
+                }
+                Some(restore::Stop::Legacy { prompt, path: backup_path }) => {
+                    // Ask on the UI thread (native dialog); the answer decides whether legacy
+                    // keys are adopted, and only then does the restore continue (GCI-FD-2).
+                    let weak = win.as_weak();
+                    std::thread::spawn(move || {
+                        let answer = confirm_legacy_rah10(&prompt);
+                        let _ = weak.upgrade_in_event_loop(move |win| match answer {
+                            Ok(confirm) => {
+                                let pw = win
+                                    .global::<SettingsImportState>()
+                                    .get_backup_password()
+                                    .to_string();
+                                restore(
+                                    &win,
+                                    vault.clone(),
+                                    move || {
+                                        restore::legacy_confirmed(
+                                            vault,
+                                            backup_path,
+                                            &pw,
+                                            confirm,
+                                        )
+                                    },
+                                );
+                            }
+                            Err(e) => {
+                                win.global::<SettingsImportState>()
+                                    .set_backup_password(SharedString::new());
+                                set_status(&win, e);
+                            }
+                        });
+                    });
+                }
+                None => {
+                    gs.set_backup_password(SharedString::new());
+                    refresh_main(win, &vault);
+                    set_status(win, "Sicherung wiederhergestellt.");
+                }
+            }
+        },
+    );
 }
 
 /// Reloads the booking list after a change of the vault's contents.
@@ -428,12 +502,9 @@ fn wire_open(win: &MainWindow) {
             return;
         };
         set_status(&win, "");
-        with_ui(|u| {
-            u.restore_armed = false;
-            u.clear_armed = false;
-        });
+        forget_restore(&weak);
+        with_ui(|u| u.clear_armed = false);
         let gs = win.global::<SettingsImportState>();
-        gs.set_restore_armed(false);
         gs.set_clear_armed(false);
         crate::analysis_ui::clear(&win);
         match tab {
@@ -803,8 +874,8 @@ fn request_dialog_load(win: &MainWindow, scope: Option<ExportScope>, initial_tab
     crate::analysis_ui::clear(win);
     gs.set_tab(initial_tab);
     gs.set_open(true);
+    forget_restore(&win.as_weak());
     let generation = with_ui(|u| {
-        u.restore_armed = false;
         u.clear_armed = false;
         u.export_scope.begin_load()
     });
@@ -1082,63 +1153,29 @@ fn wire_backup(win: &MainWindow) {
         if let Err(e) = view::validate_backup_password(&pw, "", false) {
             return set_status(&win, e);
         }
-        // Replacing the vault needs a second click.
-        if !with_ui(|u| std::mem::replace(&mut u.restore_armed, true)) {
-            gs.set_restore_armed(true);
-            return set_status(
-                &win,
-                "Die aktuellen Daten werden ersetzt. Zum Bestätigen noch einmal klicken.",
-            );
+        let path = move || {
+            let path = pick_file(
+                "Sicherung wählen",
+                "GiroCrab-Sicherung",
+                &["girocrab", "db", "sqlite"],
+            )
+            .ok_or("Wiederherstellung abgebrochen.".to_string())?;
+            Ok::<_, String>(path.display().to_string())
+        };
+        restore(&win, v.clone(), move || restore::start(v, path()?, &pw));
+    });
+
+    let weak = win.as_weak();
+    gs.on_answer_restore(move |replace| {
+        let (Some(win), Some(question)) = (weak.upgrade(), forget_restore(&weak)) else {
+            return;
+        };
+        if replace {
+            let pw = win.global::<SettingsImportState>().get_backup_password();
+            restore(&win, question.vault.clone(), move || {
+                restore::confirmed(question, &pw)
+            });
         }
-        with_ui(|u| u.restore_armed = false);
-        gs.set_restore_armed(false);
-        let vault = v.clone();
-        spawn(
-            &win,
-            "Sicherung wird eingespielt …",
-            move || {
-                let path = pick_file(
-                    "Sicherung wählen",
-                    "GiroCrab-Sicherung",
-                    &["girocrab", "db", "sqlite"],
-                )
-                .ok_or("Wiederherstellung abgebrochen.".to_string())?;
-                // A restore keeps the device's local scope, but can reassign account IDs.
-                if v.local_api_scope().map_err(|e| e.to_string())?.enabled {
-                    return Err(
-                        "Bitte zuerst unter „Analyse“ den lokalen Zugriff ausschalten.".into(),
-                    );
-                }
-                // GCI-FD-2: device-bound RAH-10 keys from a legacy backup are only
-                // adopted after explicit confirmation; the default stays default-deny.
-                let prompt = v
-                    .legacy_rah10_confirmation_message(path.display().to_string(), pw.clone())
-                    .map_err(|e| e.to_string())?;
-                let confirm = if prompt.is_empty() {
-                    false
-                } else {
-                    confirm_legacy_rah10(&prompt)?
-                };
-                let notice = v
-                    .restore_backup_with_legacy_rah10_confirmation(
-                        path.display().to_string(),
-                        pw,
-                        confirm,
-                    )
-                    .map_err(|e| e.to_string())?;
-                Ok(if notice.is_empty() {
-                    "Sicherung wiederhergestellt.".to_string()
-                } else {
-                    format!("Sicherung wiederhergestellt.\n{notice}")
-                })
-            },
-            move |win, text| {
-                win.global::<SettingsImportState>()
-                    .set_backup_password(SharedString::new());
-                refresh_main(win, &vault);
-                set_status(win, text);
-            },
-        );
     });
 }
 

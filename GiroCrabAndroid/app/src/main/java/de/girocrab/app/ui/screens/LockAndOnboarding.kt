@@ -17,9 +17,12 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.compositeOver
+import de.girocrab.app.model.RestoreQuestion
 import de.girocrab.app.ui.theme.GiroColors
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalance
@@ -400,6 +403,24 @@ fun ImportPasswordDialog(
             TextButton(onClick = { onSubmit(password) }, enabled = password.isNotEmpty()) {
                 Text("Einspielen")
             }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Abbrechen") } },
+    )
+}
+
+/** Before a backup replaces the user's data: what goes, as the core reports it (#4049). */
+@Composable
+fun RestoreQuestionDialog(
+    question: RestoreQuestion,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Tresor ersetzen?") },
+        text = { Text(question.text, Modifier.verticalScroll(rememberScrollState())) },
+        confirmButton = {
+            TextButton(onClick = onConfirm) { Text("Ersetzen", color = MaterialTheme.colorScheme.error) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Abbrechen") } },
     )

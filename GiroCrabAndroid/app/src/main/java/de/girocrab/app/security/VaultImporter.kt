@@ -34,7 +34,7 @@ sealed interface ImportResult {
  *
  * Android never learns the desktop's vault key: the backup is password-encrypted and this device
  * creates its own key, wraps it with the Keystore and then lets the core replace the vault's
- * contents (`Vault::restore_backup`). The password therefore has to be right, and the device key
+ * contents (`Vault::restore_confirmed_backup`). The password therefore has to be right, and the device key
  * still needs a biometric prompt before it is stored.
  *
  * Order matters. The wrapped key is written **last**, only after the restore succeeded: if the
@@ -261,12 +261,15 @@ class VaultImporter(
                 }
             }
             try {
-                val notice = opened.restoreBackupWithLegacyRah10Confirmation(
+                // The vault is new: there is nothing to ask about.
+                val outcome = opened.restoreConfirmedBackupWithLegacyRah10Confirmation(
                     backupPath,
                     password,
+                    opened.restorePreview().state,
                     confirm,
                 )
-                commitNotice = notice
+                check(outcome.replaced) { "der neue Tresor ist nicht leer" }
+                commitNotice = outcome.notice
             } catch (e: Throwable) {
                 // Includes `UnsatisfiedLinkError`: the core would otherwise leave no result behind.
                 throw ImportFailed(

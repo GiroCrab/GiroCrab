@@ -51,6 +51,7 @@ import de.girocrab.app.ui.screens.ManualBookingRequest
 import de.girocrab.app.ui.screens.ManualBookingSheet
 import de.girocrab.app.ui.screens.OfflineAccountSheet
 import de.girocrab.app.ui.screens.ImportPasswordDialog
+import de.girocrab.app.ui.screens.RestoreQuestionDialog
 import de.girocrab.app.ui.screens.RestoreKeyDialog
 import de.girocrab.app.ui.screens.BookingStreamScreen
 import de.girocrab.app.ui.screens.CategoryManagerDialog
@@ -265,6 +266,13 @@ class MainActivity : FragmentActivity() {
                                 Text("Ohne Schlüssel wiederherstellen")
                             }
                         },
+                    )
+                }
+                backup.restoreQuestion?.let { question ->
+                    RestoreQuestionDialog(
+                        question = question,
+                        onConfirm = { vm.confirmRestore() },
+                        onDismiss = vm::cancelBackupRestore,
                     )
                 }
                 backup.notice?.let { message ->

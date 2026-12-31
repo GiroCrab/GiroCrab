@@ -227,6 +227,8 @@ pub(crate) fn hide_entries(conn: &Connection, id: i64, entries: &[String]) -> Co
                       WHERE x.transaction_id = t.id AND x.part_uuid = ?2 AND g.deleted_ms IS NULL
                       ORDER BY g.uuid))
            FROM transactions t WHERE t.id = ?1
+             AND NOT (?2 = '' AND t.tags_ms = 0 AND EXISTS (
+                    SELECT 1 FROM hidden_part_tags WHERE transaction_id = ?1))
          ON CONFLICT(transaction_id, part_uuid) DO UPDATE
             SET tags_ms = excluded.tags_ms, tag_uuids = excluded.tag_uuids
           WHERE excluded.tags_ms >= hidden_part_tags.tags_ms",
@@ -534,6 +536,18 @@ pub(crate) fn join_duplicate(
     if takes_parts {
         // as if split here (#3974)
         hide_entries(conn, to, &[String::new()])?;
+    } else {
+        // The duplicate's parts disappear. Remember their last edits, including removals,
+        // before merge_duplicate_account transfers the hidden entries (#4335).
+        let [shown, hidden] = &sides[1];
+        let discarded: Vec<_> = shown
+            .iter()
+            .filter(|(part, state)| !part.is_empty() && hidden.get(*part) < Some(*state))
+            .map(|(part, _)| part.clone())
+            .collect();
+        if !discarded.is_empty() {
+            hide_entries(conn, from, &discarded)?;
+        }
     }
     conn.execute(
         "DELETE FROM transaction_tags WHERE transaction_id = ?1",
@@ -837,10 +851,17 @@ pub(crate) fn tag_by_rules(
     if !set.sets_tags() {
         return Ok(changed);
     }
-    let scope = if all { "" } else { " AND t.tags_ms = 0" };
+    let scope = if all {
+        ""
+    } else {
+        // Only actual edits count. The folded union remembers a split stamp (#4343).
+        " AND t.tags_ms = 0 AND NOT EXISTS (
+            SELECT 1 FROM hidden_part_tags h WHERE h.transaction_id = t.id
+              AND h.tags_ms > 0 AND h.part_uuid NOT GLOB ?)"
+    };
     let ids_json = only.map(serde_json::to_string).transpose()?;
     let ids_sql = if ids_json.is_some() {
-        " AND t.id IN (SELECT value FROM json_each(?1))"
+        " AND t.id IN (SELECT value FROM json_each(?))"
     } else {
         ""
     };
@@ -862,7 +883,11 @@ pub(crate) fn tag_by_rules(
     let mut add = conn.prepare(
         "INSERT OR IGNORE INTO transaction_tags(transaction_id, tag_id) VALUES (?1, ?2)",
     )?;
-    let mut rows = stmt.query(params_from_iter(ids_json))?;
+    let args = (!all)
+        .then_some(merge::FOLDED_PATTERN)
+        .into_iter()
+        .chain(ids_json.as_deref());
+    let mut rows = stmt.query(params_from_iter(args))?;
     while let Some(row) = rows.next()? {
         let input = crate::rules::RuleRow::borrowed_input(row)?;
         let id: i64 = row.get(0)?;

@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import de.girocrab.app.security.OwnVault
+import de.girocrab.app.security.RestoreOutcome
 import de.girocrab.app.security.StandingOrderRequest
 import de.girocrab.app.security.SyncRun
 import de.girocrab.app.security.TransferRequest
@@ -53,12 +54,22 @@ class AppViewModelHandleTest {
         override val accountNames: List<String> get() = emptyList()
         override fun writeBackup(destPath: String, password: String) = Unit
 
-        override fun restoreBackup(backupPath: String, password: String) {
-            if ("restoreBackup" in failOn) throw IllegalStateException("restore_backup: kein Speicherplatz")
+        override fun restorePreview() = RestorePreview(state = "leer")
+        override fun restoreConfirmedBackup(backupPath: String, password: String, expectedState: String): Boolean {
+            if ("restoreConfirmedBackup" in failOn) throw IllegalStateException("restore: kein Speicherplatz")
+            return true
         }
 
-        override fun legacyRah10ConfirmationMessage(backupPath: String, password: String): String =
-            legacyRah10Prompt
+        override fun restoreConfirmedBackupWithLegacyRah10Confirmation(
+            backupPath: String,
+            password: String,
+            expectedState: String,
+            confirmLegacyRah10: Boolean,
+        ): RestoreOutcome {
+            if ("restoreBackup" in failOn) throw IllegalStateException("restore_backup: kein Speicherplatz")
+            lastLegacyRah10Confirm = confirmLegacyRah10
+            return RestoreOutcome(true, legacyRah10Notice)
+        }
 
         override fun restoreBackupWithLegacyRah10Confirmation(
             backupPath: String,
@@ -69,6 +80,9 @@ class AppViewModelHandleTest {
             lastLegacyRah10Confirm = confirmLegacyRah10
             return legacyRah10Notice
         }
+
+        override fun legacyRah10ConfirmationMessage(backupPath: String, password: String): String =
+            legacyRah10Prompt
         override fun createOfflineAccount(name: String, kind: String, currency: String, openingCents: Long): Long = 0L
         override fun snapshot(): VaultSnapshot = VaultSnapshot()
 
@@ -277,7 +291,7 @@ class AppViewModelHandleTest {
     @Test
     fun failedRestoreStillLocksTheVault() {
         val vm = AppViewModel()
-        val vault = FakeVault(failOn = setOf("restoreBackup"))
+        val vault = FakeVault(failOn = setOf("restoreConfirmedBackup"))
         val problem = restore(vm, vault)
 
         assertNotNull("ein gescheitertes Einspielen muss gemeldet werden", problem)

@@ -387,8 +387,15 @@ struct BookingStreamView: View {
                 DemoBanner().modifier(OffBandCard()).macStreamInset()
             }
             if !emptyVault {
+                #if os(macOS)
+                StreamHeaderCard(part: .notes)
+                // period and filters change the chart, so they stand above it
+                StreamHeaderCard(part: .filters)
+                StreamHeaderCard(part: .diagram)
+                #else
                 StreamHeaderCard(part: .diagram)
                 StreamHeaderCard(part: .filters).id(Self.filtersID)
+                #endif
             }
         }
         .padding(.trailing, scrollerInset)
