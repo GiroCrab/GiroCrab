@@ -220,6 +220,88 @@ fn vault_import_is_atomic_and_reserves_counters_before_sync() {
     assert!(!vault.is_rah10_connection(id).unwrap());
 }
 
+#[test]
+fn vault_import_reuses_a_restored_connection_without_a_key() {
+    use crate::{Vault, test_support::TempDir};
+    let directory = TempDir::new("rah-import-restored");
+    let vault = Vault::open(
+        directory.join("vault.girocrab").to_string_lossy().into(),
+        vec![7; 32],
+    )
+    .unwrap();
+    let bytes = fixture();
+    let id = vault
+        .add_rah10_connection(
+            bytes.clone(),
+            "invented-test-password".into(),
+            "Demo".into(),
+        )
+        .unwrap();
+    // A restored connection from a new backup has no device key. Empty or old
+    // rows must be replaced, not treated as an existing key.
+    {
+        let db = vault.db().unwrap();
+        for key in [
+            format!("fints.rah10.private.{id}"),
+            format!("fints.rah10.counter.{id}"),
+            format!("fints.rah10.bank_keys.{id}"),
+        ] {
+            db.execute("DELETE FROM settings WHERE key = ?1", [&key])
+                .unwrap();
+        }
+        db.execute(
+            "INSERT INTO settings(key, value, is_secret) VALUES (?1, '', 0)",
+            [format!("fints.rah10.private.{id}")],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO settings(key, value, is_secret) VALUES (?1, '99', 0)",
+            [format!("fints.rah10.counter.{id}")],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO settings(key, value, is_secret) VALUES (?1, 'old', 0)",
+            [format!("fints.rah10.bank_keys.{id}")],
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        vault
+            .add_rah10_connection(
+                bytes.clone(),
+                "invented-test-password".into(),
+                "Demo".into()
+            )
+            .unwrap(),
+        id
+    );
+    assert!(
+        vault
+            .get_setting(format!("fints.rah10.private.{id}"))
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        vault
+            .get_setting(format!("fints.rah10.counter.{id}"))
+            .unwrap()
+            .as_deref(),
+        Some("2")
+    );
+    assert_eq!(
+        vault
+            .get_setting(format!("fints.rah10.bank_keys.{id}"))
+            .unwrap(),
+        None
+    );
+    assert_eq!(vault.list_bank_connections().unwrap().len(), 1);
+    assert!(
+        vault
+            .add_rah10_connection(bytes, "invented-test-password".into(), "Demo".into())
+            .is_err()
+    );
+}
+
 #[tokio::test]
 async fn separately_confirmed_bank_keys_are_persisted_and_revalidated() {
     use crate::{

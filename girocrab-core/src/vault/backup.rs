@@ -12,7 +12,9 @@ use rusqlite::{Connection, params};
 use zeroize::Zeroizing;
 
 use super::Vault;
-use super::free_space::{BACKUP_SUFFIX, RESTORE_SUFFIX, refuse_reserved_name, staging_path};
+use super::free_space::{
+    BACKUP_SUFFIX, LEGACY_CHECK_SUFFIX, RESTORE_SUFFIX, refuse_reserved_name, staging_path,
+};
 use crate::app_log::{AppLogCause, AppLogEvent, record_beside};
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::tr;
@@ -539,7 +541,7 @@ impl Vault {
         password: String,
     ) -> CoreResult<String> {
         let password = Zeroizing::new(password);
-        let staging = format!("{}.legacy-check", self.path);
+        let staging = self.working_copy(LEGACY_CHECK_SUFFIX);
         remove_with_sidecars(&staging);
         let res = (|| {
             let (tmp, _) = self.open_staged_backup(&staging, &backup_path, &password)?;
@@ -803,18 +805,18 @@ impl Vault {
         // distinct live logins here must never collapse onto one target setting:
         // that would abort the restore with a primary-key error (or silently drop
         // a private key). Fail with a clear message instead.
-        let mut seen_targets: HashMap<(i64, &'static str), i64> = HashMap::new();
+        let mut seen_targets: HashMap<i64, i64> = HashMap::new();
         for (k, v, _) in &device {
             if v.is_empty() {
                 continue;
             }
-            let Some((id, prefix)) = rah10_key(k) else {
+            let Some((id, _)) = rah10_key(k) else {
                 continue;
             };
             let Some(target) = rah10_login_id_there(id, &here, &there) else {
                 continue;
             };
-            if let Some(other) = seen_targets.insert((target, prefix), id)
+            if let Some(other) = seen_targets.insert(target, id)
                 && other != id
             {
                 return Err(CoreError::invalid(tr(RESTORE_LOGIN_COLLISION)));
