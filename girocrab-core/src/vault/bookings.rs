@@ -2043,7 +2043,7 @@ pub(crate) struct SumsScope {
     pub(crate) accounts: Option<HashSet<i64>>,
     account_count: usize,
     /// The only currency added up (`account_currency`); `None`: as `planning::counts_in_sums`.
-    pub(crate) currency: Option<String>,
+    currency: Option<String>,
 }
 
 impl SumsScope {
@@ -2685,7 +2685,7 @@ impl Vault {
             Self::split_parts(db, &f)?
         };
         let mut sums = PageSums {
-            net_currencies: NetCurrencies::read(db, net_currency(db, filter)?)?,
+            net_currencies: NetCurrencies::read(db, filter)?,
             ..Default::default()
         };
         let mut kept: Vec<(i64, String)> = Vec::new();
@@ -2795,7 +2795,7 @@ impl Vault {
             limit => start.saturating_add(limit as usize),
         };
         let mut sums = PageSums {
-            net_currencies: NetCurrencies::read(db, net_currency(db, filter)?)?,
+            net_currencies: NetCurrencies::read(db, filter)?,
             ..Default::default()
         };
         let mut txs: Vec<Booking> = Vec::new();
@@ -2862,7 +2862,8 @@ fn account_currency(
         .optional()?)
 }
 
-/// The currency `BookingPage::net_cents` is in: the one of the account if exactly one is chosen, else EUR.
+/// The currency `BookingPage::net_cents` and `TagTotal::net_cents` are in: the one of the account if exactly one is
+/// chosen, else EUR.
 fn net_currency(db: &rusqlite::Connection, filter: &BookingFilter) -> Result<String, CoreError> {
     use rusqlite::OptionalExtension;
     let currency: Option<String> = match filter.account_ids.split_first() {
@@ -2882,18 +2883,21 @@ fn net_currency(db: &rusqlite::Connection, filter: &BookingFilter) -> Result<Str
 /// Which of the net sums (`BookingPage::net_cents`, `TagTotal::net_cents`) a booking belongs to.
 #[derive(Default)]
 pub(crate) struct NetCurrencies {
-    /// The currency of `net_cents`.
+    /// The currency of `net_cents` (`net_currency`).
     net: String,
     /// Per account, for bookings without a currency.
     accounts: HashMap<i64, String>,
 }
 
 impl NetCurrencies {
-    pub(crate) fn read(db: &rusqlite::Connection, net: String) -> Result<Self, CoreError> {
+    pub(crate) fn read(
+        db: &rusqlite::Connection,
+        filter: &BookingFilter,
+    ) -> Result<Self, CoreError> {
         let mut stmt = db.prepare_cached("SELECT id, currency FROM accounts")?;
         let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(Self {
-            net,
+            net: net_currency(db, filter)?,
             accounts: rows.collect::<Result<_, _>>()?,
         })
     }

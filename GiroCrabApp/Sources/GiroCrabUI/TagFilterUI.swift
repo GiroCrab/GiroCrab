@@ -30,6 +30,19 @@ struct TagFilterButton: View {
     }
 }
 
+extension TagTotal {
+    /// The same sums with `currency` first. The core puts that of the list first, `listed`: a loan's own,
+    /// though its rates are booked on other accounts, mostly in euros.
+    func leading(with currency: String, insteadOf listed: String) -> TagTotal {
+        guard currency != listed else { return self }
+        var total = self
+        total.netCents = netOtherCurrencies.first { $0.currency == currency }?.cents ?? 0
+        total.netOtherCurrencies.removeAll { $0.currency == currency }
+        if netCents != 0 { total.netOtherCurrencies.insert(CurrencyAmount(currency: listed, cents: netCents), at: 0) }
+        return total
+    }
+}
+
 /// Tick tags (several = bookings carrying all of them) or „Ohne Tag“. Each row shows what
 /// ticking it alone would list: its bookings and their sum under the other filters.
 struct TagFilterPopover: View {
@@ -74,8 +87,9 @@ struct TagFilterPopover: View {
 
     /// On opening, and again when a sync changes the bookings while the choice is open.
     private func loadTotals() async {
-        let loadedCurrency = model.flowCurrency(forAccounts: model.currentFilter.accountIds)
-        let loaded = await model.loadTagTotals()
+        let accounts = model.currentFilter.accountIds
+        let (listed, loadedCurrency) = (model.sumCurrency(forAccounts: accounts), model.flowCurrency(forAccounts: accounts))
+        let loaded = await model.loadTagTotals()?.mapValues { $0.leading(with: loadedCurrency, insteadOf: listed) }
         if !Task.isCancelled { (totals, currency) = (loaded, loadedCurrency) }
     }
 

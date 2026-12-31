@@ -53,7 +53,7 @@ extension AppModel {
         tagSumsLoaded = request
         let sums = Dictionary(rows.compactMap { row in row.tagId.map { ($0, row) } }, uniquingKeysWith: { a, _ in a })
         if sums != tagSums { tagSums = sums }
-        let currency = flowCurrency(forAccounts: request.filter.accountIds)
+        let currency = sumCurrency(forAccounts: request.filter.accountIds)
         if currency != tagSumCurrency { tagSumCurrency = currency }
     }
 
