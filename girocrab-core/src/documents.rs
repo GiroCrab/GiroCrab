@@ -59,6 +59,18 @@ CREATE INDEX IF NOT EXISTS booking_documents_info ON booking_documents(
 pub(crate) const DOCUMENT_EXISTS_SQL: &str =
     "SELECT EXISTS (SELECT 1 FROM booking_documents WHERE source_url = ?1 AND source_url != '')";
 
+/// Step 85 (#4111): further bank names of a stored document, for the fetch of #4212 (nothing
+/// writes them yet): a fetch that finds a document's content already in the vault is to store no
+/// second copy and note the bank's `source_url` here, so the connector knows that document and
+/// does not download it again. Deleting the document
+/// deletes its names, so it comes back once (#3020). Kept on this device only, not merged.
+pub(crate) const SOURCES_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS document_sources (
+    source_url  TEXT    NOT NULL PRIMARY KEY,
+    document_id INTEGER NOT NULL REFERENCES booking_documents(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS document_sources_document ON document_sources(document_id);";
+
 /// Is a document stored under `source_url`?
 pub(crate) fn source_known(conn: &Connection, source_url: &str) -> CoreResult<bool> {
     Ok(conn.query_row(DOCUMENT_EXISTS_SQL, [source_url], |r| r.get(0))?)
@@ -3145,5 +3157,60 @@ mod mirror_tests {
         ids.sort_unstable();
         assert_eq!(ids, vec![archived, booked]);
         assert!(!ids.contains(&deleted));
+    }
+}
+
+#[cfg(test)]
+mod sources_tests {
+    use super::*;
+
+    #[test]
+    fn further_bank_names_go_with_their_document() {
+        let dir = crate::test_support::TempDir::new("girocrab-document-sources");
+        let v = crate::vault::Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![7u8; 32],
+        )
+        .unwrap();
+        let id = {
+            let db = v.db().unwrap();
+            let id = insert_doc(
+                &db,
+                None,
+                None,
+                "Kontoauszug",
+                "kontoauszug",
+                "application/pdf",
+                "a.pdf",
+                b"%PDF-1.4 a",
+                "import:1",
+                "2026-11-30",
+            )
+            .unwrap()
+            .unwrap();
+            db.execute(
+                "INSERT INTO document_sources(source_url, document_id) VALUES ('bank:1', ?1)",
+                [id],
+            )
+            .unwrap();
+            id
+        };
+        // a name belongs to one document
+        assert!(
+            v.db()
+                .unwrap()
+                .execute(
+                    "INSERT INTO document_sources(source_url, document_id) VALUES ('bank:1', ?1)",
+                    [id],
+                )
+                .is_err()
+        );
+        v.delete_document(id).unwrap();
+        let left: i64 = v
+            .db()
+            .unwrap()
+            .query_row("SELECT count(*) FROM document_sources", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 0, "deleted with the document (#3020)");
     }
 }

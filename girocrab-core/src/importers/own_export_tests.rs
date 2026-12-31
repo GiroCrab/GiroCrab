@@ -372,7 +372,7 @@ fn a_security_purchase_is_found_by_the_name_of_the_security() {
               WHERE id = {booking};"
         ))
         .unwrap();
-    // the role such a category gets from schema step 85 or an import
+    // the role such a category gets from schema step 86 or an import
     Vault::seed_investment_roles(&v.db().unwrap()).unwrap();
     let before = content(&v);
     let data = export(&v, id, false);

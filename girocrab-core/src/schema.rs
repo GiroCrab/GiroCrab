@@ -163,7 +163,10 @@
 //! - 83: `hidden_part_tags`, the tags of entries a booking does not show at the moment (#3974).
 //! - 84: `mandate_deletions.last_collected` and `collected_ms` (the deletion it belongs to): a
 //!   deleted mandate that a merge brings back is still known as collected.
-//! - 85: investment roles (#3667): categories nobody gave a role whose bookings all count as
+//! - 85: `document_sources` (#4111): further bank `source_url`s of a stored document whose
+//!   content a fetch finds already stored (written from #4212 on); removed with the document,
+//!   not merged.
+//! - 86: investment roles (#3667): categories nobody gave a role whose bookings all count as
 //!   investments, and those known by name as securities categories, get `role = 'investment'`
 //!   with stamp 0 (`Vault::seed_investment_roles`, run by [`migrate_transaction`]).
 //!
@@ -266,7 +269,8 @@ const STEPS: &[Step] = &[
     Step::Hook(crate::tags::part_stamps),       // 82 (#2773)
     Step::Sql(crate::tags::HIDDEN_PART_TAGS),   // 83 (#3974)
     Step::Hook(crate::mandates::deletions_keep_the_collection), // 84
-    Step::Sql(""), // 85: investment roles (#3667), see `migrate_transaction`
+    Step::Sql(crate::documents::SOURCES_SCHEMA), // 85 (#4111)
+    Step::Sql(""), // 86: investment roles (#3667), see `migrate_transaction`
 ];
 
 fn advanzia_category_provenance(conn: &Connection) -> CoreResult<()> {
@@ -278,7 +282,7 @@ fn advanzia_category_provenance(conn: &Connection) -> CoreResult<()> {
 const STEP_DISABLE_SAVEBACK_RULE: i64 = 75;
 
 /// Schema version that gives categories of investments their role (#3667).
-const STEP_INVESTMENT_ROLES: i64 = 85;
+const STEP_INVESTMENT_ROLES: i64 = 86;
 
 /// Finds untouched legacy "Saveback & Round up" starter rules with the given `enabled`
 /// state (`1` inside step 75, `0` after the migration loop finishes). Uses only frozen
@@ -912,7 +916,7 @@ fn migrate_transaction(conn: &mut Connection) -> CoreResult<()> {
             }
         }
     }
-    // Step 85 (#3667, ADR 0003): categories whose bookings count as investments because of their
+    // Step 86 (#3667, ADR 0003): categories whose bookings count as investments because of their
     // text, merchant or category name get the role that says so, before the role decides alone.
     // After step 75 moved its bookings: a role depends on all bookings of a category.
     if done < STEP_INVESTMENT_ROLES {
@@ -1793,7 +1797,7 @@ pub(crate) mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 85);
+        assert_eq!(SCHEMA_VERSION, 86);
     }
 
     /// A vault written by schema 55 with a pair from the switch to camt whose
@@ -2616,7 +2620,7 @@ pub(crate) mod tests {
     }
 
     /// Bookings that leave the disabled starter rule for a category of the user still count as
-    /// investments: step 85 sees the categories they moved to (#3667).
+    /// investments: step 86 sees the categories they moved to (#3667).
     #[test]
     fn investment_role_follows_bookings_moved_by_step_75() {
         assert_eq!(
