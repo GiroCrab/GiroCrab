@@ -316,7 +316,9 @@ final class BookingGroupingModelTests: XCTestCase {
             XCTAssertFalse(model.canGroupBookings)
             XCTAssertNil(model.currentFilter.openedAccount)
             XCTAssertFalse(model.kpiFollowsList)
-            XCTAssertFalse(model.bookings.contains { $0.accountId == opened })
+            // an archived account stays in the folder, so its bookings may be listed, but not only they
+            let whole = try XCTUnwrap(model.vault).listTransactions(filter: model.selectionFilter)
+            XCTAssertEqual(model.bookings.map(\.id), whole.transactions.map(\.id))
             undo()
             await settle(model)
             XCTAssertEqual(model.currentFilter.openedAccount, opened, "groups again, and the path shows")
