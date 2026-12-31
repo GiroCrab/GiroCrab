@@ -540,6 +540,19 @@ fn as_card(v: &Vault, account: i64) {
         .unwrap();
 }
 
+/// What a fetch notes when the balance it stored has the stored holds in it.
+fn holds_in_balance(v: &Vault, account: i64) {
+    v.db()
+        .unwrap()
+        .execute(
+            "INSERT INTO settings(key, value)
+             SELECT 'balance.holds_in.' || id, balance_date || '|' || balance_cents || '|' || currency
+               FROM accounts WHERE id = ?1",
+            [account],
+        )
+        .unwrap();
+}
+
 /// Enable Banking stores a card balance with the open holds in it (#4439): walking back takes
 /// them out again, also when the bank dated the balance before the hold.
 #[test]
@@ -549,6 +562,7 @@ fn holds_inside_a_card_balance_leave_it_on_their_day() {
         let v = vault("rb-card-holds");
         let a = account(&v, "Karte", Some((balance, &balance_date)));
         as_card(&v, a);
+        holds_in_balance(&v, a);
         add(&v, a, "old", &day(3), -500);
         add(&v, a, "b1", &day(1), -3_000);
         add(&v, a, "b2", &day(0), -5_000);
@@ -576,6 +590,7 @@ fn a_later_hold_inside_a_card_balance_counts_from_its_day() {
     let v = vault("rb-card-later-hold");
     let a = account(&v, "Karte", Some((-10_000, &day(0))));
     as_card(&v, a);
+    holds_in_balance(&v, a);
     add(&v, a, "b1", &day(0), -8_000);
     add(&v, a, "pending-hold-eb-h1", &day(2), -2_000);
 
@@ -585,12 +600,14 @@ fn a_later_hold_inside_a_card_balance_counts_from_its_day() {
     assert_eq!(chart[&day(-1)], 0);
 }
 
-/// Every other balance from a bank leaves the holds out, and so does a card's reported zero.
+/// Without the note the balance leaves the holds out: another bank, holds that could not be
+/// fetched this time, or an account the user made a card.
 #[test]
 fn holds_outside_a_balance_never_move_it() {
     let day = |back: i64| crate::dates::iso(crate::dates::today() - crate::dates::days(back));
     for (hold, card) in [
         ("pending-hold-eb-h1", false),
+        ("pending-hold-eb-h1", true),
         ("pending-hold-fints-h1", true),
         ("pending-hold-portal-h1", true),
     ] {

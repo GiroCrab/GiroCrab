@@ -14,15 +14,15 @@
 //! pending bookings, only the account currency and, with an opening balance
 //! (#212), only bookings from its date on. Before that date the balance is
 //! unknown: those days get none. A card balance calculated by the connector
-//! has a date like a bank balance, but includes active holds (#3420). So does a card
-//! balance from Enable Banking (#4439).
+//! has a date like a bank balance, but includes active holds (#3420). So does a
+//! balance the fetch noted as one with holds (#4439).
 
 use std::collections::HashMap;
 
 use rusqlite::{Connection, params, params_from_iter};
 
 use super::PENDING_SQL;
-use crate::bank_balance::REPORTED_CARD_ZERO;
+use crate::bank_balance::{HOLDS_IN_BALANCE, REPORTED_CARD_ZERO};
 use crate::error::CoreError;
 use crate::models::{Booking, BookingBalance, DailyBalance};
 use crate::opening_balance::DERIVED_SQL;
@@ -38,11 +38,14 @@ fn counts_for_synced_balance_sql() -> String {
     format!("(NOT ({PENDING_SQL}) OR (a.kind = 'credit_card' AND a.card_balance_derived = 1))")
 }
 
-/// A hold the bank balance of its card already has in it, whatever the balance's date: Enable
-/// Banking adds the holds it stores to the card balance (#4439). Walking back takes them out on
-/// their day, moving forward must not add them again. A reported zero comes without them.
-const HOLD_IN_BALANCE_SQL: &str = "(a.kind = 'credit_card' AND a.card_balance_derived = 0
-     AND a.balance_cents <> 0 AND t.external_id LIKE 'pending-hold-eb-%')";
+/// A hold the bank balance of its account already has in it, whatever the balance's date
+/// ([`HOLDS_IN_BALANCE`], #4439). Walking back takes it out on its day, moving forward must not
+/// add it again.
+fn hold_in_balance_sql() -> String {
+    format!(
+        "(t.external_id LIKE 'pending-hold-%' AND a.card_balance_derived = 0 AND {HOLDS_IN_BALANCE})"
+    )
+}
 
 /// SQL condition over `COUNTED_FROM`: booking `t` moves the balance of its account.
 /// Only bookings in the account's own currency (or empty currency) ever move its balance (#2335).
@@ -51,11 +54,12 @@ pub(crate) fn counts_sql() -> String {
         "((t.currency = '' OR upper(t.currency) = upper(a.currency))
           AND CASE WHEN {DERIVED_SQL}
                    THEN (o.opening_date IS NULL OR o.opening_date = '' OR t.booking_date >= o.opening_date)
-                   ELSE ({} OR {HOLD_IN_BALANCE_SQL}) END
+                   ELSE ({} OR {}) END
           AND NOT (t.external_id LIKE 'pending-%' AND EXISTS (
               SELECT 1 FROM bank_connections c WHERE c.id = a.connection_id
                   AND c.connector = 'enablebanking:amazonvisa')))",
-        counts_for_synced_balance_sql()
+        counts_for_synced_balance_sql(),
+        hold_in_balance_sql()
     )
 }
 
@@ -98,7 +102,7 @@ pub(crate) fn booked_between(
     )?)
 }
 
-/// The holds a card balance has in it (`HOLD_IN_BALANCE_SQL`) that are dated after `day`: like
+/// The holds a balance has in it ([`hold_in_balance_sql`]) that are dated after `day`: like
 /// bookings the bank dates later, they are no part of that day's balance.
 pub(crate) fn holds_in_balance_after(
     db: &Connection,
@@ -110,8 +114,9 @@ pub(crate) fn holds_in_balance_after(
             "SELECT COALESCE(SUM(t.amount_cents), 0)
                FROM transactions t JOIN accounts a ON a.id = t.account_id
               WHERE t.account_id = ?1 AND t.booking_date >= date(?2, '+1 day')
-                AND t.deleted_ms IS NULL AND {HOLD_IN_BALANCE_SQL}
-                AND (t.currency = '' OR upper(t.currency) = upper(a.currency))"
+                AND t.deleted_ms IS NULL AND {}
+                AND (t.currency = '' OR upper(t.currency) = upper(a.currency))",
+            hold_in_balance_sql()
         ),
         params![account_id, day],
         |r| r.get(0),
