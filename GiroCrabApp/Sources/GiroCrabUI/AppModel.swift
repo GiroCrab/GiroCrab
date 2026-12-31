@@ -1045,27 +1045,14 @@ public final class AppModel {
                 _ = refusesFetch(c)
                 return
             }
-            // a portal login of "Alle Konten abrufen" closed: on with the next login once
-            // its sheet is gone (RootView's onDismiss), so the next window is not opened
-            // while this one is still being dismissed
-            if webLoginConnection == nil, let id = portalBatchConnectionID, let closed = oldValue, closed.id == id {
-                portalBatchConnectionID = nil
-                let generation = syncBatchGeneration
-                let openedAt = portalBatchOpenedAt
-                afterWebLoginDismiss = { [weak self] in
-                    self?.continueSyncBatchAfterPortal(generation: generation, connection: closed, openedAt: openedAt)
-                }
+            if webLoginConnection == nil, let closed = oldValue {
+                if portalBatchConnectionID == closed.id { portalBatchConnectionID = nil }
+                webLoginClosedInSyncRun(closed)
             }
-            if webLoginConnection == nil, let closed = oldValue { webLoginClosedInSyncRun(closed) }
         }
     }
     /// The portal login "Alle Konten abrufen" opened and waits for (`webLoginConnection`).
     var portalBatchConnectionID: Int64?
-    /// When that window opened (Unix seconds): a login not fetched since then was closed
-    /// without an import and is named as skipped.
-    @ObservationIgnored var portalBatchOpenedAt: Int64 = 0
-    /// Run after the browser login sheet has been dismissed (goes on with "Alle Konten abrufen").
-    @ObservationIgnored var afterWebLoginDismiss: (@MainActor () -> Void)?
     /// Bumped whenever a sync batch starts or ends: a continuation scheduled for an
     /// earlier batch must not resume a later one.
     @ObservationIgnored var syncBatchGeneration = 0
@@ -1317,8 +1304,9 @@ public final class AppModel {
     /// What a failed login of the run offers besides "Erneut versuchen" (another FinTS
     /// registration …). Shown once the run is over; using one closes the window first.
     @ObservationIgnored var syncRunActions: [Int64: [(title: String, action: @MainActor () -> Void)]] = [:]
-    /// Bookings a browser window of the run imported itself (FNZ), counted when it closes.
-    @ObservationIgnored var syncRunBrowserImports: [Int64: Int] = [:]
+    /// What a browser window of the run imported itself: new bookings and what it left out.
+    /// Counted when it closes.
+    @ObservationIgnored var syncRunBrowserImports: [Int64: (imported: Int, notes: [String])] = [:]
     /// Bumped by every sync start, cancel, skip and lock: a deferred step of
     /// an older one (e.g. the end of "Überspringen") checks it before acting.
     @ObservationIgnored var syncGeneration = 0

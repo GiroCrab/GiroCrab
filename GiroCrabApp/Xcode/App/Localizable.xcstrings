@@ -24621,17 +24621,6 @@
         }
       }
     },
-    "Im Browser-Fenster abgerufen" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Fetched in the browser window"
-          }
-        }
-      }
-    },
     "Im Browser-Fenster anmelden …" : {
       "extractionState" : "manual",
       "localizations" : {
