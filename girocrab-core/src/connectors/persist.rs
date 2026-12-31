@@ -187,9 +187,14 @@ pub(crate) const LINK_RECEIPT_BOOKING_SQL: &str = "UPDATE booking_documents SET 
                         AND account_id IN (SELECT id FROM accounts WHERE connection_id = ?3
                               AND deleted_ms IS NULL AND archived_unix IS NULL)";
 
-/// Same index term as `LINK_RECEIPT_BOOKING_SQL`.
+/// Same index term as `LINK_RECEIPT_BOOKING_SQL`. The document may also be known under a further
+/// bank name (`document_sources`, #4111).
 pub(crate) const ASSIGN_DOCUMENT_ACCOUNT_SQL: &str = "UPDATE booking_documents SET account_id = ?1
-                              WHERE source_url = ?2 AND source_url != '' AND account_id IS NULL AND booking_id IS NULL
+                              WHERE id IN (SELECT id FROM booking_documents
+                                            WHERE source_url = ?2 AND source_url != ''
+                                           UNION ALL
+                                           SELECT document_id FROM document_sources WHERE source_url = ?2)
+                                AND account_id IS NULL AND booking_id IS NULL
                               RETURNING id";
 
 /// Id prefix of camt entries with a bank reference (`fints/camt.rs`).
@@ -4531,7 +4536,12 @@ impl Vault {
         let mut st = db.prepare(
             "SELECT source_url, pdf_bytes FROM booking_documents
               WHERE source_url != '' AND source_url >= ?1 AND source_url < ?2
-                AND account_id IS NULL AND booking_id IS NULL",
+                AND account_id IS NULL AND booking_id IS NULL
+             UNION ALL
+             SELECT s.source_url, d.pdf_bytes FROM document_sources s
+               JOIN booking_documents d ON d.id = s.document_id
+              WHERE s.source_url >= ?1 AND s.source_url < ?2
+                AND d.account_id IS NULL AND d.booking_id IS NULL",
         )?;
         let rows = st.query_map(params![prefix, end], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))

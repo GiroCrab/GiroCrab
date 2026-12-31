@@ -355,3 +355,37 @@ fn the_known_documents_of_a_login_include_skipped_copies() {
     store_fetch(&v, ConnectorKind::Ffb, c, data).unwrap();
     assert!(v.ffb_stored_documents().unwrap().contains("7"));
 }
+
+/// A comdirect PostBox document known only under its further name (#4111) still gets its account
+/// later: the connector receives the copy's bytes to identify the account, and a stub that names
+/// the account assigns it.
+#[test]
+fn a_copy_known_by_its_bank_name_still_gets_its_account_later() {
+    let (_dir, v) = vault("girocrab-dedup-alias-account");
+    let c = connection(&v);
+    imported(&v, None, None);
+    let source = "comdirect:postbox:9";
+    // the bank names no account yet
+    let first = FetchResult {
+        accounts: vec![account("giro")],
+        documents: vec![fetched("", source)],
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::Ffb, c, first).unwrap();
+    assert_eq!(
+        v.comdirect_unassigned_bytes().unwrap().get(source),
+        Some(&PDF.to_vec())
+    );
+    // a later fetch knows the account and sends only a stub
+    let mut stub = fetched("giro", source);
+    stub.bytes.clear();
+    let later = FetchResult {
+        documents: vec![stub],
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::Ffb, c, later).unwrap();
+    assert_eq!(
+        stored(&v),
+        [("import:1".to_string(), Some(account_id(&v, "giro")))]
+    );
+}
