@@ -187,6 +187,11 @@ pub(crate) fn sum_counted_per_account(
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// A card whose read zero is a genuine one, never shown as an open amount
+/// (`derives_open_card_balance`).
+const GENUINE_CARD_ZERO_SQL: &str = "EXISTS (SELECT 1 FROM bank_connections c
+     WHERE c.id = a.connection_id AND c.connector IN ('advanzia', 'airplus'))";
+
 /// What the walk needs of one chosen account.
 struct Chosen {
     id: i64,
@@ -205,23 +210,25 @@ fn chosen(db: &Connection, ids: &[i64]) -> Result<Vec<Chosen>, CoreError> {
     let excluded = crate::user_groups::excluded_from_total(db)?;
     let mut stmt = db.prepare_cached(&format!(
         "SELECT a.id, a.kind = 'credit_card', a.currency = 'EUR', a.balance_cents, a.balance_date,
-                {DERIVED_SQL}, o.opening_cents IS NOT NULL,
+                {DERIVED_SQL},
                 CASE WHEN {DERIVED_SQL} THEN IFNULL(o.opening_date, '') ELSE '' END,
-                {IN_TOTAL_SQL}, a.user_group_uuid, a.card_balance_derived OR {REPORTED_CARD_ZERO}
+                {IN_TOTAL_SQL}, a.user_group_uuid,
+                a.card_balance_derived OR {REPORTED_CARD_ZERO} OR {GENUINE_CARD_ZERO_SQL}
            FROM accounts a
            LEFT JOIN opening_balances o ON o.account_id = a.id AND o.opening_cents IS NOT NULL
            LEFT JOIN user_groups g ON g.uuid = a.user_group_uuid AND g.deleted_ms IS NULL
           WHERE a.deleted_ms IS NULL AND a.kind NOT IN ('brokerage', 'loan')"
     ))?;
     let single = ids.len() == 1;
+    let today = crate::dates::today_iso();
     let mut out = Vec::new();
     let mut rows = stmt.query([])?;
     while let Some(r) = rows.next()? {
         let id: i64 = r.get(0)?;
         let wanted = if ids.is_empty() {
-            r.get::<_, bool>(8)?
+            r.get::<_, bool>(7)?
                 && !r
-                    .get::<_, Option<String>>(9)?
+                    .get::<_, Option<String>>(8)?
                     .is_some_and(|g| excluded.contains(&g))
         } else {
             ids.contains(&id)
@@ -229,21 +236,24 @@ fn chosen(db: &Connection, ids: &[i64]) -> Result<Vec<Chosen>, CoreError> {
         if !wanted || !(single || r.get::<_, bool>(2)?) {
             continue;
         }
-        let (derived, has_opening, dated_card_balance): (bool, bool, bool) =
-            (r.get(5)?, r.get(6)?, r.get(10)?);
+        let (derived, dated_card_balance): (bool, bool) = (r.get(5)?, r.get(9)?);
         let mut balance: i64 = r.get(3)?;
-        // A dated zero (derived or reported) moves forward from its date below.
-        if r.get::<_, bool>(1)? && balance == 0 && !dated_card_balance && !(derived && has_opening)
-        {
-            balance = crate::connectors::card_open_balance(db, id)?.unwrap_or(0);
-        }
         if !derived {
-            balance += booked_after(db, id, &r.get::<_, String>(4)?)?;
+            let mut date: String = r.get(4)?;
+            // An unconfirmed zero stands for the open amount, as in `bank_balance_today`: it is
+            // the sum of the bookings up to today, only later ones move it (#4440). A dated
+            // zero (derived or reported) moves forward from its date.
+            if r.get::<_, bool>(1)? && balance == 0 && !dated_card_balance {
+                balance =
+                    crate::connectors::card_open_balance_until(db, id, Some(&today))?.unwrap_or(0);
+                date.clone_from(&today);
+            }
+            balance += booked_after(db, id, &date)?;
         }
         out.push(Chosen {
             id,
             balance,
-            opening: r.get(7)?,
+            opening: r.get(6)?,
         });
     }
     Ok(out)

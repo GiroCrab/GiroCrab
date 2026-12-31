@@ -608,3 +608,46 @@ fn holds_outside_a_balance_never_move_it() {
         assert_eq!(chart[&day(1)], -1_000, "{hold}");
     }
 }
+
+/// A card without a balance from the bank (0) shows its open amount. The list adds no booking to
+/// it twice, whatever date the zero has, and agrees with the chart (#4440).
+#[test]
+fn the_open_amount_of_a_zero_card_counts_every_booking_once() {
+    let day = |back: i64| crate::dates::iso(crate::dates::today() - crate::dates::days(back));
+    for zero_from in [day(10), day(0), String::new()] {
+        let v = vault("rb-zero-card");
+        let a = account(&v, "Karte", Some((0, &zero_from)));
+        as_card(&v, a);
+        add(&v, a, "old", &day(12), -2_000);
+        add(&v, a, "b1", &day(1), -5_000);
+        add(&v, a, "later", &day(-1), -1_000);
+
+        let (list, chart) = list_and_chart(&v, a);
+        assert_eq!(
+            list,
+            [(day(-1), -8_000), (day(1), -7_000), (day(12), -2_000)],
+            "zero of {zero_from:?}"
+        );
+        for back in [0, 1] {
+            assert_eq!(chart[&day(back)], -7_000);
+        }
+        assert_eq!(chart[&day(12)], -2_000);
+    }
+}
+
+/// AirPlus reports the used limit: its 0 is a genuine one, in the list as in the chart.
+#[test]
+fn a_genuine_zero_of_a_card_stays_zero() {
+    let day = |back: i64| crate::dates::iso(crate::dates::today() - crate::dates::days(back));
+    let v = vault("rb-genuine-zero");
+    let a = account(&v, "Karte", Some((0, &day(0))));
+    as_card(&v, a);
+    v.db()
+        .unwrap()
+        .execute("UPDATE bank_connections SET connector = 'airplus'", [])
+        .unwrap();
+    add(&v, a, "b1", &day(1), -5_000);
+    let (list, chart) = list_and_chart(&v, a);
+    assert_eq!(list, [(day(1), 0)]);
+    assert_eq!(chart[&day(1)], 0);
+}
