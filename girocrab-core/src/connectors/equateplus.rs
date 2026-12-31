@@ -438,11 +438,13 @@ fn net_holdings(lots: Vec<Lot>, account_ref: &str) -> CoreResult<Vec<RemoteHoldi
             return Err(Rejection::NegativeHolding.into());
         }
         let price = f64::from_bits(bits);
+        // 100.1 - 99.9 is not exactly 0.2: no rest below what counts as nothing above
+        let quantity = (net.quantity * 1e8).round() / 1e8;
         result.push(RemoteHolding {
             account_ref: account_ref.into(),
             holding: Holding {
                 name: format!("{name} · {state}"),
-                quantity: net.quantity,
+                quantity,
                 current_price_cents: cents(price, "marketPrice")?,
                 purchase_price_cents: net
                     .cost
@@ -1512,6 +1514,19 @@ mod tests {
         assert_eq!(r.accounts[0].balance_cents, 84872);
         assert!(r.transactions.is_empty());
     }
+    #[test]
+    fn sold_shares_leave_no_rounding_rest() {
+        let lot = |quantity| Lot {
+            name: "Own SAP".into(),
+            state: "Verfügbar",
+            quantity,
+            price: 100.0,
+            purchase: None,
+        };
+        let held = net_holdings(vec![lot(100.1), lot(-99.9)], "x").unwrap();
+        assert_eq!(held[0].holding.quantity, 0.2);
+    }
+
     #[test]
     fn live_schema_nets_disposals_and_skips_empty_and_contribution_rows() {
         let mut data = fixture();
