@@ -28650,17 +28650,6 @@
         }
       }
     },
-    "Kontoauszüge von C24 nicht abgerufen." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "C24 statements not fetched."
-          }
-        }
-      }
-    },
     "Kontoauszüge und Dokumente" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -28679,6 +28668,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Statements and documents (%1$u, %2$@)"
+          }
+        }
+      }
+    },
+    "Kontoauszüge von C24 nicht abgerufen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "C24 statements not fetched."
           }
         }
       }
