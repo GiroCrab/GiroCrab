@@ -266,6 +266,10 @@ impl Vault {
             FlowSide::Expenses => -1,
             FlowSide::Income => 1,
         };
+        // one level below the one chosen category; several have no common one, so their top ones
+        let base = filter
+            .category_id
+            .filter(|_| filter.category_ids.is_empty());
         let (mut neutral, mut other_currency) = (Neutral::default(), Distinct::default());
         let mut tallies: HashMap<Key, Tally> = HashMap::new();
         self.visit_kept_entries(&db, &filter, |e| {
@@ -279,7 +283,7 @@ impl Vault {
             }
             neutral.see(e.booking_id, kpi_side(e.flow, e.share) == KpiSide::Neutral);
             if side.holds(e.flow, e.share) {
-                let key = lookup.key(by, filter.category_id, &e);
+                let key = lookup.key(by, base, &e);
                 tallies.entry(key).or_default().add(&e, sign * e.share);
             }
         })?;
