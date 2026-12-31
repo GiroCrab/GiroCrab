@@ -1038,8 +1038,15 @@ fn split_beside_its_hold(tagged: bool) -> (Sync, Sync, Vec<String>) {
     (mac, phone, parts)
 }
 
-fn pause() {
-    std::thread::sleep(std::time::Duration::from_millis(3));
+/// As if all tags so far had been set 10 s earlier: what follows is later, whatever the clock does.
+fn time_passes(devices: [&Sync; 2]) {
+    for s in devices {
+        let db = s.v.db().unwrap();
+        for table in ["transactions", "transaction_splits", "hidden_part_tags"] {
+            let sql = format!("UPDATE {table} SET tags_ms = tags_ms - 10000 WHERE tags_ms > 0");
+            db.execute(&sql, []).unwrap();
+        }
+    }
 }
 
 /// Each part keeps a time of its own: editing one part here does not make the tags handed to the
@@ -1047,9 +1054,9 @@ fn pause() {
 #[test]
 fn an_edit_of_one_part_does_not_beat_an_edit_of_the_other_on_another_device() {
     let (mac, phone, parts) = split_beside_its_hold(true);
-    pause();
+    time_passes([&mac, &phone]);
     phone.set_part_tag("R", &parts[1], "Arbeit");
-    pause();
+    time_passes([&mac, &phone]);
     mac.set_part_tag("R", &parts[0], "Privat");
     mac.fetch(vec![booking("R", "2026-05-19", -50_00)]);
     assert_eq!(mac.part_tags("R", &parts[0]), ["Privat", "Urlaub"]);
@@ -1071,7 +1078,7 @@ fn the_tags_of_the_hold_pass_the_stamp_of_an_edited_part() {
         "Arbeit", "Auto", "Haus", "Kind", "Privat", "Reise", "Sport", "Zoo",
     ] {
         let (mac, phone, parts) = split_beside_its_hold(true);
-        pause();
+        time_passes([&mac, &phone]);
         mac.set_part_tag("R", &parts[0], tag);
         phone.merge(&mac);
         mac.fetch(vec![booking("R", "2026-05-19", -50_00)]);
@@ -1088,9 +1095,9 @@ fn the_tags_of_the_hold_pass_the_stamp_of_an_edited_part() {
 #[test]
 fn later_tags_of_the_hold_beat_an_older_edit_of_a_part() {
     let (mac, phone, parts) = split_beside_its_hold(false);
-    pause();
+    time_passes([&mac, &phone]);
     phone.set_part_tag("R", &parts[0], "Alt");
-    pause();
+    time_passes([&mac, &phone]);
     mac.set_tags(HOLD, &["Urlaub"]);
     mac.fetch(vec![booking("R", "2026-05-19", -50_00)]);
     mac.merge(&phone);
@@ -1116,7 +1123,9 @@ fn two_devices_that_know_the_tags_of_the_hold_end_up_the_same() {
         for s in [&mac, &phone] {
             s.wait();
             s.fetch(vec![eb("R", -50_00), posted()]);
-            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        time_passes([&mac, &phone]);
+        for s in [&mac, &phone] {
             s.fetch(vec![posted()]);
         }
         mac.merge(&phone);
@@ -1139,14 +1148,13 @@ fn an_edit_of_the_booking_on_another_device_beats_the_older_tags_of_the_hold() {
         let (mac, phone) = (Sync::enable_banking(), Sync::enable_banking());
         mac.fetch(vec![eb("R", -50_00)]);
         mac.set_tags(HOLD, &["Urlaub"]);
-        let pause = || std::thread::sleep(std::time::Duration::from_millis(3));
-        pause();
+        time_passes([&mac, &phone]);
         // the phone never heard of the hold
         phone.fetch(vec![booking("R", "2026-05-19", -47_30)]);
         if edited {
             phone.set_tags("R", &["Arbeit"]);
         }
-        pause();
+        time_passes([&mac, &phone]);
         mac.fetch(vec![booking("R", "2026-05-19", -47_30)]);
         mac.merge(&phone);
         phone.merge(&mac);
@@ -1165,7 +1173,7 @@ fn the_tags_of_the_hold_pass_the_stamp_a_rule_left_on_the_booking() {
     mac.fetch(vec![eb("R", -50_00)]);
     mac.set_tags(HOLD, &["Urlaub"]);
     mac.wait();
-    std::thread::sleep(std::time::Duration::from_millis(3));
+    time_passes([&mac, &phone]);
     mac.tag_rule("MUSTERHANDEL", "Handel");
     mac.fetch(vec![eb("R", -50_00), posted()]);
     phone.merge(&mac);
@@ -1189,12 +1197,11 @@ fn known_limit_a_later_rule_on_another_device_beats_the_tags_of_the_hold() {
             }
             s.fetch(vec![eb("R", -50_00)]);
         }
-        let pause = || std::thread::sleep(std::time::Duration::from_millis(3));
         mac.set_tags(HOLD, &["Urlaub"]);
-        pause();
+        time_passes([&mac, &phone]);
         // the rule's stamp on the Mac is passed by one, the phone's is later still
         mac.fetch(vec![booking("R", "2026-05-19", -47_30)]);
-        pause();
+        time_passes([&mac, &phone]);
         phone.fetch(vec![booking("R", "2026-05-19", -47_30)]);
         mac.merge(&phone);
         phone.merge(&mac);
