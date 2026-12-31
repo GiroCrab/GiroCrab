@@ -1636,7 +1636,8 @@ fn store_fetch_inner(
         super::account_selection::drop_accountless_entry(&tx, kind, connection_id, &data)?;
         // documents alone say nothing about which accounts the bank has
         let (blocked_refs, pending_refs) = if data.documents_only {
-            Default::default()
+            let skipped = super::account_selection::skipped_refs(&tx, connection_id)?;
+            (skipped.into_iter().collect(), Default::default())
         } else {
             super::account_selection::prepare(&tx, kind, connection_id, &data)?
         };
@@ -1705,7 +1706,8 @@ fn store_fetch_inner(
         let linked = |db: &rusqlite::Connection| -> CoreResult<std::collections::HashSet<i64>> {
             let mut stmt = db.prepare(
                 "SELECT id FROM accounts
-                  WHERE connection_id = ?1 AND deleted_ms IS NULL AND archived_unix IS NULL",
+                  WHERE connection_id = ?1 AND access_revoked = 0
+                    AND deleted_ms IS NULL AND archived_unix IS NULL",
             )?;
             let ids = stmt.query_map([connection_id], |r| r.get(0))?;
             Ok(ids.collect::<Result<_, _>>()?)
@@ -3125,6 +3127,7 @@ fn store_fetch_inner(
                 data.postbox_partial,
             )?
             && !widen
+            && Vault::setting_inner(&tx, &c24_window_reset_key(connection_id))?.is_none()
         {
             tx.execute(
                 "INSERT INTO settings(key, value) VALUES (?1, ?2)
@@ -3469,11 +3472,28 @@ pub(crate) fn postbox_last_key(connection_id: i64) -> String {
     format!("comdirect.postbox.last.{connection_id}")
 }
 
-/// Vault setting key: JSON `{source_url: tries}` of PostBox documents that did not download.
+fn c24_window_reset_key(connection_id: i64) -> String {
+    format!("c24_window_reset:{connection_id}")
+}
+
+/// Forgets the C24 statement window, also for a retrieval that is running.
+pub(crate) fn reset_c24_window(db: &rusqlite::Connection, connection_id: i64) -> CoreResult<()> {
+    db.execute(
+        "DELETE FROM settings WHERE key = ?1",
+        [postbox_last_key(connection_id)],
+    )?;
+    db.execute(
+        "INSERT OR REPLACE INTO settings(key, value) VALUES (?1, '1')",
+        [c24_window_reset_key(connection_id)],
+    )?;
+    Ok(())
+}
+
 fn c24_all_key(connection_id: i64) -> String {
     format!("c24.all_accounts.{connection_id}")
 }
 
+/// Vault setting key: JSON `{source_url: tries}` of PostBox documents that did not download.
 fn postbox_failed_key(connection_id: i64) -> String {
     format!("comdirect.postbox.failed.{connection_id}")
 }
@@ -3654,10 +3674,7 @@ impl Vault {
              ON CONFLICT(key) DO UPDATE SET value = ?2",
             params![c24_all_key(connection_id), if all { "1" } else { "0" }],
         )?;
-        db.execute(
-            "DELETE FROM settings WHERE key = ?1",
-            [postbox_last_key(connection_id)],
-        )?;
+        reset_c24_window(&db, connection_id)?;
         Ok(())
     }
 
@@ -4175,6 +4192,12 @@ impl Vault {
             connector = Box::new(super::opel::OpelDirektbankConnector::with_stored_newest(
                 self.newest_document_dates(connection_id)?,
             ));
+        }
+        if !demo && key_str == super::c24_postbox::C24_KEY {
+            self.db()?.execute(
+                "DELETE FROM settings WHERE key = ?1",
+                [c24_window_reset_key(connection_id)],
+            )?;
         }
         if !demo && is_comdirect_fints(&key_str) {
             if let Some(since) = self.postbox_since(connection_id, &ctx, postbox, true)? {

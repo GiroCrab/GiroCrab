@@ -48,6 +48,7 @@ pub(crate) struct C24Postbox {
     incomplete: bool,
     partial_selection: bool,
     client: std::sync::OnceLock<reqwest::Client>,
+    cancelled: super::CancelFlag,
 }
 
 impl C24Postbox {
@@ -61,6 +62,7 @@ impl C24Postbox {
             incomplete: false,
             partial_selection: false,
             client: std::sync::OnceLock::new(),
+            cancelled: Default::default(),
         }
     }
 
@@ -109,6 +111,9 @@ impl C24Postbox {
     }
 
     async fn items(&self, path: &str, key: &str) -> Option<Vec<Value>> {
+        if self.cancelled.is_set() {
+            return None;
+        }
         self.get(path).await.ok()?[key].as_array().cloned()
     }
 
@@ -121,6 +126,9 @@ impl C24Postbox {
         since: &str,
         out: &mut Vec<Value>,
     ) -> Option<()> {
+        if self.cancelled.is_set() {
+            return None;
+        }
         let data = self.get(path).await.ok()?;
         for e in data[format!("{kind}_statements")].as_array()? {
             let field = |name: &str| e[format!("{kind}_statement_{name}")].as_str();
@@ -310,7 +318,8 @@ fn crc32(data: &[u8]) -> u32 {
 
 #[async_trait]
 impl PostboxSource for C24Postbox {
-    async fn begin(&mut self, _ctx: &ConnectContext) -> CoreResult<Phase> {
+    async fn begin(&mut self, ctx: &ConnectContext) -> CoreResult<Phase> {
+        self.cancelled = ctx.cancelled.clone();
         let token = text(&self.get("/qrtoken/generate/").await?["qrtoken"]);
         if token.is_empty() {
             return Err(CoreError::protocol("C24: no QR token"));

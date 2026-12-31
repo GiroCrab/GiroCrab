@@ -28650,13 +28650,13 @@
         }
       }
     },
-    "Kontoauszüge nicht abgerufen. Bitte QR-Code und Web-PIN von C24 prüfen." : {
+    "Kontoauszüge von C24 nicht abgerufen." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Statements not fetched. Please check the C24 QR code and web PIN."
+            "value" : "C24 statements not fetched."
           }
         }
       }

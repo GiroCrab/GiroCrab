@@ -164,6 +164,105 @@ fn a_newly_linked_c24_account_fetches_older_statements() {
 }
 
 #[test]
+fn a_c24_account_with_restored_access_fetches_older_statements() {
+    let (_dir, v) = vault("girocrab-c24-restored");
+    let c = connection(&v, "enablebanking:DE:C24");
+    let account = |number: &str| RemoteAccount {
+        external_ref: number.into(),
+        name: "Girokonto".into(),
+        owner: String::new(),
+        iban: String::new(),
+        account_number: number.into(),
+        currency: "EUR".into(),
+        kind: AccountKind::Checking,
+        balance_cents: 0,
+        balance_date: "2026-11-17".into(),
+    };
+    let fetch = |numbers: &[&str]| {
+        let data = FetchResult {
+            accounts: numbers.iter().map(|n| account(n)).collect(),
+            ..Default::default()
+        };
+        store_fetch(&v, ConnectorKind::EnableBanking, c, data).unwrap();
+    };
+    fetch(&["1", "2"]);
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE accounts SET access_revoked = 1 WHERE external_ref = '2'",
+            [],
+        )
+        .unwrap();
+    v.set_setting(postbox_last_key(c), "2026-11-01".into())
+        .unwrap();
+    fetch(&["1", "2"]);
+    assert_eq!(v.get_setting(postbox_last_key(c)).unwrap(), None);
+}
+
+#[test]
+fn a_c24_window_reset_during_a_retrieval_is_not_overwritten() {
+    let (_dir, v) = vault("girocrab-c24-reset-running");
+    let c = connection(&v, "enablebanking:DE:C24");
+    v.set_c24_all_accounts(c, true).unwrap();
+    let data = FetchResult {
+        postbox_fetched: true,
+        documents_only: true,
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::EnableBanking, c, data).unwrap();
+    assert_eq!(v.get_setting(postbox_last_key(c)).unwrap(), None);
+}
+
+#[test]
+fn a_c24_account_switched_off_during_a_retrieval_gets_no_statement() {
+    let (_dir, v) = vault("girocrab-c24-switched-off");
+    let c = connection(&v, "enablebanking:DE:C24");
+    let account = |number: &str| RemoteAccount {
+        external_ref: number.into(),
+        name: "Girokonto".into(),
+        owner: String::new(),
+        iban: String::new(),
+        account_number: number.into(),
+        currency: "EUR".into(),
+        kind: AccountKind::Checking,
+        balance_cents: 0,
+        balance_date: "2026-11-17".into(),
+    };
+    let data = FetchResult {
+        accounts: vec![account("1"), account("2")],
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::EnableBanking, c, data).unwrap();
+    v.clone()
+        .set_connection_account_choices(c, vec!["1".into()])
+        .unwrap();
+    let second: i64 = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT id FROM accounts WHERE external_ref = '2'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    v.set_account_archived(second, false).unwrap();
+    let data = FetchResult {
+        accounts: vec![account("1"), account("2")],
+        documents: vec![doc("2", "off")],
+        postbox_fetched: true,
+        documents_only: true,
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::EnableBanking, c, data).unwrap();
+    let stored: i64 = v
+        .db()
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM booking_documents", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(stored, 0);
+}
+
+#[test]
 fn postbox_and_statements_are_refused_while_document_retrieval_is_off() {
     let (_dir, v) = vault("girocrab-postbox-docs-off");
     let c = connection(&v, "fints:20041155");

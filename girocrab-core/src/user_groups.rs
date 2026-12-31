@@ -1712,10 +1712,7 @@ pub(crate) fn set_account_archived_checked(
             )
             .optional()?;
         if let Some(id) = c24 {
-            conn.execute(
-                "DELETE FROM settings WHERE key = ?1",
-                [crate::connectors::postbox_last_key(id)],
-            )?;
+            crate::connectors::reset_c24_window(conn, id)?;
         }
     }
     if set_archived_inner(conn, account_id, archived)? == 0 {

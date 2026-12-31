@@ -4240,7 +4240,7 @@ QtObject {
                 : qsTr("%1 neue Dokumente aus dem Online-Archiv").arg(n)
         }
         if (c && c.connector !== "FinTsGeneric" && (n === null || n === undefined))
-            return qsTr("Kontoauszüge nicht abgerufen. Bitte QR-Code und Web-PIN von C24 prüfen.")
+            return qsTr("Kontoauszüge von C24 nicht abgerufen.")
         if (s.postbox_documents === null || s.postbox_documents === undefined)
             return qsTr("Postbox nicht abgerufen. Bitte Client-ID und Client-Secret der comdirect-API prüfen.")
         return s.postbox_documents === 0 ? qsTr("keine neuen Postbox-Dokumente")
