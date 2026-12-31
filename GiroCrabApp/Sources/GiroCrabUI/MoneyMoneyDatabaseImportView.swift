@@ -1431,6 +1431,7 @@ struct MoneyMoneyDatabaseImportView: View {
             step = .done
             return
         }
+        if let refusal = AppModel.ownVaultRefusal { error = refusal; return }
         let options = MoneyMoneyDbImportOptions(
             accounts: preview.accounts.map { a in
                 let c = choices[a.mmId] ?? Choice.suggested(a)

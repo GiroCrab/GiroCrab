@@ -1892,9 +1892,9 @@ impl Vault {
         })
     }
 
-    /// The KPI tiles of the other currencies (#1049) for the same filter: what the page sums leave
-    /// out. Those are in EUR, for one `side` of a single account in its own currency.
-    /// Empty for a single account without a `side`; no scan when no booking has another currency.
+    /// The KPI tiles of the other currencies (#1049) for the same filter: what the page sums
+    /// leave out. Those are in EUR, for a single account or one `side` of it in its own currency.
+    /// Empty for a single loan without a `side`; no scan when there is no booking in another currency.
     /// In a totals context (#337) only the effective total set contributes.
     pub fn flow_other_currencies(
         &self,
@@ -1904,11 +1904,17 @@ impl Vault {
         let db = self.db()?;
         // the same effective set as the page sums (#337); what they leave out is added here
         let scope = totals_set(&db, &filter)?;
-        let any = match &scope.currency {
+        let any = match (&scope.currency, filter.account_ids.as_slice()) {
+            (Some(own), [id, ..]) if filter.side.is_none() => db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM transactions WHERE account_id = ?1
+                     AND deleted_ms IS NULL AND upper(currency) NOT IN ('', upper(?2)))",
+                params![id, own],
+                |r| r.get(0),
+            )?,
             // in the whole vault: a loan lists instalments booked on other accounts
-            Some(only) => crate::planning::has_currencies_besides(&db, only)?,
-            None if filter.account_ids.len() == 1 => false,
-            None => crate::planning::has_other_currencies(&db)?,
+            (Some(only), _) => crate::planning::has_currencies_besides(&db, only)?,
+            (None, [_]) => false,
+            (None, _) => crate::planning::has_other_currencies(&db)?,
         };
         if !any {
             return Ok(Vec::new());
@@ -2131,7 +2137,8 @@ pub(crate) struct SumsScope {
     /// `None`: every account.
     pub(crate) accounts: Option<HashSet<i64>>,
     account_count: usize,
-    /// The only currency added up, for one side of the bookings (`BookingFilter::side`).
+    /// The only currency added up: for one side of the bookings (`BookingFilter::side`) or a single
+    /// account (`account_currency`); `None`: as `planning::counts_in_sums`.
     currency: Option<String>,
 }
 
@@ -2148,10 +2155,10 @@ impl SumsScope {
     /// The bookings of one side add up in one currency, like the groups they come from
     /// (`Vault::group_bookings`): also a single account keeps its other currencies apart (#569).
     fn of_side(self, db: &rusqlite::Connection, filter: &BookingFilter) -> Result<Self, CoreError> {
-        let currency = match filter.side {
-            Some(_) => Some(net_currency(db, filter)?),
-            None => None,
-        };
+        if filter.side.is_none() {
+            return Ok(self);
+        }
+        let currency = Some(net_currency(db, filter)?);
         Ok(Self { currency, ..self })
     }
 
@@ -2808,7 +2815,7 @@ impl Vault {
             let Some(class) = classes.get(&id) else {
                 return Ok(None);
             };
-            // Sums skip other currencies unless one account is selected (#1049),
+            // Sums skip other currencies (`SumsScope::counts_currency`, #1049),
             // and only accounts of the totals set (#337) contribute to the sums;
             let counts = scope.counts(account_id, &currency);
             let ours =
@@ -2948,6 +2955,31 @@ impl Vault {
     }
 }
 
+/// The currency of the account if `filter` chooses exactly one: its sums hold nothing else (#569).
+/// `None` for several, and for a loan: it counts the instalments booked on other accounts,
+/// whatever their currency.
+fn account_currency(
+    db: &rusqlite::Connection,
+    filter: &BookingFilter,
+) -> Result<Option<String>, CoreError> {
+    use rusqlite::OptionalExtension;
+    let Some((id, rest)) = filter.account_ids.split_first() else {
+        return Ok(None);
+    };
+    // the same id twice is one account (`sum_account_count`)
+    if rest.iter().any(|other| other != id) {
+        return Ok(None);
+    }
+    Ok(db
+        .query_row(
+            "SELECT COALESCE(NULLIF(currency, ''), 'EUR') FROM accounts
+             WHERE id = ?1 AND kind <> 'loan'",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
 /// The currency sums that keep currencies apart are in: the one of the account if exactly one
 /// is chosen, else EUR.
 pub(crate) fn net_currency(
@@ -2975,16 +3007,21 @@ fn account_currencies(db: &rusqlite::Connection) -> Result<HashMap<i64, String>,
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// The accounts whose bookings enter the sums (#337). Behind `BookingFilter.respect_in_total`:
-/// every account for a proof context (the default). An explicit `account_ids`
-/// selection narrows the set — an empty result means "none" (zero sums),
-/// never "all accounts".
+/// The accounts whose bookings enter the sums (#337), and the only currency they are in, if any.
+/// Behind `BookingFilter.respect_in_total`: every account for a proof context (the default).
+/// An explicit `account_ids` selection narrows the set — an empty result means "none" (zero
+/// sums), never "all accounts".
 pub(crate) fn totals_set(
     db: &rusqlite::Connection,
     filter: &BookingFilter,
 ) -> Result<SumsScope, CoreError> {
+    let currency = account_currency(db, filter)?;
     if !filter.respect_in_total {
-        return SumsScope::every_booking(filter.account_ids.len()).of_side(db, filter);
+        return SumsScope {
+            currency,
+            ..SumsScope::every_booking(filter.account_ids.len())
+        }
+        .of_side(db, filter);
     }
     let allowed = crate::user_groups::total_account_ids(db)?;
     let accounts = if filter.account_ids.is_empty() {
@@ -2996,7 +3033,7 @@ pub(crate) fn totals_set(
     SumsScope {
         accounts: Some(accounts),
         account_count: filter.account_ids.len(),
-        currency: None,
+        currency,
     }
     .of_side(db, filter)
 }

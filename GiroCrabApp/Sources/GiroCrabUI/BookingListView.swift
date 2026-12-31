@@ -3440,7 +3440,7 @@ private struct LockToolbarButton: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        Button { model.lock() } label: { Label("Tresor sperren", systemImage: "lock") }
+        Button { model.lock(freeingSpace: true) } label: { Label("Tresor sperren", systemImage: "lock") }
             .disabled(!model.hasOwnVault)
             .toolbarHelp(String(localized: "Tresor sperren (⌃⌘L)"))
     }

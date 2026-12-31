@@ -2614,6 +2614,17 @@
         }
       }
     },
+    "%lld weitere Dokumente liegen unter „Belege & Postbox“." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld more documents are in “Documents & Postbox”."
+          }
+        }
+      }
+    },
     "%lld weitere – Suche eingrenzen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3708,6 +3719,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Remove 1 unused tag?"
+          }
+        }
+      }
+    },
+    "1 weiteres Dokument liegt unter „Belege & Postbox“." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1 more document is in “Documents & Postbox”."
           }
         }
       }
@@ -13189,6 +13211,17 @@
         }
       }
     },
+    "Das ist ein Demo-Lauf. Um eigene Konten anzulegen, starten Sie GiroCrab ohne Startoptionen oder Umgebungsvariablen für Demo oder Entwicklung." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This is a demo run. To add your own accounts, start GiroCrab without launch options or environment variables for demo or development."
+          }
+        }
+      }
+    },
     "Das ist kein privater Schlüssel. Bitte die .pem-Datei wählen, die enablebanking.com beim Registrieren heruntergeladen hat." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -19106,6 +19139,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Unlocking cancelled."
+          }
+        }
+      }
+    },
+    "Entwickler-Tresor: Sein Schlüssel ist öffentlich bekannt. Bitte keine echten Zugangsdaten eintragen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Developer vault: its key is publicly known. Please do not enter real credentials."
           }
         }
       }

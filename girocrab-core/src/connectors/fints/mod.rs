@@ -1767,12 +1767,9 @@ impl BankConnector for FinTsConnector {
         kept.pending_receipts
             .retain(|code| self.stored.pending_receipts.contains(code));
         if let Some(pf) = kept.postfach.as_mut() {
-            pf.documents = self
-                .stored
-                .postfach
-                .as_ref()
-                .map(|s| s.documents.clone())
-                .unwrap_or_default();
+            let stored = self.stored.postfach.clone().unwrap_or_default();
+            pf.documents.clone_from(&stored.documents);
+            pf.sources.clone_from(&stored.sources);
         }
         SecretJson::encode(&kept).ok()
     }

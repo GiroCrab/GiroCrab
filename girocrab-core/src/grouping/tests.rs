@@ -382,8 +382,8 @@ fn euros_of_a_dollar_account_are_named_beside_its_sums() {
         side: Some(FlowSide::Expenses),
         ..Default::default()
     };
-    let named = || -> Vec<(String, i64)> {
-        v.flow_other_currencies(expenses(dollar))
+    let named = |filter: BookingFilter| -> Vec<(String, i64)> {
+        v.flow_other_currencies(filter)
             .unwrap()
             .into_iter()
             .map(|f| (f.currency, f.consumption_cents))
@@ -391,17 +391,58 @@ fn euros_of_a_dollar_account_are_named_beside_its_sums() {
     };
     let page = v.list_transactions(expenses(dollar)).unwrap();
     assert_eq!((page.total_count, page.expense_cents), (1, 0));
-    assert_eq!(named(), [("EUR".to_string(), 40_00)]);
+    assert_eq!(named(expenses(dollar)), [("EUR".to_string(), 40_00)]);
     // the dollars are the sum itself, and another account's bookings change nothing
     book(&v, dollar, "2026-01-06", -7_00, "Diner", Some(food));
     book(&v, giro, "2026-01-07", -3_00, "Kiosk", Some(food));
-    assert_eq!(named(), [("EUR".to_string(), 40_00)]);
+    assert_eq!(named(expenses(dollar)), [("EUR".to_string(), 40_00)]);
     assert!(v.flow_other_currencies(expenses(giro)).unwrap().is_empty());
     let whole = BookingFilter {
         side: None,
         ..expenses(dollar)
     };
-    assert!(v.flow_other_currencies(whole).unwrap().is_empty());
+    assert_eq!(named(whole), [("EUR".to_string(), 40_00)], "without a side");
+}
+
+/// A loan lists instalments booked on other accounts. Its whole list adds them up whatever their
+/// currency; one side of it is in the loan's own and names the others.
+#[test]
+fn one_side_of_a_dollar_loan_names_its_euro_instalments() {
+    let (_dir, v) = open("grouping-dollar-loan");
+    let iban = "DE02120300000000202051";
+    let loan = v
+        .create_offline_loan("Darlehen USA".into(), "USD".into(), 100_000_00, 90_000_00)
+        .unwrap();
+    v.set_account_iban(loan, iban.into()).unwrap();
+    let giro = insert_account(&v, "Giro", AccountKind::Checking, "EUR", 0, "", None);
+    let rate = book(&v, giro, "2026-01-05", -700_07, "Bank", None);
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET purpose = ?2 WHERE id = ?1",
+            rusqlite::params![rate, format!("Rate {iban}")],
+        )
+        .unwrap();
+    let whole = BookingFilter {
+        account_ids: vec![loan],
+        ..Default::default()
+    };
+    let page = v.list_transactions(whole.clone()).unwrap();
+    assert_eq!((page.total_count, page.expense_cents), (1, -700_07));
+    assert!(v.flow_other_currencies(whole.clone()).unwrap().is_empty());
+    let side = BookingFilter {
+        side: Some(FlowSide::Expenses),
+        ..whole
+    };
+    let page = v.list_transactions(side.clone()).unwrap();
+    assert_eq!((page.total_count, page.expense_cents), (1, 0));
+    let others = v.flow_other_currencies(side).unwrap();
+    assert_eq!(others.len(), 1);
+    assert_eq!(others[0].currency, "EUR");
+    assert_eq!(
+        others[0].consumption_cents + others[0].invested_cents,
+        700_07
+    );
 }
 
 /// `group_bookings` ignores the page of its filter, so the opened group must not start in the middle.

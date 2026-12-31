@@ -10335,8 +10335,9 @@ fn adopt_account_replaces_deleted_scalable_duplicates() {
         let original = db.last_insert_rowid();
         db.execute(
             "INSERT INTO accounts(connection_id, group_id, external_ref, name, currency, kind, deleted_ms)
-             VALUES (?1, ?2, ?3, 'Duplicate', 'EUR', ?4, 1000)",
-            params![login, gid, reference, kind.as_str()],
+             VALUES (?1, ?2, ?3, 'Duplicate', 'EUR', ?4, ?5)",
+            // deleted on a device whose clock runs ahead
+            params![login, gid, reference, kind.as_str(), crate::dates::now_ms() + 600_000],
         ).unwrap();
         let deleted = db.last_insert_rowid();
         assert_eq!(
@@ -10355,6 +10356,15 @@ fn adopt_account_replaces_deleted_scalable_duplicates() {
             )
             .unwrap();
         assert_eq!(ext, reference);
+        // newer than the deletion under this key, or the next sync deletes the account
+        let newer: bool = db
+            .query_row(
+                "SELECT a.created_ms > d.deleted_ms FROM accounts a, accounts d WHERE a.id = ?1 AND d.id = ?2",
+                [original, deleted],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(newer);
     }
 }
 

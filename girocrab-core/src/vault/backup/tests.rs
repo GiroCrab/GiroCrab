@@ -17,6 +17,11 @@ fn path(p: &Path) -> String {
     p.to_string_lossy().to_string()
 }
 
+/// Where a backup or a restore keeps its working copy beside the vault at `vault`.
+fn working_copy(vault: &Path, kind: &str) -> String {
+    format!("{}.{kind}-7f3a9c52e1d8", path(vault))
+}
+
 /// A vault with demo data (accounts, bookings) under key `fill`.
 fn filled(fill: u8) -> (Arc<Vault>, PathBuf) {
     let p = temp_path("src");
@@ -720,9 +725,63 @@ fn writing_a_backup_leaves_the_vault_and_its_folder_alone() {
     assert!(src.write_backup(path(&nowhere), PASSWORD.into()).is_err());
     assert!(!nowhere.exists());
     for suffix in ["", "-journal", "-wal", "-shm"] {
-        let staging = format!("{}.backup{suffix}", path(&vault));
+        let staging = working_copy(&vault, "backup") + suffix;
         assert!(!Path::new(&staging).exists(), "{staging}");
     }
+}
+
+/// Backups someone keeps beside the vault as `<vault>.backup` and `<vault>.restore` survive
+/// another backup and a restore, and can be written there and restored from there.
+#[test]
+fn backups_beside_the_vault_stay_whatever_their_name() {
+    let (src, vault) = filled(1);
+    let expected = (account_names(&src), bookings(&src));
+    let beside = [".backup", ".restore"].map(|suffix| format!("{}{suffix}", path(&vault)));
+    for file in &beside {
+        src.write_backup(file.clone(), PASSWORD.into()).unwrap();
+        assert!(Path::new(file).exists(), "just written: {file}");
+    }
+    let contents = || beside.each_ref().map(|file| std::fs::read(file).unwrap());
+    let before = contents();
+
+    let other = temp_path("bak");
+    src.write_backup(path(&other), PASSWORD.into()).unwrap();
+    src.restore_backup(path(&other), PASSWORD.into()).unwrap();
+    for file in &beside {
+        src.restore_backup(file.clone(), PASSWORD.into()).unwrap();
+        assert_eq!((account_names(&src), bookings(&src)), expected);
+    }
+    drop(src);
+    Vault::open(path(&vault), vec![1; 32]).unwrap();
+    assert!(contents() == before);
+}
+
+/// The app was killed in the middle of a backup or a restore: the next one clears away the
+/// working copy, and so does opening the vault.
+#[test]
+fn a_working_copy_left_by_a_crash_goes_the_next_time() {
+    let (src, vault) = filled(1);
+    let leave = |kind: &str| -> Vec<String> {
+        let files = ["", "-journal"].map(|suffix| working_copy(&vault, kind) + suffix);
+        for file in &files {
+            std::fs::write(file, "half written").unwrap();
+        }
+        files.into()
+    };
+    let gone = |files: &[String]| files.iter().all(|file| !Path::new(file).exists());
+    let backup = temp_path("bak");
+
+    let left = leave("backup");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+    assert!(gone(&left), "backup");
+    let left = leave("restore");
+    src.restore_backup(path(&backup), PASSWORD.into()).unwrap();
+    assert!(gone(&left), "restore");
+
+    drop(src);
+    let left = [leave("backup"), leave("restore")].concat();
+    Vault::open(path(&vault), vec![1; 32]).unwrap();
+    assert!(gone(&left), "opening");
 }
 
 /// A key no login reads (`pin.conn.01`) must not stop the restore or land on a login.
@@ -890,7 +949,7 @@ fn a_backup_that_cannot_be_migrated_leaves_the_vault_as_it_was() {
     let dst = Vault::open(path(&dst_path), vec![2; 32]).unwrap();
     assert_eq!((account_names(&dst), bookings(&dst)), before);
     assert!(dst.list_tags().unwrap().iter().any(|t| t.name == "Urlaub"));
-    assert!(!Path::new(&format!("{}.restore", path(&dst_path))).exists());
+    assert!(!Path::new(&working_copy(&dst_path, "restore")).exists());
 }
 
 #[test]

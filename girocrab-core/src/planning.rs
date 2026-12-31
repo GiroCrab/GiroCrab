@@ -39,10 +39,11 @@ CREATE TABLE IF NOT EXISTS transfer_templates (
     default_purpose      TEXT    NOT NULL DEFAULT ''
 );";
 
-/// Whether a booking in `currency` enters the sums (category totals, history, KPI tiles) of a
+/// Whether a booking in `currency` enters the sums (category totals, history, cashflow) of a
 /// selection of `account_count` accounts (#1049, as in `balances::chosen` and #569): one account
 /// counts in its own currency, several (or all) only EUR; amounts in other currencies are never
-/// added to them. An empty currency is EUR.
+/// added to them. An empty currency is EUR. The KPI tiles of a single account, except a loan,
+/// are stricter (`vault::bookings::account_currency`).
 pub(crate) fn counts_in_sums(account_count: usize, currency: &str) -> bool {
     account_count == 1 || currency.is_empty() || currency.eq_ignore_ascii_case("EUR")
 }

@@ -721,6 +721,45 @@ fn english(de: &str) -> Option<&'static str> {
         "Login-Formular der Bank nicht gefunden" => "Bank login form not found",
         "PIN-Schritt des Logins nicht gefunden" => "PIN step of the login not found",
         "Legitimations-Formular nicht gefunden" => "Credentials form not found",
+        "Die TAN wurde nicht akzeptiert. Bitte den Abruf erneut starten." => {
+            "The TAN was not accepted. Please fetch again."
+        }
+        "Dieses TAN-Verfahren wird nicht unterstützt. Bitte im Online-Banking der Sparkasse chipTAN QR wählen." => {
+            "This TAN method is not supported. Please select chipTAN QR in the Sparkasse online banking."
+        }
+        "Geben Sie die vom TAN-Generator angezeigte TAN ein." => {
+            "Enter the TAN shown by the TAN generator."
+        }
+        "Scannen Sie den QR-Code mit dem TAN-Generator und geben Sie die angezeigte TAN ein." => {
+            "Scan the QR code with the TAN generator and enter the TAN shown."
+        }
+        "Scannen Sie den QR-Code mit dem TAN-Generator, bestätigen Sie den Startcode {0} mit OK und geben Sie die TAN ein." => {
+            "Scan the QR code with the TAN generator, confirm start code {0} with OK and enter the TAN."
+        }
+        "Geben Sie den Startcode {0} in den TAN-Generator ein, bestätigen Sie mit OK und tragen Sie die angezeigte TAN ein." => {
+            "Enter start code {0} into the TAN generator, confirm with OK and type in the TAN shown."
+        }
+        "Karte: ******{0}" => "Card: ******{0}",
+        "Freigabe erhalten. Das Postfach wird geladen …" => {
+            "Approval received. Loading the mailbox …"
+        }
+        "Das Postfach wird geladen …" => "Loading the mailbox …",
+        "1 Dokument geladen, es war schon vorhanden." => {
+            "1 document downloaded, it was already stored."
+        }
+        "{0} Dokumente geladen, alle waren schon vorhanden." => {
+            "{0} documents downloaded, all of them were already stored."
+        }
+        "1 Dokument aus dem Postfach geladen." => "1 document downloaded from the mailbox.",
+        "{0} Dokumente aus dem Postfach konnten nicht gespeichert werden." => {
+            "{0} documents from the mailbox could not be saved."
+        }
+        "{0} Dokumente aus dem Postfach geladen." => "{0} documents downloaded from the mailbox.",
+        "Keine neuen Dokumente im Sparkassen-Postfach." => {
+            "No new documents in the Sparkasse mailbox."
+        }
+        "Sparkassen-Postfach wird geladen" => "Loading the Sparkasse mailbox",
+        "Die Postfach-Dokumente wurden ausgelassen." => "The mailbox documents were skipped.",
         "Die pushTAN-Freigabe ist abgelaufen." => "The pushTAN confirmation has expired.",
         "Die pushTAN-Freigabe wurde abgelehnt oder abgebrochen ({0})." => {
             "The pushTAN confirmation was rejected or cancelled ({0})."
@@ -761,8 +800,8 @@ fn english(de: &str) -> Option<&'static str> {
         "Die Freigabe für das Sparkassen-Postfach wurde übersprungen." => {
             "Confirmation for the Sparkasse mailbox was skipped."
         }
-        "Für das Sparkassen-Postfach ist eine pushTAN-Freigabe erforderlich – bitte Kontoauszüge manuell abrufen." => {
-            "A pushTAN confirmation is required for the Sparkasse mailbox – please fetch statements manually."
+        "Für das Sparkassen-Postfach ist eine TAN-Freigabe erforderlich – bitte Kontoauszüge manuell abrufen." => {
+            "A TAN approval is required for the Sparkasse mailbox – please fetch statements manually."
         }
         "Unerwartete Antwort der Sparkasse (HTTP {0})." => {
             "Unexpected response from Sparkasse (HTTP {0})."
@@ -3302,6 +3341,12 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "GiroCrab konnte sich diesen Einzug nicht merken: „Einzug vorbereiten“ warnt vor diesen Mandaten nicht." => {
             "GiroCrab could not remember this collection: preparing the next one will not warn about these mandates."
+        }
+        "Der Einzug wurde nicht an die Bank gesendet: GiroCrab konnte ihn nicht vormerken." => {
+            "The collection was not sent to the bank: GiroCrab could not note it."
+        }
+        "Die TAN wurde nicht an die Bank gesendet, ohne sie führt die Bank den Einzug nicht aus. GiroCrab konnte ihn nicht vormerken." => {
+            "The TAN was not sent to the bank, and without it the bank does not execute the collection. GiroCrab could not note it."
         }
         "Die Bank hat den Einzug bereits angenommen." => {
             "The bank has already accepted the collection."

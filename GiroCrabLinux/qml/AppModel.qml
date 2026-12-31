@@ -4883,11 +4883,12 @@ QtObject {
         if (!booking) { done(null); return }   // not known (any more)
         coreAsync("split_editor_data", { transaction_id: booking.id }, done, () => done(null))
     }
-    /// Error text, or "" on success. Through `run()`, so the held bookings show the new parts;
+    /// Error text, or "" on success. `splitState` is the one of the `splitEditorData` the edit is
+    /// based on (#4049). Through `run()`, so the held bookings show the new parts;
     /// the error goes to the sheet, not the alert.
-    function saveSplits(parts, booking) {
+    function saveSplits(parts, booking, splitState) {
         let failed = ""
-        run(() => { try { core("set_transaction_splits", { transaction_id: booking.id, splits: parts }) } catch (e) { failed = e.message } })
+        run(() => { try { core("set_transaction_splits", { transaction_id: booking.id, splits: parts, split_state: splitState }) } catch (e) { failed = e.message } })
         if (failed !== "") return failed
         refundLinksRevision++
         reloadBookings(); reloadCategories(); reloadAccounts(); reloadPlanning()
