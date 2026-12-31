@@ -87,6 +87,7 @@ fun BiometricLockScreen(
     onImportRequest: (() -> Unit)? = null,
     onSetupRequest: (() -> Unit)? = null,
     onKeyRestoreRequest: (() -> Unit)? = null,
+    onEnrollBiometrics: (() -> Unit)? = null,
 ) {
     var previewHint by remember { mutableStateOf<String?>(null) }
 
@@ -122,7 +123,7 @@ fun BiometricLockScreen(
             Spacer(Modifier.height(8.dp))
             Text(
                 when {
-                    setupMode -> "Auf diesem Gerät liegt noch kein Tresor. Lege ihn mit deiner Gerätesperre an — oder spiele eine Sicherung vom Desktop ein."
+                    setupMode -> "Auf diesem Gerät liegt noch kein Tresor. Lege ihn an und schütze ihn mit Fingerabdruck oder Gesicht — oder spiele eine Sicherung vom Desktop ein."
                     previewMode -> "Vorschau des Sperrbildschirms – in der Demo bleiben alle Daten unberührt."
                     else -> "Entsperre mit Fingerabdruck oder Gesicht."
                 },
@@ -133,6 +134,10 @@ fun BiometricLockScreen(
             (previewHint ?: message)?.let {
                 Spacer(Modifier.height(12.dp))
                 Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
+            }
+            if (!previewMode && onEnrollBiometrics != null) {
+                Spacer(Modifier.height(4.dp))
+                TextButton(onClick = onEnrollBiometrics) { Text("Einstellungen öffnen") }
             }
             Spacer(Modifier.height(28.dp))
             if (setupMode && onSetupRequest != null) {

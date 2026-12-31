@@ -42,11 +42,13 @@ enum AutoSync {
     static let scaBackOffHours = 24
 
     static func scaBackOffKey(_ connectionID: Int64) -> String { scaBlockKeyPrefix + String(connectionID) }
+    /// When the last automatic fetch was blocked (seconds since 1970), 0 without a block.
+    static func scaBlock(connectionID: Int64, defaults: UserDefaults) -> Double { defaults.double(forKey: scaBackOffKey(connectionID)) }
 
     /// Still backing off after the scheduled fetch of `connectionID` was
     /// blocked by a demanded approval (within `scaBackOffHours`).
     static func scaBackOffActive(connectionID: Int64, defaults: UserDefaults, now: Date) -> Bool {
-        let blocked = defaults.double(forKey: scaBackOffKey(connectionID))
+        let blocked = scaBlock(connectionID: connectionID, defaults: defaults)
         guard blocked > 0 else { return false }
         return now.timeIntervalSince1970 - blocked < TimeInterval(scaBackOffHours) * 3600
     }

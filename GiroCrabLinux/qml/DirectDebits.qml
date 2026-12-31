@@ -156,7 +156,9 @@ QtObject {
     function setActive(m, on) {
         const d = draftFrom(m)
         d.active = on
-        AppModel.coreAsync("save_mandate", { id: m.id, input: input(d) }, () => changed(), () => changed())
+        const gen = AppModel.vaultGeneration   // an answer for another vault than the one shown is dropped
+        AppModel.coreAsync("save_mandate", { id: m.id, input: input(d) }, () => { if (gen === AppModel.vaultGeneration) { error = ""; changed() } },
+                           e => { if (gen === AppModel.vaultGeneration) { error = AppModel.parseCoreError(e).message; changed() } })
     }
     function deleteMandate(m) {
         AppModel.coreAsync("delete_mandate", { id: m.id }, () => {
@@ -286,20 +288,30 @@ QtObject {
             error = ""
         }, e => { if (build === collectionBuild) { collectionFiles = []; error = AppModel.parseCoreError(e).message } })
     }
-    /// markCollected: after the files were handed to the bank by hand, the next collection of
-    /// these mandates is a follow-up (`RCUR`); after the final one (`FNAL`) the mandate is done.
+    /// markCollected: after the files were handed to the bank by hand, the next collection of these mandates
+    /// is a follow-up (`RCUR`); after the final one (`FNAL`) the mandate is done. The core stores all of it or nothing.
+    /// Not submitted meanwhile: the core would take what it stores a moment later for a collection the user knows of.
+    property bool marking: false
     function markCollected(files, due) {
-        const ids = [].concat(...files.map(f => f.mandate_ids))
-        AppModel.coreAsync("mark_collected", { mandate_ids: ids, due_date: Fmt.iso(due) }, () => finishMark(files),
-                           // nothing was marked: the form stays open, else the mandates are ticked again next time
-                           e => { error = AppModel.parseCoreError(e).message })
-    }
-    function finishMark(files) {
-        for (const f of files) if (f.sequence === "FNAL")
-            for (const id of f.mandate_ids) { const m = mandates.find(x => x.id === id); if (m) setActive(m, false) }
-        showCollectionSheet = false
-        collectionFiles = []
-        changed()
+        if (marking) return
+        marking = true
+        const gen = AppModel.vaultGeneration
+        AppModel.coreAsync("mark_files_collected", { files: files, due_date: Fmt.iso(due) }, () => {
+            marking = false
+            if (gen !== AppModel.vaultGeneration) return
+            error = ""
+            const rest = collectionFiles.filter(f => !files.some(m => m.file_name === f.file_name))
+            for (const f of files) untick(f, submittedHint(Fmt.iso(due)))
+            collectionFiles = rest   // the others can still be submitted or marked
+            if (!rest.length) showCollectionSheet = false
+            changed()
+        }, e => {
+            marking = false
+            if (gen !== AppModel.vaultGeneration) return
+            // nothing was marked: the form stays open, else the mandates are ticked again next time
+            error = AppModel.parseCoreError(e).message
+            changed()   // a mandate may be gone
+        })
     }
 
     // MARK: submit (AppModel+DirectDebitSubmit.swift)
@@ -317,17 +329,19 @@ QtObject {
 
     /// submitCollection: every built file, one after the other (own TAN each).
     function submitCollection(due, b2bConfirmed, pin) {
-        if (!account || !collectionFiles.length) return
+        if (!account || !collectionFiles.length || marking) return
         const acc = account.id
-        debitRun = { accountID: acc, items: collectionItems(), due: Fmt.iso(due), remaining: collectionFiles.slice(),
-                     total: collectionFiles.length, batchBooking: true, b2bConfirmed: b2bConfirmed, pin: pin }
+        const run = { accountID: acc, items: collectionItems(), due: Fmt.iso(due), remaining: collectionFiles.slice(),
+                      total: collectionFiles.length, batchBooking: true, b2bConfirmed: b2bConfirmed, pin: pin }
         error = ""
-        AppModel.withFreshBankingPolicy(() => {
+        AppModel.startOrder(() => JSON.stringify([account ? account.id : null, collectionItems(), Fmt.iso(collectionDue), collectionFiles]), () => {
             const gate = AppModel.bankingGateForAccount(acc)
-            if (gate) { error = gate.message; debitRun = null; return }
+            if (gate) { error = gate.message; return }
+            debitRun = run
             startNextGroup()
-        })
+        }, message => { error = message })
     }
+    onShowCollectionSheetChanged: if (!showCollectionSheet) AppModel.cancelOrderStart()
     function startNextGroup() {
         const run = debitRun
         if (!run || !run.remaining.length) return
@@ -379,12 +393,15 @@ QtObject {
         showCollectionSheet = true
         changed()
     }
-    /// debitOutcomeUnknown
+    /// debitOutcomeUnknown: the unclear file goes and its mandates are not ticked any more. The files after it were
+    /// never sent and hold other mandates: they stay, and go out after another click.
     function outcomeUnknown(reason) {
-        if (debitRun && debitRun.remaining.length) untick(debitRun.remaining[0], unclearHint(debitRun.due))
+        const sent = debitRun ? debitRun.remaining : []
+        if (sent.length) untick(sent[0], unclearHint(debitRun.due))
         debitRun = null
-        collectionFiles = []
+        collectionFiles = sent.slice(1)
         error = qsTr("Ob die Bank den Einzug angenommen hat, ist unklar. Bitte erst im Online-Banking prüfen und die Einzüge nicht erneut einreichen, bevor das geklärt ist.") + " " + reason
+        if (sent.length > 1) error += " " + qsTr("Das betrifft „%1“. Die Dateien danach hat GiroCrab nicht gesendet.").arg(sent[0].file_name)
         showCollectionSheet = true
         changed()
     }

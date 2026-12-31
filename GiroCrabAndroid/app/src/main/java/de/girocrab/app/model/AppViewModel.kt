@@ -1,5 +1,6 @@
 package de.girocrab.app.model
 
+import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -51,6 +52,7 @@ import de.girocrab.app.ui.screens.resolveInitialImportTarget
 import de.girocrab.app.ui.screens.validateFileImportSize
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.Locale
@@ -175,6 +177,8 @@ data class AppUiState(
     val scope: Scope = Scope.All,
     val search: String = "",
     val filter: BookingFilter = BookingFilter(),
+    /** Category that the current search text itself selected; cleared again when the text stops naming it. */
+    val searchAppliedCategoryId: String? = null,
     /** Ausdrücklich gewählte Buchungs-Ids der Mehrfachauswahl (Long-Press in der Liste). */
     val selectedBookingIds: Set<String> = emptySet(),
     val error: String? = null,
@@ -384,6 +388,11 @@ data class AppUiState(
     val depotHistoryScopeKey: String? = null,
     /** Währung der geladenen Depot-Historie (EUR bei Aggregaten gemischter Währungen). */
     val depotHistoryCurrency: String = "EUR",
+    /** 4.7: crypto positions loaded from the core's crypto accounts. */
+    val cryptoPositions: List<CryptoPositionRow> = emptyList(),
+    val cryptoLoading: Boolean = false,
+    val cryptoRefreshing: Boolean = false,
+    val cryptoError: String? = null,
     /** What the last `apply_rule` from the editor changed; null until one ran. */
     val ruleApplied: Int? = null,
     /** Why that apply left matching bookings alone ("3 gesplittet, …", #2376); null = nothing or not asked. */
@@ -872,6 +881,8 @@ class AppViewModel(
     @Volatile private var merchantHistoryGen = 0
     /** #3927: Zählt die Depotverlauf-Reads; eine späte Antwort gehört nicht in den neuen Tresor. */
     @Volatile private var depotHistoryGen = 0
+    @Volatile private var cryptoPositionsGen = 0
+    @Volatile private var cryptoRefreshGen = 0
     /** 4.1a: Generation der Dokumentliste; ein älterer Filter darf keinen neueren Stand überschreiben. */
     @Volatile private var documentsGen = 0
     /** 4.1a: zuletzt angeforderter Filter, mit dem auch nach einem Write neu gelesen wird. */
@@ -1026,6 +1037,7 @@ class AppViewModel(
             // Eine laufende Händler-Historie gehört zur vorherigen Buchung/Tresor.
             ++merchantHistoryGen
             ++depotHistoryGen
+            ++cryptoRefreshGen
             // 4.8b: dasselbe für das Händler-Logo.
             invalidateMerchantLogoLocked()
             // Ein anderer Tresor heißt: der alte Abruf gehört niemandem mehr (#2660 review). Ohne
@@ -1067,7 +1079,7 @@ class AppViewModel(
             _state.update {
                 it.copy(
                     vaultState = VaultState.Own, vaultMayHoldRealData = true, loading = false,
-                    data = snapshot, scope = Scope.All, filter = BookingFilter(), search = "", error = null,
+                    data = snapshot, scope = Scope.All, filter = BookingFilter(), search = "", searchAppliedCategoryId = null, error = null,
                     selectedBookingIds = emptySet(),
                     currentVaultKey = vaultKey,
                     // Ein anderer Tresor-Handle beginnt mit leerem Belegzustand; entschlüsselte
@@ -1079,6 +1091,10 @@ class AppViewModel(
                     documentConnectionAccountIds = if (sameHandle) it.documentConnectionAccountIds else emptyList(),
                     documentConnectionAccountIdsFor = if (sameHandle) it.documentConnectionAccountIdsFor else null,
                     documentsLoadedGen = if (sameHandle) it.documentsLoadedGen else 0,
+                    cryptoPositions = if (sameHandle) it.cryptoPositions else emptyList(),
+                    cryptoLoading = if (sameHandle) it.cryptoLoading else false,
+                    cryptoRefreshing = if (sameHandle) it.cryptoRefreshing else false,
+                    cryptoError = if (sameHandle) it.cryptoError else null,
                     // Ein anderer Tresor-Handle beginnt mit einem leeren Beleg-Abzeichen.
                     unseenDocuments = if (sameHandle) it.unseenDocuments else 0,
                     backgroundLocked = locked || it.backgroundLocked,
@@ -1454,6 +1470,7 @@ class AppViewModel(
                 ++streamTotalsGen
                 ++merchantHistoryGen
                 ++depotHistoryGen
+                ++cryptoRefreshGen
                 ++documentsGen
                 clearPreviewFilesLocked()
                 ++splitShownGen
@@ -1516,9 +1533,13 @@ class AppViewModel(
                     merchantHistory = null,
                     merchantLogo = null,
                     depotHistory = emptyList(),
+                    cryptoPositions = emptyList(),
+                    cryptoLoading = false,
+                    cryptoRefreshing = false,
+                    cryptoError = null,
                     splitShownCents = null,
                     categorySuggestions = demoSuggestions,
-                    scope = Scope.All, filter = BookingFilter(), search = "", error = null,
+                    scope = Scope.All, filter = BookingFilter(), search = "", searchAppliedCategoryId = null, error = null,
                     selectedBookingIds = emptySet(),
                     transferBusy = false, transferChallenge = null, transferPayee = null,
                     transferInstantDeclined = null, transferUnknown = null,
@@ -3096,22 +3117,51 @@ class AppViewModel(
     }
 
     fun setSearch(text: String) {
-        _state.update { it.copy(search = text, selectedBookingIds = emptySet()) }
+        val state = _state.value
+        val derived = SearchQueryParser.analyze(text, state.data.categories).categoryId
+        val applied = state.searchAppliedCategoryId
+        val userCategory = applied == null &&
+            (state.filter.categoryId != null || state.filter.uncategorizedOnly)
+        val nextCategory = when {
+            userCategory -> state.filter.categoryId
+            else -> derived
+        }
+        val nextApplied = if (!userCategory && nextCategory != null && nextCategory == derived) derived else null
+        _state.update { s ->
+            s.copy(
+                search = text,
+                filter = if (nextCategory != s.filter.categoryId) s.filter.copy(categoryId = nextCategory) else s.filter,
+                searchAppliedCategoryId = nextApplied,
+                selectedBookingIds = emptySet(),
+            )
+        }
         refreshSelectionKpi()
+        if (nextCategory != state.filter.categoryId) {
+            reloadFlowTotals()
+            reloadSplitShownCents()
+        }
     }
 
     fun setRecoveryKey(key: String?) = _state.update { it.copy(recoveryKey = key) }
 
     /** Wie iOS: selection_flow hängt an Konten und Zeitraum, nicht an der lokalen Suche. */
     fun setFilter(filter: BookingFilter) {
-        _state.update { it.copy(filter = filter, selectedBookingIds = emptySet()) }
+        _state.update { s ->
+            val categoryChanged = filter.categoryId != s.filter.categoryId ||
+                filter.uncategorizedOnly != s.filter.uncategorizedOnly
+            s.copy(
+                filter = filter,
+                searchAppliedCategoryId = if (categoryChanged) null else s.searchAppliedCategoryId,
+                selectedBookingIds = emptySet(),
+            )
+        }
         refreshSelectionKpi()
         reloadFlowTotals()
         reloadSplitShownCents()
     }
 
     fun resetFilter() {
-        _state.update { it.copy(filter = BookingFilter(), search = "", selectedBookingIds = emptySet()) }
+        _state.update { it.copy(filter = BookingFilter(), search = "", searchAppliedCategoryId = null, selectedBookingIds = emptySet()) }
         refreshSelectionKpi()
         reloadFlowTotals()
         reloadSplitShownCents()
@@ -3231,7 +3281,7 @@ class AppViewModel(
             val flow = try {
                 vault.selectionFlow(ids, from, to)
             } catch (e: Exception) {
-                // Kein Fehlerbanner: die Ansicht fällt auf die lokale Summe zurück; ein
+                // Kein Fehlerbanner: die Ansicht sagt, dass die Summen fehlen; ein
                 // abgebrochener/alternativer Handle darf keine alten Werte publizieren.
                 null
             }
@@ -3830,6 +3880,60 @@ class AppViewModel(
         return job
     }
 
+    /**
+     * 4.1: Export stored documents into a folder tree chosen through SAF. The core writes the
+     * year/document structure into a private cache directory; the cache is then copied into the
+     * chosen tree and deleted. Links/references are skipped by the core because they have no file.
+     */
+    fun exportDocuments(app: Context, treeUri: Uri, docIds: List<Long>, subfolder: String): Job? {
+        val state = _state.value
+        if (state.vaultState != VaultState.Own) return null
+        val vault = ownVault ?: return null
+        if (state.privacyMode || state.backgroundLocked) {
+            _state.update { it.copy(notice = "Belege werden im Datenschutzmodus nicht exportiert.") }
+            return null
+        }
+        val label = subfolder.trim()
+        val job = viewModelScope.launch {
+            val dir = File(app.cacheDir, "document-export").let { root ->
+                File(root, java.util.UUID.randomUUID().toString()).apply { mkdirs() }
+            }
+            try {
+                val exported = withContext(ioDispatcher) {
+                    val current = _state.value
+                    if (
+                        ownVault !== vault || current.vaultState != VaultState.Own ||
+                        current.privacyMode || current.backgroundLocked
+                    ) {
+                        throw IllegalStateException("Export nicht mehr erlaubt.")
+                    }
+                    val count = vault.exportDocuments(dir.absolutePath, docIds, label)
+                    val copied = copyDocumentTree(app.contentResolver, treeUri, dir)
+                    if (copied.toLong() != count) {
+                        throw IOException("Export unvollständig: $copied von $count Dateien kopiert.")
+                    }
+                    count
+                }
+                val target = if (label.isEmpty()) "" else " nach „$label“"
+                _state.update { it.copy(notice = "$exported Belege$target exportiert.") }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val current = _state.value
+                if (ownVault === vault && current.vaultState == VaultState.Own) {
+                    _state.update { it.copy(notice = errorText("Belege exportieren", e)) }
+                }
+            } finally {
+                runCatching { dir.deleteRecursively() }
+                dir.parentFile?.let { parent ->
+                    if (parent.list().isNullOrEmpty()) runCatching { parent.delete() }
+                }
+            }
+        }
+        lastWrite = job
+        return job
+    }
+
     /** Merkt eine Vorschau; über [MAX_RETAINED_PREVIEWS] hinaus fliegt die älteste freie Datei. */
     private fun rememberPreviewFileLocked(file: File) {
         previewFiles.remove(file)
@@ -4062,6 +4166,134 @@ class AppViewModel(
             }
         }
         if (changed && days != null) loadDepotHistory()
+    }
+
+    /** 4.7: loads all crypto positions from the core's crypto accounts. */
+    fun loadCryptoPositions() {
+        val vault = ownVault?.takeIf { _state.value.vaultState == VaultState.Own }
+        val gen = synchronized(recipientLock) {
+            ++cryptoPositionsGen
+            cryptoPositionsGen
+        }
+        if (vault == null) {
+            _state.update { it.copy(cryptoPositions = emptyList(), cryptoLoading = false, cryptoError = null) }
+            return
+        }
+        _state.update { it.copy(cryptoLoading = true, cryptoError = null) }
+        lastWrite = viewModelScope.launch(ioDispatcher) {
+            val outcome = runCatching {
+                vault.listCryptoAccountIds().flatMap { vault.listCryptoPositions(it) }
+            }
+            synchronized(recipientLock) {
+                if (cleared || gen != cryptoPositionsGen || ownVault !== vault ||
+                    _state.value.vaultState != VaultState.Own
+                ) {
+                    return@launch
+                }
+                outcome.fold(
+                    onSuccess = { rows ->
+                        _state.update { it.copy(cryptoPositions = rows, cryptoLoading = false) }
+                    },
+                    onFailure = { e ->
+                        _state.update {
+                            it.copy(
+                                cryptoPositions = emptyList(),
+                                cryptoLoading = false,
+                                cryptoError = errorText("Krypto-Positionen", e),
+                            )
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    /** 4.7: creates or updates a crypto position, creating a crypto account if needed. */
+    fun saveCryptoPosition(
+        initial: CryptoPositionRow?,
+        symbol: String,
+        quantity: Double,
+        purchasePriceEur: Double?,
+    ) {
+        val cleanSymbol = symbol.trim().uppercase()
+        if (cleanSymbol.isEmpty() || quantity <= 0.0) {
+            _state.update { it.copy(error = "Krypto-Position braucht Symbol und Menge größer 0.") }
+            return
+        }
+        writeThrough(
+            "Krypto-Position speichern",
+            { it },
+            onResult = { if (it) loadCryptoPositions() },
+        ) { v ->
+            val accountId = initial?.accountId?.toLongOrNull()
+                ?: v.listCryptoAccountIds().firstOrNull()
+                ?: v.createCryptoAccount("Krypto")
+            v.saveCryptoPosition(accountId, initial?.symbol, cleanSymbol, quantity, purchasePriceEur)
+        }
+    }
+
+    /** 4.7: deletes one crypto position from its crypto account. */
+    fun deleteCryptoPosition(position: CryptoPositionRow) {
+        val accountId = position.accountId.toLongOrNull() ?: return
+        writeThrough(
+            "Krypto-Position löschen",
+            { it },
+            onResult = { if (it) loadCryptoPositions() },
+        ) { v -> v.deleteCryptoPosition(accountId, position.symbol) }
+    }
+
+    /** 4.7: refreshes crypto prices and reloads the positions afterwards. */
+    fun refreshCryptoPrices() {
+        val vault = ownVault?.takeIf { _state.value.vaultState == VaultState.Own } ?: return
+        val gen = synchronized(recipientLock) {
+            val g = ++cryptoRefreshGen
+            _state.update { it.copy(cryptoRefreshing = true) }
+            g
+        }
+        lastWrite = viewModelScope.launch(ioDispatcher) {
+            val outcome = runCatching { vault.refreshCryptoPrices() }
+            val refreshed = if (outcome.isSuccess) runCatching { vault.snapshot() }.getOrNull() else null
+            synchronized(recipientLock) {
+                if (refreshed != null && ownVault === vault) {
+                    ownSnapshot = refreshed
+                }
+                if (cleared || gen != cryptoRefreshGen || ownVault !== vault ||
+                    _state.value.vaultState != VaultState.Own
+                ) {
+                    return@launch
+                }
+                outcome.fold(
+                    onSuccess = { result ->
+                        val notice = when {
+                            result.error != null -> "Krypto-Kurse: ${result.error}"
+                            result.unknown.isNotEmpty() -> {
+                                val unknown = result.unknown.joinToString(", ")
+                                "${result.updated} Krypto-Kurse aktualisiert; unbekannt: $unknown"
+                            }
+                            else -> "${result.updated} Krypto-Kurse aktualisiert."
+                        }
+                        _state.update {
+                            it.copy(
+                                cryptoRefreshing = false,
+                                notice = notice,
+                                data = refreshed ?: it.data,
+                            )
+                        }
+                    },
+                    onFailure = { e ->
+                        _state.update {
+                            it.copy(
+                                cryptoRefreshing = false,
+                                notice = errorText("Krypto-Kurse", e),
+                            )
+                        }
+                    },
+                )
+            }
+            if (!cleared && ownVault === vault && _state.value.vaultState == VaultState.Own) {
+                loadCryptoPositions()
+            }
+        }
     }
 
     /**
@@ -4570,11 +4802,20 @@ class AppViewModel(
 
     // ---- Editing (categories, tags, notes, rules) ----
 
+    private fun reconcileSearchCategory(s: AppUiState): AppUiState {
+        val applied = s.searchAppliedCategoryId ?: return s
+        if (s.data.categories.any { it.id == applied }) return s
+        return s.copy(
+            filter = if (s.filter.categoryId == applied) s.filter.copy(categoryId = null) else s.filter,
+            searchAppliedCategoryId = null,
+        )
+    }
+
     private fun editData(f: (VaultSnapshot) -> VaultSnapshot) {
         _state.update { s ->
             val next = f(s.data)
             if (s.vaultState == VaultState.Own) ownSnapshot = next
-            s.copy(data = next)
+            reconcileSearchCategory(s.copy(data = next))
         }
         pruneSelection()
     }
@@ -4700,10 +4941,12 @@ class AppViewModel(
                             // own data must not land under the demo banner.
                             _state.update {
                                 if (it.vaultState == VaultState.Own) {
-                                    it.copy(
-                                        data = snapshot,
-                                        merchantLogo = null,
-                                        merchantSettingsRevision = it.merchantSettingsRevision + 1,
+                                    reconcileSearchCategory(
+                                        it.copy(
+                                            data = snapshot,
+                                            merchantLogo = null,
+                                            merchantSettingsRevision = it.merchantSettingsRevision + 1,
+                                        ),
                                     )
                                 } else it
                             }
@@ -6811,7 +7054,7 @@ class AppViewModel(
         if (vault != null) runWrite("Lastschriften laden", vault) { }
     }
 
-    /** Marks the built files' mandates as collected after an external submission (`mark_collected`). */
+    /** Marks the built files' mandates as collected after an external submission (`mark_files_collected`). */
     fun markCollectedFiles(dueDate: String) {
         val vault = ownVault
         val files = _state.value.collectionFiles
@@ -6828,14 +7071,13 @@ class AppViewModel(
             return
         }
         if (_state.value.transferBusy || debitRun != null || _state.value.collectionBusy) return
-        val ids = files.flatMap { it.mandateIds }.distinct()
         val gen = synchronized(recipientLock) {
             _state.update { it.copy(collectionBusy = true, collectionError = null) }
             collectionGen
         }
         lastWrite = viewModelScope.launch {
             val outcome = runWrite("Mandate markieren", vault, blockInPrivacy = true) {
-                it.markCollected(ids, dueDate)
+                it.markFilesCollected(files, dueDate)
             }
             synchronized(recipientLock) {
                 if (gen != collectionGen) return@launch
@@ -7692,6 +7934,18 @@ class AppViewModel(
      * Öffnet „TAN-Verfahren" eines FinTS-Zugangs (#2047): liest die Verfahren aus dem letzten Abruf
      * und die gespeicherte Wahl. Eine Wahl, die die Bank nicht mehr anbietet, zeigt „Automatisch".
      */
+    /** Enables/disables automatic document fetching for one bank connection. */
+    fun setBankDocumentsFetch(connectionId: Long, enabled: Boolean) {
+        val vault = bankVault()
+        if (vault == null) {
+            _state.update { it.copy(error = "Ein Bankzugang braucht einen geöffneten Tresor.") }
+            return
+        }
+        lastWrite = viewModelScope.launch {
+            runBankWrite("Dokumente abrufen", vault) { it.setDocumentsFetch(connectionId, enabled) }
+        }
+    }
+
     fun openTanChoice(conn: BankConnection) {
         val vault = bankVault()
         if (vault == null) {
@@ -7870,14 +8124,26 @@ class AppViewModel(
      * überschreiben. Veröffentlicht wird nur in den eigenen Modus: der Demo-Modus darf keine
      * echten Zugänge zeigen, auch wenn das Lesen vor dem Umschalten begann.
      */
+    /** Reads bank connections plus each connection's document-fetch support/preference. */
+    private fun mapBankConnections(vault: OwnVault): List<BankConnection> =
+        vault.listBankConnections().map { row ->
+            val base = VaultSnapshotMapper.bankConnection(row)
+            base.copy(
+                documentsFetchSupported = runCatching {
+                    vault.documentsFetchSupported(row.id)
+                }.getOrDefault(false),
+                documentsFetchEnabled = runCatching {
+                    vault.documentsFetchEnabled(row.id)
+                }.getOrDefault(false),
+            )
+        }
+
     private fun reloadBankConnections(vault: OwnVault) {
         banksLoad = viewModelScope.launch {
             writeLock.withLock {
                 val rows = withContext(Dispatchers.IO) {
                     try {
-                        Result.success(
-                            vault.listBankConnections().map(VaultSnapshotMapper::bankConnection),
-                        )
+                        Result.success(mapBankConnections(vault))
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -7978,8 +8244,7 @@ class AppViewModel(
                     Result.success(
                         BankLists(
                             snapshot = vault.snapshot(),
-                            connections = vault.listBankConnections()
-                                .map(VaultSnapshotMapper::bankConnection),
+                            connections = mapBankConnections(vault),
                         ),
                     )
                 } catch (e: kotlinx.coroutines.CancellationException) {
@@ -8416,7 +8681,7 @@ class AppViewModel(
                             vault, connection.id,
                             if (markScaBlock) CoreSyncLogSource.AUTOMATIC else CoreSyncLogSource.MANUAL,
                             if (summary.warnings.isEmpty()) CoreSyncLogOutcome.OK else CoreSyncLogOutcome.PARTIAL,
-                            summary.notice(), summary.transactionsImported,
+                            summary.logMessage(), summary.transactionsImported,
                         )
                         summary.describe()?.let { lines += "${connection.displayName}: $it" }
                         // Teilausfälle des Kerns (nicht geladene Konten, ungeöffnete Postfächer)
@@ -8803,7 +9068,7 @@ class AppViewModel(
         recordSyncLog(
             vault, connectionId, source,
             if (summary.warnings.isEmpty()) CoreSyncLogOutcome.OK else CoreSyncLogOutcome.PARTIAL,
-            summary.notice(), summary.transactionsImported,
+            summary.logMessage(), summary.transactionsImported,
         )
         _state.update {
             it.copy(
@@ -9414,7 +9679,14 @@ class AppViewModel(
         fun filterBookings(s: AppUiState): List<Booking> {
             val ids = s.scopedAccountIds
             val f = s.filter
-            val q = s.search.trim()
+            val intent = SearchQueryParser.analyze(s.search, s.data.categories)
+            val keyword = if (intent.categoryId != null && f.categoryId != intent.categoryId) {
+                SearchQueryParser.literalSearchTerm(s.search)
+            } else {
+                intent.keyword
+            }
+            val q = keyword.trim()
+            val categoryId = f.categoryId
             return s.data.bookings.asSequence()
                 .filter { it.accountId in ids }
                 .filter { b ->
@@ -9427,21 +9699,24 @@ class AppViewModel(
                 .filter { f.minCents == null || kotlin.math.abs(it.amountCents) >= f.minCents }
                 .filter { f.maxCents == null || kotlin.math.abs(it.amountCents) <= f.maxCents }
                 .filter {
-                    f.categoryId == null || it.categoryId == f.categoryId ||
+                    categoryId == null || it.categoryId == categoryId ||
                         // Der Kern nullt die Kategorie der Buchung, sobald sie Splitteile hat
                         // (#3148); der Filter muss wie der Kern einen passenden Teil zählen lassen.
-                        it.splits.any { part -> part.categoryId == f.categoryId }
+                        it.splits.any { part -> part.categoryId == categoryId }
                 }
                 .filter { f.tagId == null || f.tagId in it.tagIds }
                 .filter { !f.uncategorizedOnly || it.categoryId == null }
                 .filter { f.from == null || !it.bookingDate.isBefore(f.from) }
                 .filter { f.to == null || !it.bookingDate.isAfter(f.to) }
                 .filter { b ->
-                    q.isEmpty() || listOf(
-                        b.counterparty, b.purpose, b.note, b.reference.orEmpty(),
-                        b.merchantName, b.bookingText,
+                    SearchQueryParser.matches(
+                        q,
+                        listOf(
+                            b.counterparty, b.purpose, b.note, b.reference.orEmpty(),
+                            b.merchantName, b.bookingText, b.paymentMethod, b.counterpartyIban,
+                            b.merchantDomain,
+                        ),
                     )
-                        .any { it.contains(q, ignoreCase = true) }
                 }
                 .map { b ->
                     // Der Kernwert der gefilterten Abfrage ersetzt den Snapshot-Wert, solange ein
@@ -9698,4 +9973,70 @@ internal fun applyBatchCategoryOutcome(
         categorySuggestions
     }
     return remainingSelected to updatedSuggestions
+}
+
+/** Copies the directory structure written by the core into a SAF document tree. */
+private fun copyDocumentTree(resolver: ContentResolver, treeUri: Uri, source: File): Int {
+    val rootId = DocumentsContract.getTreeDocumentId(treeUri)
+    val rootUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootId)
+    return copyTreeDirectory(resolver, treeUri, rootUri, source)
+}
+
+private fun copyTreeDirectory(
+    resolver: ContentResolver,
+    treeUri: Uri,
+    parentUri: Uri,
+    source: File,
+): Int {
+    var count = 0
+    val children = source.listFiles()?.sortedBy { it.name } ?: return 0
+    for (child in children) {
+        if (child.isDirectory) {
+            val target = findTreeChild(
+                resolver, treeUri, parentUri, child.name, DocumentsContract.Document.MIME_TYPE_DIR,
+            ) ?: DocumentsContract.createDocument(
+                resolver, parentUri, DocumentsContract.Document.MIME_TYPE_DIR, child.name,
+            ) ?: throw IOException("Ordner ${child.name} konnte nicht angelegt werden")
+            count += copyTreeDirectory(resolver, treeUri, target, child)
+        } else if (child.isFile) {
+            val mime = java.net.URLConnection.guessContentTypeFromName(child.name)
+                ?: "application/octet-stream"
+            val target = findTreeChild(resolver, treeUri, parentUri, child.name, mime)
+                ?: DocumentsContract.createDocument(resolver, parentUri, mime, child.name)
+                ?: throw IOException("Datei ${child.name} konnte nicht angelegt werden")
+            resolver.openOutputStream(target, "wt")?.use { output ->
+                child.inputStream().use { it.copyTo(output) }
+            } ?: throw IOException("Datei ${child.name} konnte nicht geschrieben werden")
+            count++
+        }
+    }
+    return count
+}
+
+private fun findTreeChild(
+    resolver: ContentResolver,
+    treeUri: Uri,
+    parentUri: Uri,
+    name: String,
+    mime: String,
+): Uri? {
+    val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+        treeUri, DocumentsContract.getDocumentId(parentUri),
+    )
+    val projection = arrayOf(
+        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+        DocumentsContract.Document.COLUMN_MIME_TYPE,
+    )
+    resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+        while (cursor.moveToNext()) {
+            if (cursor.getString(1) != name) continue
+            val foundMime = cursor.getString(2)
+            if (foundMime != mime) {
+                throw IOException("Ziel enthält bereits „$name“ mit anderem Typ")
+            }
+            return DocumentsContract.buildDocumentUriUsingTree(treeUri, cursor.getString(0))
+        }
+    }
+    return null
 }

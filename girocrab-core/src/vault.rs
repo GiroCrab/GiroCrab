@@ -34,6 +34,7 @@ pub(crate) mod connections;
 mod counter_rule;
 mod duplicates;
 pub(crate) mod enable_banking_apps;
+mod free_space;
 mod holdings;
 mod merge;
 pub(crate) mod paypal_logins;
@@ -200,8 +201,12 @@ CREATE TABLE IF NOT EXISTS settings (
 #[derive(uniffi::Object)]
 pub struct Vault {
     conn: Mutex<Connection>,
+    #[cfg(test)]
+    check_seen: Mutex<crate::vault_check::BrokenRows>,
     /// Serialize incoming DAB snapshots and the replay of approved snapshots.
     pub(crate) dab_capture_lock: Mutex<()>,
+    /// Serialize Commerzbank card imports: each reads the stored bookings before it stores.
+    pub(crate) commerzbank_cards_lock: Mutex<()>,
     pub(crate) pending_account_fetches: Mutex<
         std::collections::HashMap<
             i64,
@@ -233,6 +238,7 @@ pub struct Vault {
     data_generation: AtomicU64,
     /// Bumped to end a running load of daily prices (`security_prices::load`).
     pub(crate) price_loads: AtomicU64,
+    space_stopper: free_space::Stopper,
     /// Customer IDs that fetches of this run of the app sent, by connection: the log
     /// masks them even after the setting changed. Never stored.
     pub(crate) used_customer_ids: Mutex<Vec<(i64, Zeroizing<String>)>>,
@@ -324,6 +330,7 @@ fn quiesce_vaults_where(select: impl Fn(&Vault) -> bool, wait: Duration) {
         if !select(&vault) {
             continue;
         }
+        vault.stop_freeing_space();
         loop {
             match vault.conn.try_lock() {
                 Ok(conn) => std::mem::forget(conn),
@@ -376,8 +383,13 @@ pub(crate) struct DbGuard<'a> {
     changes_at_start: u64,
     #[cfg(debug_assertions)]
     since: Instant,
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, test))]
     caller: &'static Location<'static>,
+    #[cfg(test)]
+    check_seen: &'a Mutex<crate::vault_check::BrokenRows>,
+    /// A restore replaced the pages, which does not count as changes.
+    #[cfg(test)]
+    replaced: bool,
 }
 
 impl Deref for DbGuard<'_> {
@@ -424,6 +436,15 @@ impl Drop for DbGuard<'_> {
                 self.caller
             );
         }
+        #[cfg(test)]
+        if wrote > 0 || self.replaced {
+            // a failed check poisons the mutex: the vault stays usable, like the connection
+            let mut seen = self
+                .check_seen
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            crate::vault_check::after_write(&self.conn, &mut seen, self.caller);
+        }
     }
 }
 
@@ -463,8 +484,12 @@ impl Vault {
             conn,
             #[cfg(debug_assertions)]
             since: Instant::now(),
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, test))]
             caller,
+            #[cfg(test)]
+            check_seen: &self.check_seen,
+            #[cfg(test)]
+            replaced: false,
         })
     }
 
@@ -620,10 +645,10 @@ impl Vault {
         tx.commit()
     }
 
-    /// Writes a consistent copy of this vault to `dest_path` (replacing it),
-    /// encrypted with `key` (`x'…'` raw key or a password). Runs under the
+    /// Writes a consistent copy of the vault behind `conn` to `dest_path` (replacing it),
+    /// encrypted with `key` (`x'…'` raw key or a password). The caller holds the
     /// connection lock, so concurrent writes never end up half in the copy.
-    fn export_to(&self, dest_path: &str, key: &str) -> Result<(), CoreError> {
+    fn export_to(conn: &Connection, dest_path: &str, key: &str) -> Result<(), CoreError> {
         for suffix in ["", "-wal", "-shm", "-journal"] {
             let p = format!("{dest_path}{suffix}");
             if std::path::Path::new(&p).exists() {
@@ -639,10 +664,9 @@ impl Vault {
                 message: format!("{dest_path}: {e}"),
             }
         })?;
-        let conn = self.db()?;
         conn.execute("ATTACH DATABASE ?1 AS snap KEY ?2", params![dest_path, key])?;
-        Self::skip_disk_sync_in_tests(&conn, "snap");
-        let res = Self::export_at_once(&conn, "SELECT sqlcipher_export('snap')").and_then(|()| {
+        Self::skip_disk_sync_in_tests(conn, "snap");
+        let res = Self::export_at_once(conn, "SELECT sqlcipher_export('snap')").and_then(|()| {
             conn.execute_batch(&format!("PRAGMA snap.user_version = {SCHEMA_VERSION}"))
         });
         let _ = conn.execute_batch("DETACH DATABASE snap");
@@ -848,7 +872,9 @@ impl Vault {
     #[uniffi::constructor]
     pub fn open(path: String, key: Vec<u8>) -> Result<Arc<Self>, CoreError> {
         let key = Zeroizing::new(key);
+        free_space::refuse_reserved_name(&path)?;
         let lock = Self::acquire_lock(&path)?;
+        free_space::remove_leftovers(&path);
         #[cfg(test)]
         crate::test_support::start_from_template(&path, &key);
         // Default (SQLCipher 4 settings) first; if the key check fails, retry with
@@ -923,9 +949,14 @@ impl Vault {
         conn.set_prepared_statement_cache_capacity(64);
         let refund_offsets = crate::refunds::OffsetSlot::default();
         refund_offsets.register(&conn)?;
+        #[cfg(test)]
+        let check_seen = Mutex::new(crate::vault_check::broken_rows(&conn));
         let vault = Arc::new(Vault {
             conn: Mutex::new(conn),
+            #[cfg(test)]
+            check_seen,
             dab_capture_lock: Mutex::new(()),
+            commerzbank_cards_lock: Mutex::new(()),
             pending_account_fetches: Mutex::new(std::collections::HashMap::new()),
             equateplus_doc_claims: Mutex::new(std::collections::HashMap::new()),
             path,
@@ -938,6 +969,7 @@ impl Vault {
             merchant_rules: Mutex::new(crate::merchants::MerchantRules::builtin().clone()),
             data_generation: AtomicU64::new(rand::random()),
             price_loads: AtomicU64::new(0),
+            space_stopper: Default::default(),
             used_customer_ids: Default::default(),
             _open: OpenVault::new(),
             _lock: lock,
@@ -972,8 +1004,9 @@ impl Vault {
     /// (replacing it), for the sync folder. Runs under the connection lock,
     /// so concurrent writes never end up half in the copy.
     pub fn write_snapshot(&self, dest_path: String) -> Result<(), CoreError> {
+        free_space::refuse_reserved_name(&dest_path)?;
         let raw_key = raw_key_sql("x'", &self.kept_key(), "'");
-        self.export_to(&dest_path, &raw_key)
+        Self::export_to(&*self.db()?, &dest_path, &raw_key)
     }
 
     /// Number of rows changed through this vault since it was opened; the

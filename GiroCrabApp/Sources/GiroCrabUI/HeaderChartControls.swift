@@ -318,7 +318,7 @@ struct AccountExpensePie: View {
                 income: model.incomeThisMonth,
                 consumption: model.consumptionThisMonth,
                 invested: model.investedThisMonth
-            ), emptyText: "Keine Buchungen im Zeitraum", currency: model.balanceCurrency)
+            ), emptyText: "Keine Buchungen im Zeitraum", currency: model.shownCurrency)
         }
     }
 

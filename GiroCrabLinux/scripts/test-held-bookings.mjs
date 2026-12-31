@@ -39,7 +39,7 @@ function appModel() {
     };
     vm.createContext(s);
     vm.runInContext(`function run(fn) {${bodyAfter("function run(fn)")}}
-        function saveSplits(parts, booking) {${bodyAfter("function saveSplits(parts, booking)")}}
+        function saveSplits(parts, booking, splitState) {${bodyAfter("function saveSplits(parts, booking, splitState)")}}
         function splitEditorData(booking, done) {${bodyAfter("function splitEditorData(booking, done)")}}
         function heldBookingIDs() {${bodyAfter("function heldBookingIDs()")}}
         function pruneHeldBookings() {${bodyAfter("function pruneHeldBookings()")}}`, s);
@@ -79,9 +79,9 @@ test("the read of a booking nobody holds any more is dropped, also when another 
 
 function splitSheet() {
     const s = {
-        ready: false, error: "", hasSplits: false, storedPartsDiffer: false, ignoredShare: "", confirmRemoveSplit: false,
-        parts: [], bookingCents: "", nextUid: 0, focusUid: -1, reads: 0, gone: false,
-        bookingChangedDuringRead: false, heldReads: 0,
+        ready: false, error: "", hasSplits: false, storedPartsDiffer: false, ignoredShare: "", confirmRemoval: null,
+        parts: [], bookingCents: "", expense: true, nextUid: 0, focusUid: -1, reads: 0, gone: false,
+        bookingChangedDuringRead: false, heldReads: 0, loadGeneration: 0, outdated: false,
         AppModel: {
             splitBookingID: 7, splitPresetPercent: null,
             splitEditorData(b, done) { s.reads++; s.lastRead = b.id; s.done = done },
@@ -94,6 +94,8 @@ function splitSheet() {
     vm.createContext(s);
     vm.runInContext(`function part(categoryID, amount, note, uuid) {${bodyAfter("function part(categoryID, amount, note, uuid)", sheet)}}
         function load() {${bodyAfter("function load()", sheet)}}
+        function reload() {${bodyAfter("function reload()", sheet)}}
+        function store(inputs) {${bodyAfter("function store(inputs)", sheet)}}
         function followBooking() {${bodyAfter("function followBooking()", sheet)}}`, s);
     s.data = { booking_cents: "-1000", parts: [], stored_parts_differ: false };
     return s;
@@ -108,6 +110,65 @@ test("opening „Umsatz aufteilen“ for a booking that is not known reads nothi
     assert.equal(s.parts.length, 0);
     // the sheet says why it is empty
     assert.match(sheet, /visible: sheet\.gone \|\| sheet\.booking === null; text: qsTr\("Die Buchung ist nicht mehr vorhanden\."\)/);
+});
+
+test("loading again after a refused save takes over the stored split and its state (#4049)", () => {
+    const s = splitSheet();
+    Object.assign(s, { booking: { id: 7, category_id: 4, amount_cents: -1000 }, outdated: true, error: "refused", splitState: "old" });
+    vm.runInContext("load()", s);
+    s.done({ booking_cents: "-1000", parts: [{ uuid: "a", category_id: 1, amount_cents: "-600", note: "" }, { uuid: "b", category_id: 2, amount_cents: "-400", note: "" }],
+             stored_parts_differ: false, split_state: "new" });
+    assert.equal(s.outdated, false);
+    assert.equal(s.error, "");
+    assert.equal(s.splitState, "new");
+    assert.equal(s.parts.map(p => p.uuid).join(), "a,b");
+});
+
+test("a check after a refused save that answers after the sheet loaded again is dropped (#4049)", () => {
+    const s = splitSheet();
+    const data = state => ({ booking_cents: "-1000", parts: [], stored_parts_differ: false, split_state: state });
+    s.booking = { id: 7, category_id: 4, amount_cents: -1000 };
+    s.AppModel.saveSplits = () => "refused";
+    vm.runInContext("load()", s);
+    s.done(data("first"));
+    vm.runInContext("store([])", s);
+    const check = s.done;
+    s.booking = { id: 7, category_id: 4, amount_cents: -1200 };
+    vm.runInContext("followBooking()", s);
+    s.done(data("third"));
+    check(data("second"));
+    assert.equal(s.outdated, false, "the sheet shows the current split");
+});
+
+test("an older check that answers late does not take back a conflict found meanwhile (#4049)", () => {
+    const s = splitSheet();
+    const data = state => ({ booking_cents: "-1000", parts: [], stored_parts_differ: false, split_state: state });
+    s.booking = { id: 7, category_id: 4, amount_cents: -1000 };
+    s.AppModel.saveSplits = () => "refused";
+    vm.runInContext("load()", s);
+    s.done(data("first"));
+    vm.runInContext("store([])", s);
+    const older = s.done;
+    vm.runInContext("store([])", s);
+    s.done(data("second"));
+    assert.equal(s.outdated, true);
+    older(data("first"));
+    assert.equal(s.outdated, true, "only loading again clears it");
+});
+
+test("a split that cannot be read can be loaded again, with the booking as it is by then", () => {
+    const s = splitSheet();
+    s.booking = { id: 7, category_id: null, amount_cents: -1000 };
+    vm.runInContext("load()", s);
+    s.done(null);
+    assert.equal(s.outdated, true);
+    s.AppModel.refreshHeldBookings = () => { s.booking = { id: 7, category_id: 5, amount_cents: -1000 } };
+    assert.match(sheet, /text: qsTr\("Aufteilung neu laden"\); onClicked: sheet\.reload\(\)/);
+    vm.runInContext("reload()", s);
+    s.done({ booking_cents: "-1000", parts: [], stored_parts_differ: false, split_state: "now" });
+    assert.equal(s.outdated, false);
+    assert.equal(s.ready, true);
+    assert.equal(s.parts[0].categoryID, 5, "the category another program set meanwhile");
 });
 
 test("the split data of a booking that is not known is null, without a core call", () => {

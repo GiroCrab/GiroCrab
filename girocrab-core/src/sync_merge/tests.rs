@@ -1601,6 +1601,73 @@ fn pending_booking_removed_by_fetch_is_soft_deleted() {
     );
 }
 
+/// The holds of a card count into its earlier balances only with the balance they were fetched
+/// with (#4439): not after a merge that brings another hold or the balance of another device.
+#[test]
+fn a_merge_ends_the_note_that_a_balance_has_its_holds_in_it() {
+    for other in ["", "hold", "balance"] {
+        let dir = temp_dir("holds-in-balance");
+        let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+        let kind = ConnectorKind::EnableBanking;
+        let c = a
+            .add_bank_connection(kind, String::new(), "login".into())
+            .unwrap();
+        let day = |back: i64| crate::dates::iso(crate::dates::today() - crate::dates::days(back));
+        let fetch = |v: &Vault, conn: i64, noted: bool| {
+            let mut card = remote_account("CARD");
+            card.kind = crate::models::AccountKind::CreditCard;
+            (card.balance_cents, card.balance_date) = (-10_000, day(0));
+            let mut booked = remote_tx("CARD", "b1");
+            let mut hold = remote_tx("CARD", "pending-hold-eb-h1");
+            (booked.booking_date, booked.amount_cents) = (day(0), -8_000);
+            (hold.booking_date, hold.amount_cents) = (day(0), -2_000);
+            let data = crate::connectors::FetchResult {
+                accounts: vec![card],
+                transactions: vec![booked, hold],
+                hold_prefix: Some("pending-hold-eb-".into()),
+                holds_in_balance: if noted {
+                    vec!["CARD".into()]
+                } else {
+                    Vec::new()
+                },
+                ..Default::default()
+            };
+            crate::connectors::store_fetch(v, kind, conn, data).unwrap();
+        };
+        fetch(&a, c, true);
+        merge(&b, &a);
+        let noted = |v: &Vault| {
+            n(
+                v,
+                "SELECT count(*) FROM settings WHERE key LIKE 'balance.holds_in.%'",
+            )
+        };
+        assert_eq!((noted(&a), noted(&b)), (1, 0), "device-local");
+        match other {
+            "hold" => exec(
+                &b,
+                &format!(
+                    "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, currency)
+                     SELECT id, 'pending-hold-eb-h2', '{}', -500, 'EUR' FROM accounts",
+                    day(0)
+                ),
+            ),
+            "balance" => {
+                let cb = n(&b, "SELECT id FROM bank_connections");
+                fetch(&b, cb, false);
+                exec(
+                    &b,
+                    "UPDATE bank_balance_observations SET fetched_ms = fetched_ms + 60000",
+                );
+            }
+            _ => {}
+        }
+        merge(&a, &b);
+        let kept = i64::from(other.is_empty());
+        assert_eq!(noted(&a), kept, "after a merge with another {other:?}");
+    }
+}
+
 #[test]
 fn twin_merge_soft_deletes_the_bank_copy() {
     let v = open(&temp_dir("twin"), "a.db");

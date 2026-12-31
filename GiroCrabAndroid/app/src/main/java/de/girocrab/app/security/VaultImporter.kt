@@ -22,6 +22,9 @@ sealed interface ImportResult {
     /** No biometric hardware, no enrollment or no native core — importing cannot work here. */
     data object Unavailable : ImportResult
 
+    /** See [UnlockResult.BiometricsMissing]; key and vault file are untouched. */
+    data class BiometricsMissing(val canEnroll: Boolean) : ImportResult
+
     /** Anything that ends without a usable vault; the message is meant for the lock screen. */
     data class Failed(val message: String) : ImportResult
 }
@@ -117,6 +120,7 @@ class VaultImporter(
                 ),
             )
         }
+        prompt.missingBiometrics()?.let { return giveUp(ImportResult.BiometricsMissing(it.canEnroll)) }
         // Anything else is unusable: a key the Keystore no longer honours, a vault file nobody can
         // open — or an alias left behind by a cancelled setup. Resetting discards nothing as long
         // as no wrapped key exists.

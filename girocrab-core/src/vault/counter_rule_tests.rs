@@ -594,6 +594,41 @@ fn new_vaults_get_the_rule_last() {
     assert!(untouched());
 }
 
+/// A new vault has no category or rule for refunds (#3735). One seeded with them keeps both and
+/// still counts as untouched, unless the user edits something.
+#[test]
+fn only_older_vaults_have_the_category_and_rule_for_refunds() {
+    let d = TempDir::new("starter-refund");
+    let v = Vault::open(d.join("v.db").to_string_lossy().into(), vec![7u8; 32]).unwrap();
+    v.seed_starter_categories().unwrap();
+    let untouched = || crate::demo::is_untouched_starter(&v.db().unwrap()).unwrap();
+    let count = || {
+        let categories = v.list_categories(None, None).unwrap();
+        let rules = v.list_rules().unwrap();
+        (
+            categories
+                .iter()
+                .filter(|c| c.name == "Erstattungen")
+                .count(),
+            rules.iter().filter(|r| r.name == "Erstattungen").count(),
+        )
+    };
+    assert_eq!(count(), (0, 0));
+    assert!(untouched());
+    crate::demo::add_former_refund_starter(&v.db().unwrap()).unwrap();
+    assert_eq!(count(), (1, 1));
+    assert!(untouched());
+    for edit in [
+        "UPDATE rules SET updated_ms = ?1 WHERE name = 'Erstattungen'",
+        "UPDATE categories SET name_ms = ?1 WHERE name = 'Erstattungen'",
+    ] {
+        v.db().unwrap().execute(edit, [5]).unwrap();
+        assert!(!untouched(), "{edit}");
+        v.db().unwrap().execute(edit, [0]).unwrap();
+        assert!(untouched());
+    }
+}
+
 /// A file whose counter-booking rule the user had moved up keeps its order.
 #[test]
 fn imported_rules_keep_their_order() {

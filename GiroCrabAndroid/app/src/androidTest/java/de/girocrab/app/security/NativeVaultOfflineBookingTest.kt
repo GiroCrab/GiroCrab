@@ -6,9 +6,9 @@ import java.io.File
 import java.security.SecureRandom
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -134,14 +134,12 @@ class NativeVaultOfflineBookingTest {
         val key = randomKey()
         val vault = handle(opener.open(path, key), "opener returned no handle (core not linked?)")
         try {
-            // Bankbuchungen aus dem Demo-Seed liegen auf Konten mit Bankzugang, nicht auf Offline-Konten.
             vault.seedDemoData()
-            val booking = vault.snapshot().bookings.first()
-            val accountId = booking.accountId.toLong()
-            assertFalse(
-                "ein Bankkonto steht nicht in list_offline_account_ids",
-                vault.listOfflineAccountIds().contains(accountId),
-            )
+            // Nicht einfach die neueste Buchung: Am Monatsletzten ist das die Zinsgutschrift des
+            // Offline-Sparkontos aus dem Demo-Seed.
+            val offline = vault.listOfflineAccountIds()
+            assertTrue("der Demo-Seed enthält Offline-Konten", offline.isNotEmpty())
+            val booking = vault.snapshot().bookings.first { it.accountId.toLong() !in offline }
             val failed = runCatching { vault.deleteManualBooking(booking.id.toLong()) }.exceptionOrNull()
             assertNotNull("der Kern lehnt das Nicht-Offline-Konto ab", failed)
         } finally {

@@ -999,6 +999,8 @@ fn derives_open_card_balance(a: &Account) -> bool {
         // Advanzia imports require a checked bank balance, including genuine zero;
         // AirPlus reports the used limit, a read 0 is a genuine 0 (#1143).
         && !matches!(a.connector, Some(ConnectorKind::Advanzia | ConnectorKind::AirPlus))
+        // So does the Commerzbank card portal; without a date the limit was never read.
+        && !(a.connector == Some(ConnectorKind::CommerzbankCards) && !a.balance_date.is_empty())
         // The Visa importer derives a booked-only sum, even when it is zero.
         && !(a.connector == Some(ConnectorKind::AmazonVisa) && a.balance_derived)
         && a.transaction_count > 0
@@ -1008,6 +1010,7 @@ fn derives_open_card_balance(a: &Account) -> bool {
 /// The balance of an account with a balance from the bank at the end of `today`: where
 /// `balance_history` (and historical wealth snapshots) start their walk back.
 /// - A bank balance is as of its date: the booked bookings after it, up to today, move it.
+///   Holds it has in it already (#4439) leave it again if they are dated after today.
 /// - A card with an unconfirmed zero shows its open amount (`list_accounts`), which is the sum of
 ///   its bookings: none is added again, and those dated after today are left out.
 pub(crate) fn bank_balance_today(
@@ -1027,7 +1030,10 @@ pub(crate) fn bank_balance_today(
             );
         }
     }
-    Ok(a.balance_cents + super::balances::booked_between(db, a.id, &a.balance_date, Some(today))?)
+    Ok(
+        a.balance_cents + super::balances::booked_between(db, a.id, &a.balance_date, Some(today))?
+            - super::balances::holds_in_balance_after(db, a.id, today)?,
+    )
 }
 
 #[uniffi::export]

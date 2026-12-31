@@ -639,3 +639,139 @@ fn staging_renames_avoid_temporary_ids_of_other_families() {
     }
     assert_eq!(rows(&a), rows(&b));
 }
+
+/// Partial refunds of one purchase that arrive in separate fetches, each listing only its own.
+#[test]
+fn a_later_partial_refund_is_kept_when_the_earlier_one_is_no_longer_listed() {
+    let (v, conn, _dir) = setup();
+    fetch(&v, conn, vec![booking("R", -60_000)]);
+    fetch(&v, conn, vec![booking("R", 10_000)]);
+    fetch(&v, conn, vec![booking("R", 20_000)]);
+    assert_eq!(amounts(&v), [-60_000, 10_000, 20_000]);
+
+    // the same booking with a changed text is still the same one
+    let mut renamed = booking("R", 20_000);
+    renamed.counterparty = "Beispielladen GmbH".into();
+    fetch(&v, conn, vec![renamed]);
+    fetch(
+        &v,
+        conn,
+        vec![
+            booking("R", 20_000),
+            booking("R", 10_000),
+            booking("R", -60_000),
+        ],
+    );
+    assert_eq!(amounts(&v), [-60_000, 10_000, 20_000]);
+}
+
+/// One Amazon Visa booking as the portal lists it; its id stays when the amount changes.
+fn visa_capture(v: &Arc<Vault>, conn: i64, amount: &str, status: &str) {
+    let page = format!(
+        r#"{{"elements":[{{"id":"A","date":"2026-04-03","description":"Beispielladen","amounts":[{{"currency":"EUR","totalAmount":{amount}}}]{status}}}]}}"#
+    );
+    v.clone()
+        .import_portal_capture(conn, vec![page], "[]".into())
+        .unwrap();
+}
+
+/// A card portal changes the amount of a booking on posting: still one booking.
+#[test]
+fn a_changed_amount_of_one_card_booking_does_not_add_a_second() {
+    const HOLD: &str = r#","transactionStatusCode":"AUTHORIZED""#;
+    const POSTED: &str = r#","transactionStatusCode":"LIQUIDATED""#;
+    for first in [HOLD, ""] {
+        for second in [HOLD, POSTED] {
+            let (v, _, _dir) = setup();
+            let conn = v
+                .add_bank_connection(ConnectorKind::AmazonVisa, String::new(), "Karte".into())
+                .unwrap();
+            visa_capture(&v, conn, "-20", first);
+            visa_capture(&v, conn, "-25", second);
+            visa_capture(&v, conn, "-25", POSTED);
+            let (live, cents): (i64, i64) = v
+                .db()
+                .unwrap()
+                .query_row(
+                    "SELECT COUNT(*), SUM(amount_cents) FROM transactions WHERE deleted_ms IS NULL",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(live, 1, "{first} then {second}");
+            // one first stored as posted keeps its amount, which is not this test's subject
+            if first == HOLD {
+                assert_eq!(cents, -2_500, "{first} then {second}");
+            }
+        }
+    }
+}
+
+/// An open hold whose amount changes stays the same row, with the user's note.
+#[test]
+fn a_hold_keeps_its_note_when_its_amount_changes() {
+    let (v, conn, _dir) = setup();
+    fetch(&v, conn, vec![booking("pending-hold-eb-R", -10_000)]);
+    set_note(&v, -10_000, "Hotel");
+    fetch(&v, conn, vec![booking("pending-hold-eb-R", -12_000)]);
+    let notes: Vec<_> = rows(&v).into_iter().map(|r| r.2).collect();
+    assert_eq!(notes, ["Hotel"]);
+}
+
+/// A bank that leaves the currency empty in one fetch still means the same booking.
+#[test]
+fn an_empty_or_differently_written_currency_adds_no_second_booking() {
+    for currencies in [
+        ["EUR", ""],
+        ["EUR", " "],
+        ["EUR", "eur"],
+        [" EUR", "EUR "],
+        ["", "EUR"],
+    ] {
+        let (v, conn, _dir) = setup();
+        for (currency, purpose) in currencies.into_iter().zip(["alt", "neu"]) {
+            let mut b = booking("R", 10_000);
+            b.currency = currency.into();
+            b.purpose = purpose.into();
+            fetch(&v, conn, vec![b]);
+        }
+        assert_eq!(amounts(&v), [10_000], "{currencies:?}");
+    }
+}
+
+/// Two bookings of one amount, one of them without a currency, the second only in the next fetch:
+/// whatever the order, the stored one keeps its row (and with it note and tags) and the new one is
+/// added with its own currency.
+#[test]
+fn a_booking_without_a_currency_does_not_take_the_row_of_another_currency() {
+    let refund = |currency: &str, purpose: &str| {
+        let mut b = booking("R", 10_000);
+        b.currency = currency.into();
+        b.purpose = purpose.into();
+        b
+    };
+    for stored in ["", "USD"] {
+        for fetched in [["", "USD"], ["USD", ""]] {
+            let (v, conn, _dir) = setup();
+            fetch(&v, conn, vec![refund(stored, "alt")]);
+            set_note(&v, 10_000, "Notiz");
+            fetch(&v, conn, fetched.map(|c| refund(c, "neu")).to_vec());
+            let db = v.db().unwrap();
+            let mut q = db
+                .prepare(
+                    "SELECT currency, note FROM transactions WHERE deleted_ms IS NULL ORDER BY 1",
+                )
+                .unwrap();
+            let kept: Vec<(String, String)> = q
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            let expected = ["", "USD"].map(|c| {
+                let note = if c == stored { "Notiz" } else { "" };
+                (c.to_string(), note.to_string())
+            });
+            assert_eq!(kept, expected, "{stored:?} then {fetched:?}");
+        }
+    }
+}

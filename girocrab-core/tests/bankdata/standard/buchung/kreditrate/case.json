@@ -1,0 +1,56 @@
+{
+  "connector": "fints",
+  "description": "Standardfall Kreditrate (#3042, Anwendungsfall „Kreditrate“): Auszahlung eines Ratenkredits, danach eine Rate mit dem Wort „Kreditrate“ und eine Rate einer Baufinanzierung ohne ein Wort, an dem GiroCrab Darlehen erkennt, alle per camt und ohne Kategorie. Erwartet: Auszahlung und erste Rate zählen als Darlehen, die Auszahlung also nicht als Einnahme. Die zweite Rate zählt als Konsum (heutiges Verhalten, siehe #3732). Keine echten Daten.",
+  "fetches": [
+    {
+      "accounts": [
+        {
+          "external_ref": "ACC",
+          "name": "Giro",
+          "currency": "EUR",
+          "kind": "checking",
+          "balance_cents": 1012500,
+          "balance_date": "2026-11-30"
+        }
+      ],
+      "transactions": [
+        {
+          "account_ref": "ACC",
+          "external_id": "camt:KR-1",
+          "booking_date": "2026-10-15",
+          "value_date": "2026-10-15",
+          "amount_cents": 1000000,
+          "currency": "EUR",
+          "counterparty": "Musterbank AG",
+          "purpose": "Auszahlung Darlehen 4711",
+          "booking_text": "GUTSCHR. UEBERWEISUNG",
+          "gvc": "166"
+        },
+        {
+          "account_ref": "ACC",
+          "external_id": "camt:KR-2",
+          "booking_date": "2026-11-16",
+          "value_date": "2026-11-16",
+          "amount_cents": -25000,
+          "currency": "EUR",
+          "counterparty": "Musterbank AG",
+          "purpose": "Kreditrate 11/2026 Vertrag 4711",
+          "booking_text": "FOLGELASTSCHRIFT",
+          "gvc": "105"
+        },
+        {
+          "account_ref": "ACC",
+          "external_id": "camt:KR-3",
+          "booking_date": "2026-11-30",
+          "value_date": "2026-11-30",
+          "amount_cents": -120000,
+          "currency": "EUR",
+          "counterparty": "Musterbank AG",
+          "purpose": "Baufinanzierung, Leistungen zum 30.11.2026",
+          "booking_text": "FOLGELASTSCHRIFT",
+          "gvc": "105"
+        }
+      ]
+    }
+  ]
+}

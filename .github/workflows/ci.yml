@@ -32,7 +32,9 @@ env:
 # Neuer Push auf denselben PR bricht den laufenden Lauf ab (macOS-Runner sind knapp).
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Not on main: in a series of merges the next one cancelled every run, often most
+  # of the way through. There the running one finishes, and only the newest waiting push follows it.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   # Which parts changed. A push to main compares with the previous head, a PR with its base;
@@ -51,6 +53,17 @@ jobs:
       issues: read
     outputs:
       mac-runner: ${{ steps.mac.outputs.label }}
+      swift-tested: ${{ steps.tested.outputs.swift }}
+      # Own Linux server per job, empty = GitHub's runner. The jobs also check the attempt: re-running
+      # single jobs reuses these outputs, and a second attempt belongs to GitHub.
+      own-audit: ${{ steps.linux.outputs.audit }}
+      own-deny: ${{ steps.linux.outputs.deny }}
+      own-windows-app: ${{ steps.linux.outputs.windows-app }}
+      own-rust: ${{ steps.linux.outputs.rust }}
+      own-qt-minimum: ${{ steps.linux.outputs.qt-minimum }}
+      own-debian: ${{ steps.linux.outputs.debian }}
+      own-flatpak-cargo-sources: ${{ steps.linux.outputs.flatpak-cargo-sources }}
+      own-flatpak: ${{ steps.linux.outputs.flatpak }}
       rust: ${{ steps.f.outputs.rust }}
       swift: ${{ steps.f.outputs.swift }}
       macos-local-api: ${{ steps.f.outputs.macos_local_api }}
@@ -158,6 +171,14 @@ jobs:
             # a manifest or the policy files can change the result; main keeps checking every push
             flag deps "full_run || touched '(^|/)Cargo\.(toml|lock)$|^(deny\.toml|\.cargo/audit\.toml)$|$ci'"
           } >> "$GITHUB_OUTPUT"
+      - name: Swift job already passed in the merge queue?
+        id: tested
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          LOCAL_API: ${{ steps.f.outputs.macos_local_api }}
+        run: echo "swift=$(scripts/ci-mac-runner/swift-tested.sh)" >> "$GITHUB_OUTPUT"
       # Where the Swift job runs (scripts/ci-mac-runner/README.md)
       - name: Pick the macOS runner
         id: mac
@@ -167,6 +188,15 @@ jobs:
           EVENT: ${{ github.event_name }}
           ASSOCIATION: ${{ github.event.pull_request.author_association }}
         run: echo "label=$(scripts/ci-mac-runner/pick.sh)" >> "$GITHUB_OUTPUT"
+      # Where the big Linux jobs of pull requests run (scripts/ci-linux-runner/README.md)
+      - name: Pick the Linux runners
+        id: linux
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
+        run: scripts/ci-linux-runner/pick.sh >> "$GITHUB_OUTPUT"
 
   # Known vulnerabilities / unmaintained crates in Cargo.lock (RustSec). Warnings fail the job;
   # accepted exceptions live in `.cargo/audit.toml` with a reason.
@@ -174,7 +204,7 @@ jobs:
     needs: changes
     # No `needs.changes` result on the weekly run (the job is skipped there): run anyway.
     if: ${{ !cancelled() && (github.event_name == 'schedule' || needs.changes.outputs.deps == 'true') }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.run_attempt == 1 && needs.changes.outputs.own-audit || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -195,7 +225,7 @@ jobs:
   deny:
     needs: changes
     if: ${{ !cancelled() && (github.event_name == 'schedule' || needs.changes.outputs.deps == 'true') }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.run_attempt == 1 && needs.changes.outputs.own-deny || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -227,16 +257,10 @@ jobs:
               || { echo "::error file=$lock::$lock is out of date: cargo update -w --manifest-path $m"; exit 1; }
           done
 
-  # `rust` and `swift` deliberately run in parallel and independently: a red
-  # fmt/Clippy/Rust test run must not hide the Swift build, and vice versa.
-  # The job names stay unchanged so existing required checks keep matching.
-  # Runs on Linux: the core is portable (the Linux and Windows front ends build it too), the
-  # lint scripts are plain bash/awk/grep, and Linux runners are cheap and plentiful. The
-  # macOS-only branches of the core are covered by a targeted test step in `swift`.
   rust:
     needs: changes
     if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.run_attempt == 1 && needs.changes.outputs.own-rust || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -274,6 +298,8 @@ jobs:
         run: scripts/lint-fonts.sh
       - name: No macOS-only APIs outside #if os(macOS) (iOS build)
         run: scripts/lint-ios-compat.sh
+      - name: Privacy manifest declares the Apple API categories the app uses
+        run: scripts/lint-privacy-manifest.sh
       - name: No third-party software brands in user-visible texts
         run: scripts/lint-brand-names.sh
       - name: Linux version (Cargo.toml, Cargo.lock, metainfo) follows the workspace version
@@ -302,7 +328,7 @@ jobs:
         run: |
           python3 -m unittest scripts/test_xcstrings.py scripts/test_sync_docs.py scripts/test_bank_community.py scripts/test_bank_project.py scripts/test_bank_notify.py scripts/test_bank_site_sync.py scripts/test_site_shots.py scripts/test_ui_screens.py scripts/test_ui_shots.py scripts/test_stamp_swift_sources.py scripts/test_coderabbit_flow.py scripts/test_lint_connectors.py scripts/test_lint_crypto_scope.py scripts/test_lint_bankdata_fixtures.py scripts/test_lint_transfer_integrity.py scripts/test_third_party_notices.py scripts/test_update_notice_versions.py
           python3 scripts/bank_community.py check
-          python3 -m unittest scripts/test_pr_rerun.py
+          python3 -m unittest scripts/test_pr_rerun.py scripts/test_ios_release_check.py
       - name: Test AI provenance classifier and Fix-Proof (incl. a real red -> green run)
         run: python3 -m unittest tools/test_export_ai_provenance.py tools/test_check_security_checklist.py tools/test_fix_proof.py
       # A new test file runs without an entry here. `failglob`: node passes with zero tests when a
@@ -418,7 +444,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ github.run_attempt == 1 && matrix.os == 'ubuntu-latest' && needs.changes.outputs.own-windows-app || matrix.os }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -466,7 +492,7 @@ jobs:
 
   swift:
     needs: changes
-    if: github.event_name != 'schedule' && needs.changes.outputs.swift == 'true'
+    if: github.event_name != 'schedule' && needs.changes.outputs.swift == 'true' && (github.event_name != 'push' || needs.changes.outputs.swift-tested != 'true')
     runs-on: ${{ needs.changes.outputs.mac-runner || 'macos-latest' }}
     timeout-minutes: 45
     env:
@@ -536,11 +562,12 @@ jobs:
       - name: Build SwiftUI app and tests
         if: needs.changes.outputs.swift == 'true'
         run: cd GiroCrabApp && swift build --build-tests
-      # Usually about 7 min. Over the limit a change made the tests slower (#3773 doubled the
-      # time unnoticed) or a test hangs: find the cause before raising it.
+      # 31 Dec 2026: 13 to 15 min on GitHub's Macs, 11 to 12 on the Mac mini; 7 min of it is the serial
+      # phase, most of that `BookingListScrollTests`. Over the limit a change made the tests slower
+      # (#3773 doubled the time unnoticed) or a test hangs: find the cause before raising it.
       - name: Run Swift tests (parallel + serial-defaults)
         if: needs.changes.outputs.swift == 'true'
-        timeout-minutes: 15
+        timeout-minutes: 20
         run: scripts/swift-test-split.sh
 
   # ---------------------------------------------------------------------------------------
@@ -554,7 +581,7 @@ jobs:
     name: Qt 6.6 (Mindestversion, x86_64)
     needs: changes
     if: github.event_name != 'schedule' && needs.changes.outputs.linux == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.run_attempt == 1 && needs.changes.outputs.own-qt-minimum || 'ubuntu-24.04' }}
     timeout-minutes: 45
     env:
       # tests never touch a real keyring / Secret Service
@@ -616,7 +643,7 @@ jobs:
         include: ${{ fromJSON(contains(fromJSON('["pull_request","merge_group"]'), github.event_name)
           && '[{"runner":"ubuntu-24.04","arch":"amd64"}]'
           || '[{"runner":"ubuntu-24.04","arch":"amd64"},{"runner":"ubuntu-24.04-arm","arch":"arm64"}]') }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ github.run_attempt == 1 && matrix.arch == 'amd64' && needs.changes.outputs.own-debian || matrix.runner }}
     container: debian:trixie
     timeout-minutes: 60
     env:
@@ -643,7 +670,14 @@ jobs:
           persist-credentials: false
       - name: Rust toolchain
         run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          # Downloading the installer or rustup-init fails now and then (network): try again.
+          # No pipe into sh: the container shell has no pipefail, a failed curl would pass.
+          for try in 1 2 3 4 5; do
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup.sh &&
+              sh /tmp/rustup.sh -y --profile minimal --default-toolchain none && break
+            [ "$try" = 5 ] && exit 1
+            sleep $((try * 10))
+          done
           "$HOME/.cargo/bin/rustup" toolchain install  # version: rust-toolchain.toml
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       # Not on arm64: PRs do not build it, and its 1.6 GB pushed caches that PRs read out of the
@@ -695,7 +729,7 @@ jobs:
     name: cargo-sources.json aktuell
     needs: changes
     if: github.event_name != 'schedule' && needs.changes.outputs.flatpak == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.run_attempt == 1 && needs.changes.outputs.own-flatpak-cargo-sources || 'ubuntu-24.04' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -720,7 +754,7 @@ jobs:
         include: ${{ fromJSON(contains(fromJSON('["pull_request","merge_group"]'), github.event_name)
           && '[{"runner":"ubuntu-24.04","arch":"x86_64"}]'
           || '[{"runner":"ubuntu-24.04","arch":"x86_64"},{"runner":"ubuntu-24.04-arm","arch":"aarch64"}]') }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ github.run_attempt == 1 && matrix.arch == 'x86_64' && needs.changes.outputs.own-flatpak || matrix.runner }}
     container:
       image: ghcr.io/flathub-infra/flatpak-github-actions:kde-6.11
       options: --privileged
