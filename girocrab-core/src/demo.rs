@@ -201,7 +201,7 @@ fn demo_orders(conn: &Connection, card: i64, today: Date) -> CoreResult<u32> {
         params![cid,group,format!("amazon-orders-{cid}"),crate::dates::iso(today)])?;
     let account = conn.last_insert_rowid();
     let (uuid, _) = crate::user_groups::find_or_create(conn, "Bestellungen", "shippingbox", None)?;
-    crate::user_groups::assign(conn, account, Some(&uuid), 0)?;
+    crate::user_groups::assign(conn, account, Some(&uuid), false)?;
     for (days, code, cents, item) in [
         (3, "302-1234567-8901234", -3999, "USB-Kabel"),
         (18, "302-2345678-9012345", -2490, "Buch"),
@@ -511,6 +511,7 @@ fn demo_tags(conn: &Connection) -> CoreResult<()> {
     // split demo bookings carry them on their parts (#2773)
     crate::tags::normalize_part_tags(conn, None)?;
     conn.execute(
+        // stamp: new demo bookings, nothing is replaced
         "UPDATE transactions SET tags_ms = ?1
           WHERE id IN (SELECT transaction_id FROM transaction_tags)",
         [now],
@@ -693,7 +694,6 @@ pub(crate) const STARTER_TREE: Tree = &[
         &[
             ("Gehalt", "briefcase.fill"),
             ("Zinsen & Dividenden", "percent"),
-            ("Erstattungen", "arrow.uturn.backward.circle"),
             ("Sonstige Einnahmen", "plus.circle"),
         ],
     ),
@@ -798,6 +798,14 @@ pub(crate) const STARTER_TREE: Tree = &[
     ),
 ];
 
+/// (parent, position, (name, symbol)) of the starter category of vaults seeded before #3735. A
+/// refund belongs into the category of its purchase; as income it would leave spending too high.
+pub(crate) const FORMER_REFUND_CATEGORY: (&str, usize, (&str, &str)) = (
+    "Einnahmen",
+    2,
+    ("Erstattungen", "arrow.uturn.backward.circle"),
+);
+
 fn categories(conn: &Connection) -> CoreResult<std::collections::HashMap<&'static str, i64>> {
     let mut map = std::collections::HashMap::new();
     for (i, (name, sym, color, kids)) in STARTER_TREE.iter().enumerate() {
@@ -834,22 +842,54 @@ pub(crate) fn seed_starter_on(conn: &Connection) -> CoreResult<()> {
     rules(conn, &cats)
 }
 
+/// Puts the starter categories and rules back as they were before #3735.
+#[cfg(test)]
+pub(crate) fn add_former_refund_starter(conn: &Connection) -> CoreResult<()> {
+    let (parent, order, (kid, symbol)) = FORMER_REFUND_CATEGORY;
+    conn.execute(
+        "UPDATE categories SET sort_order = sort_order + 1 WHERE sort_order >= ?2
+            AND parent_id = (SELECT id FROM categories WHERE name = ?1)",
+        params![parent, order as i64],
+    )?;
+    conn.execute(
+        "INSERT INTO categories(parent_id, name, sf_symbol, color_hex, sort_order, builtin_role)
+         SELECT id, ?2, ?3, color_hex, ?4, ?2 FROM categories WHERE name = ?1",
+        params![parent, kid, symbol, order as i64],
+    )?;
+    let (name, category, field, kind, pattern, min, _) = FORMER_REFUND_RULE;
+    conn.execute(
+        "UPDATE rules SET priority = priority + 10 WHERE priority BETWEEN 30 AND ?1 - 1",
+        [TRANSFER_RULE_PRIORITY as i64],
+    )?;
+    conn.execute(
+        "INSERT INTO rules(name, category_id, field, match_kind, pattern, min_amount_cents, priority, enabled)
+         SELECT ?1, id, ?3, ?4, ?5, ?6, 30, 1 FROM categories WHERE name = ?2",
+        params![name, category, field, kind, pattern, min],
+    )?;
+    Ok(())
+}
+
 /// Monthly budgets the starter tree comes with.
 const STARTER_BUDGETS: &[(&str, i64)] = &[("Supermarkt", 60000), ("Restaurants & Cafés", 15000)];
 
 /// Whether the live categories and rules are exactly the untouched starter seed
 /// (#1992): every live row is a starter row (`builtin_role` = name) without an
 /// edit stamp and with the seeded values, and nothing else is live. Also accepts
-/// pre-#3247 vaults that still carry the untouched legacy "Saveback & Round up"
+/// vaults with the former category and rule for refunds (#3735) and pre-#3247 vaults that still carry the untouched legacy "Saveback & Round up"
 /// category and starter rule (enabled before step 75 or disabled by step 75 with
 /// `updated_ms = 0`). Anything uncertain (custom rows, edits, legacy rows
 /// without provenance) is `false`.
 pub(crate) fn is_untouched_starter(conn: &Connection) -> CoreResult<bool> {
     // one key per row, fields joined by tabs; the last field is "untouched"
     let opt = |v: Option<i64>| v.map(|v| v.to_string()).unwrap_or_default();
-    let want_cats = |with_legacy_saveback: bool| {
+    let want_cats = |with_refunds: bool, with_legacy_saveback: bool| {
         let mut want = Vec::new();
         for (i, (name, sym, color, kids)) in STARTER_TREE.iter().enumerate() {
+            let mut kids = kids.to_vec();
+            let (parent, order, former) = FORMER_REFUND_CATEGORY;
+            if with_refunds && *name == parent {
+                kids.insert(order, former);
+            }
             let rows = std::iter::once((i, *name, "", *sym))
                 .chain(kids.iter().enumerate().map(|(j, k)| (j, k.0, *name, k.1)));
             for (order, cat, parent, sym) in rows {
@@ -875,9 +915,9 @@ pub(crate) fn is_untouched_starter(conn: &Connection) -> CoreResult<bool> {
                     AND c.budget_ms = 0 AND c.order_ms = 0)
            FROM categories c LEFT JOIN categories p ON p.id = c.parent_id
           WHERE c.deleted_ms IS NULL";
-    let current_cats = same_keys(conn, cats, want_cats(false))?;
-    let legacy_cats = !current_cats && same_keys(conn, cats, want_cats(true))?;
-    if !current_cats && !legacy_cats {
+    let current_cats = same_keys(conn, cats, want_cats(false, false))?;
+    let former_cats = !current_cats && same_keys(conn, cats, want_cats(true, false))?;
+    if !current_cats && !former_cats && !same_keys(conn, cats, want_cats(true, true))? {
         return Ok(false);
     }
     let key = |(name, cat, field, kind, pattern, min, max): &StarterRule, prio: usize, enabled| {
@@ -915,10 +955,15 @@ pub(crate) fn is_untouched_starter(conn: &Connection) -> CoreResult<bool> {
     if current_cats {
         return untouched(want_rules(starter_rules(), false));
     }
+    let mut former = starter_rules().to_vec();
+    former.insert(2, FORMER_REFUND_RULE);
+    if former_cats {
+        return untouched(want_rules(&former, false));
+    }
     // Pre-#3247 vaults carry the legacy "Saveback & Round up" category and starter rule
     // (enabled before step 75, disabled by step 75 with updated_ms = 0); keep treating
     // them as untouched so DB import still replaces the starter tree.
-    let mut legacy = Vec::with_capacity(starter_rules().len() + 1);
+    let mut legacy = Vec::with_capacity(former.len() + 1);
     legacy.push((
         "Saveback & Round up",
         "Saveback & Round up",
@@ -928,7 +973,7 @@ pub(crate) fn is_untouched_starter(conn: &Connection) -> CoreResult<bool> {
         None,
         None,
     ));
-    legacy.extend_from_slice(starter_rules());
+    legacy.extend(former);
     Ok(untouched(want_rules(&legacy, true))? || untouched(want_rules(&legacy, false))?)
 }
 
@@ -973,6 +1018,17 @@ const TRANSFER_RULE: StarterRule = (
 /// Far behind the others, so that new rules fit before it (`Vault::save_rule`).
 const TRANSFER_RULE_PRIORITY: usize = 1_000_000;
 
+/// Starter rule of vaults seeded before #3735, third in [`starter_rules`].
+const FORMER_REFUND_RULE: StarterRule = (
+    "Erstattungen",
+    "Erstattungen",
+    "any",
+    "keyword",
+    "Erstattung|Rückerstattung|Gutschrift Retoure",
+    Some(1),
+    None,
+);
+
 /// The starter rules before [`TRANSFER_RULE`], in priority order.
 fn starter_rules() -> &'static [StarterRule] {
     &[
@@ -991,15 +1047,6 @@ fn starter_rules() -> &'static [StarterRule] {
             "any",
             "regex",
             r"\b(Zinsen|Dividende|Ertrag)\b",
-            Some(1),
-            None,
-        ),
-        (
-            "Erstattungen",
-            "Erstattungen",
-            "any",
-            "keyword",
-            "Erstattung|Rückerstattung|Gutschrift Retoure",
             Some(1),
             None,
         ),
@@ -2774,7 +2821,7 @@ impl Vault {
             let (uuid, _) =
                 crate::user_groups::find_or_create(&tx, crate::i18n::tr(name), sym, None)?;
             for r in refs {
-                crate::user_groups::assign(&tx, acc_ids[r], Some(&uuid), 0)?;
+                crate::user_groups::assign(&tx, acc_ids[r], Some(&uuid), false)?;
             }
         }
         let mut n = 0u32;
@@ -2960,7 +3007,7 @@ impl Vault {
         crate::opening_balance::refresh(&tx, cash)?;
         let (everyday, _) =
             crate::user_groups::find_or_create(&tx, crate::i18n::tr("Alltag"), "person", None)?;
-        crate::user_groups::assign(&tx, cash, Some(&everyday), 0)?;
+        crate::user_groups::assign(&tx, cash, Some(&everyday), false)?;
         // Offline savings account with automatic interest (#1785): the terms are seeded
         // here, the credit that fell due is booked after the commit like on a real start.
         let savings =
@@ -2979,7 +3026,7 @@ impl Vault {
             "chart.pie",
             None,
         )?;
-        crate::user_groups::assign(&tx, savings, Some(&savings_group), 0)?;
+        crate::user_groups::assign(&tx, savings, Some(&savings_group), false)?;
         crate::opening_balance::refresh(&tx, savings)?;
         Vault::apply_rules_inner(&tx, true)?;
         demo_documents(&tx, today)?;

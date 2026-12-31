@@ -28,8 +28,8 @@ final class ToolbarLayoutTests: XCTestCase {
         window.setContentSize(NSSize(width: 720, height: 600))
         XCTAssertEqual(accessory.view.frame.width, originalWidth - 180, accuracy: 1)
 
-        host.update(content: AnyView(EmptyView()), showsToolbar: false, height: 38, geometry: MacToolbarGeometry())
-        XCTAssertEqual(accessory.view.frame.width, 40)
+        host.update(content: AnyView(EmptyView()), showsToolbar: false, controlsWidth: 320, height: 38, geometry: MacToolbarGeometry())
+        XCTAssertEqual(accessory.view.frame.width, 320, "room for the switch of the view")
         host.removeFromSuperview()
         XCTAssertTrue(window.titlebarAccessoryViewControllers.isEmpty)
     }

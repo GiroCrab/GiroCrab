@@ -9,6 +9,8 @@ import GiroCrabCore
 struct CategorySumChart: View {
     @Environment(\.chartColors) private var chartColors
     let sums: [CategoryPeriodSum]
+    /// Of `sums` (`AppModel.categoryHistoryCurrency`).
+    let currency: String
     @State private var selected: Date?
     @Environment(\.textScale) private var textScale
     @Environment(AppModel.self) private var model
@@ -114,7 +116,7 @@ struct CategorySumChart: View {
                             VStack(spacing: 1) {
                                 Text(h.start, format: Self.tooltipFormat(unit))
                                     .appFont(.caption2).foregroundStyle(Theme.secondary)
-                                Text(verbatim: Money.format(h.cents))
+                                Text(verbatim: Money.format(h.cents, currency: currency))
                                     .sensitive(.amounts)
                                     .appFont(.caption, weight: .semibold, monospacedDigit: true)
                                     .foregroundStyle(h.cents < 0 ? Theme.outflow : Theme.text)
@@ -133,7 +135,7 @@ struct CategorySumChart: View {
                         .foregroundStyle(Theme.tertiary.opacity(0.45))
                     AxisValueLabel {
                         if let d = v.as(Double.self) {
-                            Text(d, format: .currency(code: "EUR").precision(.fractionLength(0)))
+                            Text(d, format: .currency(code: currency).precision(.fractionLength(0)))
                                 .sensitive(.amounts)
                                 .appFont(.caption2, monospacedDigit: true)
                                 .foregroundStyle(Theme.tertiary)
@@ -153,7 +155,9 @@ struct CategorySumChart: View {
                 }
             }
             .accessibilityLabel("Summen der Kategorie")
-            .accessibilityChartDescriptor(Descriptor(bars: bars, unit: unit, flip: flip))
+            .accessibilityChartDescriptor(Descriptor(bars: bars, unit: unit, flip: flip, currency: currency))
+            // the height of the bars gives the amounts away; the menu below stays usable
+            .sensitive(.amounts)
             .contextMenu {
                 ChartStyleInlinePicker()
                 unitPicker
@@ -167,6 +171,7 @@ struct CategorySumChart: View {
         let bars: [Bar]
         let unit: Calendar.Component
         let flip: Bool
+        let currency: String
 
         func makeChartDescriptor() -> AXChartDescriptor {
             let summary = switch (unit, flip) {
@@ -186,6 +191,7 @@ struct CategorySumChart: View {
                 categoryTitle: String(localized: "Zeitraum"),
                 categories: bars.map { $0.start.formatted(CategorySumChart.tooltipFormat(unit)) },
                 valueTitle: name,
+                currency: currency,
                 series: [.init(name: name, values: bars.map { Double(flip ? -$0.cents : $0.cents) / 100 })]
             ).makeChartDescriptor()
         }

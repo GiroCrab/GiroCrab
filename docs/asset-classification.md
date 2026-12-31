@@ -20,7 +20,7 @@ Klassensicht werden beispielsweise ein Gold-ETC im Depot und ein Goldbarren bei
 den Sachwerten gemeinsam unter „Rohstoffe & Edelmetalle“ ausgewertet.
 Ein Klick auf ein Donutsegment oder einen Eintrag der Legende filtert die
 Positionsliste. Ein erneuter Klick auf dieselbe Klasse, die Donutmitte oder
-**Alle anzeigen** hebt den Filter auf. Die Grafik behält dabei alle Klassen und
+**Filter aufheben** hebt den Filter auf. Die Grafik behält dabei alle Klassen und
 ihre Anteile, damit die Auswahl im Verhältnis zum gesamten Vermögen sichtbar bleibt.
 Im Cash-Tab werden die Konten gezeigt; dort entfällt die Klassenumschaltung.
 Anlageklassen im Tab Wertpapiere beziehen sich ausschließlich auf Depotbestände,

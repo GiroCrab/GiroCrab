@@ -77,7 +77,7 @@ struct DepotTabPicker: View {
         return Picker("Ansicht", selection: $model.depotTab) {
             ForEach(DepotTab.allCases) { Text($0.title).tag($0) }
         }
-        .pickerStyle(.segmented)
+        .modifier(ToolbarPickerStyle())
         .labelsHidden()
         .help("Positionen, Wertpapieraktivitäten, Ausschüttungen oder Sparpläne (⌘1, ⌘2, ⌘3, ⌘4)")
     }
@@ -92,7 +92,7 @@ struct DepotDetailView: View {
     let account: Account
 
     @State private var load: DepotLoadState = .loading
-    /// Year of the distributions tab (nil: every year); its own, not the depot period.
+    /// Year of the distributions tab (nil: every year), at first the running one; its own, not the depot period.
     @State private var distributionYear: Int? = DistributionData.year(of: Date())
     @State private var distributionState = DistributionsState()
     @State private var reloadToken = 0
@@ -213,7 +213,7 @@ struct DepotDetailView: View {
 
     private func shownPositions(_ data: DepotData) -> [DepotPosition] {
         let positions = DepotPosition.make(data.assets)
-        return DepotPosition.sorted(DepotPosition.filtered(DepotPosition.filtered(positions, query: query), keys: compositionFilter, inventory: positions), by: sort)
+        return DepotPosition.sorted(DepotPosition.filtered(DepotPosition.filtered(positions, query: query), keys: DepotComposition.effective(compositionFilter, in: data.assets), inventory: positions), by: sort)
     }
 
     private func shownActivities(_ data: DepotData) -> [SecurityTransaction] {
@@ -505,7 +505,7 @@ extension DepotDetailView {
     private func positionsTab(_ data: DepotData, wide: Bool) -> some View {
         heldPositions(data, wide: wide)
         let sold = data.soldPositions.map { SoldPosition(accountId: account.id, value: $0) }.filter { $0.matches(query) }
-        if !sold.isEmpty, compositionFilter == nil {
+        if !sold.isEmpty, DepotComposition.effective(compositionFilter, in: data.assets) == nil {
             SoldPositionsSection(positions: sold) { historyRequest = PriceHistoryRequest(position: $0.value, account: $0.accountId) }
         }
     }
@@ -573,7 +573,7 @@ extension DepotDetailView {
     @ViewBuilder
     private func analysis(_ data: DepotData) -> some View {
         AssetCompositionCard(assets: data.assets, currency: currency, mode: $compositionMode, filter: $compositionFilter,
-                             expandedKey: "depotAnalysisExpanded", displayKey: "depotCompositionDisplay")
+                             expandedKey: ViewLayout.depotCompositionKey, displayKey: "depotCompositionDisplay")
     }
 
     /// The depot's valuation history for the header chart: the values the core holds (the bank's own

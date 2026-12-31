@@ -885,7 +885,6 @@ fn apply_category_colors(
 ) -> CoreResult<()> {
     // the colour is a field edit: stamp it, so a sync merge keeps it
     // ("newest edit wins") instead of reverting it to another device's grey
-    let now = now_ms();
     let cats = &src.categories;
     let category_colors = cats
         .items
@@ -896,9 +895,9 @@ fn apply_category_colors(
         let key = super::moneymoney_import::category_cache_key(path);
         if let Some(id) = cache.get(&key) {
             conn.execute(
-                "UPDATE categories SET color_hex = ?1, color_ms = ?4
+                "UPDATE categories SET color_hex = ?1, color_ms = next_version_stamp(color_ms)
                  WHERE id = ?2 AND upper(color_hex) = ?3 AND deleted_ms IS NULL",
-                params![color, id, DEFAULT_CATEGORY_COLOR, now],
+                params![color, id, DEFAULT_CATEGORY_COLOR],
             )?;
         }
     }
@@ -3149,7 +3148,7 @@ pub(crate) fn adopt_reimported_portal_card(
         return Ok(None);
     };
     conn.execute(
-        "UPDATE accounts SET external_ref = ?1, created_ms = max(created_ms, ?2) WHERE id = ?3",
+        "UPDATE accounts SET external_ref = ?1, created_ms = max(created_ms, ?2 + 1) WHERE id = ?3",
         params![external_ref, retired_after, id],
     )?;
     Ok(Some(id))
@@ -3618,8 +3617,11 @@ pub(crate) fn adopt_deleted_scalable(
         params![format!("{external_ref}#deleted-{deleted}"), deleted],
     )?;
     conn.execute(
-        "UPDATE accounts SET connection_id = ?1, external_ref = ?2, created_ms = ?3 WHERE id = ?4",
-        params![connection_id, external_ref, crate::dates::now_ms(), id],
+        // later than the deletion under this key, also one made by a clock ahead
+        "UPDATE accounts SET connection_id = ?1, external_ref = ?2, created_ms =
+                (SELECT next_version_stamp(IFNULL(d.deleted_ms, 0)) FROM accounts d WHERE d.id = ?3)
+          WHERE id = ?4",
+        params![connection_id, external_ref, deleted, id],
     )?;
     Ok(Some(*id))
 }
@@ -4461,7 +4463,7 @@ fn import(
     files: Option<StatementFiles>,
     observer: Option<&dyn MoneyMoneyImportObserver>,
 ) -> CoreResult<(MoneyMoneyDbImportResult, Vec<usize>)> {
-    // categories created from here on may start as income (#931)
+    // categories created from here on may start as investment (#3667) or income (#931)
     let last_category = Vault::last_category_id(conn)?;
     // what there is to do, for the progress bar
     let mut plan = Vec::new();
@@ -4522,6 +4524,7 @@ fn import(
         held: Vec::new(),
         to_link: Vec::new(),
         created_groups: Vec::new(),
+        for_rules: HashSet::new(),
     };
     if options.import_categories {
         cx.import_categories(plan.iter().any(|(_, _, r)| r.uses_transfer_category()))?;
@@ -4548,10 +4551,11 @@ fn import(
         cx.res.transfer_templates_existing = existing;
         cx.res.transfer_templates_skipped = skipped;
     }
-    Vault::apply_rules_inner(conn, true)?;
+    let open = Vault::without_cleared(conn, &cx.for_rules)?;
+    Vault::apply_rules_to_changed(conn, &cx.for_rules, &open)?;
     // a category of the database next to an existing split (#1662)
     crate::planning::enforce_split_rules(conn)?;
-    Vault::seed_income_roles(conn, Some(last_category))?;
+    Vault::seed_imported_roles(conn, last_category)?;
     Ok((cx.res, cx.held))
 }
 
@@ -4572,6 +4576,8 @@ struct ImportCtx<'a> {
     to_link: Vec<(i64, i64, bool, bool)>,
     /// (MoneyMoney group rowid, uuid) of the groups this import creates
     created_groups: Vec<(i64, String)>,
+    /// `Stats::for_rules` of all accounts
+    for_rules: HashSet<i64>,
 }
 
 impl ImportCtx<'_> {
@@ -4661,6 +4667,7 @@ impl ImportCtx<'_> {
         if options.import_groups {
             self.place_in_groups(account_id, a)?;
         }
+        self.for_rules.extend(st.for_rules);
         self.res.bookings_new += st.new;
         self.res.bookings_duplicates += st.duplicates;
         self.res.bookings_enriched += st.enriched;
@@ -4775,20 +4782,17 @@ impl ImportCtx<'_> {
                 ""
             };
             let (own, wrongly_archived, marked): (bool, bool, bool) = conn.query_row(
-                "SELECT external_ref = ?2
+                &format!(
+                    "SELECT external_ref = ?2
                         OR (?3 <> '' AND external_ref NOT LIKE 'moneymoney-db:%'
                             AND upper(replace(IFNULL(iban, ''), ' ', '')) = ?3
-                            AND upper(IFNULL(currency, '')) IN ('', ?5)),
-                        archived_unix IS NOT NULL AND archived_unix * 1000 < archived_ms - ?4,
+                            AND upper(IFNULL(currency, '')) IN ('', ?4)),
+                        {},
                         archive_unknown != 0
                    FROM accounts WHERE id = ?1",
-                params![
-                    id,
-                    ext,
-                    iban_source,
-                    crate::schema::ARCHIVE_STAMP_GAP_MS,
-                    a.currency.trim().to_uppercase()
-                ],
+                    crate::schema::WRONGLY_ARCHIVED
+                ),
+                params![id, ext, iban_source, a.currency.trim().to_uppercase()],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )?;
             let chosen = self
@@ -4850,7 +4854,7 @@ impl ImportCtx<'_> {
         let mut created = now_ms();
         if let Some((id, deleted)) = old {
             crate::sync_merge::retire_deleted_account(conn, id)?;
-            created = created.max(deleted + 1);
+            created = crate::dates::next_version_stamp(deleted);
         }
         let (group, sym, order) = group_for(kind);
         let gid = Vault::ensure_group(conn, group, sym, order)?;
@@ -4918,7 +4922,7 @@ impl ImportCtx<'_> {
                     sf_symbol = CASE WHEN symbol_ms > 0 OR kind_ms > 0 THEN sf_symbol ELSE ?2 END,
                     group_id = IFNULL(?3, group_id),
                     include_in_total = CASE WHEN kind_ms = 0 AND ?1 = 'order' AND kind <> 'order' AND total_ms = 0 THEN 0 ELSE include_in_total END,
-                    total_ms = CASE WHEN kind_ms = 0 AND ?1 = 'order' AND kind <> 'order' AND total_ms = 0 AND include_in_total <> 0 THEN MAX(?7, total_ms + 1) ELSE total_ms END,
+                    total_ms = CASE WHEN kind_ms = 0 AND ?1 = 'order' AND kind <> 'order' AND total_ms = 0 AND include_in_total <> 0 THEN next_version_stamp(total_ms) ELSE total_ms END,
                     balance_cents = ?4, balance_date = ?5 WHERE id = ?6",
             params![
                 kind.as_str(),
@@ -4927,7 +4931,6 @@ impl ImportCtx<'_> {
                 r.balance_cents,
                 r.balance_date,
                 account_id,
-                now_ms(),
             ],
         )?;
         // the follow-up steps go by the kind the account now has
@@ -4989,7 +4992,6 @@ impl ImportCtx<'_> {
         if !ungrouped {
             return Ok(());
         }
-        let now = now_ms();
         // the MoneyMoney groups from the top level down to the account's own
         let mut parent: Option<String> = None;
         for (key, name) in &a_groups {
@@ -5001,7 +5003,7 @@ impl ImportCtx<'_> {
             }
             parent = Some(uuid);
         }
-        crate::user_groups::assign(conn, account_id, parent.as_deref(), now)
+        crate::user_groups::assign(conn, account_id, parent.as_deref(), true)
     }
 
     /// The new groups take MoneyMoney's order among themselves: they share
@@ -5023,12 +5025,12 @@ impl ImportCtx<'_> {
         slots.sort_unstable();
         self.created_groups
             .sort_by_key(|(key, _)| rank.get(key).copied().unwrap_or(usize::MAX));
-        let now = now_ms();
         for ((_, uuid), slot) in self.created_groups.iter().zip(slots) {
             conn.execute(
-                "UPDATE user_groups SET sort_order = ?2, order_ms = ?3, updated_ms = max(updated_ms, ?3)
+                "UPDATE user_groups SET sort_order = ?2, order_ms = next_version_stamp(order_ms),
+                        updated_ms = next_version_stamp(updated_ms)
                  WHERE uuid = ?1 AND sort_order != ?2",
-                params![uuid, slot, now],
+                params![uuid, slot],
             )?;
         }
         Ok(())

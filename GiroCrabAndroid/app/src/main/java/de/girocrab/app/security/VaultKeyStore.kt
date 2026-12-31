@@ -34,7 +34,7 @@ import javax.crypto.spec.GCMParameterSpec
  * - `setInvalidatedByBiometricEnrollment(true)` — a newly enrolled fingerprint (an attacker
  *   with the device PIN) invalidates the key instead of gaining access.
  * - A reset or removed device lock invalidates the key as well (Keystore behaviour), which is
- *   why restore-from-backup is the only way back (`Vault::restore_backup`, see #1428/2.6).
+ *   why restore-from-backup is the only way back (`Vault::restore_confirmed_backup`, see #1428/2.6).
  *
  * The caller must not keep the returned vault key longer than the open vault needs it; Kotlin
  * cannot wipe a `ByteArray` on its own, so [readWrapped] returns a fresh copy and the caller

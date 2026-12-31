@@ -23,10 +23,12 @@ Fenster und Hinweise.
   laufenden Zugangs. Es sind dieselben Ansichten wie beim Einzelabruf, ohne eigene Angabe
   „Bankzugang X von Y“ und ohne eigenes „Alle abbrechen“. Läuft ein Zugang ohne Eingabe,
   steht dort „<Name> wird abgerufen …“. Am Ende folgt ein Satz zum Ergebnis.
-- **Browser-Anmeldungen** (Trade Republic, FNZ, eine Bank, die eine verlangt) öffnen sich als
-  Fenster über dem Abruf-Fenster. Ihr „Abbrechen“ überspringt den Zugang. Als abgerufen zählt
-  er nur, wenn danach ein Abruf lief oder das Browser-Fenster einen Import gemeldet hat (FNZ);
-  jedes andere Schließen ergibt „Browser-Fenster ohne Abruf geschlossen“.
+- **Browser-Anmeldungen** (Trade Republic, Portale wie Amazon oder FNZ, eine Bank, die eine
+  verlangt) öffnen sich als Fenster über dem Abruf-Fenster. Ihr „Abbrechen“ überspringt den
+  Zugang. Als abgerufen zählt er nur, wenn danach ein Abruf lief oder das Browser-Fenster einen
+  Import gemeldet hat (`webLoginImportedInSyncRun`, Pflicht für jedes Portal-Fenster); jedes
+  andere Schließen ergibt „Browser-Fenster ohne Abruf geschlossen“. Was ein Import ausgelassen
+  hat, steht als Hinweis in der Zeile.
 - **Fußzeile:** Während des Laufs „Alle abbrechen“ links. Rechts steht „Überspringen“, solange
   keine Eingabe ein eigenes hat. Am Ende steht dort nur „Fertig“ (Standardtaste). Ist alles ohne Fehler, Überspringen und Hinweis abgerufen, schließt sich das Fenster nach 1,5 s von selbst.
 
@@ -37,7 +39,7 @@ Fenster und Hinweise.
 | wartet | leerer Kreis | „Wartet“ |
 | läuft | Aktivitätsanzeige | „Wird abgerufen …“, „Wartet auf Freigabe“, „TAN erforderlich“, „Anmeldung erforderlich“, „Angaben fehlen“, „Anmeldung im Browser-Fenster“ |
 | fertig | grüner Haken | „12 neue Buchungen“ und, falls vorhanden, was sonst der Hinweis nach dem Abruf sagt (neue Konten, unvollständige Historie, Postbox) |
-| übersprungen | Vorspul-Symbol | Grund: „Von Ihnen übersprungen“, „Abruf abgebrochen“, „Wegen Sicherheitssperre übersprungen“, eigener Ablauf (Advanzia), Datei-Import, Bitcoin Core über iCloud |
+| übersprungen | Vorspul-Symbol | Grund: „Von Ihnen übersprungen“, „Abruf abgebrochen“, „Wegen Sicherheitssperre übersprungen“, „Während eines Auftrags ist kein Abruf möglich …“, eigener Ablauf (Advanzia), Datei-Import, Bitcoin Core über iCloud |
 | Fehler | rotes Kreuz | Fehlermeldung (auswählbar) |
 
 ## Fehler, Abbruch, Wiederholen

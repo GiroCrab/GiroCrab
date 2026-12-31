@@ -59,6 +59,7 @@ import Foundation
 ///  --window-width <pt>    (macOS, with --screenshot) resize the main window first, to check narrow layouts
 ///  --depot-tab activities|distributions|plans (demo) open a securities depot on its activities, distributions or
 ///                         savings plans tab
+///  --demo-new-user        (macOS, demo) starts like a new installation, in „Einfach“ (stored as usual)
 ///  --privacy[=all]        (developer) draw every window as in privacy mode: amounts
 ///                         hidden, with `=all` personal data too
 ///  --demo-menu <title>    (macOS, with --screenshot and GIROCRAB_SCREENSHOT_NATIVE=1)
@@ -116,6 +117,8 @@ public struct LaunchOptions: Sendable {
     /// (demo) `--demo-view-mode simple|advanced`: starts in that view (stored, the switch still works), so that
     /// `scripts/ui-shots.py --arg` can record both
     var demoViewMode: ViewMode?
+    /// (demo) `--demo-new-user`: starts like a new installation; from the second start on the stored view counts
+    var demoNewUser = false
     #endif
     /// (demo) "transfer", "moneymoney", "moneymoney-db" or "print": open that sheet with fictional data
     /// ("transfer-confirm": its review step, "transfer-girocode": its GiroCode step,
@@ -131,7 +134,7 @@ public struct LaunchOptions: Sendable {
     /// `--demo-sheet report[:<sheet>]`: open the bug report over the view or sheet.
     public var demoSheetOpensReport: Bool { demoSheet == "report" || demoSheet?.hasPrefix(Self.reportPrefix) == true }
 
-    #if os(macOS)
+    #if os(macOS) // iPhone, iPad: `--demo-sheet customize` (`AppModel.openViewCustomize`)
     /// `--demo-sheet customize:<sidebar|toolbar|header|list|inspector>`: „Ansicht anpassen“ at that tab.
     var demoCustomizeTab: ViewTab? {
         demoSheet.flatMap { $0.hasPrefix("customize:") ? ViewTab(rawValue: String($0.dropFirst(10))) : nil }
@@ -146,6 +149,8 @@ public struct LaunchOptions: Sendable {
     }
     /// (demo) "income" or "expense": start with that booking list filter
     public var demoFilter: String?
+    /// (demo) `--demo-groups` shows the groups above the booking list, `--demo-groups 0,2` opens the first one and in it the third
+    public var demoGroups: [Int]?
     /// (demo) Settings tab to open on start, e.g. "banks" or "banks:edit"
     public var demoSettings: String?
     /// (demo) title of the menu-bar menu to show in the screenshot
@@ -183,6 +188,7 @@ public struct LaunchOptions: Sendable {
         inspectorDetail = arguments.firstIndex(of: "--demo-inspector-detail")
             .flatMap { $0 + 1 < arguments.count ? InspectorDetail(rawValue: arguments[$0 + 1]) : nil }
         #if os(macOS)
+        demoNewUser = arguments.contains("--demo-new-user")
         demoViewMode = arguments.firstIndex(of: "--demo-view-mode")
             .flatMap { $0 + 1 < arguments.count ? ViewMode(rawValue: arguments[$0 + 1]) : nil }
         #endif
@@ -201,6 +207,9 @@ public struct LaunchOptions: Sendable {
             demoFilter = arguments[i + 1].lowercased()
         } else {
             demoFilter = nil
+        }
+        demoGroups = arguments.firstIndex(of: "--demo-groups").map {
+            $0 + 1 < arguments.count ? arguments[$0 + 1].split(separator: ",").compactMap { Int($0) } : []
         }
         if let i = arguments.firstIndex(of: "--demo-settings"), i + 1 < arguments.count {
             demoSettings = arguments[i + 1].lowercased()

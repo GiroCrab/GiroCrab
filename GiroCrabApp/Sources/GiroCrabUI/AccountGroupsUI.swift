@@ -149,7 +149,7 @@ struct AccountsSectionHeader: View {
             .frame(minHeight: 18)
             .sidebarOptionsMenu(model)
             if model.showsAccountSearch(open: open) {
-                PillSearchField(placeholder: "Suchen…", text: $model.sidebarAccountSearch)
+                PillSearchField(placeholder: "Konten suchen", text: $model.sidebarAccountSearch)
                     .sensitive() // typed owner names / IBANs (#301)
                     .accessibilityLabel("Konten suchen")
             }
@@ -551,6 +551,7 @@ struct AccountGroupDialogs: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .focusesAlertField(isPresented: dialog?.needsText == true)
             .alert(dialog?.title ?? Text(verbatim: ""), isPresented: presented(text: true), presenting: dialog) { d in
                 if case .editOwner = d {
                     TextField("Name des Kontoinhabers", text: $text)

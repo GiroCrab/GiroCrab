@@ -4,11 +4,11 @@
 
 use std::time::{Duration, Instant};
 
-use girocrab_core::connectors::PayeeCheck;
+use girocrab_core::connectors::{CancelOutcome, PayeeCheck};
 use girocrab_core::{Account, AccountKind, Challenge, ChallengeKind, TransferStep};
 
 use crate::daily::TransferInput;
-use crate::sync_flow::{CANCELLED, Ui, safe_https_url};
+use crate::sync_flow::{Ui, safe_https_url};
 
 /// Shown while a savings account is the sender (wording of the Mac sheet).
 pub const SAVINGS_HINT: &str =
@@ -123,7 +123,9 @@ pub trait TransferStepper {
     fn submit_code(&self, code: String) -> Result<TransferStep, String>;
     fn poll(&self) -> Result<TransferStep, String>;
     fn confirm_payee(&self) -> Result<TransferStep, String>;
-    fn cancel(&self);
+    fn cancel(&self) -> CancelOutcome;
+    /// The order itself was sent and waits for its TAN or approval.
+    fn awaits_order_approval(&self) -> bool;
 }
 
 pub fn payee_text(c: &PayeeCheck) -> String {
@@ -155,12 +157,33 @@ pub fn drive_transfer<S: TransferStepper, U: TransferUi>(
     session: &S,
     ui: &U,
 ) -> Result<String, String> {
-    let deadline = Instant::now() + DIALOG_TIMEOUT;
+    drive_until(session, ui, Instant::now() + DIALOG_TIMEOUT)
+}
+
+fn drive_until<S: TransferStepper, U: TransferUi>(
+    session: &S,
+    ui: &U,
+    deadline: Instant,
+) -> Result<String, String> {
     let mut step = session.start()?;
     loop {
-        if Instant::now() > deadline {
-            session.cancel();
-            return Err("Zeitüberschreitung: Die Überweisung wurde abgebrochen.".into());
+        // Only a step that still needs the user can time out: an outcome the bank has
+        // sent is reported, however late it came.
+        let open = match &step {
+            TransferStep::NeedsChallenge { challenge }
+            | TransferStep::StillWaiting { challenge } => Some(Some(challenge.kind)),
+            TransferStep::NeedsPayeeConfirmation { .. } => Some(None),
+            _ => None,
+        };
+        if let Some(asked) = open
+            && Instant::now() > deadline
+        {
+            let text = abandon(session, asked);
+            return Err(if text == CANCELLED_TRANSFER {
+                "Zeitüberschreitung: Die Überweisung wurde abgebrochen.".into()
+            } else {
+                format!("Zeitüberschreitung. {text}")
+            });
         }
         step = match step {
             TransferStep::Finished { outcome } => {
@@ -188,8 +211,7 @@ pub fn drive_transfer<S: TransferStepper, U: TransferUi>(
                 if ui.confirm_payee(&check) {
                     session.confirm_payee()?
                 } else {
-                    session.cancel();
-                    return Err(CANCELLED_TRANSFER.into());
+                    return Err(abandon(session, None));
                 }
             }
             TransferStep::StillWaiting { challenge } => wait_and_poll(session, ui, &challenge)?,
@@ -201,8 +223,13 @@ pub fn drive_transfer<S: TransferStepper, U: TransferUi>(
                 ChallengeKind::Redirect => {
                     let url = challenge.redirect_url.as_deref().unwrap_or_default();
                     if let Err(e) = safe_https_url(url).and_then(|u| ui.open_url(u)) {
-                        session.cancel();
-                        return Err(format!("Die Bank-Seite konnte nicht geöffnet werden: {e}"));
+                        // the page never opened, so nobody approved anything there
+                        let text = abandon(session, None);
+                        return Err(if text == CANCELLED_TRANSFER {
+                            format!("Die Bank-Seite konnte nicht geöffnet werden: {e}")
+                        } else {
+                            text
+                        });
                     }
                     submit(session, ui, &challenge)?
                 }
@@ -212,6 +239,29 @@ pub fn drive_transfer<S: TransferStepper, U: TransferUi>(
 }
 
 pub const CANCELLED_TRANSFER: &str = "Überweisung abgebrochen.";
+/// Cancelled while the bank waited for the approval in its app (#4048): it may have been given.
+pub const APPROVAL_OPEN: &str = "Abbruch nicht bestätigt: Die Überweisung kann bei der Bank schon freigegeben sein. Bitte das Konto prüfen und NICHT erneut senden.";
+
+/// Gives the order up and says what is known then. `asked`: the challenge on screen. Only an
+/// order the bank cannot execute any more reads as cancelled.
+fn abandon<S: TransferStepper>(session: &S, asked: Option<ChallengeKind>) -> String {
+    // A typed TAN that was not sent executes nothing; an approval in the bank's app or on
+    // its page may already be given. Read before `cancel`, which ends the dialog.
+    let approval_open = asked
+        .is_some_and(|k| !matches!(k, ChallengeKind::Code | ChallengeKind::ImageCode))
+        && session.awaits_order_approval();
+    match session.cancel() {
+        CancelOutcome::Cancelled | CancelOutcome::CancellationUnknown { .. } if approval_open => {
+            APPROVAL_OPEN.into()
+        }
+        CancelOutcome::Cancelled => CANCELLED_TRANSFER.into(),
+        CancelOutcome::CancellationPending { reason }
+        | CancelOutcome::CancellationUnknown { reason }
+        | CancelOutcome::CancellationFailed { reason } => format!(
+            "Stornierung nicht bestätigt: {reason} Bitte bei der Bank prüfen und NICHT erneut senden."
+        ),
+    }
+}
 
 fn wait_and_poll<S: TransferStepper, U: TransferUi>(
     session: &S,
@@ -223,8 +273,7 @@ fn wait_and_poll<S: TransferStepper, U: TransferUi>(
         Duration::from_secs(c.poll_interval_seconds.clamp(1, 30) as u64),
         false,
     ) {
-        session.cancel();
-        return Err(CANCELLED_TRANSFER.into());
+        return Err(abandon(session, Some(c.kind)));
     }
     session.poll()
 }
@@ -238,10 +287,7 @@ fn submit<S: TransferStepper, U: TransferUi>(
         Some(mut code) if !code.trim().is_empty() => {
             session.submit_code(std::mem::take(&mut *code).trim().to_string())
         }
-        _ => {
-            session.cancel();
-            Err(CANCELLED.replace("Abruf", "Überweisung"))
-        }
+        _ => Err(abandon(session, Some(c.kind))),
     }
 }
 
@@ -390,6 +436,8 @@ mod tests {
     struct Fake {
         steps: RefCell<Vec<TransferStep>>,
         calls: RefCell<Vec<String>>,
+        order_sent: bool,
+        cancel_outcome: CancelOutcome,
     }
     impl Fake {
         fn new(mut steps: Vec<TransferStep>) -> Self {
@@ -397,6 +445,8 @@ mod tests {
             Fake {
                 steps: RefCell::new(steps),
                 calls: RefCell::new(vec![]),
+                order_sent: false,
+                cancel_outcome: CancelOutcome::Cancelled,
             }
         }
         fn next(&self, what: &str) -> Result<TransferStep, String> {
@@ -417,8 +467,12 @@ mod tests {
         fn confirm_payee(&self) -> Result<TransferStep, String> {
             self.next("confirm")
         }
-        fn cancel(&self) {
+        fn cancel(&self) -> CancelOutcome {
             self.calls.borrow_mut().push("cancel".into());
+            self.cancel_outcome.clone()
+        }
+        fn awaits_order_approval(&self) -> bool {
+            self.order_sent
         }
     }
 
@@ -562,5 +616,148 @@ mod tests {
         let e = drive_transfer(&s, &ui).unwrap_err();
         assert!(e.contains("NICHT erneut senden"));
         assert_eq!(*s.calls.borrow(), vec!["start"]);
+    }
+
+    // #4048: the test matrix of the issue.
+
+    fn need(kind: ChallengeKind) -> TransferStep {
+        TransferStep::NeedsChallenge {
+            challenge: challenge(kind),
+        }
+    }
+
+    /// The user presses "Abbrechen" at every prompt.
+    struct Cancels;
+    impl Ui for Cancels {
+        fn ask_secret(&self, _: &str) -> Option<Zeroizing<String>> {
+            None
+        }
+        fn ask_code(&self, _: &Challenge) -> Option<Zeroizing<String>> {
+            None
+        }
+        fn wait_push(&self, _: &Challenge, _: Duration, _: bool) -> bool {
+            false
+        }
+        fn open_url(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+    impl TransferUi for Cancels {
+        fn confirm_payee(&self, _: &PayeeCheck) -> bool {
+            false
+        }
+    }
+
+    fn sent(steps: Vec<TransferStep>) -> Fake {
+        Fake {
+            order_sent: true,
+            ..Fake::new(steps)
+        }
+    }
+
+    #[test]
+    fn cancel_before_the_order_is_sent_reads_as_cancelled() {
+        for step in [
+            need(ChallengeKind::Code),
+            need(ChallengeKind::DecoupledPush),
+            TransferStep::NeedsPayeeConfirmation { check: check() },
+        ] {
+            let s = Fake::new(vec![step]);
+            assert_eq!(
+                drive_transfer(&s, &Cancels).unwrap_err(),
+                CANCELLED_TRANSFER
+            );
+            assert_eq!(*s.calls.borrow(), ["start", "cancel"]);
+        }
+    }
+
+    #[test]
+    fn cancel_of_a_sent_order_is_only_safe_without_an_approval() {
+        // a TAN that was never typed executes nothing
+        for kind in [ChallengeKind::Code, ChallengeKind::ImageCode] {
+            let s = sent(vec![need(kind)]);
+            assert_eq!(
+                drive_transfer(&s, &Cancels).unwrap_err(),
+                CANCELLED_TRANSFER
+            );
+        }
+        for step in [
+            need(ChallengeKind::DecoupledPush),
+            need(ChallengeKind::Progress),
+            need(ChallengeKind::Redirect),
+            TransferStep::StillWaiting {
+                challenge: challenge(ChallengeKind::DecoupledPush),
+            },
+        ] {
+            let mut s = sent(vec![step]);
+            if let TransferStep::NeedsChallenge { challenge } = &mut s.steps.get_mut()[0] {
+                challenge.redirect_url = Some("https://bank.example/auth".into());
+            }
+            assert_eq!(drive_transfer(&s, &Cancels).unwrap_err(), APPROVAL_OPEN);
+            // asked once, never sent again
+            assert_eq!(*s.calls.borrow(), ["start", "cancel"]);
+        }
+    }
+
+    #[test]
+    fn an_unconfirmed_cancellation_never_reads_as_cancelled() {
+        let reason = || "Keine Antwort.".to_string();
+        for outcome in [
+            CancelOutcome::CancellationPending { reason: reason() },
+            CancelOutcome::CancellationUnknown { reason: reason() },
+            CancelOutcome::CancellationFailed { reason: reason() },
+        ] {
+            let s = Fake {
+                cancel_outcome: outcome,
+                ..sent(vec![need(ChallengeKind::Code)])
+            };
+            let e = drive_transfer(&s, &Cancels).unwrap_err();
+            assert!(
+                e.starts_with("Stornierung nicht bestätigt: Keine Antwort."),
+                "{e}"
+            );
+            assert!(e.contains("NICHT erneut senden"), "{e}");
+        }
+    }
+
+    #[test]
+    fn a_late_success_is_reported_as_sent() {
+        let expired = Instant::now() - Duration::from_secs(1);
+        let s = sent(vec![done()]);
+        let msg = drive_until(&s, &Cancels, expired).unwrap();
+        assert!(msg.starts_with("Überweisung gesendet"), "{msg}");
+        assert_eq!(*s.calls.borrow(), ["start"]);
+    }
+
+    #[test]
+    fn a_late_rejection_and_an_unclear_status_are_reported_as_they_are() {
+        let expired = Instant::now() - Duration::from_secs(1);
+        let s = sent(vec![TransferStep::InstantDeclined {
+            reason: "Abgelehnt.".into(),
+        }]);
+        assert_eq!(
+            drive_until(&s, &Cancels, expired).unwrap_err(),
+            "Nicht ausgeführt: Abgelehnt."
+        );
+        let s = sent(vec![TransferStep::OutcomeUnknown {
+            reason: "Keine Antwort.".into(),
+            end_to_end_id: "X".into(),
+        }]);
+        let e = drive_until(&s, &Cancels, expired).unwrap_err();
+        assert!(e.starts_with("Ergebnis unklar"), "{e}");
+        assert_eq!(*s.calls.borrow(), ["start"]);
+    }
+
+    #[test]
+    fn the_time_limit_on_an_open_approval_leaves_the_order_unclear() {
+        let expired = Instant::now() - Duration::from_secs(1);
+        let s = sent(vec![need(ChallengeKind::DecoupledPush)]);
+        let e = drive_until(&s, &Cancels, expired).unwrap_err();
+        assert_eq!(e, format!("Zeitüberschreitung. {APPROVAL_OPEN}"));
+        let s = Fake::new(vec![need(ChallengeKind::DecoupledPush)]);
+        assert_eq!(
+            drive_until(&s, &Cancels, expired).unwrap_err(),
+            "Zeitüberschreitung: Die Überweisung wurde abgebrochen."
+        );
     }
 }

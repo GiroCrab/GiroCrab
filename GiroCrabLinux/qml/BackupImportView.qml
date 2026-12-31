@@ -15,8 +15,6 @@ ColumnLayout {
     property string filePath: ""
     property bool restoring: false
     property string error: ""
-    /// The vault already holds accounts that the backup would replace.
-    readonly property bool replacesAccounts: AppModel.hasOwnVault && !AppModel.isDemo && AppModel.allAccounts.length > 0
 
     onRestoringChanged: if (host) host.importRunning = restoring
     function reset() { filePath = ""; password.text = ""; restoring = false; error = "" }
@@ -24,7 +22,7 @@ ColumnLayout {
     function restore() {
         if (filePath === "" || restoring) return
         restoring = true; error = ""
-        BackupModel.restoreBackup(filePath, password.text, (ok, err) => {
+        question.restore(filePath, password.text, (ok, err) => {
             restoring = false
             if (ok) { password.text = ""; v.host.close() } else error = err
         })
@@ -79,7 +77,7 @@ ColumnLayout {
         nextDisabled: v.filePath === "" || password.text === "" || v.restoring
         busy: v.restoring
         onCancel: { v.forget(); v.host.close() }
-        onNext: { if (nextDisabled) return; if (v.replacesAccounts) confirmReplace.open(); else v.restore() }
+        onNext: { if (!nextDisabled) v.restore() }
     }
 
     FileDialog {
@@ -90,11 +88,5 @@ ColumnLayout {
         currentFolder: StandardPaths.writableLocation(StandardPaths.DocumentsLocation)
         onAccepted: { v.filePath = AppModel.localPath(selectedFile); v.error = "" }
     }
-    ConfirmDialog {
-        id: confirmReplace
-        heading: qsTr("Tresor ersetzen?")
-        message: qsTr("Ihr Tresor enthält bereits Konten. Sie werden durch den Inhalt der Sicherung ersetzt. Bank-Adressen und gespeicherte PINs dieses Geräts bleiben erhalten. Vorhandene Abrufintervalle pro Bankzugang werden aus der Sicherung übernommen. Fehlt für einen Zugang ein Intervall, gilt der bisherige globale Wert dieses Geräts.")
-        actionTitle: qsTr("Ersetzen")
-        onConfirmed: v.restore()
-    }
+    RestoreQuestion { id: question }
 }

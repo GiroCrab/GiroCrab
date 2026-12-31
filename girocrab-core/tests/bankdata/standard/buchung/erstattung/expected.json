@@ -1,0 +1,131 @@
+{
+  "after_fetch": [
+    {
+      "accounts": [
+        {
+          "name": "Giro",
+          "kind": "checking",
+          "balance_cents": 118010
+        }
+      ],
+      "bookings": [
+        {
+          "account": "Giro",
+          "external_id": "REF-A",
+          "booking_date": "2026-11-11",
+          "value_date": "2026-11-11",
+          "amount_cents": -897,
+          "counterparty": "Uber",
+          "purpose": "Fahrt 11.11.",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Giro",
+          "external_id": "REF-A\u001fin",
+          "booking_date": "2026-11-11",
+          "value_date": "2026-11-11",
+          "amount_cents": 897,
+          "counterparty": "Uber",
+          "purpose": "Fahrt 11.11. storniert",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Income",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Giro",
+          "external_id": "REF-B",
+          "booking_date": "2026-11-12",
+          "value_date": "2026-11-12",
+          "amount_cents": -6990,
+          "counterparty": "Zalando SE",
+          "purpose": "Bestellung 4711",
+          "purpose_code": "",
+          "category": "Einkaufen › Online-Shopping",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        }
+      ]
+    },
+    {
+      "accounts": [
+        {
+          "name": "Giro",
+          "kind": "checking",
+          "balance_cents": 121005
+        }
+      ],
+      "bookings": [
+        {
+          "account": "Giro",
+          "external_id": "REF-A",
+          "booking_date": "2026-11-11",
+          "value_date": "2026-11-11",
+          "amount_cents": -897,
+          "counterparty": "Uber",
+          "purpose": "Fahrt 11.11.",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Giro",
+          "external_id": "REF-A\u001fin",
+          "booking_date": "2026-11-11",
+          "value_date": "2026-11-11",
+          "amount_cents": 897,
+          "counterparty": "Uber",
+          "purpose": "Fahrt 11.11. storniert",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Income",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Giro",
+          "external_id": "REF-B",
+          "booking_date": "2026-11-12",
+          "value_date": "2026-11-12",
+          "amount_cents": -6990,
+          "counterparty": "Zalando SE",
+          "purpose": "Bestellung 4711",
+          "purpose_code": "",
+          "category": "Einkaufen › Online-Shopping",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Giro",
+          "external_id": "REF-C",
+          "booking_date": "2026-11-19",
+          "value_date": "2026-11-19",
+          "amount_cents": 2995,
+          "counterparty": "Zalando SE",
+          "purpose": "Erstattung Bestellung 4711",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Income",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        }
+      ]
+    }
+  ]
+}

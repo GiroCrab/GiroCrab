@@ -21,7 +21,7 @@ struct FileCommands: Commands {
             Button("Neue Überweisung …") { model.openTransfer() }
                 .keyboardShortcut("n", modifiers: .command)
                 // ⌘N in the tag sheet is „Neuer Tag …“ (TagManagerView's key monitor)
-                .disabled(!model.canTransfer || model.showTagManager)
+                .disabled(!model.canOpenNewTransfer || model.showTagManager)
             Button("Neue Kontogruppe …") { model.groupDialog = .create() }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
                 .disabled(!model.isUnlocked)
@@ -170,7 +170,7 @@ struct AppCommands: Commands {
                     .disabled(!AppUpdates.shared.canCheckForUpdates)
                 Divider()
             }
-            Button("Tresor sperren") { model.lock() }
+            Button("Tresor sperren") { model.lock(freeingSpace: true) }
                 .keyboardShortcut("l", modifiers: [.command, .control])
                 .disabled(!model.hasOwnVault)
         }

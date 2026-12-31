@@ -68,6 +68,11 @@ pub struct MmRow {
     /// The export may mix currencies of one login ([`super::account_export`]): into an account
     /// go only the rows of its currency.
     pub(crate) one_currency_only: bool,
+    /// From GiroCrab's own CSV export ([`super::own_export`]): it is the booking `stored_id`,
+    /// never one that merely looks alike.
+    pub(crate) own_export: bool,
+    /// The booking of the target account this row of an own export was written from.
+    pub(crate) stored_id: Option<i64>,
     /// Parts of a split booking (database import, #877): the row is stored as a
     /// GiroCrab split booking. Empty = no split.
     pub splits: Vec<MmSplit>,
@@ -489,6 +494,7 @@ pub fn parse_csv_export(text: &str) -> CoreResult<Vec<MmRow>> {
     let account_export =
         super::account_export::Layout::detect(&headers, &mut cols, &rows[hi + 1..]);
     let moneystats = super::moneystats::Layout::detect(&headers, &mut cols);
+    let own_export = super::own_export::Layout::detect(&headers, &mut cols, &rows[hi + 1..]);
     let booking_text_columns =
         ["beschreibung", "transaktionstyp"].map(|name| headers.iter().position(|h| h == name));
     let mut out = Vec::new();
@@ -513,6 +519,9 @@ pub fn parse_csv_export(text: &str) -> CoreResult<Vec<MmRow>> {
                 && !a.complete(&mut row)
             {
                 continue;
+            }
+            if let Some(o) = &own_export {
+                o.complete(&mut row);
             }
             if has_subcategory {
                 row.category_parts = [Field::Category, Field::Subcategory]
@@ -698,6 +707,9 @@ pub(crate) struct Stats {
     /// The bookings ([`Existing::id`]) the whole of a `held` split booking took
     /// (`without_held_parts`): no other row gets them.
     pub(crate) held_ids: Vec<i64>,
+    /// The bookings for the rules (#2957): new ones, and stored ones whose text or note the
+    /// source changed.
+    pub(crate) for_rules: HashSet<i64>,
 }
 
 pub(crate) struct Existing {
@@ -1312,6 +1324,17 @@ fn match_unused<R: Borrow<MmRow>>(
     used: &mut [bool],
 ) -> Vec<Option<usize>> {
     let mut out: Vec<Option<usize>> = vec![None; rows.len()];
+    if rows.iter().any(|r| r.borrow().stored_id.is_some()) {
+        let by_id: HashMap<i64, usize> = existing
+            .iter()
+            .enumerate()
+            .map(|(j, e)| (e.id, j))
+            .collect();
+        for (hit, r) in out.iter_mut().zip(rows) {
+            let known = r.borrow().stored_id.and_then(|id| by_id.get(&id).copied());
+            *hit = known.filter(|&j| !std::mem::replace(&mut used[j], true));
+        }
+    }
     let e2e_key =
         |date: &str, cents: i64, id: Option<&str>| id.map(|id| format!("{date}|{cents}|{id}"));
     let mut pass = |row_key: &dyn Fn(&MmRow) -> Option<String>,
@@ -1323,8 +1346,12 @@ fn match_unused<R: Borrow<MmRow>>(
         &|e| e2e_key(&e.booking_date, e.amount_cents, e.e2e.as_deref()),
     );
     pass(&|r| Some(r.fp()), &|e| Some(e.fp.clone()));
-    pass(&|r| Some(r.weak_fp()), &|e| Some(e.weak.clone()));
-    pass(&MmRow::named_fp, &|e| Some(e.named.clone()));
+    pass(&|r| (!r.own_export).then(|| r.weak_fp()), &|e| {
+        Some(e.weak.clone())
+    });
+    pass(&|r| r.named_fp().filter(|_| !r.own_export), &|e| {
+        Some(e.named.clone())
+    });
     match_folded_name(rows, existing, &mut out, used);
     match_bank_without_counterparty(rows, existing, &mut out, used);
     out
@@ -1347,7 +1374,7 @@ pub(crate) fn match_folded_name<R: Borrow<MmRow>>(
         }
         let row = rows[i].borrow();
         let (name, iban) = (fold(&row.name), norm(&row.iban));
-        if name.len() < 3 {
+        if name.len() < 3 || row.own_export {
             continue;
         }
         let hit = existing.iter().enumerate().position(|(j, e)| {
@@ -1482,6 +1509,9 @@ pub(crate) fn match_bank_without_counterparty<R: Borrow<MmRow>>(
             continue;
         }
         let row = rows[i].borrow();
+        if row.own_export {
+            continue;
+        }
         let (name, purpose) = (fold(&row.name), fold(&purpose_without_refs(&row.purpose)));
         // Neither side names a counterparty: only the purpose tells them apart,
         // so a shared prefix ("… Filiale A" / "… Filiale B") is not enough (#1995).
@@ -1881,7 +1911,7 @@ fn run(
     preserve_categories: bool,
     preserve_notes: bool,
 ) -> CoreResult<Stats> {
-    // categories created from here on may start as income (#931)
+    // categories created from here on may start as investment (#3667) or income (#931)
     let last_category = Vault::last_category_id(conn)?;
     let mut st = Stats {
         total: rows.len() as u32,
@@ -1948,11 +1978,12 @@ fn run(
             params![st.balance_cents, last, st.account_id],
         )?;
     }
-    // Rows without a MoneyMoney category get the regular rule treatment.
-    Vault::apply_rules_inner(conn, true)?;
+    // New rows without a MoneyMoney category get the regular rule treatment.
+    let open = Vault::without_cleared(conn, &st.for_rules)?;
+    Vault::apply_rules_to_changed(conn, &st.for_rules, &open)?;
     // a category of the export next to an existing split (#1662)
     crate::planning::enforce_split_rules(conn)?;
-    Vault::seed_income_roles(conn, Some(last_category))?;
+    Vault::seed_imported_roles(conn, last_category)?;
     Ok(st)
 }
 
@@ -2227,7 +2258,10 @@ pub(crate) fn merge_rows(
             *n += 1;
             k
         };
-        let cat_id = if preserve_categories {
+        // A booking found by an own export keeps its category with source and rule.
+        let keeps_category = r.stored_id.is_some()
+            && match_of[i].is_some_and(|j| existing[j].category_source != "none");
+        let cat_id = if preserve_categories && !keeps_category {
             let path = r.category_path();
             if path.is_empty() {
                 None
@@ -2270,11 +2304,12 @@ pub(crate) fn merge_rows(
                     conn.execute(
                         "UPDATE transactions SET purpose = COALESCE(?2, purpose),
                          booking_text = COALESCE(?3, booking_text),
-                         text_ms = CASE WHEN ?2 IS NULL THEN text_ms ELSE ?5 END,
+                         text_ms = CASE WHEN ?2 IS NULL THEN text_ms ELSE next_version_stamp(text_ms) END,
                          import_fp = CASE WHEN ?2 IS NULL THEN import_fp ELSE ?4 END
                          WHERE id = ?1",
-                        params![e.id, change.purpose, change.booking_text, fp, now_ms()],
+                        params![e.id, change.purpose, change.booking_text, fp],
                     )?;
+                    st.for_rules.insert(e.id);
                     changed = true;
                 }
                 remember_source(conn, st.account_id, r, e.id)?;
@@ -2286,8 +2321,9 @@ pub(crate) fn merge_rows(
             }
             if let Some(c) = cat_id.filter(|_| e.category_source != "manual") {
                 conn.execute(
-                    "UPDATE transactions SET category_id = ?1, rule_id = NULL, category_source = 'manual', category_ms = ?3 WHERE id = ?2",
-                    params![c, e.id, now_ms()],
+                    "UPDATE transactions SET category_id = ?1, rule_id = NULL, category_source = 'manual',
+                            category_ms = next_version_stamp(category_ms) WHERE id = ?2",
+                    params![c, e.id],
                 )?;
                 changed = true;
             }
@@ -2305,9 +2341,10 @@ pub(crate) fn merge_rows(
             }
             if !note.is_empty() && e.note.trim().is_empty() {
                 conn.execute(
-                    "UPDATE transactions SET note = ?1, note_ms = ?3 WHERE id = ?2",
-                    params![note, e.id, now_ms()],
+                    "UPDATE transactions SET note = ?1, note_ms = next_version_stamp(note_ms) WHERE id = ?2",
+                    params![note, e.id],
                 )?;
+                st.for_rules.insert(e.id);
                 st.notes += notes;
                 changed = true;
             }
@@ -2366,6 +2403,7 @@ pub(crate) fn merge_rows(
             r.stored_e2e()
         ])?;
         let id = conn.last_insert_rowid();
+        st.for_rules.insert(id);
         remember_source(conn, st.account_id, r, id)?;
         if let Some(ids) = fold {
             // checked only when every part was, as on the bank's booking
@@ -3232,6 +3270,16 @@ impl Vault {
         let suggested_account_id = suggest_account(&tx, &decode(&data), &rows, &file_name)?;
         // the samples look like the booking list: with the user's merchant changes (#1373)
         let merchants = self.merchant_rules(&tx)?;
+        // what the file holds, before its rows are joined into the bookings here
+        let mut cats: Vec<String> = rows
+            .iter()
+            .map(|r| r.category_path().join(" › "))
+            .filter(|c| !c.is_empty())
+            .collect();
+        cats.sort();
+        cats.dedup();
+        let notes_count = rows.iter().filter(|r| !r.note.is_empty()).count() as u32;
+        let rows = super::own_export::restore_stored(self, &tx, rows, target_account_id)?;
         // Preview counts rows and duplicates without resolving categories so
         // ambiguous category paths do not block imports with categories off.
         let st = run(&tx, &rows, &file_name, target_account_id, false, false)?;
@@ -3240,18 +3288,11 @@ impl Vault {
             [st.account_id],
             |r| r.get(0),
         )?;
-        let mut cats: Vec<String> = rows
-            .iter()
-            .map(|r| r.category_path().join(" › "))
-            .filter(|c| !c.is_empty())
-            .collect();
-        cats.sort();
-        cats.dedup();
         let preview = MoneyMoneyImportPreview {
             total_rows: st.total,
             new_bookings: st.new,
             duplicates_skipped_or_enriched: st.duplicates,
-            notes_count: rows.iter().filter(|r| !r.note.is_empty()).count() as u32,
+            notes_count,
             date_range_start: rows.iter().map(|r| r.booking_date.clone()).min(),
             date_range_end: rows.iter().map(|r| r.booking_date.clone()).max(),
             detected_categories: cats,
@@ -3345,6 +3386,8 @@ impl Vault {
         }
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
+        // in the transaction that writes: no booking changes in between
+        let rows = super::own_export::restore_stored(self, &tx, rows, target_account_id)?;
         let st = run(
             &tx,
             &rows,
@@ -5762,6 +5805,35 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
             assert_eq!(again, id);
         }
         assert_eq!(role_of(), None);
+    }
+
+    /// #3667: categories the export creates for savings plans and securities start as
+    /// investment, before their sales could make them income; an existing one keeps its role.
+    #[test]
+    fn created_investment_categories_start_as_investment() {
+        let (_dir, v) = vault();
+        let old = v
+            .create_category("Altersvorsorge".into(), None, "tag".into(), "".into())
+            .unwrap();
+        let csv = "Datum;Name;Verwendungszweck;Betrag;Kategorie\n\
+                   01.01.2030;Bank;Sparplan Januar;-50,00;Geldanlage\n\
+                   02.01.2030;Bank;Verkauf;400,00;Wertpapierverkäufe\n\
+                   03.01.2030;Bank;Sparplan Januar;-20,00;Altersvorsorge\n\
+                   04.01.2030;Bäcker;Brötchen;-5,00;Essen\n\
+                   05.01.2030;Bank;Dividende;30,00;Wertpapierverkäufe\\Ausschüttungen\n\
+                   06.01.2030;Bank;Storno Sparplan;90,00;Depotverkäufe\n";
+        v.import_moneymoney_data(csv.as_bytes().to_vec(), "n.csv".into(), None, true, true)
+            .unwrap();
+        let cats = v.list_categories(None, None).unwrap();
+        let role = |name: &str| cats.iter().find(|c| c.name == name).unwrap().role;
+        assert_eq!(role("Geldanlage"), Some(CategoryRole::Investment));
+        assert_eq!(role("Wertpapierverkäufe"), Some(CategoryRole::Investment));
+        // not known by name, but its money in reads as an investment
+        assert_eq!(role("Depotverkäufe"), Some(CategoryRole::Investment));
+        // below a sales category, but income as before (#931)
+        assert_eq!(role("Ausschüttungen"), Some(CategoryRole::Income));
+        assert_eq!(role("Essen"), None);
+        assert!(cats.iter().any(|c| c.id == old && c.role.is_none()));
     }
 
     /// #931: an earning category the export creates starts as income (stamp 0), a spending

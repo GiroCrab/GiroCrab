@@ -86,6 +86,7 @@ extension AppModel {
     func showBookings(ofTag tagID: Int64, account accountID: Int64) {
         // (leaving a merchant list restores its filters, so that goes first)
         if merchantFocus != nil { leaveMerchantFocus() }
+        leaveOpenedGroups(of: .account(accountID))
         // filters before the selection: their reloads still run on the old one
         tagFilter = BookingTagFilter(tagIDs: [tagID])
         statusFilter = .all
@@ -151,12 +152,11 @@ extension AppModel {
 
     /// Tags that some or all of `bookings` carry, in tag list order.
     func tagUsage(of bookings: [Booking]) -> [(tag: BookingTag, all: Bool)] {
-        var count: [Int64: Int] = [:]
         var byID: [Int64: BookingTag] = [:]
-        for b in bookings { for t in b.tags { count[t.id, default: 0] += 1; byID[t.id] = t } }
+        for b in bookings { for t in b.tags { byID[t.id] = t } }
         return byID.values
             .sorted { tagRank($0) < tagRank($1) }
-            .map { ($0, count[$0.id] == bookings.count) }
+            .map { ($0, Self.carriesTag($0.id, bookings)) }
     }
 
     /// Adds the tag named `name` (created if new) to `bookings`. The core creates a new tag only
@@ -178,10 +178,20 @@ extension AppModel {
         changeTag(tagID, on: bookingIDs, adding: false)
     }
 
-    /// Context menu: removes the tag when every booking carries it, otherwise adds it to the rest.
+    /// Whether every one of `bookings` that can take a tag carries this one. A split booking's tags are
+    /// on its parts (#2773): it counts only when nothing but split bookings is there.
+    static func carriesTag(_ tagID: Int64, _ bookings: [Booking]) -> Bool {
+        let onlySplit = bookings.allSatisfy { $0.splitCount > 0 }
+        for b in bookings where onlySplit || b.splitCount == 0 {
+            guard b.tags.contains(where: { $0.id == tagID }) else { return false }
+        }
+        return !bookings.isEmpty
+    }
+
+    /// Context menu: removes the tag when `carriesTag`, otherwise adds it to the rest. Split bookings
+    /// stay in the request: the core leaves them out and the toast says so.
     func toggleTag(_ tagID: Int64, on bookings: [Booking]) {
-        let all = !bookings.isEmpty && bookings.allSatisfy { $0.tags.contains { $0.id == tagID } }
-        changeTag(tagID, on: bookings.map(\.id), adding: !all)
+        changeTag(tagID, on: bookings.map(\.id), adding: !Self.carriesTag(tagID, bookings))
     }
 
     /// Select the booking and put the cursor into the tag field of its inspector card
@@ -346,8 +356,10 @@ extension AppModel {
         return .rename(name)
     }
 
-    /// Tags without bookings („Ungenutzte entfernen“).
-    var unusedTags: [GiroCrabCore.Tag] { tags.filter { $0.bookingCount == 0 } }
+    /// Tags without bookings that no rule adds („Ungenutzte entfernen“, #4049).
+    var unusedTags: [GiroCrabCore.Tag] {
+        tags.filter { $0.bookingCount == 0 && rules(addingTag: $0.id).isEmpty }
+    }
 
     /// A new tag from the window; nil when the name is empty or taken (the sheet says so first).
     @discardableResult
@@ -495,8 +507,13 @@ extension AppModel {
         afterTagEdit()
     }
 
-    func removeUnusedTags() {
-        deleteTags(Set(unusedTags.map(\.id)))
+    /// Deletes the tags the dialog showed, except those in use by now (#4049); returns these.
+    func removeUnusedTags(_ shown: [Int64]) -> Set<Int64> {
+        guard let vault, !shown.isEmpty else { return [] }
+        var kept: Set<Int64> = []
+        runCore { kept = Set(try vault.deleteUnusedTags(ids: shown)) }
+        afterTagEdit()
+        return kept
     }
 
     /// Names, colours and order show in the rows and the inspector: reload them (`reloadBookings`
