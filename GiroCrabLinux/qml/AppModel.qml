@@ -5911,7 +5911,12 @@ QtObject {
         payeeCheck = null; activeChallenge = null; activeTransfer = null; transferBusy = false
         setDraft({ pin: "" })
         transferError = parseCoreError(err).message
-        if (activeTransferIsDebit) { activeTransferIsDebit = false; transferError = ""; DirectDebits.failRun(parseCoreError(err).message) }
+        if (activeTransferIsDebit) {
+            activeTransferIsDebit = false; transferError = ""
+            // refused by the core (a mandate changed meanwhile): the files must not be saved, marked or sent again either
+            if (parseCoreError(err).kind === "BankingBlocked") DirectDebits.collectionFiles = []
+            DirectDebits.failRun(parseCoreError(err).message)
+        }
         else if (activeTransferIsStanding) { activeTransferIsStanding = false; Payments.failStandingOrder() }
         else if (activeTransferIsBatch) { activeTransferIsBatch = false; Payments.failBatch() }
         else showTransferSheet = true
