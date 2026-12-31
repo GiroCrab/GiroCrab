@@ -9,6 +9,8 @@
 # Needles are matched against the normalised (lower-case, space-padded) text; short brand
 # names carry spaces (" dm ", " tk ") to avoid false hits. Keep those spaces.
 # "=name" matches only when the whole text is that name, "name AG" included (brands named like a place).
+# "+name" (also "+=name") was added to an existing row later: only shown under it, see `MerchantRules::joined`.
+# Not for a name brokers also write for the company's share: plain "Apple" and "Apple Inc." stay out.
 
 # === Priority: checked before everything else (more specific than a generic needle) ===
 aldi-talk	ALDI TALK	aldi talk|alditalk	Telecom	antenna.radiowaves.left.and.right	#00005F	alditalk.de
@@ -101,7 +103,7 @@ fixbike	Fixbike	fixbike	Mobility	bicycle	#2E7D32	fixbike.de
 spotify	Spotify	spotify	Streaming	music.note	#1DB954	spotify.com
 netflix	Netflix	netflix	Streaming	play.tv	#E50914	netflix.com
 disney-plus	Disney+	disney plus|disney+|disneyplus	Streaming	play.tv	#113CCF	disneyplus.com
-apple	Apple	apple.com/bill|apple media|apple services	Streaming	apple.logo	#333333	apple.com
+apple	Apple	apple.com/bill|apple media|apple services|+apple.com bill|+apple distribution international|+=paypal apple	Streaming	apple.logo	#333333	apple.com
 audible	Audible	audible	Streaming	headphones	#F7991C	audible.de
 telekom	Telekom	telekom	Telecom	antenna.radiowaves.left.and.right	#E20074	telekom.de
 vodafone	Vodafone	vodafone	Telecom	antenna.radiowaves.left.and.right	#E60000	vodafone.de

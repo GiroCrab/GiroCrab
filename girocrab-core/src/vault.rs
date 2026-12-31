@@ -205,6 +205,8 @@ pub struct Vault {
     check_seen: Mutex<crate::vault_check::BrokenRows>,
     /// Serialize incoming DAB snapshots and the replay of approved snapshots.
     pub(crate) dab_capture_lock: Mutex<()>,
+    /// Serialize Commerzbank card imports: each reads the stored bookings before it stores.
+    pub(crate) commerzbank_cards_lock: Mutex<()>,
     pub(crate) pending_account_fetches: Mutex<
         std::collections::HashMap<
             i64,
@@ -939,6 +941,7 @@ impl Vault {
             #[cfg(test)]
             check_seen,
             dab_capture_lock: Mutex::new(()),
+            commerzbank_cards_lock: Mutex::new(()),
             pending_account_fetches: Mutex::new(std::collections::HashMap::new()),
             equateplus_doc_claims: Mutex::new(std::collections::HashMap::new()),
             path,
