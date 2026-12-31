@@ -26,9 +26,22 @@ LITERAL = re.compile(r"--[^\n]*|/\*.*?\*/|\x27(?:[^\x27]|\x27\x27)*\x27", re.S)
 # compares, starts no FROM clause
 DISTINCT = re.compile(r"\bDISTINCT\s+FROM\b", re.I)
 QUOTES = re.compile(r"\\?\"|`|\[(?=\w+\])|(?<=\w)\]")
-NAME = r"(?:\b(?:category_id|category_source|rule_id|category_ms)\b|\{\w*\})"
-# one column, several as `(a, b) = (...)`, or a whole list filled in by the code
-COLUMN = re.compile(rf"{NAME}\s*=|\([\w\s,{{}}]*{NAME}[\w\s,{{}}]*\)\s*=|^\s*\{{\w*\}}", re.I)
+# also a column name or the whole list filled in by the code
+NAME = re.compile(r"\b(?:category_id|category_source|rule_id|category_ms)\b|\{\w*\}\s*\)?\s*=|^\s*\{\w*\}", re.I)
+
+def targets(assignments):
+    """What `a = 1, (b, c) = (2, 3)` sets: only the left sides, so that no comparison in a value counts."""
+    left, depth, target = "", 0, True
+    for c in assignments:
+        depth += {"(": 1, ")": -1}.get(c, 0)
+        if depth == 0 and c in "=,":
+            target = c == ","
+            left += c
+        elif target:
+            left += c
+    return left
+
+
 TESTS = re.compile(r"^#\[cfg\(test\)\]\n(?:#\[[^\n]*\]\n)*mod \w+ \{\n.*?^\}\n", re.M | re.S)
 bad = 0
 for path in filter(None, sys.stdin.read().split("\0")):
@@ -53,7 +66,7 @@ for path in filter(None, sys.stdin.read().split("\0")):
                 if w[1] and depth == 0:
                     end = w.start()
                     break
-            if u and COLUMN.search(re.sub(r"\bCASE\b.*?\bEND\b", "", u[1][: end or None], flags=re.S | re.I)):
+            if u and NAME.search(targets(u[1][: end or None])):
                 print(f"{path}:{text.count(chr(10), 0, s.start()) + 1}: writes the category of a booking")
                 bad = 1
 if bad:
