@@ -685,6 +685,77 @@ fn tags_edited_by_hand_stay_closed_to_rule_tags_after_the_merge() {
     assert_eq!(tagged, 0, "a tag removed by hand stays removed");
 }
 
+#[test]
+fn a_rule_does_not_restore_a_tag_removed_on_a_folded_duplicate() {
+    let (_d, v) = vault();
+    let acc = account(&v);
+    let bank = row(&v, acc, "fints-1", "2026-01-12", -200, "UBER", "");
+    let mm = row(&v, acc, "mm-1", "2026-01-12", -200, "UBER", "");
+    let tag = v.create_tag("Fahrt".into(), String::new()).unwrap().id;
+    {
+        let db = v.db().unwrap();
+        let uuids = crate::tags::rule_tag_uuids(&db, &[tag]).unwrap();
+        db.execute(
+            "INSERT INTO rules(name, pattern, tag_uuids) VALUES ('Uber', 'UBER', ?1)",
+            [uuids],
+        )
+        .unwrap();
+        // The bank row shows an empty union after a manual removal and split undo.
+        db.execute(
+            "INSERT INTO hidden_part_tags VALUES (?1, 'old', 100, '[]')",
+            [bank],
+        )
+        .unwrap();
+    }
+    v.merge_possible_duplicate(bank, mm, true).unwrap();
+    let n: i64 = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM transaction_tags WHERE transaction_id = ?1",
+            [mm],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 0);
+}
+
+#[test]
+fn a_folded_split_stamp_alone_does_not_block_rule_tags() {
+    let (_d, v) = vault();
+    let acc = account(&v);
+    let bank = row(&v, acc, "fints-1", "2026-01-12", -200, "UBER", "");
+    let mm = row(&v, acc, "mm-1", "2026-01-12", -200, "UBER", "");
+    let tag = v.create_tag("Fahrt".into(), String::new()).unwrap().id;
+    {
+        let db = v.db().unwrap();
+        let uuids = crate::tags::rule_tag_uuids(&db, &[tag]).unwrap();
+        db.execute(
+            "INSERT INTO rules(name, pattern, tag_uuids) VALUES ('Uber', 'UBER', ?1)",
+            [uuids],
+        )
+        .unwrap();
+        // Only the split has a stamp. Both the duplicate check and the rule
+        // applied to the surviving row must still treat its tags as untouched.
+        db.execute(
+            "INSERT INTO hidden_part_tags VALUES (?1, 'old', 0, '[]'), (?1, '@folded-split', 200, '[]'),
+                (?1, '@folded-base', 50, '[]'), (?1, '@folded-part:old', 100, '[]')",
+            [mm],
+        ).unwrap();
+    }
+    v.merge_possible_duplicate(bank, mm, true).unwrap();
+    let n: i64 = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM transaction_tags WHERE transaction_id = ?1 AND tag_id = ?2",
+            params![mm, tag],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 1);
+}
+
 // ---- the same booking fetched twice under two bank ids (#2576) ----
 
 #[test]

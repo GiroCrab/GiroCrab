@@ -103,7 +103,6 @@
   "Ausgewählte Tags zu einem vereinen": "Combine the selected tags into one",
   "Ausgewählte Zeilen entfernen (Strg+Z macht es rückgängig)": "Remove selected rows (Ctrl+Z undoes it)",
   "B&uchung": "&Transaction",
-  "Ihr Tresor enthält bereits Konten. Sie werden durch den Inhalt der Sicherung ersetzt. Bank-Adressen und gespeicherte PINs dieses Geräts bleiben erhalten. Vorhandene Abrufintervalle pro Bankzugang werden aus der Sicherung übernommen. Fehlt für einen Zugang ein Intervall, gilt der bisherige globale Wert dieses Geräts.": "Your vault already contains accounts. They will be replaced by the contents of the backup. This device's bank addresses and stored PINs are kept. Per-connection fetch intervals are restored when present in the backup. Connections without an interval use this device's previous global setting.",
   "Bank hinzufügen …": "Add Bank…",
   "Bank · %1": "Bank · %1",
   "Bankschlüssel unabhängig bestätigen": "Confirm the bank keys independently",

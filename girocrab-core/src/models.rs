@@ -1039,6 +1039,17 @@ pub struct BookingFilter {
     #[uniffi(default)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub exclude_archived_accounts: bool,
+    /// Only what the sums count as expenses (refunds included) or as income. Unlike
+    /// `direction`, which goes by the sign of the amount and so drops refunds.
+    #[uniffi(default = None)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub side: Option<FlowSide>,
+    /// Only the bookings of this account itself, an opened group (`open_booking_group`). Unlike
+    /// `account_ids` it leaves the rules of the selection alone: which refunds are netted, which
+    /// currency is added up and which payments a loan lists.
+    #[uniffi(default = None)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub opened_account: Option<i64>,
     /// Keyset position of the last row of the previous page (`BookingPage::next_cursor`).
     /// Mutually exclusive with `offset > 0`; `offset` must be 0 when a cursor is set.
     #[uniffi(default = None)]
@@ -1050,6 +1061,29 @@ pub struct BookingFilter {
     #[uniffi(default)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub category_ids: Vec<i64>,
+    /// The `category_ids` a category group was opened in (`open_booking_group`): the list keeps
+    /// only entries that are in one of these, too.
+    #[uniffi(default = None)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub opened_in: Option<CategorySelection>,
+}
+
+/// Several categories, with `include_subcategories` also what is below them.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct CategorySelection {
+    pub category_ids: Vec<i64>,
+    pub include_subcategories: bool,
+}
+
+impl BookingFilter {
+    /// The accounts whose balance the listed bookings lead to: an opened account shows its own.
+    pub(crate) fn balance_accounts(&self) -> &[i64] {
+        match &self.opened_account {
+            Some(id) => std::slice::from_ref(id),
+            None => &self.account_ids,
+        }
+    }
 }
 
 /// Serde default of [`Account::include_in_total`].
@@ -1446,6 +1480,25 @@ pub(crate) enum KpiSide {
     /// neither income nor a refund: sale proceeds, loan payouts.
     /// They must not reduce the expenses (a 20 000 € share sale is no refund).
     Neutral,
+}
+
+/// The two sides a view can show; what is on neither is `KpiSide::Neutral`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum FlowSide {
+    Expenses,
+    Income,
+}
+
+impl FlowSide {
+    /// Whether the sums count an entry of `flow` with `amount_cents` on this side.
+    pub(crate) fn holds(self, flow: crate::merchants::FlowKind, amount_cents: i64) -> bool {
+        kpi_side(flow, amount_cents)
+            == match self {
+                FlowSide::Expenses => KpiSide::Expense,
+                FlowSide::Income => KpiSide::Income,
+            }
+    }
 }
 
 pub(crate) fn kpi_side(flow: crate::merchants::FlowKind, amount_cents: i64) -> KpiSide {

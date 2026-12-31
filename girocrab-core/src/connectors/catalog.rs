@@ -869,6 +869,15 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
         issues: &[],
     },
     MatrixEntry {
+        name: "C24 (Web-Banking, inoffiziell)",
+        kind: None,
+        interface: Interface::DirectPortal,
+        official: Some(false),
+        capabilities: &[Capability::Documents],
+        status: Status::TestingWanted,
+        issues: &[],
+    },
+    MatrixEntry {
         name: "N26",
         kind: None,
         interface: Interface::EnableBanking,

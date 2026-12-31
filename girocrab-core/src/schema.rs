@@ -64,7 +64,8 @@
 //!   booking identity and content) and `position`.
 //! - 40: refund links (#714): `refund_links` between bookings or their split parts.
 //! - 41: `transactions.date_ms` (#714): edit stamp of the date of a manual booking, so a date
-//!   edit syncs on its own (neither with the text nor with amount and splits).
+//!   edit syncs on its own (neither with the text nor with amount and splits). For an Enable
+//!   Banking booking: the day the bank gave it when last listed (midnight UTC, #4051).
 //! - 42: last single-account fetch (#1716): `accounts.last_fetch_unix` (NULL =
 //!   none; the login's `last_sync_unix` still counts for every account).
 //! - 43: settled scheduled orders (#1900): `planned_transfers.settled_ms` (NULL = open), date
@@ -163,6 +164,12 @@
 //! - 83: `hidden_part_tags`, the tags of entries a booking does not show at the moment (#3974).
 //! - 84: `mandate_deletions.last_collected` and `collected_ms` (the deletion it belongs to): a
 //!   deleted mandate that a merge brings back is still known as collected.
+//! - 85: `document_sources` (#4111): further bank `source_url`s of a stored document whose
+//!   content a fetch finds already stored (written from #4212 on); removed with the document,
+//!   not merged.
+//! - 86: investment roles (#3667): categories nobody gave a role whose bookings all count as
+//!   investments, and those known by name as securities categories, get `role = 'investment'`
+//!   with stamp 0 (`Vault::seed_investment_roles`, run by [`migrate_transaction`]).
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -263,6 +270,8 @@ const STEPS: &[Step] = &[
     Step::Hook(crate::tags::part_stamps),       // 82 (#2773)
     Step::Sql(crate::tags::HIDDEN_PART_TAGS),   // 83 (#3974)
     Step::Hook(crate::mandates::deletions_keep_the_collection), // 84
+    Step::Sql(crate::documents::SOURCES_SCHEMA), // 85 (#4111)
+    Step::Sql(""), // 86: investment roles (#3667), see `migrate_transaction`
 ];
 
 fn advanzia_category_provenance(conn: &Connection) -> CoreResult<()> {
@@ -272,6 +281,9 @@ fn advanzia_category_provenance(conn: &Connection) -> CoreResult<()> {
 }
 
 const STEP_DISABLE_SAVEBACK_RULE: i64 = 75;
+
+/// Schema version that gives categories of investments their role (#3667).
+const STEP_INVESTMENT_ROLES: i64 = 86;
 
 /// Finds untouched legacy "Saveback & Round up" starter rules with the given `enabled`
 /// state (`1` inside step 75, `0` after the migration loop finishes). Uses only frozen
@@ -387,7 +399,8 @@ fn category_roles(conn: &Connection) -> CoreResult<()> {
     Ok(())
 }
 
-/// Step 41 (#714): `transactions.date_ms`, the edit stamp of a manual booking's date.
+/// Step 41 (#714): `transactions.date_ms`, the edit stamp of a manual booking's date
+/// (later also the bank's day of an Enable Banking booking, #4051).
 /// Idempotent (repair paths run steps again).
 fn manual_date_stamp(conn: &Connection) -> CoreResult<()> {
     if !has_column(conn, "main", "transactions", "date_ms")? {
@@ -904,6 +917,12 @@ fn migrate_transaction(conn: &mut Connection) -> CoreResult<()> {
                 crate::vault::Vault::refresh_rule_categories(&tx, &rules, id, false)?;
             }
         }
+    }
+    // Step 86 (#3667, ADR 0003): categories whose bookings count as investments because of their
+    // text, merchant or category name get the role that says so, before the role decides alone.
+    // After step 75 moved its bookings: a role depends on all bookings of a category.
+    if done < STEP_INVESTMENT_ROLES {
+        crate::vault::Vault::seed_investment_roles(&tx)?;
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     let invalid: bool = tx.query_row(
@@ -1780,7 +1799,7 @@ pub(crate) mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 84);
+        assert_eq!(SCHEMA_VERSION, 86);
     }
 
     /// A vault written by schema 55 with a pair from the switch to camt whose
@@ -2564,6 +2583,65 @@ pub(crate) mod tests {
         let sql = "SELECT builtin_role FROM categories WHERE id = 2";
         let role: Option<String> = conn.query_row(sql, [], |r| r.get(0)).unwrap();
         assert_eq!(role.as_deref(), Some("Erstattungen"));
+    }
+
+    /// Upgrades a vault whose starter rule gave a booking its category, with a user rule that
+    /// sends it to `Robo`, and `robo_sql` for more bookings; the role of `Robo`.
+    fn robo_role_after_step_75(
+        counterparty: &str,
+        purpose: &str,
+        robo_sql: &str,
+    ) -> Option<String> {
+        let mut conn = schema_at(72);
+        conn.execute_batch(&format!(
+            "INSERT INTO categories(id, name, sf_symbol, color_hex, builtin_role) VALUES
+                 (901, 'Saveback & Round up', 'tag', '', 'Saveback & Round up'),
+                 (902, 'Robo', 'tag', '', NULL);
+             INSERT INTO rules(id, name, category_id, field, match_kind, pattern, priority, enabled, updated_ms)
+             VALUES
+                 (901, 'Saveback & Round up', 901, 'any', 'keyword', 'Saveback|Round up', 5, 1, 0),
+                 (902, 'Robo', 902, 'any', 'keyword', '{counterparty}', 1, 1, 500);
+             INSERT INTO account_groups(id, name) VALUES (901, 'G');
+             INSERT INTO accounts(id, group_id, external_ref, name, kind, currency, balance_cents)
+             VALUES (901, 901, 'giro', 'Giro', 'checking', 'EUR', 0);
+             INSERT INTO transactions(account_id, external_id, booking_date, value_date, amount_cents,
+                 currency, counterparty, purpose, category_id, rule_id, category_source)
+             VALUES (901, 'tx', '2026-10-02', '2026-10-02', -547, 'EUR', '{counterparty}',
+                 '{purpose}', 901, 901, 'rule');
+             {robo_sql}"
+        ))
+        .unwrap();
+        migrate_to_latest(&mut conn);
+        let sql = "SELECT t.category_id, c.role FROM transactions t
+                   JOIN categories c ON c.id = t.category_id WHERE t.external_id = 'tx'";
+        let (category, role) = conn
+            .query_row(sql, [], |r| Ok((r.get::<_, i64>(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!(category, 902);
+        role
+    }
+
+    /// Bookings that leave the disabled starter rule for a category of the user still count as
+    /// investments: step 86 sees the categories they moved to (#3667).
+    #[test]
+    fn investment_role_follows_bookings_moved_by_step_75() {
+        assert_eq!(
+            robo_role_after_step_75("Core MSCI World", "Saveback", "").as_deref(),
+            Some("investment")
+        );
+    }
+
+    /// A category of savings plans that step 75 gives a card payment is mixed: it gets no role,
+    /// so the payment stays consumption (#4139 review).
+    #[test]
+    fn no_investment_role_for_a_category_step_75_makes_mixed() {
+        let savings_plan = "INSERT INTO transactions(account_id, external_id, booking_date,
+                 value_date, amount_cents, currency, counterparty, purpose, category_id)
+             VALUES (901, 'plan', '2026-10-01', '2026-10-01', -5000, 'EUR', 'Core MSCI World',
+                 'Sparplan', 902);";
+        // the rate note of a card payment, not the saveback itself
+        let role = robo_role_after_step_75("Rewe", "Saveback · 1%: 0,25 €", savings_plan);
+        assert_eq!(role, None);
     }
 
     /// Pre-v27 vault migrating through step 27 (`builtin_roles`) to latest still gets

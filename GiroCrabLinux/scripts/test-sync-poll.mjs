@@ -5,7 +5,7 @@ import { test } from "node:test";
 import vm from "node:vm";
 
 const source = readFileSync(new URL("../qml/AppModel.qml", import.meta.url), "utf8");
-const functions = ["handleStep", "schedulePoll", "pollSession", "settleForeignPoll"]
+const functions = ["handleStep", "schedulePoll", "pollSession", "settleForeignPoll", "syncLogNotes", "duplicatesText"]
     .map(name => source.match(new RegExp(`^    function ${name}\\([\\s\\S]*?^    \\}`, "m"))[0]).join("\n");
 
 function session(expires = 300, interval = 2, kind = "DecoupledPush") {
@@ -15,7 +15,7 @@ function session(expires = 300, interval = 2, kind = "DecoupledPush") {
     const m = vm.createContext({
         activeSession: 42, activeTransfer: null, activeChallenge: null, sessionPollsInFlight: 0,
         quietSyncConnectionID: null, syncAccountID: null, statementsAccountID: null, postboxConnectionID: null,
-        logSync: noop, syncLogSource: noop, setHistoryIncomplete: noop, syncNotice: () => "", historyNote: () => "",
+        logSync(id, outcome, message) { m.logged = message }, syncLogSource: noop, setHistoryIncomplete: noop, syncNotice: () => "", historyNote: () => "",
         reloadAll: noop, checkPendingAccountSelection: noop, syncNextInQueue: noop,
         now: 0, Date: { now: () => m.now }, qsTr: text => text,
         pollTimer: { start() { this.running = true }, stop() { this.running = false } },
@@ -35,10 +35,23 @@ function session(expires = 300, interval = 2, kind = "DecoupledPush") {
         },
         waiting: { StillWaiting: { challenge } },
     });
+    // QML's string `arg`
+    vm.runInContext(`String.prototype.arg = function (v) { return this.replace("%1", v) }`, m);
     vm.runInContext(functions, m);
     m.handleStep({ NeedsChallenge: { challenge } }, connection);
     return m;
 }
+
+test("The log of a bank other than Trade Republic names skipped duplicates before the warnings (#4111)", () => {
+    const m = session();
+    m.tick();
+    m.answer({ Finished: { summary: { warnings: ["W"], hints: ["H"], documents_duplicate: 2 } } });
+    assert.equal(m.logged, "2 Dubletten übersprungen / W / H");
+    const n = session();
+    n.tick();
+    n.answer({ Finished: { summary: { warnings: ["W"], hints: [], documents_duplicate: 0 } } });
+    assert.equal(n.logged, "W");
+});
 
 test("Network during login keeps the same session and interval, then waiting and success clear the hint", () => {
     const m = session();

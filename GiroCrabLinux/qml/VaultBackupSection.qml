@@ -38,7 +38,7 @@ SettingsFormSection {
         id: passwordSheet
         confirm: p => {
             if (passwordSheet.restoring) {
-                BackupModel.restoreBackup(section.restorePath, p, (ok, err) => { if (!ok) AppModel.toast = err })
+                restoreQuestion.restore(section.restorePath, p, (ok, err) => { if (!ok && err !== "") AppModel.toast = err })
             } else {
                 section.pendingPassword = p
                 saveLoader.active = true
@@ -48,6 +48,7 @@ SettingsFormSection {
             }
         }
     }
+    RestoreQuestion { id: restoreQuestion }
     // The file dialogs are made on first use: the desktop's native dialog behind a FileDialog
     // can take a while to set up, which held up the Sicherheit pane every time it opened.
     Loader { id: saveLoader; active: false; sourceComponent: Component { FileDialog {

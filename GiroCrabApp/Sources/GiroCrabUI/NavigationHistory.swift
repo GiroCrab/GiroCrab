@@ -13,11 +13,14 @@ struct ViewLocation {
     /// Year and month a jump out of the distributions left behind, picked again on the way back. Not part of
     /// what makes a view the same one.
     var distributionPick: DistributionPick?
+    /// The groups above the booking list. Only the opened ones make another view.
+    var grouping = BookingGrouping.Place()
 }
 
 extension ViewLocation: Equatable {
     static func == (a: ViewLocation, b: ViewLocation) -> Bool {
         a.item == b.item && a.depotTab == b.depotTab && a.wealthScope == b.wealthScope && a.wealthDistributions == b.wealthDistributions
+            && a.grouping.path.map(\.key) == b.grouping.path.map(\.key)
     }
 }
 
@@ -60,6 +63,9 @@ struct NavigationHistory: Equatable {
     mutating func repick(_ pick: DistributionPick) {
         if current?.distributionPick != nil { current?.distributionPick = pick }
     }
+
+    /// The shown level is grouped differently now: the same view, but this is what ‹ › bring back.
+    mutating func note(_ grouping: BookingGrouping.Place) { current?.grouping = grouping }
 
     func canMove(back: Bool, where exists: (ViewLocation) -> Bool) -> Bool {
         (back ? backStack : forwardStack).contains { $0 != current && exists($0) }

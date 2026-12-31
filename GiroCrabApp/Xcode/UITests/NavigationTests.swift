@@ -305,8 +305,16 @@ final class NavigationTests: XCTestCase {
         let account = app.staticTexts["Bargeld"].firstMatch
         XCTAssertTrue(account.waitForExistence(timeout: 5), "Konto „Bargeld“ fehlt")
         // auf die Stelle, nicht auf das Element: iOS 26 hält den Text in der Zeile für nicht treffbar
-        account.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 1.2)
-        tapMenuEntry("Konto archivieren …", in: app)
+        let row = account.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        // Auf dem iPhone reicht die Zeile bis an die Fußzeile, und ein Druck dort öffnet nichts: erst nach oben ziehen, ohne Schwung
+        let footer = app.buttons["sidebar.options"].firstMatch.frame
+        if account.frame.maxY + account.frame.height > footer.minY {
+            row.withOffset(CGVector(dx: 0, dy: -150)).press(forDuration: 0.05, thenDragTo: row.withOffset(CGVector(dx: 0, dy: -350)),
+                                                            withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+        XCTAssertLessThan(account.frame.maxY, footer.minY, "„Bargeld“ liegt unter der Fußzeile")
+        row.press(forDuration: 1.2)
+        tapMenuEntry("Konto archivieren …", in: app, menuStartingWith: "Einstellungen …")
         tapMenuEntry("Archivieren", in: app)
         XCTAssertTrue(app.buttons["Archivieren"].waitForNonExistence(timeout: 5), "Die Rückfrage bleibt offen")
         XCTAssertTrue(account.exists, "Das archivierte Konto fehlt, obwohl das Archiv angezeigt wird")
@@ -328,12 +336,16 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Musterbank"].firstMatch.waitForExistence(timeout: 5), "Die Bank fehlt als Gruppe")
     }
 
-    private func tapMenuEntry(_ title: String, in app: XCUIApplication) {
+    /// `first`: der oberste Eintrag eines Menüs, das länger ist als der Bildschirm. Einträge unterhalb des Bildes
+    /// müssen vor dem Rollen nicht vorhanden sein.
+    private func tapMenuEntry(_ title: String, in app: XCUIApplication, menuStartingWith first: String? = nil) {
         let entry = app.buttons[title].firstMatch
-        XCTAssertTrue(entry.waitForExistence(timeout: 5), "Menüeintrag „\(title)“ fehlt oder das Menü ist zu")
+        XCTAssertTrue(app.buttons[first ?? title].firstMatch.waitForExistence(timeout: 5),
+                      first == nil ? "Menüeintrag „\(title)“ fehlt oder das Menü ist zu" : "Das Menü öffnet sich nicht")
         // Ein langes Menü erst rollen, dann tippen: `tap()` rollt selbst und tippt sofort, das ging in der CI ins Leere.
-        let menu = app.collectionViews.containing(NSPredicate(format: "label == %@", title)).firstMatch
-        for _ in 0..<3 where !entry.isHittable && menu.exists { menu.swipeUp() }
+        let menu = app.collectionViews.containing(NSPredicate(format: "label IN %@", [title, first ?? title])).firstMatch
+        for _ in 0..<3 where !(entry.exists && entry.isHittable) && menu.exists { menu.swipeUp() }
+        XCTAssertTrue(entry.exists, "Menüeintrag „\(title)“ fehlt")
         entry.tap()
     }
 

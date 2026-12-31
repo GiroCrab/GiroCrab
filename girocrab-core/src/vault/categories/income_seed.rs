@@ -10,7 +10,7 @@ use crate::models::CategoryRole;
 
 impl Vault {
     /// The highest category id so far, deleted ones included: an import passes it to
-    /// [`Self::seed_income_roles`] so only the categories it creates get a role.
+    /// [`Self::seed_imported_roles`] so only the categories it creates get a role.
     pub(crate) fn last_category_id(conn: &Connection) -> CoreResult<i64> {
         Ok(
             conn.query_row("SELECT COALESCE(MAX(id), 0) FROM categories", [], |r| {
