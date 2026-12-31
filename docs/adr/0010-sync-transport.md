@@ -54,10 +54,18 @@ module compiled into the core behind a shared interface — the pattern of
   place: list → merge each peer that this state has not merged yet → write this
   device's snapshot. Snapshot format and merge stay `Vault::write_snapshot` and
   `Vault::merge_peer_snapshot`. A vault that never had an account writes
-  nothing. A peer with another key or a newer schema counts as unreadable and is
-  tried again after an update. What a client has to remember is one `SyncState`
+  nothing. Each run takes an optional remote key, for a vault key pasted from
+  another device. A peer that fails with `WrongKey` is merged with
+  `Vault::merge_other_vault` and that key when one is passed; without a key it
+  counts as unreadable. A peer with a newer schema also counts as unreadable and
+  is tried again after an update. What a client has to remember is one `SyncState`
   (merged and unreadable files by tag), handed in and returned with each run;
   the core keeps nothing between runs.
+- **The folder place also writes the transition file.** After the device
+  snapshot, it replaces `tresor.girocrab` only when that file is absent with no
+  iCloud placeholder, or when it is downloaded and its modification date equals
+  the value merged in this run. Other places do not write it. A failed transition
+  write does not fail the run.
 - **A place is a module of the core behind one small trait**: list, get, put,
   remove, plus waiting for files of other devices that are still being fetched.
   The trait and its file operations are not exported through UniFFI, so a client
