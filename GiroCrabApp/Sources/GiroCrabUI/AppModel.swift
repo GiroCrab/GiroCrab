@@ -29,6 +29,13 @@ public final class AppModel {
             if vault !== oldValue { visaPortalWriteGate = VisaPortalWriteGate() }
             vaultRevision &+= 1
             cancelOrderStart()  // a click that waits for the policy check was made for the vault before (also a restore)
+            // connection ids repeat across vaults: no fetch goes on with this vault's login
+            if vault !== oldValue, webLoginConnection?.connector == .quirion {
+                webLoginConnection = nil
+                // nor the logins queued behind it
+                syncGeneration &+= 1
+                resetSyncBatch()
+            }
             dropWaitingSync()   // so was one that waits for a sync
             selectionKpiTask?.cancel()
             selectionKpiTask = nil
@@ -239,6 +246,10 @@ public final class AppModel {
     /// Bar width of the category chart (#557); `.automatic` follows the global setting (months if that is automatic too).
     var categoryBarUnit: BalanceBarUnit = .automatic
     var advanziaWorkflow: AdvanziaWorkflow?
+    /// The fetch of the quirion login in `webLoginConnection`, with or without its window.
+    var quirionSession: QuirionSession?
+    /// Forgets the portal session after the stored user changed; the next fetch waits for it.
+    @ObservationIgnored var quirionSessionReset: Task<Void, Never>?
     var connections: [BankConnection] = [] {
         didSet {
             refreshDocumentsOff()
@@ -1022,6 +1033,8 @@ public final class AppModel {
     /// Not opened while the banking policy blocks this login (security lock).
     var webLoginConnection: BankConnection? {
         didSet {
+            // at once, not with the next view update: nothing it still delivers counts
+            if quirionSession?.connection.id != webLoginConnection?.id { quirionSession?.stop(); quirionSession = nil }
             if let c = webLoginConnection, let gate = bankingGate(for: c) {
                 // a portal login of "Alle Konten abrufen" whose sheet never opens: skipped,
                 // the batch goes on (no sheet, so no onDismiss would continue it)
@@ -1294,9 +1307,11 @@ public final class AppModel {
     @ObservationIgnored var fetchesEnding = 0
     /// A fetch and an order share one bank dialog (`activeChallenge`, `pollTask`), so only one of them runs.
     /// `startOrder` asks the first, `refusesFetch` the second: every start goes through one of the two.
-    /// Advanzia has a dialog of its own; it counts all the same.
+    /// Advanzia has a dialog of its own; it counts all the same. So does quirion: its window comes up
+    /// by itself and would cover the TAN prompt of the order.
     var fetchUsesBankDialog: Bool {
         syncingConnectionID != nil || fetchesStarting > 0 || syncRunActive || advanziaWorkflow?.usesBank == true
+            || webLoginConnection?.connector == .quirion
     }
     var orderUsesBankDialog: Bool { activeTransfer != nil || waitingOrderStart != nil || orderEnding }
     var syncQueue: [BankConnection] = []
@@ -1309,7 +1324,7 @@ public final class AppModel {
     /// registration …). Shown once the run is over; using one closes the window first.
     @ObservationIgnored var syncRunActions: [Int64: [(title: String, action: @MainActor () -> Void)]] = [:]
     /// Bookings a browser window of the run imported itself (FNZ), counted when it closes.
-    @ObservationIgnored var syncRunBrowserImports: [Int64: Int] = [:]
+    @ObservationIgnored var syncRunBrowserImports: [Int64: (imported: Int, note: String?)] = [:]
     /// Bumped by every sync start, cancel, skip and lock: a deferred step of
     /// an older one (e.g. the end of "Überspringen") checks it before acting.
     @ObservationIgnored var syncGeneration = 0

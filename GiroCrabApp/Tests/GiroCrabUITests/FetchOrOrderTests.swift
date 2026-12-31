@@ -309,6 +309,25 @@ final class FetchOrOrderTests: XCTestCase {
         XCTAssertTrue(orders.count == 1 && model.transferError == notice && model.transferCancelNotice == nil)
     }
 
+    /// quirion fetches without a window, which comes up by itself for a code: never over a TAN prompt.
+    func testAnOrderWaitsForTheEndOfAQuirionFetch() async throws {
+        let vault = try XCTUnwrap(model.vault)
+        let id = try vault.addBankConnection(connector: .quirion, displayName: "Test", loginName: "kunde")
+        let quirion = try XCTUnwrap(try vault.listBankConnections().first { $0.id == id })
+        model.orderEnding = true
+        model.requestFullSync(quirion)
+        XCTAssertTrue(model.webLoginConnection == nil && model.toast == AppModel.skippedByOrder, "nor the other way round")
+        model.orderEnding = false
+        model.webLoginConnection = quirion
+        fillTransfer()
+        model.startTransfer()
+        try await settle()
+        XCTAssertTrue(orders.isEmpty && model.transferError == notSent)
+        model.webLoginConnection = nil
+        model.startTransfer()
+        try await waitUntil("the order") { orders.count == 1 }
+    }
+
     /// Whatever sets the fetch going during the wait: the order asks again when it really starts.
     func testAnOrderAsksAgainAfterItsPolicyWait() async throws {
         fillTransfer()

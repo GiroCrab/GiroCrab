@@ -142,7 +142,8 @@ extension AppModel {
     private func requestSyncChecked(_ connection: BankConnection, selectedAccountID: Int64? = nil) {
         syncRun?.start(connection.id)
         // a new attempt: an import an earlier browser window reported does not count for it
-        syncRunBrowserImports[connection.id] = nil
+        // (a quirion fetch still open is only shown again)
+        if quirionSession?.connection.id != connection.id { syncRunBrowserImports[connection.id] = nil }
         // Bitcoin Core on a Mac without a node (the vault came over iCloud): not fetched here,
         // its balance comes from the Mac running the node
         if connection.connector == .bitcoinCore, !isDemo,
@@ -188,12 +189,15 @@ extension AppModel {
                 refuseScopedSync()
                 return
             }
+            // already fetched in the background: show its window
+            if webLoginConnection?.id == connection.id { quirionSession?.show(); return }
             // in "Alle Konten abrufen" closing the window goes on with the next login
             if syncRunActive {
                 portalBatchConnectionID = connection.id
                 portalBatchOpenedAt = Int64(Date().timeIntervalSince1970)
             }
             webLoginConnection = connection
+            updateQuirionSession()  // no view update sees the id change if a save just ended its fetch
             return
         }
         // Trade Republic: AWS WAF blocks raw logins – without a stored
@@ -567,6 +571,11 @@ extension AppModel {
     /// on with the next one (on the last one it ends the batch with its notice).
     func skipCurrentSync() {
         guard syncRunActive, promptedOrder == nil else { cancelSync(); return }
+        // a browser login without its window (quirion) has no bank dialog to end
+        if activeChallenge == nil, syncingConnectionID == nil, webLoginConnection != nil {
+            if quirionSession?.endAfterImport() != true { cancelWebLogin() }
+            return
+        }
         if let id = activeChallenge?.connection.id ?? syncingConnectionID {
             syncRun?.skip(id, reason: Self.skippedByUser)
             syncRunBrowserImports[id] = nil
@@ -599,10 +608,47 @@ extension AppModel {
     /// Reason for a login an order kept from being fetched; also the notice outside a run.
     static var skippedByOrder: String { String(localized: "Während eines Auftrags ist kein Abruf möglich. Bitte danach erneut abrufen.") }
 
+    /// The browser login whose window is shown: a quirion fetch only once it needs the user.
+    var presentedWebLogin: BankConnection? {
+        get {
+            guard let c = webLoginConnection, c.connector == .quirion else { return webLoginConnection }
+            return quirionSession?.connection.id == c.id && quirionSession?.hidden == false ? c : nil
+        }
+        set { webLoginConnection = newValue }
+    }
+
+    /// Starts the quirion fetch of `webLoginConnection`, whose `didSet` ends it.
+    func updateQuirionSession() {
+        guard let wanted = webLoginConnection, wanted.connector == .quirion, quirionSession == nil else { return }
+        let revision = vaultRevision
+        Task {
+            await quirionSessionReset?.value
+            // its own store: in a shared one the fetch could run in another login's session
+            let store = await portalDataStore(wanted)
+            guard vaultRevision == revision, webLoginConnection?.id == wanted.id, quirionSession == nil else { return }
+            quirionSession = QuirionSession(connection: wanted, model: self, dataStore: store)
+            quirionSession?.start()
+        }
+    }
+
+    /// The stored user of a quirion login changed: ends its fetch and forgets its portal session,
+    /// which the next one (it starts by itself) waits for.
+    func resetQuirionSession(_ connection: BankConnection) {
+        if webLoginConnection?.id == connection.id, quirionSession?.endAfterImport() != true { webLoginConnection = nil }
+        let store = portalStoreID(connection.id)
+        let earlier = quirionSessionReset
+        quirionSessionReset = Task {
+            await earlier?.value
+            await forgetPortalSession(connection, storeID: store)
+        }
+    }
+
     /// "Alle abbrechen": ends the running sync and closes whichever prompt of
     /// the batch is open (PIN, setup, browser login, TAN). The sync window stays
     /// with every login not yet fetched as skipped.
     func cancelAllSync() {
+        // bookings being stored count: ends right after
+        if quirionSession?.endAfterImport(wholeRun: true) == true { return }
         advanziaWorkflow?.cancel()
         setupRequest = nil
         portalBatchConnectionID = nil  // closing the window below must not go on with the batch
@@ -645,9 +691,8 @@ extension AppModel {
             resumeAfterScheduledSync()
             return
         }
-        if let id = connection?.id {
+        if let id = connection?.id, !finishBrowserImport(id) {
             syncRun?.skip(id, reason: Self.skippedByUser)
-            syncRunBrowserImports[id] = nil
         }
         syncNextInQueue()
     }
@@ -711,10 +756,10 @@ extension AppModel {
     }
 
     /// The browser window of a run's login imported it itself (FNZ): its row is done.
-    /// Counted when the window closes, which moves the run on.
-    func webLoginImportedInSyncRun(_ id: Int64, imported: Int) {
+    /// Counted when the window closes, which moves the run on. `note`: what is still missing.
+    func webLoginImportedInSyncRun(_ id: Int64, imported: Int, note: String? = nil) {
         guard syncRun?.status(of: id) == .running else { return }
-        syncRunBrowserImports[id] = imported
+        syncRunBrowserImports[id] = (imported, note)
     }
 
     /// A browser login of the run closed without a sync of its own: the run goes on. Only an
@@ -729,14 +774,20 @@ extension AppModel {
                   self.syncRun?.running?.connectionID == connection.id,
                   self.pendingLogin == nil, self.setupRequest == nil, self.activeChallenge == nil,
                   self.webLoginConnection == nil else { return }
-            if let imported = self.syncRunBrowserImports.removeValue(forKey: connection.id) {
-                self.syncRun?.finish(connection.id, imported: imported,
-                                     detail: String(localized: "Im Browser-Fenster abgerufen"))
-            } else {
+            if !self.finishBrowserImport(connection.id) {
                 self.syncRun?.skip(connection.id, reason: Self.browserClosed)
             }
             self.syncNextInQueue()
         }
+    }
+
+    /// Marks a login fetched whose browser window reported an import: its bookings are stored,
+    /// also when the rest was skipped. False without one.
+    private func finishBrowserImport(_ id: Int64) -> Bool {
+        guard let (imported, note) = syncRunBrowserImports.removeValue(forKey: id) else { return false }
+        syncRun?.finish(id, imported: imported,
+                        detail: [String(localized: "Im Browser-Fenster abgerufen"), note].compactMap { $0 }.joined(separator: " · "))
+        return true
     }
 
     /// Errors answered with a prompt (setup form, browser login, FinTS registration)
@@ -1263,6 +1314,8 @@ extension AppModel {
         // "Alle abbrechen": the window stays and shows the rest as skipped
         syncQueue = []
         let inRun = syncRunActive
+        // bookings its browser login already stored count
+        if let id = syncRun?.running?.connectionID { _ = finishBrowserImport(id) }
         syncRun?.skipRemaining(reason: Self.syncRunCancelled)
         syncRunBrowserImports = [:]
         // The bank dialog of a login given up before still closes: whoever ended it goes on after it.
@@ -1542,7 +1595,7 @@ extension AppModel {
     func syncRunPromptText(for id: Int64) -> String {
         if pendingLogin?.connection.id == id { return String(localized: "Anmeldung erforderlich") }
         if setupRequest?.connection.id == id { return String(localized: "Angaben fehlen") }
-        if webLoginConnection?.id == id { return String(localized: "Anmeldung im Browser-Fenster") }
+        if presentedWebLogin?.id == id { return String(localized: "Anmeldung im Browser-Fenster") }
         if let ch = activeChallenge, ch.connection.id == id {
             if ch.retrying { return ActiveChallenge.retryNotice }
             switch ch.challenge.kind {

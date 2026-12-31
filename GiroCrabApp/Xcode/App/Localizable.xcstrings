@@ -20250,6 +20250,17 @@
         }
       }
     },
+    "Fenster zeigen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show window"
+          }
+        }
+      }
+    },
     "Fernsehen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -22722,6 +22733,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "GiroCrab then fetches comdirect through the bank's own interface. This needs a client ID and client secret."
+          }
+        }
+      }
+    },
+    "GiroCrab speichert beide verschlüsselt, meldet Sie damit an und startet den Abruf. Einen Bestätigungscode geben Sie selbst ein." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GiroCrab stores both encrypted, signs you in with them and starts the fetch. You enter a verification code yourself."
           }
         }
       }
@@ -35741,6 +35763,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "PDF mailbox including archive"
+          }
+        }
+      }
+    },
+    "PDF-Postbox nicht vollständig abgerufen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PDF inbox not fully fetched"
           }
         }
       }
@@ -49007,6 +49040,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "quarterly"
+          }
+        }
+      }
+    },
+    "quirion wird abgerufen …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fetching quirion …"
           }
         }
       }

@@ -349,8 +349,8 @@ struct ConnectionEditSheet: View {
     /// Logins whose stored secret is a password, not a PIN.
     private var usesPassword: Bool { [.easybank, .alteLeipziger, .uberspace, .fordMoney, .opelDirektbank, .hanseaticBank, .kontist, .monefit, .finpension, .goAndGrow, .ayvensBank].contains(connection.connector) }
     private var isTR: Bool { connection.connector == .tradeRepublic }
-    /// Amex, Amazon Visa, Schwäbisch Hall, AirPlus and Commerzbank cards: portal credentials are
-    /// kept as vault secrets and filled into the login form of the portal window.
+    /// Amex, Amazon Visa, Schwäbisch Hall, AirPlus, Commerzbank cards and quirion: portal credentials
+    /// are kept as vault secrets and filled into the login form of the portal window.
     private var savesPortalLogin: Bool { AppModel.supportsStoredPortalLogin(connection.connector) }
     @State private var storePortalLogin = false
     @State private var portalUser = ""
@@ -538,24 +538,46 @@ struct ConnectionEditSheet: View {
                 // Browser-only portals keep their session cookies in the app's web
                 // store: offer to remove them like for the card portals above. For
                 // Edenred this revokes the remembered sign-in (SSO on edenred.io too).
-                if [.schwaebischHall, .edenred, .airPlus, .commerzbankCards].contains(connection.connector) {
+                if [.schwaebischHall, .edenred, .airPlus, .commerzbankCards, .quirion].contains(connection.connector) {
                     Section {
                         Button {
                             guard save() else { return }
-                            dismiss()
-                            model.webLoginConnection = model.connections.first { $0.id == connection.id } ?? connection
+                            // quirion: a changed account selection first, the fetch may start by itself
+                            let draft = selection, revision = model.vaultRevision
+                            Task { @MainActor in
+                                var saved = true
+                                if connection.connector == .quirion {
+                                    saved = await draft.saveIfChanged(model: model, connectionId: connection.id)
+                                }
+                                if saved {
+                                    dismiss()
+                                    // locked or switched meanwhile: the login is not this vault's
+                                    guard model.isUnlocked, model.vaultRevision == revision else { return }
+                                    let current = model.connections.first { $0.id == connection.id } ?? connection
+                                    if connection.connector == .quirion {
+                                        model.requestFullSync(current)  // fetches by itself: closes Einstellungen, not beside an order
+                                    } else {
+                                        model.webLoginConnection = current
+                                    }
+                                } else if let message = draft.error {
+                                    model.showError(String(localized: "Kontenauswahl nicht gespeichert"), message)
+                                }
+                            }
                         } label: { Label("Anmelden & Abrufen", systemImage: "safari") }
                             .buttonStyle(.borderedProminent)
+                            .disabled(selection.saving)
                         if savesPortalLogin {
                             Toggle("Anmeldedaten im Tresor speichern", isOn: $storePortalLogin)
                             if storePortalLogin {
-                                TextField(connection.connector == .airPlus ? "E-Mail" : "Benutzername", text: $portalUser)
+                                TextField(connection.connector == .schwaebischHall ? "Benutzername" : "E-Mail", text: $portalUser)
                                     .autocorrectionDisabled()
                                     .textContentType(.username)
                                     .sensitive()
                                 SecureField(status?.hasPin == true ? "Gespeichertes Passwort (leer = unverändert)" : "Passwort", text: $pin)
                                     .textContentType(.password)
-                                Text("GiroCrab trägt beide verschlüsselt gespeichert ins Anmeldeformular ein. „Anmelden“ und den Bestätigungscode bestätigen Sie selbst.")
+                                Text(connection.connector == .quirion
+                                    ? String(localized: "GiroCrab speichert beide verschlüsselt, meldet Sie damit an und startet den Abruf. Einen Bestätigungscode geben Sie selbst ein.")
+                                    : String(localized: "GiroCrab trägt beide verschlüsselt gespeichert ins Anmeldeformular ein. „Anmelden“ und den Bestätigungscode bestätigen Sie selbst."))
                                     .appFont(.caption).foregroundStyle(Theme.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
@@ -801,6 +823,7 @@ struct ConnectionEditSheet: View {
             .padding(14)
         }
         .macFrame(minWidth: 560, minHeight: 640)
+        .interactiveDismissDisabled(selection.saving)  // like "Abbrechen"
         .onAppear(perform: load)
         .onDisappear { capabilitiesCopiedTask?.cancel() }
         .task {
@@ -965,6 +988,7 @@ struct ConnectionEditSheet: View {
 
     private var cancelBtn: some View {
         Button(hasChanges ? "Abbrechen" : "Schließen", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+            .disabled(selection.saving)  // a fetch may start after it
     }
     private var saveBtn: some View {
         Button("Speichern") { saveAll() }
@@ -1212,10 +1236,12 @@ struct ConnectionEditSheet: View {
                     AppDefaults.store.set(true, forKey: disabledKey)
                     return false
                 }
-                if user != model.revealSetting(key), !model.setPortalLoginUser(connection.id, user) {
+                let userChanged = user != model.revealSetting(key)
+                if userChanged, !model.setPortalLoginUser(connection.id, user) {
                     AppDefaults.store.set(true, forKey: disabledKey)
                     return false
                 }
+                if userChanged, connection.connector == .quirion { model.resetQuirionSession(connection) }
                 AppDefaults.store.removeObject(forKey: disabledKey)
             }
         }

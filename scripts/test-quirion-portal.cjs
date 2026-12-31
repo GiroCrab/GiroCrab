@@ -112,3 +112,14 @@ test('invalid PDF responses are rejected', async()=>{
   await authenticate(w);
   await assert.rejects(w.__gcQuirion.pdf('doc-1'),/kein PDF/);
 });
+
+test('the time limit covers a response body that never ends', async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const w=page(async (url, {signal}={})=>url.endsWith('/user') && !signal ? response({}) : {ok:true,status:200,
+    json:()=>new Promise((_, reject)=>signal.addEventListener('abort', ()=>reject(new Error('aborted'))))});
+  await authenticate(w);
+  const fetched=assert.rejects(w.__gcQuirion.collect(), /aborted/);
+  await new Promise(r=>setImmediate(r));
+  t.mock.timers.tick(30000);
+  await fetched;
+});

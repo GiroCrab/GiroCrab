@@ -551,6 +551,9 @@ final class PortalCardsTests: XCTestCase {
         XCTAssertTrue(AppModel.supportsStoredPortalLogin(.schwaebischHall))
         XCTAssertTrue(AppModel.supportsStoredPortalLogin(.airPlus))
         XCTAssertTrue(AppModel.supportsStoredPortalLogin(.commerzbankCards))
+        XCTAssertTrue(AppModel.supportsStoredPortalLogin(.quirion))
+        // The stored login is filled on this host only (#3961).
+        XCTAssertEqual(ConnectorKind.quirion.portalURL?.host, "banking.quirion.de")
         XCTAssertFalse(AppModel.supportsStoredPortalLogin(.tradeRepublic))
         XCTAssertFalse(AppModel.supportsStoredPortalLogin(.edenred))
     }

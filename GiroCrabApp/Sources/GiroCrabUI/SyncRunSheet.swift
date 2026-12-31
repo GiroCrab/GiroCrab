@@ -51,7 +51,7 @@ struct SyncRunSheet: View {
                 if !Task.isCancelled { model.closeSyncRun() }
             }
             // Browser logins of the run (Trade Republic, FNZ, a bank asking for one) over the window.
-            .capturableSheet(item: Binding(get: { model.webLoginConnection },
+            .capturableSheet(item: Binding(get: { model.presentedWebLogin },
                                            set: { model.webLoginConnection = $0 })) { c in
                 WebLoginContent(connection: c).environment(model)
             }

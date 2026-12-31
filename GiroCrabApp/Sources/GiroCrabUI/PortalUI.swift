@@ -1457,7 +1457,12 @@ final class PortalBrowser {
         // The username events can replace the password element in a reactive form.
         if (pw && password && (!pw.isConnected || !vis(pw) || !editable(pw) || !signInForm(pw))) return false;
         // a password the user already typed stays; only its emptiness is checked
-        if (pw && password && pw.value === '') set(pw, password);
+        if (pw && password && pw.value === '') {
+          set(pw, password);
+          // only this field, untouched since, may be submitted (`submitFilledLogin`)
+          window.__gcFilledLogin = {user: user, field: loginUser, pw: pw, form: pw.form};
+          pw.addEventListener('input', function() { delete window.__gcFilledLogin; }, {once: true});
+        }
         return pw ? true : (!password && !!u);
         """
         let result = try? await webView.callAsyncJavaScript(js, arguments: ["user": user, "password": password,
@@ -1475,6 +1480,26 @@ final class PortalBrowser {
             return status == "code-filled" || status == "code-skipped"
         }
         return result as? Bool ?? false
+    }
+
+    /// Presses the submit button of a login form `fillLogin` put the stored password into.
+    /// False when it did not, the password was edited or the form replaced since, another user
+    /// name is in the form now, or there is not exactly one usable submit button. At most one click per filled form.
+    func submitFilledLogin(onlyHost: String) async -> Bool {
+        guard onPortal else { return false }
+        let js = Self.loginFieldsJS + """
+
+        var filled = window.__gcFilledLogin;
+        if (!filled || !pw || pw !== filled.pw || !pw.form || pw.form !== filled.form || !loginUser || loginUser !== filled.field || loginUser.value !== filled.user || pw.value === '') return false;
+        var buttons = Array.from(pw.form.querySelectorAll('button[type=submit], input[type=submit], button:not([type])'))
+          .filter(function(b) { return vis(b) && !b.disabled; });
+        if (buttons.length !== 1) return false;
+        delete window.__gcFilledLogin;
+        buttons[0].click();
+        return true;
+        """
+        return (try? await webView.callAsyncJavaScript(js, arguments: ["domains": domains.domains, "onlyHost": onlyHost],
+                                                       contentWorld: .defaultClient) as? Bool) ?? false
     }
 
     /// Switches the Amex portal to the card with these last digits; its responses get this label.
@@ -2771,6 +2796,21 @@ struct PortalWebSheet: View {
         return .fill(user: user, password: password)
     }
 
+    /// Privacy mode or a bug-report capture hides personal data right now.
+    static func redactedNow() -> Bool {
+        // the capture redaction live (`ReportRedactionState` mirrors it —
+        // the environment value in this running task is a snapshot of the
+        // first render), privacy mode fresh from its defaults switch, the
+        // launch options are static
+        let scope = (UserDefaults.standard.string(forKey: PrivacyMode.scopeKey))
+            .flatMap(PrivacyMode.Scope.init(rawValue:)) ?? PrivacyMode.defaultScope
+        return !ReportRedactionState.shared.current.isEmpty
+            || !LaunchOptions.current.redaction.isEmpty
+            || PrivacyMode.redaction(
+                enabled: UserDefaults.standard.bool(forKey: PrivacyMode.enabledKey),
+                scope: scope) != []
+    }
+
     /// Fills the stored user name and password into the portal's login form. True once
     /// done (filled, or the form holds another user's login), or when nothing is stored;
     /// false while the form is not there yet, the vault has not answered, or privacy
@@ -2785,19 +2825,6 @@ struct PortalWebSheet: View {
         // running task is a snapshot of the first render — privacy mode is re-read
         // from its defaults switch, before the vault read and after it (the read
         // can outlast the switch).
-        func redactedNow() -> Bool {
-            // the capture redaction live (`ReportRedactionState` mirrors it —
-            // the environment value in this running task is a snapshot of the
-            // first render), privacy mode fresh from its defaults switch, the
-            // launch options are static
-            let scope = (UserDefaults.standard.string(forKey: PrivacyMode.scopeKey))
-                .flatMap(PrivacyMode.Scope.init(rawValue:)) ?? PrivacyMode.defaultScope
-            return !ReportRedactionState.shared.current.isEmpty
-                || !LaunchOptions.current.redaction.isEmpty
-                || PrivacyMode.redaction(
-                    enabled: UserDefaults.standard.bool(forKey: PrivacyMode.enabledKey),
-                    scope: scope) != []
-        }
         guard !redactedNow() else { return false }
         let id = connection.id
         var answered = true
