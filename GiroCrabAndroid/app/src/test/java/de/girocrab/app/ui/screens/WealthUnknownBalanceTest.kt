@@ -73,6 +73,18 @@ class WealthUnknownBalanceTest {
     }
 
     @Test
+    fun `negative holdings stay in the depot sum`() {
+        val s = AppUiState(data = VaultSnapshot(
+            accounts = listOf(account("depot", kind = AccountKind.Depot, balanceCents = 99_999)),
+            holdings = listOf(
+                Holding("h1", "depot", "ETF", "DE0000000009", 1.0, 12_254, 0),
+                Holding("h2", "depot", "Short", "DE0000000017", 1.0, -1_250, 0),
+            ),
+        ))
+        assertEquals(11_004L, wealthBreakdown(s).depot)
+    }
+
+    @Test
     fun `archived unknown balances do not mark an active group total incomplete`() {
         val active = account("1", balanceCents = 50_000)
         val archivedUnknown = account("old", balanceUnknown = true, archived = true)

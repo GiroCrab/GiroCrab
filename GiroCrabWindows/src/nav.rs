@@ -1439,6 +1439,25 @@ mod tests {
     }
 
     #[test]
+    fn excluded_child_subtree_does_not_mark_parent_total_incomplete() {
+        let mut known = account(1, "Bekannt", "A", AccountKind::Checking, 500);
+        known.user_group_uuid = Some("p".into());
+        let mut unknown = account(2, "Unbekannt", "A", AccountKind::Checking, 0);
+        unknown.user_group_uuid = Some("c".into());
+        unknown.balance_unknown = true;
+        let groups = [
+            user_group("p", "Parent", None, 0, false, &[("EUR", 500)]),
+            user_group("c", "Child", Some("p"), 1, false, &[("EUR", 0)]),
+        ];
+        let accounts = [known, unknown];
+        let folded = HashSet::new();
+        let mut inp = input(&accounts, &[], &folded, GroupMode::Groups, "");
+        inp.user_groups = &groups;
+        let rows = build_with(&inp, &HashSet::new(), &money);
+        assert_eq!(group_amount(&rows, "Parent").as_deref(), Some("500 EUR"));
+    }
+
+    #[test]
     fn currency_less_account_reads_the_same_with_and_without_search() {
         let mut cash = account(1, "Kasse", "A", AccountKind::Cash, 100);
         cash.currency = String::new();
