@@ -210,7 +210,7 @@ fn weekday_prefixed_or_truncated_dates_are_refused_instead_of_skipped() {
 #[test]
 fn booking_rows_with_malformed_numeric_dates_are_refused_instead_of_skipped() {
     let loan = &parse_contracts(&clean(OVERVIEW)).unwrap()[0];
-    for bad_date in ["17112026", "17. 11. 2026"] {
+    for bad_date in ["17112026", "17. 11. 2026", "17. November 2026", "17 Nov 2026", "17–11–2026"] {
         let page = LOAN.replace(
             "<td>17.11.2026</td><td>18.11.2026</td><td>-20,15 EUR</td><td>Zinsen</td>",
             &format!("<td>{bad_date}</td><td></td><td>-20,15 EUR</td><td>Zinsen</td>"),

@@ -773,9 +773,10 @@ pub(super) fn repair_directions(conn: &rusqlite::Connection, connection_id: i64)
     for (id, direction, value, price) in repaired {
         conn.execute(
             "UPDATE security_transactions
-                SET direction = ?2, value_cents = ?3, price_cents = ?4, changed_ms = ?5
+                SET direction = ?2, value_cents = ?3, price_cents = ?4,
+                    changed_ms = next_version_stamp(changed_ms)
               WHERE id = ?1",
-            rusqlite::params![id, direction.as_str(), value, price, crate::dates::now_ms()],
+            rusqlite::params![id, direction.as_str(), value, price],
         )?;
     }
     Ok(())
@@ -1808,6 +1809,46 @@ impl Default for TradeRepublicConnector {
     }
 }
 
+/// Opening the connection has no limit of its own: a fetch that hangs there would never end, and
+/// no order could start beside it.
+const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+async fn open_socket(
+    req: tokio_tungstenite::tungstenite::handshake::client::Request,
+) -> CoreResult<
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+> {
+    let connect = tokio_tungstenite::connect_async_tls_with_config(
+        req,
+        None,
+        false,
+        super::http::ws_connector()?,
+    );
+    let answer = tokio::time::timeout(CONNECT_TIMEOUT, connect)
+        .await
+        .map_err(|_| CoreError::Network {
+            message: trf(
+                "Trade Republic hat auf „{0}“ nicht geantwortet.",
+                &[&"WebSocket"],
+            ),
+        })?;
+    let (ws, _) = answer.map_err(|e| {
+            let detail = match &e {
+                tokio_tungstenite::tungstenite::Error::Http(resp) => format!(
+                    "HTTP {} {}",
+                    resp.status(),
+                    resp.body().as_ref().map(|b| snippet(&crate::text::decode_bank_bytes(b))).unwrap_or_default()
+                ),
+                other => other.to_string(),
+            };
+            if detail.starts_with("HTTP 401") || detail.starts_with("HTTP 403") {
+                return CoreError::BrowserLoginRequired { message: trf("Trade-Republic-Sitzung abgelaufen ({0}). Bitte im Browser-Fenster neu anmelden.", &[&detail]) };
+            }
+            CoreError::Network { message: trf("WebSocket-Verbindung abgelehnt: {0}", &[&detail]) }
+        })?;
+    Ok(ws)
+}
+
 #[async_trait]
 impl BankConnector for TradeRepublicConnector {
     async fn begin(&mut self, ctx: &ConnectContext) -> CoreResult<Phase> {
@@ -1975,20 +2016,7 @@ impl BankConnector for TradeRepublicConnector {
             h.insert("Origin", HeaderValue::from_static(APP_ORIGIN));
             h.insert("User-Agent", HeaderValue::from_static(BROWSER_UA));
         }
-        let (mut ws, _) = tokio_tungstenite::connect_async_tls_with_config(req, None, false, super::http::ws_connector()?).await.map_err(|e| {
-            let detail = match &e {
-                tokio_tungstenite::tungstenite::Error::Http(resp) => format!(
-                    "HTTP {} {}",
-                    resp.status(),
-                    resp.body().as_ref().map(|b| snippet(&crate::text::decode_bank_bytes(b))).unwrap_or_default()
-                ),
-                other => other.to_string(),
-            };
-            if detail.starts_with("HTTP 401") || detail.starts_with("HTTP 403") {
-                return CoreError::BrowserLoginRequired { message: trf("Trade-Republic-Sitzung abgelaufen ({0}). Bitte im Browser-Fenster neu anmelden.", &[&detail]) };
-            }
-            CoreError::Network { message: trf("WebSocket-Verbindung abgelehnt: {0}", &[&detail]) }
-        })?;
+        let mut ws = open_socket(req).await?;
         let hello = json!({"locale": "de", "platformId": "webtrading", "platformVersion": "safari - 18.0.0", "clientId": "app.traderepublic.com", "clientVersion": "1.2.0"});
         ws.send(Message::text(format!("connect 31 {hello}")))
             .await
@@ -4089,6 +4117,21 @@ mod tests {
         let names = std::collections::HashMap::new();
         let holdings = fetch_portfolio(&mut ws, &mut sub_id, "", &names).await;
         (holdings, ws.sent)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_that_never_opens_ends_with_an_error() {
+        // takes the connection, never answers
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("wss://{}", silent.local_addr().unwrap());
+        let start = tokio::time::Instant::now();
+        let opening = open_socket(url.into_client_request().unwrap());
+        let error = tokio::time::timeout(std::time::Duration::from_secs(120), opening)
+            .await
+            .expect("has a limit of its own")
+            .unwrap_err();
+        assert!(error.to_string().contains("nicht geantwortet"), "{error}");
+        assert_eq!(start.elapsed().as_secs(), 30);
     }
 
     #[tokio::test(start_paused = true)]

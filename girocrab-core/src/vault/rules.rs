@@ -221,12 +221,13 @@ impl Vault {
         Ok(changed.len() as u32)
     }
 
-    /// Re-evaluates automatic assignments previously made by the edited rule.
+    /// Re-evaluates automatic assignments previously made by the edited rule. `stamp`: as an
+    /// edit of the bookings; a schema step leaves their stamps alone.
     pub(crate) fn refresh_rule_categories(
         conn: &Connection,
         rules: &[Rule],
         rule_id: i64,
-        category_ms: i64,
+        stamp: bool,
     ) -> CoreResult<HashSet<i64>> {
         let owned: HashSet<i64> = conn
             .prepare(&format!(
@@ -250,11 +251,11 @@ impl Vault {
         )?;
         let changed = Self::categorise_by_rules(conn, &category_rules, false, Some(&owned))?;
         // An explicit application supersedes older manual edits during sync.
-        if !changed.is_empty() {
+        if stamp && !changed.is_empty() {
             conn.execute(
-                "UPDATE transactions SET category_ms = MAX(category_ms, ?1)
-                 WHERE id IN (SELECT value FROM json_each(?2))",
-                params![category_ms, serde_json::to_string(&changed)?],
+                "UPDATE transactions SET category_ms = next_version_stamp(category_ms)
+                 WHERE id IN (SELECT value FROM json_each(?1))",
+                [serde_json::to_string(&changed)?],
             )?;
         }
         Ok(changed)
@@ -372,6 +373,9 @@ impl Vault {
         let tag_uuids = crate::tags::rule_tag_uuids(&tx, &rule.tag_ids)?;
         // 0 = no category (#580)
         let category = (rule.category_id != 0).then_some(rule.category_id);
+        if let Some(category) = category {
+            crate::planning::ensure_live_category(&tx, category)?;
+        }
         let kind = match rule.match_kind {
             MatchKind::Keyword => "keyword",
             MatchKind::Regex => "regex",
@@ -416,10 +420,11 @@ impl Vault {
         } else {
             tx.execute(
                 "UPDATE rules SET name=?1, category_id=?2, field=?3, match_kind=?4, pattern=?5, case_sensitive=?6, min_amount_cents=?7,
-                        max_amount_cents=?8, account_id=?9, priority=?10, enabled=?11, updated_ms=?13, tag_uuids=?14 WHERE id=?12",
+                        max_amount_cents=?8, account_id=?9, priority=?10, enabled=?11,
+                        updated_ms=next_version_stamp(updated_ms), tag_uuids=?13 WHERE id=?12",
                 params![rule.name, category, rule.field.as_str(), kind, rule.pattern, rule.case_sensitive as i64,
                         rule.min_amount_cents, rule.max_amount_cents, rule.account_ids.iter().min(), rule.priority, rule.enabled as i64, rule.id,
-                        crate::dates::now_ms(), tag_uuids],
+                        tag_uuids],
             )?;
             crate::rules::store_rule_accounts(&tx, rule.id, &rule.account_ids)?;
             rule.id
@@ -543,11 +548,10 @@ impl Vault {
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
         let rules = Self::load_rules(&tx)?;
-        let now = crate::dates::now_ms();
         let mut changed = if only_uncategorized {
             HashSet::new()
         } else {
-            Self::refresh_rule_categories(&tx, &rules, rule_id, now)?
+            Self::refresh_rule_categories(&tx, &rules, rule_id, true)?
         };
         let Some(index) = rules
             .iter()
@@ -616,10 +620,10 @@ impl Vault {
             }
             let mut update = tx.prepare(
                 "UPDATE transactions SET category_id = ?1, rule_id = ?2, category_source = 'rule',
-                 category_ms = MAX(category_ms, ?3) WHERE id = ?4",
+                 category_ms = next_version_stamp(category_ms) WHERE id = ?3",
             )?;
             for (id, category) in matching {
-                update.execute(params![category, rule_id, now, id])?;
+                update.execute(params![category, rule_id, id])?;
                 changed.insert(id);
             }
         }
@@ -777,6 +781,37 @@ mod expression_rule_tests {
         });
         assert!(err.is_err(), "unsupported field can't be saved");
         let _ = std::fs::remove_file(p);
+    }
+
+    /// Deleting a category deletes its rules: an editor still open must not save one for it.
+    #[test]
+    fn a_rule_never_names_a_deleted_category() {
+        let (_dir, v) = crate::test_support::open("rule-deleted-category");
+        let gone = v
+            .create_category("Test-Weg".into(), None, String::new(), String::new())
+            .unwrap();
+        let rule = Rule {
+            id: 0,
+            name: "Laden".into(),
+            category_id: gone,
+            field: RuleField::Any,
+            match_kind: MatchKind::Keyword,
+            pattern: "Laden".into(),
+            case_sensitive: false,
+            min_amount_cents: None,
+            max_amount_cents: None,
+            account_ids: Vec::new(),
+            priority: 0,
+            enabled: true,
+            match_count: 0,
+            tag_ids: Vec::new(),
+        };
+        let id = v.save_rule(rule.clone()).unwrap();
+        let before = v.list_rules().unwrap().len();
+        v.delete_category(gone).unwrap();
+        assert!(v.save_rule(rule.clone()).is_err(), "new rule");
+        assert!(v.save_rule(Rule { id, ..rule }).is_err(), "open editor");
+        assert_eq!(v.list_rules().unwrap().len(), before - 1);
     }
 }
 
@@ -1332,12 +1367,14 @@ mod apply_rule_tests {
             refresh_stamp > 250,
             "supersedes an older manual edit from another device"
         );
-        assert_eq!(stamp("fallback"), refresh_stamp);
+        // each booking its own stamp: the clock may move on between two of them
+        let fallback_stamp = stamp("fallback");
+        assert!(fallback_stamp > 250);
         assert_eq!(stamp("manual"), 200);
         assert_eq!(stamp("unrelated"), 200);
         assert_eq!(stamp("new-match"), new_match_stamp);
         assert_eq!(vault.apply_rule(1, false).unwrap(), 0);
-        assert_eq!(stamp("fallback"), refresh_stamp);
+        assert_eq!(stamp("fallback"), fallback_stamp);
         assert_eq!(stamp("new-match"), new_match_stamp);
 
         rule.enabled = false;

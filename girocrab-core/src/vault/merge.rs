@@ -6,6 +6,7 @@ use rusqlite::{Connection, params};
 use zeroize::Zeroizing;
 
 use super::Vault;
+use crate::app_log::{AppLogEvent, record_beside};
 use crate::error::{CoreError, CoreResult};
 use crate::secret::raw_key_sql;
 
@@ -48,6 +49,7 @@ impl Vault {
         // user groups and account fields (newest edit wins)
         st.groups_updated = crate::user_groups::merge_attached(&tx, &acc_map, &acc_inserted)?;
 
+        let noted_holds = crate::bank_balance::noted_holds(&tx)?;
         // before anything keys on a booking's external id (#3705)
         crate::sync_merge::align_reversal_ids(&tx, &acc_map)?;
 
@@ -85,6 +87,7 @@ impl Vault {
         // kind, owner, original amount (#2164) – after the values a new kind recomputes
         st.groups_updated += crate::sync_merge::merge_kind_owner_amount(&tx, &acc_map)?;
         st.groups_updated += crate::bank_balance::merge_attached(&tx, &acc_map)?;
+        crate::bank_balance::forget_changed_holds(&tx, &noted_holds)?;
         crate::planned::merge_attached(&tx, &acc_map)?;
         crate::asset_classification::store::merge_attached(&tx)?;
         crate::mandates::merge_attached(&tx, &acc_map)?;
@@ -95,6 +98,8 @@ impl Vault {
         crate::merchants::custom::merge_attached(&tx)?;
         // one device's category or loan link next to the other's split (#1662)
         crate::planning::enforce_split_rules(&tx)?;
+        // a login the merge brought back keeps its browser data and password
+        Self::keep_stores_in_use(&tx)?;
         let refund_changes: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM main.refund_links WHERE changed_ms > 0",
@@ -179,6 +184,7 @@ impl Vault {
             let has_notes =
                 crate::schema::has_column(&o, "main", "accounts", "note").unwrap_or(true);
             Self::migrate(&mut o)?;
+            crate::connectors::advanzia::rekey_gebuhrenfrei(&o)?;
             crate::sync_merge::fill_missing_uuids(&o)?;
             if !has_notes {
                 crate::user_groups::mark_old_build_notes(&o)?;
@@ -213,6 +219,13 @@ impl Vault {
         let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
         let mut stats = res?;
         stats.changes = conn.total_changes() - before;
+        if let Some(ms) = crate::clock::clock_off_ms() {
+            let minutes_ahead = ms / 60_000;
+            record_beside(
+                &self.path,
+                AppLogEvent::SyncedWithWrongClock { minutes_ahead },
+            );
+        }
         Ok(stats)
     }
 }
@@ -485,6 +498,15 @@ mod merge_tests {
                 b.merge_possible_duplicate(pair.bank.booking_id, pair.imported.booking_id, true)
                     .unwrap();
                 let kept = id_of(&b, "camt:P");
+                // builds from before step 65 stamped every field, also an untouched empty one
+                b.db()
+                    .unwrap()
+                    .execute(
+                        "UPDATE transactions SET category_ms = text_ms, note_ms = text_ms,
+                                checked_ms = text_ms WHERE id = ?1",
+                        [kept],
+                    )
+                    .unwrap();
                 if marks {
                     let category = {
                         let c = b.db().unwrap();

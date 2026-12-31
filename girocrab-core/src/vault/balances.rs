@@ -14,14 +14,15 @@
 //! pending bookings, only the account currency and, with an opening balance
 //! (#212), only bookings from its date on. Before that date the balance is
 //! unknown: those days get none. A card balance calculated by the connector
-//! has a date like a bank balance, but includes active holds (#3420).
+//! has a date like a bank balance, but includes active holds (#3420). So does a
+//! balance the fetch noted as one with holds (#4439).
 
 use std::collections::HashMap;
 
 use rusqlite::{Connection, params, params_from_iter};
 
 use super::PENDING_SQL;
-use crate::bank_balance::REPORTED_CARD_ZERO;
+use crate::bank_balance::{HOLDS_IN_BALANCE, REPORTED_CARD_ZERO};
 use crate::error::CoreError;
 use crate::models::{Booking, BookingBalance, DailyBalance};
 use crate::opening_balance::DERIVED_SQL;
@@ -37,6 +38,15 @@ fn counts_for_synced_balance_sql() -> String {
     format!("(NOT ({PENDING_SQL}) OR (a.kind = 'credit_card' AND a.card_balance_derived = 1))")
 }
 
+/// A hold the bank balance of its account already has in it, whatever the balance's date
+/// ([`HOLDS_IN_BALANCE`], #4439). Walking back takes it out on its day, moving forward must not
+/// add it again.
+fn hold_in_balance_sql() -> String {
+    format!(
+        "(t.external_id LIKE 'pending-hold-%' AND a.card_balance_derived = 0 AND {HOLDS_IN_BALANCE})"
+    )
+}
+
 /// SQL condition over `COUNTED_FROM`: booking `t` moves the balance of its account.
 /// Only bookings in the account's own currency (or empty currency) ever move its balance (#2335).
 pub(crate) fn counts_sql() -> String {
@@ -44,11 +54,12 @@ pub(crate) fn counts_sql() -> String {
         "((t.currency = '' OR upper(t.currency) = upper(a.currency))
           AND CASE WHEN {DERIVED_SQL}
                    THEN (o.opening_date IS NULL OR o.opening_date = '' OR t.booking_date >= o.opening_date)
-                   ELSE {} END
+                   ELSE ({} OR {}) END
           AND NOT (t.external_id LIKE 'pending-%' AND EXISTS (
               SELECT 1 FROM bank_connections c WHERE c.id = a.connection_id
                   AND c.connector = 'enablebanking:amazonvisa')))",
-        counts_for_synced_balance_sql()
+        counts_for_synced_balance_sql(),
+        hold_in_balance_sql()
     )
 }
 
@@ -87,6 +98,27 @@ pub(crate) fn booked_between(
             counts_for_synced_balance_sql()
         ),
         params![account_id, date, until],
+        |r| r.get(0),
+    )?)
+}
+
+/// The holds a balance has in it ([`hold_in_balance_sql`]) that are dated after `day`: like
+/// bookings the bank dates later, they are no part of that day's balance.
+pub(crate) fn holds_in_balance_after(
+    db: &Connection,
+    account_id: i64,
+    day: &str,
+) -> Result<i64, CoreError> {
+    Ok(db.query_row(
+        &format!(
+            "SELECT COALESCE(SUM(t.amount_cents), 0)
+               FROM transactions t JOIN accounts a ON a.id = t.account_id
+              WHERE t.account_id = ?1 AND t.booking_date >= date(?2, '+1 day')
+                AND t.deleted_ms IS NULL AND {}
+                AND (t.currency = '' OR upper(t.currency) = upper(a.currency))",
+            hold_in_balance_sql()
+        ),
+        params![account_id, day],
         |r| r.get(0),
     )?)
 }
@@ -160,6 +192,11 @@ pub(crate) fn sum_counted_per_account(
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// A card whose read zero is a genuine one, never shown as an open amount
+/// (`derives_open_card_balance`).
+const GENUINE_CARD_ZERO_SQL: &str = "EXISTS (SELECT 1 FROM bank_connections c
+     WHERE c.id = a.connection_id AND c.connector IN ('advanzia', 'advanzia:gebuhrenfrei', 'airplus'))";
+
 /// What the walk needs of one chosen account.
 struct Chosen {
     id: i64,
@@ -178,9 +215,10 @@ fn chosen(db: &Connection, ids: &[i64]) -> Result<Vec<Chosen>, CoreError> {
     let excluded = crate::user_groups::excluded_from_total(db)?;
     let mut stmt = db.prepare_cached(&format!(
         "SELECT a.id, a.kind = 'credit_card', a.currency = 'EUR', a.balance_cents, a.balance_date,
-                {DERIVED_SQL}, o.opening_cents IS NOT NULL,
+                {DERIVED_SQL},
                 CASE WHEN {DERIVED_SQL} THEN IFNULL(o.opening_date, '') ELSE '' END,
-                {IN_TOTAL_SQL}, a.user_group_uuid, a.card_balance_derived OR {REPORTED_CARD_ZERO}
+                {IN_TOTAL_SQL}, a.user_group_uuid,
+                a.card_balance_derived OR {REPORTED_CARD_ZERO} OR {GENUINE_CARD_ZERO_SQL}
            FROM accounts a
            LEFT JOIN opening_balances o ON o.account_id = a.id AND o.opening_cents IS NOT NULL
            LEFT JOIN user_groups g ON g.uuid = a.user_group_uuid AND g.deleted_ms IS NULL
@@ -188,14 +226,15 @@ fn chosen(db: &Connection, ids: &[i64]) -> Result<Vec<Chosen>, CoreError> {
             AND a.kind NOT IN ('brokerage', 'loan')"
     ))?;
     let single = ids.len() == 1;
+    let today = crate::dates::today_iso();
     let mut out = Vec::new();
     let mut rows = stmt.query([])?;
     while let Some(r) = rows.next()? {
         let id: i64 = r.get(0)?;
         let wanted = if ids.is_empty() {
-            r.get::<_, bool>(8)?
+            r.get::<_, bool>(7)?
                 && !r
-                    .get::<_, Option<String>>(9)?
+                    .get::<_, Option<String>>(8)?
                     .is_some_and(|g| excluded.contains(&g))
         } else {
             ids.contains(&id)
@@ -203,21 +242,24 @@ fn chosen(db: &Connection, ids: &[i64]) -> Result<Vec<Chosen>, CoreError> {
         if !wanted || !(single || r.get::<_, bool>(2)?) {
             continue;
         }
-        let (derived, has_opening, dated_card_balance): (bool, bool, bool) =
-            (r.get(5)?, r.get(6)?, r.get(10)?);
+        let (derived, dated_card_balance): (bool, bool) = (r.get(5)?, r.get(9)?);
         let mut balance: i64 = r.get(3)?;
-        // A dated zero (derived or reported) moves forward from its date below.
-        if r.get::<_, bool>(1)? && balance == 0 && !dated_card_balance && !(derived && has_opening)
-        {
-            balance = crate::connectors::card_open_balance(db, id)?.unwrap_or(0);
-        }
         if !derived {
-            balance += booked_after(db, id, &r.get::<_, String>(4)?)?;
+            let mut date: String = r.get(4)?;
+            // An unconfirmed zero stands for the open amount, as in `bank_balance_today`: it is
+            // the sum of the bookings up to today, only later ones move it (#4440). A dated
+            // zero (derived or reported) moves forward from its date.
+            if r.get::<_, bool>(1)? && balance == 0 && !dated_card_balance {
+                balance =
+                    crate::connectors::card_open_balance_until(db, id, Some(&today))?.unwrap_or(0);
+                date.clone_from(&today);
+            }
+            balance += booked_after(db, id, &date)?;
         }
         out.push(Chosen {
             id,
             balance,
-            opening: r.get(7)?,
+            opening: r.get(6)?,
         });
     }
     Ok(out)

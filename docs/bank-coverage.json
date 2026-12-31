@@ -249,6 +249,17 @@
       "testers_wanted": true
     },
     {
+      "id": "commerzbankcards",
+      "bank": "Commerzbank Firmenkartenportal (Business/Corporate Card)",
+      "adapter": "commerzbankcards",
+      "interface": "WebPortal",
+      "generic": false,
+      "active_maintainers": 0,
+      "active_testers": 0,
+      "maintainers_wanted": true,
+      "testers_wanted": true
+    },
+    {
       "id": "matrix:Consorsbank",
       "bank": "Consorsbank",
       "adapter": "fints",

@@ -17,6 +17,11 @@ fn path(p: &Path) -> String {
     p.to_string_lossy().to_string()
 }
 
+/// Where a backup or a restore keeps its working copy beside the vault at `vault`.
+fn working_copy(vault: &Path, kind: &str) -> String {
+    format!("{}.{kind}-7f3a9c52e1d8", path(vault))
+}
+
 /// A vault with demo data (accounts, bookings) under key `fill`.
 fn filled(fill: u8) -> (Arc<Vault>, PathBuf) {
     let p = temp_path("src");
@@ -720,9 +725,63 @@ fn writing_a_backup_leaves_the_vault_and_its_folder_alone() {
     assert!(src.write_backup(path(&nowhere), PASSWORD.into()).is_err());
     assert!(!nowhere.exists());
     for suffix in ["", "-journal", "-wal", "-shm"] {
-        let staging = format!("{}.backup{suffix}", path(&vault));
+        let staging = working_copy(&vault, "backup") + suffix;
         assert!(!Path::new(&staging).exists(), "{staging}");
     }
+}
+
+/// Backups someone keeps beside the vault as `<vault>.backup` and `<vault>.restore` survive
+/// another backup and a restore, and can be written there and restored from there.
+#[test]
+fn backups_beside_the_vault_stay_whatever_their_name() {
+    let (src, vault) = filled(1);
+    let expected = (account_names(&src), bookings(&src));
+    let beside = [".backup", ".restore"].map(|suffix| format!("{}{suffix}", path(&vault)));
+    for file in &beside {
+        src.write_backup(file.clone(), PASSWORD.into()).unwrap();
+        assert!(Path::new(file).exists(), "just written: {file}");
+    }
+    let contents = || beside.each_ref().map(|file| std::fs::read(file).unwrap());
+    let before = contents();
+
+    let other = temp_path("bak");
+    src.write_backup(path(&other), PASSWORD.into()).unwrap();
+    src.restore_backup(path(&other), PASSWORD.into()).unwrap();
+    for file in &beside {
+        src.restore_backup(file.clone(), PASSWORD.into()).unwrap();
+        assert_eq!((account_names(&src), bookings(&src)), expected);
+    }
+    drop(src);
+    Vault::open(path(&vault), vec![1; 32]).unwrap();
+    assert!(contents() == before);
+}
+
+/// The app was killed in the middle of a backup or a restore: the next one clears away the
+/// working copy, and so does opening the vault.
+#[test]
+fn a_working_copy_left_by_a_crash_goes_the_next_time() {
+    let (src, vault) = filled(1);
+    let leave = |kind: &str| -> Vec<String> {
+        let files = ["", "-journal"].map(|suffix| working_copy(&vault, kind) + suffix);
+        for file in &files {
+            std::fs::write(file, "half written").unwrap();
+        }
+        files.into()
+    };
+    let gone = |files: &[String]| files.iter().all(|file| !Path::new(file).exists());
+    let backup = temp_path("bak");
+
+    let left = leave("backup");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+    assert!(gone(&left), "backup");
+    let left = leave("restore");
+    src.restore_backup(path(&backup), PASSWORD.into()).unwrap();
+    assert!(gone(&left), "restore");
+
+    drop(src);
+    let left = [leave("backup"), leave("restore")].concat();
+    Vault::open(path(&vault), vec![1; 32]).unwrap();
+    assert!(gone(&left), "opening");
 }
 
 /// A key no login reads (`pin.conn.01`) must not stop the restore or land on a login.
@@ -846,4 +905,173 @@ fn a_backup_may_have_the_longest_name_the_file_system_takes() {
     std::fs::write(&from, b"new").unwrap();
     super::copy_private(&from.display().to_string(), &dest.display().to_string()).unwrap();
     assert_eq!(std::fs::read(&dest).unwrap(), b"new");
+}
+
+// #4049: the backup is brought up to date before it replaces anything
+
+/// The backup at `file` as an older app wrote it, with a row its migration refuses.
+fn make_unmigratable(file: &Path) {
+    let c = Connection::open(file).unwrap();
+    c.pragma_update(None, "key", PASSWORD).unwrap();
+    c.execute_batch(&format!(
+        "PRAGMA foreign_keys = OFF;
+         INSERT INTO accounts(group_id, name) VALUES (999, 'Waise');
+         PRAGMA user_version = {};",
+        SCHEMA_VERSION - 1
+    ))
+    .unwrap();
+}
+
+fn account_names(v: &Vault) -> Vec<String> {
+    let db = v.db().unwrap();
+    let mut stmt = db.prepare("SELECT name FROM accounts ORDER BY id").unwrap();
+    let names = stmt.query_map([], |r| r.get(0)).unwrap();
+    names.collect::<Result<_, _>>().unwrap()
+}
+
+#[test]
+fn a_backup_that_cannot_be_migrated_leaves_the_vault_as_it_was() {
+    let src = Vault::open(path(&temp_path("src")), vec![1; 32]).unwrap();
+    let backup = temp_path("bak");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+    make_unmigratable(&backup);
+
+    let (dst, dst_path) = filled(2);
+    dst.create_tag("Urlaub".into(), String::new()).unwrap();
+    let before = (account_names(&dst), bookings(&dst));
+    assert!(before.1 > 0);
+    dst.restore_backup(path(&backup), PASSWORD.into())
+        .unwrap_err();
+    assert_eq!((account_names(&dst), bookings(&dst)), before);
+
+    // on the disk too: the app starts with the same data
+    drop(dst);
+    let dst = Vault::open(path(&dst_path), vec![2; 32]).unwrap();
+    assert_eq!((account_names(&dst), bookings(&dst)), before);
+    assert!(dst.list_tags().unwrap().iter().any(|t| t.name == "Urlaub"));
+    assert!(!Path::new(&working_copy(&dst_path, "restore")).exists());
+}
+
+#[test]
+fn a_replacement_that_breaks_off_leaves_the_vault_as_it_was() {
+    let (src, _) = filled(1);
+    let backup = temp_path("bak");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+
+    let dst_path = temp_path("dest");
+    let dst = Vault::open(path(&dst_path), vec![2; 32]).unwrap();
+    dst.create_tag("Urlaub".into(), String::new()).unwrap();
+    // no room for the larger backup, like a full disk
+    dst.db()
+        .unwrap()
+        .query_row("PRAGMA max_page_count = 1", [], |_| Ok(()))
+        .unwrap();
+    let before = dst.change_count();
+    dst.restore_backup(path(&backup), "falsches-passwort".into())
+        .unwrap_err();
+    assert_eq!(dst.change_count(), before);
+    dst.restore_backup(path(&backup), PASSWORD.into())
+        .unwrap_err();
+    assert_eq!(dst.account_count().unwrap(), 0);
+    // nothing for automatic sync to publish
+    assert_eq!(dst.change_count(), before);
+
+    drop(dst);
+    let dst = Vault::open(path(&dst_path), vec![2; 32]).unwrap();
+    assert_eq!(dst.account_count().unwrap(), 0);
+    assert_eq!(dst.list_tags().unwrap()[0].name, "Urlaub");
+}
+
+/// Nothing invalidates the lists kept in memory then: the copy must be rolled back in full,
+/// also the pages it already wrote to the file.
+#[test]
+fn what_is_kept_in_memory_stays_right_after_a_broken_off_replacement() {
+    let (src, _) = filled(1);
+    let big = "INSERT INTO booking_documents(pdf_bytes) VALUES (randomblob(4000000))";
+    src.db().unwrap().execute(big, []).unwrap();
+    let backup = temp_path("bak");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+
+    let (dst, dst_path) = filled(2);
+    let read = |dst: &Vault| {
+        let recipients = dst.list_known_recipients(String::new()).unwrap();
+        (account_names(dst), bookings(dst), recipients.len())
+    };
+    {
+        // room for some pages more than the vault has, and hardly any in memory
+        let db = dst.db().unwrap();
+        db.execute_batch("PRAGMA cache_size = 5; UPDATE accounts SET name = 'Eigenes'")
+            .unwrap();
+        let pages: i64 = db.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap();
+        db.query_row(
+            &format!("PRAGMA max_page_count = {}", pages + 20),
+            [],
+            |_| Ok(()),
+        )
+        .unwrap();
+    }
+    let before = read(&dst);
+    let kept = dst.recipients.current().unwrap();
+    dst.restore_backup(path(&backup), PASSWORD.into())
+        .unwrap_err();
+    assert_eq!(read(&dst), before);
+    assert!(Arc::ptr_eq(&kept, &dst.recipients.current().unwrap()));
+
+    // and so does the file
+    drop(dst);
+    let dst = Vault::open(path(&dst_path), vec![2; 32]).unwrap();
+    assert_eq!(read(&dst), before);
+}
+
+#[test]
+fn a_backup_of_an_older_app_is_migrated_and_counts_as_a_change() {
+    let old = temp_path("old");
+    std::fs::copy(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/vault-v37.girocrab"
+        ),
+        &old,
+    )
+    .unwrap();
+    let backup = temp_path("bak");
+    let c = Connection::open(&old).unwrap();
+    Vault::apply_key(&c, &[0x47; 32]).unwrap();
+    c.execute(
+        "ATTACH DATABASE ?1 AS bak KEY ?2",
+        [&path(&backup), PASSWORD],
+    )
+    .unwrap();
+    Vault::export_at_once(&c, "SELECT sqlcipher_export('bak')").unwrap();
+    c.execute_batch("PRAGMA bak.user_version = 37; DETACH DATABASE bak")
+        .unwrap();
+    let count = |table: &str| -> i64 {
+        let sql = format!("SELECT count(*) FROM {table}");
+        c.query_row(&sql, [], |r| r.get(0)).unwrap()
+    };
+
+    let (dst, dst_path) = filled(2);
+    let before = dst.change_count();
+    dst.restore_backup(path(&backup), PASSWORD.into()).unwrap();
+    // the app notices the replaced data and hands it to the other devices
+    assert!(dst.change_count() > before);
+    let check = |v: &Vault| {
+        assert_eq!(v.account_count().unwrap() as i64, count("accounts"));
+        assert_eq!(bookings(v), count("transactions"));
+        let db = v.db().unwrap();
+        let pragma = |name: &str| -> String {
+            db.query_row(
+                &format!("SELECT CAST({name} AS TEXT) FROM pragma_{name}"),
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(pragma("user_version"), SCHEMA_VERSION.to_string());
+        assert_eq!(pragma("journal_mode"), "wal");
+        assert_eq!(pragma("foreign_keys"), "1");
+    };
+    check(&dst);
+    drop(dst);
+    check(&Vault::open(path(&dst_path), vec![2; 32]).unwrap());
 }

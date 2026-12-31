@@ -193,7 +193,7 @@ pub(crate) fn refresh_all(conn: &Connection) -> CoreResult<()> {
     Ok(())
 }
 
-/// Stores (or clears with `None`) the opening balance, stamped now.
+/// Stores (or clears with `None`) the opening balance, stamped as an edit.
 pub(crate) fn store(
     conn: &Connection,
     account_id: i64,
@@ -203,7 +203,8 @@ pub(crate) fn store(
     conn.execute(
         "INSERT INTO opening_balances(account_id, opening_date, opening_cents, updated_ms)
          VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT(account_id) DO UPDATE SET opening_date = ?2, opening_cents = ?3, updated_ms = ?4",
+         ON CONFLICT(account_id) DO UPDATE SET opening_date = ?2, opening_cents = ?3,
+             updated_ms = next_version_stamp(opening_balances.updated_ms)",
         params![account_id, date, cents, crate::dates::now_ms()],
     )?;
     Ok(())
@@ -246,7 +247,11 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
                     "INSERT INTO opening_balances(account_id, opening_date, opening_cents, updated_ms)
                      VALUES (?1, ?2, ?3, ?4)
                      ON CONFLICT(account_id) DO UPDATE SET opening_date = ?2, opening_cents = ?3, updated_ms = ?4
-                      WHERE excluded.updated_ms > opening_balances.updated_ms",
+                      -- equal stamps (two edits after the same one): the larger value, on every device
+                      WHERE (excluded.updated_ms, excluded.opening_cents IS NOT NULL,
+                             IFNULL(excluded.opening_cents, 0), excluded.opening_date)
+                          > (opening_balances.updated_ms, opening_balances.opening_cents IS NOT NULL,
+                             IFNULL(opening_balances.opening_cents, 0), opening_balances.opening_date)",
                     params![id, date, cents, ms],
                 )?;
                 // a newer removal from the other vault: back to the booking sum

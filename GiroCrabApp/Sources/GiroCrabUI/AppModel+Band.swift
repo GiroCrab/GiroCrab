@@ -36,7 +36,7 @@ extension AppModel {
                let used = a.usedCreditForDisplay(enabled: showUsedCredit) {
                 return BandFigure(value: Money.format(used, currency: a.currency), caption: String(localized: "Verbraucht"))
             }
-            let currency = isOrderSelection ? orderSelectionCurrency ?? balanceCurrency : balanceCurrency
+            let currency = isOrderSelection ? orderSelectionCurrency ?? headerCurrency : headerCurrency
             return BandFigure(value: Money.format(balance.cents, currency: currency), caption: balance.label)
         }
         return filteredAccountsBandFigure(showUsedCredit: showUsedCredit)
@@ -72,9 +72,8 @@ extension AppModel {
     /// A group, „Alle Konten“ or a category narrowed to single accounts (#357, #406): the total of
     /// exactly those, in the primary currency only (#569).
     private func filteredAccountsBandFigure(showUsedCredit: Set<Int64>) -> BandFigure? {
-        let chosen = Set(categoryAccountIDs)
-        guard !chosen.isEmpty else { return nil }
-        let cents: Int64
+        guard !categoryAccountIDs.isEmpty else { return nil }
+        let cents: Int64, currency: String
         switch shownSelection {
         case .category(let id):
             // The category sums count splits and neutral bookings. They are independent of
@@ -87,16 +86,11 @@ extension AppModel {
             let query = CategorySumQuery(from: from, to: to, filter: filter)
             guard categoriesRequest?.perCategory[id] == query else { return nil }
             cents = category.totalCents
-        case .group, .bank, .userGroup, .accounts, .allAccounts:
-            let accounts = allAccounts.filter { chosen.contains($0.id) && $0.currency == balanceCurrency }
-            guard !accounts.contains(where: { $0.balanceUnknown }) else {
-                return BandFigure(value: "—", caption: String(localized: "Saldo unbekannt"))
-            }
-            let booked = accounts.reduce(Int64(0)) { $0 + $1.balanceCents }
-            cents = UsedCreditDisplay.adjust(booked, currency: balanceCurrency, accounts: accounts, enabled: showUsedCredit)
-        default: return nil
+        default:
+            guard let total = filteredHeaderTotal(showUsedCredit: showUsedCredit) else { return nil }
+            (cents, currency) = total
         }
-        return BandFigure(value: Money.format(cents, currency: balanceCurrency), caption: String(localized: "Summe ausgewählter Konten"))
+        return BandFigure(value: Money.format(cents, currency: currency), caption: String(localized: "Summe ausgewählter Konten"))
     }
 
     /// „Eingänge … · Ausgänge …“ of the new bookings (euro only, #569); nil until all of them are loaded.

@@ -264,6 +264,14 @@ pub fn refresh_sidebar(win: &MainWindow, vault: &Arc<Vault>) {
     });
 }
 
+/// After an edit of the mandates: the count in the sidebar and, if shown, the "Lastschriften" page.
+pub fn mandates_changed(win: &MainWindow, vault: &Arc<Vault>) {
+    refresh_sidebar(win, vault);
+    if with_state(|st| st.target) == Target::Mandates {
+        apply_view(win, vault);
+    }
+}
+
 /// Takes a fresh read; a failed one keeps the last good value (a successful empty read still
 /// replaces it) and records the first error (CodeRabbit #1855).
 fn keep<T>(slot: &mut T, read: Result<T, String>, failed: &mut Option<String>) {

@@ -267,17 +267,6 @@ struct WealthSlice: Identifiable, Equatable {
     let cents: Int64
     let color: Color
     var personal = false
-
-    /// Charts returns a value on the cumulative positive-value scale, not a sector index.
-    static func id(at value: Double, in slices: [Self]) -> String? {
-        guard value.isFinite, value >= 0 else { return nil }
-        var end = 0.0
-        for slice in slices where slice.cents > 0 {
-            end += Double(slice.cents)
-            if value < end { return slice.id }
-        }
-        return nil
-    }
 }
 
 enum WealthPalette {
@@ -305,7 +294,7 @@ struct WealthScopePicker: View {
         Picker("Ansicht", selection: selection) {
             ForEach(WealthScope.allCases) { Text($0.title).tag($0) }
         }
-        .pickerStyle(.segmented)
+        .modifier(ToolbarPickerStyle())
         .labelsHidden()
         .fixedSize()
         #endif
@@ -450,7 +439,7 @@ struct WealthView: View {
         activeSnapshot?.lacksAllGrossData(summary, assets: assets, owner: owner, scope: scope, tangibleIds: tangibleAccountIds) ?? false
     }
     @State private var coverageShown = false
-    /// Year of the distributions page (nil: every year); its own, not the depot period.
+    /// Year of the distributions page (nil: every year), at first the running one; its own, not the depot period.
     @State private var distributionYear: Int? = DistributionData.year(of: Date())
     @State private var distributionState = DistributionsState()
 
@@ -553,11 +542,11 @@ struct WealthView: View {
         }
     }
 
-    /// The chart filters only while visible and its selected class still exists.
+    /// The class filter in effect: the chart filters only while it is visible and draws a slice for the class.
     private func activeFilter(_ d: Derived) -> String {
-        guard showsDiagrams,
-              d.classRows.contains(where: { $0.group(by: grouping).key == classFilter }) else { return "all" }
-        return classFilter
+        guard showsDiagrams, classMode, classFilter != "all" else { return "all" }
+        return DepotComposition.effective(classFilter, among: sharedHoldingsScope
+            ? DepotComposition.groups(heldAssets(d), mode: compositionMode.wrappedValue) : compositionSlices(d.summary, d))
     }
 
     var body: some View {
@@ -640,9 +629,9 @@ struct WealthView: View {
         #if os(macOS)
         .onDisappear { unwatchEscapeKey() }
         #endif
-        .onChange(of: scope) { classFilter = "all" }
-        .onChange(of: ownerFilter) { classFilter = "all" }
-        .onChange(of: storedGrouping) { classFilter = "all" }
+        .onChange(of: scope) { (classFilter, compositionFilter) = ("all", nil) }
+        .onChange(of: ownerFilter) { (classFilter, compositionFilter) = ("all", nil) }
+        .onChange(of: storedGrouping) { (classFilter, compositionFilter) = ("all", nil) }
         .onChange(of: cashGrouping) { classFilter = "all" }
         .onChange(of: hideDirectProperty) { classFilter = "all" }
         // "Nur Summe" has no series to pick: a picked one is lifted
@@ -714,7 +703,7 @@ struct WealthView: View {
                     .opacity(staleOpacity)
             }
             if showsBreakdown, scope == .tangibles {
-                tangiblesTable(s, totalInBand: bandTotal(s, d))
+                tangiblesTable(s, d, totalInBand: bandTotal(s, d))
                     .opacity(staleOpacity)
             }
         }
@@ -1507,20 +1496,24 @@ struct WealthView: View {
         return out
     }
 
+    /// What the card of "Alles" and "Cash" draws.
+    private func compositionSlices(_ s: WealthSummary, _ d: Derived) -> [DepotSlice] {
+        // Only the cash tab "Nach Konto" names single accounts, and account names are personal.
+        // The names of account kinds are not (Cash never has a class view, so `classMode` is no factor).
+        let personal = scope == .cash && grouping == .account
+        return slices(s, d).slices.filter { $0.cents > 0 && !(classMode && hideUnclassifiedInChart && $0.id == Self.unclassifiedKey) }.map {
+            DepotSlice(id: $0.id, label: $0.label, cents: $0.cents, count: 1, color: $0.color,
+                       unclassified: classMode && $0.id == Self.unclassifiedKey, personal: personal, memberKeys: [$0.id])
+        }
+    }
+
     /// "Alles" and "Cash": the same card as the depot and Sachwerte, drawn from the tab's slices. A click
     /// on a slice is the tab's filter (`classFilter`).
     private func compositionCard(_ s: WealthSummary, _ d: Derived) -> some View {
         let (title, allParts) = slices(s, d)
-        let parts = classMode && hideUnclassifiedInChart ? allParts.filter { $0.id != Self.unclassifiedKey } : allParts
-        // Only the cash tab "Nach Konto" names single accounts, and account names are personal.
-        // The names of account kinds are not (Cash never has a class view, so `classMode` is no factor).
-        let personal = scope == .cash && grouping == .account
-        let depotSlices = parts.filter { $0.cents > 0 }.map {
-            DepotSlice(id: $0.id, label: $0.label, cents: $0.cents, count: 1, color: $0.color,
-                       unclassified: classMode && $0.id == Self.unclassifiedKey, personal: personal, memberKeys: [$0.id])
-        }
+        let depotSlices = compositionSlices(s, d)
         let filter = Binding<Set<String>?>(
-            get: { parts.contains { $0.id == classFilter } ? [classFilter] : nil },
+            get: { depotSlices.contains { $0.id == classFilter } ? [classFilter] : nil },
             set: { classFilter = $0?.first ?? "all" })
         return SliceCompositionCard(
             slices: depotSlices, currency: "EUR", foldsRing: !classMode, filter: filter,
@@ -1797,6 +1790,11 @@ struct WealthView: View {
         }
     }
 
+    /// What the tables show of the card's filter; by class the cards below them filter instead.
+    private func tableFilter(_ d: Derived) -> Set<String>? {
+        showsDiagrams && !classMode ? DepotComposition.effective(compositionFilter, in: heldAssets(d)) : nil
+    }
+
     /// The click filter of the composition card. By position it filters the table (`compositionFilter`); by class or
     /// instrument the class cards below read `classFilter`, so the click is translated to that class and back.
     private func compositionFilterBinding(_ d: Derived) -> Binding<Set<String>?> {
@@ -1847,12 +1845,12 @@ struct WealthView: View {
         WealthSecuritiesTable(
             positions: WealthSnapshotViewData.securitiesPositions(depots: d.summary.depots, assets: d.selection.assets, snapshot: activeSnapshot),
             depots: d.summary.depots, assets: d.selection.assets, sort: $positionsSort,
-            historical: activeSnapshot != nil, compositionFilter: showsDiagrams ? compositionFilter : nil, wide: wide, onClassify: { editingClassification = $0 })
+            historical: activeSnapshot != nil, compositionFilter: tableFilter(d), wide: wide, onClassify: { editingClassification = $0 })
     }
 
     /// Held Sachwerte in the same table; a click opens the account with the item selected, a double click the editor.
     @ViewBuilder
-    private func tangiblesTable(_ s: WealthSummary, totalInBand: Int64?) -> some View {
+    private func tangiblesTable(_ s: WealthSummary, _ d: Derived, totalInBand: Int64?) -> some View {
         let items = tangibleRows(s).map(\.item)
         let positions = TangiblePositions.positions(items: items, classified: effectiveClassified.values.flatMap { $0 },
                                                     unvalued: activeSnapshot?.unvaluedTangibleItemIds ?? [])
@@ -1860,7 +1858,7 @@ struct WealthView: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Positionen der Sachwerte").appFont(.headline)
                 DepotPositionsTable(
-                    positions: DepotPosition.sorted(DepotPosition.filtered(positions, keys: showsDiagrams ? compositionFilter : nil), by: positionsSort), totalCount: positions.count, sort: $positionsSort,
+                    positions: DepotPosition.sorted(DepotPosition.filtered(positions, keys: tableFilter(d)), by: positionsSort), totalCount: positions.count, sort: $positionsSort,
                     wide: wide, currency: "EUR", onClassify: { editingClassification = $0 },
                     copyAll: { model.copyHoldings(positions.map(\.clipboardLine).joined(separator: "\n")) },
                     notesCalculatedGain: false, countInBand: items.count, totalValueInBand: totalInBand,

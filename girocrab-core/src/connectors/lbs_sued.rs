@@ -306,7 +306,12 @@ fn parse_bookings(
             };
             // A date fragment in any cell (not just the first) means a booking row whose
             // date moved; skipping it would silently drop bookings.
-            if date_like || row.iter().any(|cell| DATE_FRAGMENT.is_match(cell)) {
+            // A four-cell row with a parseable amount is booking-shaped even when its
+            // first cell uses a month name or an en dash (`17. November 2026`, `17–11–2026`).
+            if date_like
+                || row.iter().any(|cell| DATE_FRAGMENT.is_match(cell))
+                || (row.len() == 4 && html::parse_amount(&row[2]).is_some())
+            {
                 return Err(page_changed());
             }
             continue;

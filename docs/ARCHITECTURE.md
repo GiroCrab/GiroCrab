@@ -87,8 +87,10 @@ and `migrate` runs the missing ones in a single transaction.
 | 80 | track inherited Advanzia categories and explicit clears on holds independently of rule results (#3355) |
 | 81 | No table change: marks vaults that can hold counter-booking rules (#3510), so builds that would read one as a keyword rule refuse to open or merge them |
 | 82 | `transaction_splits.tags_ms`: edit stamp of one part's tags (#2773); NULL = the booking's `tags_ms` |
-| 83 | explicit unknown balance on newly created accounts: `accounts.balance_unknown` (0 = known/preserved, 1 = no balance was ever reported) |
-| 84+ | future changes; the tables of securities depots are described in `docs/DEPOT_DATENMODELL.md` |
+| 83 | `hidden_part_tags`: tags and edit stamp of entries a booking does not show at the moment (removed parts; the whole booking while it is split), so a merge in any order still knows them (#3974) |
+| 84 | `mandate_deletions.last_collected` and `collected_ms` (the deletion it belongs to): a deleted mandate that a merge brings back is still known as collected |
+| 85 | explicit unknown balance on newly created accounts: `accounts.balance_unknown` (0 = known/preserved, 1 = no balance was ever reported) |
+| 86+ | future changes; the tables of securities depots are described in `docs/DEPOT_DATENMODELL.md` |
 
 **Changing the schema**
 

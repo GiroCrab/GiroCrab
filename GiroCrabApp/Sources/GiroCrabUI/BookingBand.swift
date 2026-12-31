@@ -40,7 +40,7 @@ extension StreamHeaderCard {
             } else if let extra = figure?.extra {
                 Text(extra).sensitive(.amounts)
             } else if let overall = model.displayHeaderOverallTotal(showUsedCredit: usedCreditIDs) {
-                OverallTotalLine(cents: overall, currency: model.balanceCurrency, stacked: false)
+                OverallTotalLine(cents: overall.cents, currency: overall.currency, stacked: false)
             }
         }
     }
@@ -84,9 +84,12 @@ extension StreamHeaderCard {
 
     /// Other currencies of the selection, never summed into the band's figure (#569).
     private var otherCurrencies: (values: [(currency: String, cents: Int64)], orders: Bool) {
+        // the figure is what is invested each month, not a sum of the bookings
+        if model.showsInvestmentDashboard { return ([], false) }
         if case .category = model.shownSelection, !model.categoryOtherCurrencies.isEmpty {
             return (model.categoryOtherCurrencies.map { ($0.currency, $0.cents) }, false)
         }
+        if case .categories = model.shownSelection { return (model.page?.netOtherCurrencies.map { ($0.currency, $0.cents) } ?? [], false) }
         if model.isOrderSelection { return (model.orderSelectionExtraCurrencies, true) }
         if account == nil, let split = model.displayHeaderTotalSplit(showUsedCredit: usedCreditIDs) { return (split.others.map { ($0.currency, $0.cents) }, false) }
         return ([], false)
@@ -105,9 +108,12 @@ extension StreamHeaderCard {
             VStack(alignment: .leading, spacing: 4) {
                 if let sync {
                     // Like the single account's fetch time: how recently accounts were fetched is personal.
-                    Text(sync.text)
-                        .sensitive()
-                        .help(redaction.masking(sync.help ?? ""))
+                    // Redrawn every minute, or the text would keep its age until something else changes (#4295).
+                    TimelineView(.everyMinute) { _ in
+                        Text(model.headerSyncText?.text ?? sync.text)
+                            .sensitive()
+                            .help(redaction.masking(sync.help ?? ""))
+                    }
                 }
                 if let cardIdentity { accountIdentityLine(cardIdentity) }
                 if let credit {

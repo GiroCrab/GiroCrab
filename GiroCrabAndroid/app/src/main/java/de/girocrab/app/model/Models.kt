@@ -106,6 +106,10 @@ data class BankConnection(
     val lastSyncUnix: Long? = null,
     /** Alle Konten dieses Zugangs sind archiviert. */
     val allAccountsArchived: Boolean = false,
+    /** Whether this connector offers automatic document/statement fetching. */
+    val documentsFetchSupported: Boolean = false,
+    /** Stored preference for automatic document fetching; default is on. */
+    val documentsFetchEnabled: Boolean = true,
 )
 
 /**
@@ -791,6 +795,19 @@ data class DirectDebitMandate(
     val nextSequence: String,
 )
 
+/** 4.7: result of refreshing crypto prices (`Vault::refresh_crypto_prices`). */
+data class CryptoRefreshResult(val updated: Int, val unknown: List<String>, val error: String?)
+
+/** 4.7: one crypto position of a crypto account (`Vault::list_crypto_positions`). */
+data class CryptoPositionRow(
+    val accountId: String,
+    val symbol: String,
+    val quantity: Double,
+    val purchasePriceEur: Double?,
+    val priceEur: Double?,
+    val valueCents: Long,
+)
+
 /** One day of the depot value history (`Vault::depot_value_history_aggregate`, #3927). */
 data class DepotValuePoint(
     val date: String,
@@ -951,7 +968,7 @@ data class SyncLogEntry(
 
 enum class SyncLogSource { MANUAL, AUTOMATIC, STATEMENTS }
 
-enum class SyncLogOutcome { OK, PARTIAL, ERROR, CANCELLED }
+enum class SyncLogOutcome { OK, PARTIAL, ERROR, CANCELLED, SKIPPED }
 /** What a category suggestion from the core (`SuggestionBasis`, #664) is based on. */
 enum class CategorySuggestionBasis { Iban, Merchant, Similar }
 

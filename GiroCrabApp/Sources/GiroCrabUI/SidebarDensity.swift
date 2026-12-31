@@ -27,6 +27,16 @@ enum SidebarDensity: String, CaseIterable, Identifiable {
     /// Names in the macOS sidebar: compact truncates them, spacious may use a second line (#3502).
     var nameLineLimit: Int { usesTighterAccountSpacing ? 1 : 2 }
 
+    /// Compact Mac rows start with the name (Golden Gate, #1866). With bank logos on, every row has an
+    /// icon: the logo, or the account's symbol where there is none (#4047).
+    func showsAccountIcons(logos: Bool) -> Bool { !usesTighterAccountSpacing || logos }
+
+    /// Leading offset of the accounts under their folder. Rows with an icon sit one step in; rows without
+    /// one start on the icon axis of their header, so that the list has two leading edges instead of three.
+    func accountInset(logos: Bool) -> CGFloat {
+        showsAccountIcons(logos: logos) ? DisclosureChevron.accountInset : DisclosureChevron.iconInset
+    }
+
     /// Repayment bar of a loan and the archive date: a second line only the spacious layout has.
     var showsStatusLine: Bool { self == .spacious }
 

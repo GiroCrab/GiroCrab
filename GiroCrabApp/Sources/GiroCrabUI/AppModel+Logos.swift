@@ -18,11 +18,14 @@ extension AppModel {
         onlineLogos && settings.first { $0.key == "logos.accounts" }?.value != "0"
     }
 
+    /// Account rows can show bank logos: „Bank-Logos in der Seitenleiste“ is on and the accounts are not grouped by bank.
+    var sidebarShowsLogos: Bool { accountLogos && accountView != .byBank }
+
     /// The domain of the bank logo an account row shows in the sidebar, nil for the symbol: „Bank-Logos in
     /// der Seitenleiste“ is on and the bank is known. A symbol the user picked stays (#3237). Not under
     /// „Nach Bank“: there the group header already carries the logo and every account would repeat it.
     func sidebarLogoDomain(_ account: Account) -> String? {
-        accountLogos && accountView != .byBank && !account.customSymbol ? account.logoDomain : nil
+        sidebarShowsLogos && !account.customSymbol ? account.logoDomain : nil
     }
 
     /// Cached PNG/ICO from the vault or the favicon of the selected provider

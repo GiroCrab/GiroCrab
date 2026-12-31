@@ -631,7 +631,17 @@ final class CloudSyncTests: XCTestCase {
             model.bookingWindowDismissed()
             XCTAssertTrue(model.demoActive, "Custom Dates still holds a booking")
 
+            model.showCollectionSheet = true
             model.customRecurringBooking = nil
+            model.bookingWindowDismissed()
+            XCTAssertTrue(model.demoActive, "a collection form is open")
+
+            model.mandateDraft = MandateDraft(accountID: booking.accountId)
+            model.showCollectionSheet = false
+            model.bookingWindowDismissed()
+            XCTAssertTrue(model.demoActive, "a mandate is being edited")
+
+            model.mandateDraft = nil
             model.bookingWindowDismissed()
             XCTAssertFalse(model.demoActive)
             XCTAssertTrue(model.vault === vault)

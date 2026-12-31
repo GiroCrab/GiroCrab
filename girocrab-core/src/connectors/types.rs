@@ -103,6 +103,11 @@ pub struct SyncSummary {
     #[uniffi(default = false)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub approval_skipped: bool,
+    /// New documents of a statements fetch that did not go to the account asked for (no
+    /// account, or another one); 0 for every other sync.
+    #[uniffi(default = 0)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub documents_elsewhere: u32,
 }
 
 #[derive(Debug, Clone, uniffi::Enum)]
@@ -665,6 +670,8 @@ pub struct FetchResult {
     pub state: Option<SecretJson>,
     /// The fetch started with a TAN device name the user entered; `state` holds it (#3714).
     pub tan_medium_entered: bool,
+    /// External ref of the account whose statements were asked for; set by the sync session.
+    pub statements_account: Option<String>,
     /// Keep stored balances and add newly imported bookings to them
     /// (for sources that don't report a balance).
     pub adjust_balances: bool,
@@ -694,6 +701,9 @@ pub struct FetchResult {
     /// Accounts (external refs) whose hold list is not complete this time although
     /// `hold_prefix` is set for the login: their stored holds stay (#2155).
     pub holds_incomplete: Vec<String>,
+    /// Cards (external refs) whose reported balance has the holds of this fetch in it, all of
+    /// them listed (#4439).
+    pub holds_in_balance: Vec<String>,
     /// Accounts (external refs) whose bookings came via MT940 this time (FinTS
     /// fallback when camt fails): they may be stored already under a camt id (#2549).
     pub mt940_accounts: Vec<String>,
@@ -731,6 +741,10 @@ pub struct FetchResult {
     /// Cut down to one account ([`keep_only`](Self::keep_only)): the login's
     /// last sync time and its documents catch-up stay as they are.
     pub single_account: bool,
+    /// The account (external ref, after renames) that cut kept.
+    pub only_account: Option<String>,
+    /// Nobody started this sync ([`SyncSession`](super::SyncSession) sets it).
+    pub quiet: bool,
     /// Requests that failed while others worked (#1083): the sync still counts
     /// as done and reports them. An account's external ref in a text is
     /// replaced by the account's name when storing.
@@ -769,6 +783,7 @@ impl FetchResult {
         self.withdrawn.retain(|(r, _)| keep(r));
         self.name_updates.retain(|(r, ..)| keep(r));
         self.holds_incomplete.retain(|r| keep(r));
+        self.holds_in_balance.retain(|r| keep(r));
         self.holds_since.retain(|r, _| keep(r));
         self.mt940_accounts.retain(|r| keep(r));
     }
@@ -795,6 +810,7 @@ impl FetchResult {
         self.accounts_complete = false;
         self.account_inventory = None;
         self.single_account = true;
+        self.only_account = Some(renamed.unwrap_or_else(|| account_ref.to_owned()));
     }
 }
 
@@ -876,8 +892,17 @@ pub trait BankConnector: Send {
             message: tr("Für diese Bank werden Terminüberweisungen nicht geändert.").into(),
         })
     }
-    /// Submit a direct debit collection (SEPA-Lastschrift, HKDSE/HKDME/…).
-    /// Same session rules as `send_transfer`.
+    /// Whatever a collection asks the bank before it goes out. `send_direct_debit` follows and sends
+    /// at once, so what the session checks in between still holds.
+    async fn prepare_direct_debit(
+        &mut self,
+        _ctx: &ConnectContext,
+        _job: &DebitJob,
+    ) -> CoreResult<()> {
+        Ok(())
+    }
+    /// Submit a direct debit collection (SEPA-Lastschrift, HKDSE/HKDME/…), the one of
+    /// `prepare_direct_debit`. Same session rules as `send_transfer`.
     async fn send_direct_debit(
         &mut self,
         _ctx: &ConnectContext,
@@ -900,10 +925,6 @@ pub trait BankConnector: Send {
     /// true once the order itself was handed to the bank. A connection error
     /// after that point means the result is unknown, not "not executed".
     fn order_submitted(&self) -> bool {
-        false
-    }
-    /// true if the bank refused a direct debit, but its answer leaves open whether it took the order.
-    fn refused_debit_may_be_open(&self) -> bool {
         false
     }
     /// true while the bank may still hold an order that could be paid

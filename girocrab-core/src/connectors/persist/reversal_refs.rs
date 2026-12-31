@@ -34,10 +34,15 @@ fn content_of(
     )
 }
 
+fn same_currency(a: &str, b: &str) -> bool {
+    a.trim().eq_ignore_ascii_case(b.trim())
+}
+
 /// A stored row that shares a bank reference with the fetched bookings.
 struct StoredRow {
     id: String,
-    debit: bool,
+    cents: i64,
+    currency: String,
     content: String,
 }
 
@@ -51,7 +56,7 @@ fn stored_rows(
     base: &str,
 ) -> CoreResult<Vec<StoredRow>> {
     let mut q = tx.prepare_cached(
-        "SELECT t.amount_cents < 0, t.booking_date, t.value_date, t.amount_cents,
+        "SELECT t.booking_date, t.value_date, t.amount_cents,
                 t.currency, t.counterparty, t.purpose
            FROM transactions t JOIN accounts a ON a.id = t.account_id
           WHERE a.connection_id = ?1 AND a.external_ref = ?2 AND t.external_id = ?3",
@@ -60,14 +65,15 @@ fn stored_rows(
         Ok(q.query_row(params![connection_id, account_ref, id], |r| {
             Ok(StoredRow {
                 id: id.to_string(),
-                debit: r.get(0)?,
+                cents: r.get(2)?,
+                currency: r.get(3)?,
                 content: content_of(
+                    &r.get::<_, String>(0)?,
                     &r.get::<_, String>(1)?,
-                    &r.get::<_, String>(2)?,
-                    r.get::<_, i64>(3)?,
+                    r.get::<_, i64>(2)?,
+                    &r.get::<_, String>(3)?,
                     &r.get::<_, String>(4)?,
                     &r.get::<_, String>(5)?,
-                    &r.get::<_, String>(6)?,
                 ),
             })
         })
@@ -102,6 +108,7 @@ fn stored_rows(
 /// Stored rows keep their id, whatever the order or window of a later fetch.
 pub(super) fn separate_reversals(
     tx: &Connection,
+    kind: ConnectorKind,
     connection_id: i64,
     transactions: &mut [RemoteTransaction],
 ) -> CoreResult<()> {
@@ -144,7 +151,6 @@ pub(super) fn separate_reversals(
     // stable content) before giving out any other id, in both direction series.
     for (i, t) in transactions.iter_mut().enumerate() {
         let key = (t.account_ref.clone(), t.external_id.clone());
-        let debit = t.amount_cents < 0;
         let content = content_of(
             &t.booking_date,
             &t.value_date,
@@ -154,9 +160,7 @@ pub(super) fn separate_reversals(
             &t.purpose,
         );
         let row = by_base[&key].iter().find(|r| {
-            r.debit == debit
-                && r.content == content
-                && !taken.contains(&(t.account_ref.clone(), r.id.clone()))
+            r.content == content && !taken.contains(&(t.account_ref.clone(), r.id.clone()))
         });
         if let Some(row) = row {
             let id = row.id.clone();
@@ -165,8 +169,42 @@ pub(super) fn separate_reversals(
             matched[i] = true;
         }
     }
-    // Unmatched bookings take a still-free stored slot of their direction first,
-    // then a fresh id (plain before direction-specific suffixes).
+    let by_amount = |t: &RemoteTransaction| {
+        kind == ConnectorKind::EnableBanking && !t.external_id.starts_with("pending-")
+    };
+    // Then the slots of the same amount and currency, before a booking without a currency
+    // may take one of them.
+    for (i, t) in transactions.iter_mut().enumerate() {
+        if matched[i] || !by_amount(t) {
+            continue;
+        }
+        let key = (t.account_ref.clone(), t.external_id.clone());
+        let row = by_base[&key].iter().find(|r| {
+            r.cents == t.amount_cents
+                && same_currency(&r.currency, &t.currency)
+                && !taken.contains(&(t.account_ref.clone(), r.id.clone()))
+        });
+        if let Some(row) = row {
+            t.external_id = row.id.clone();
+            taken.insert((t.account_ref.clone(), row.id.clone()));
+            matched[i] = true;
+        }
+    }
+    // Unmatched bookings (the bank or the user changed a text or date) take a still-free
+    // stored slot first, then a fresh id (plain before direction-specific suffixes).
+    // A card portal's id names one booking whose amount may change on posting, so the
+    // direction decides, as for open holds. Enable Banking can give several partial refunds
+    // one reference: there another amount is another booking, also when the fetch no longer
+    // lists the earlier one.
+    let same_slot = |r: &StoredRow, t: &RemoteTransaction| {
+        if by_amount(t) {
+            // the same currency was matched above
+            r.cents == t.amount_cents
+                && (r.currency.trim().is_empty() || t.currency.trim().is_empty())
+        } else {
+            (r.cents < 0) == (t.amount_cents < 0)
+        }
+    };
     for (i, t) in transactions.iter_mut().enumerate() {
         if matched[i] {
             continue;
@@ -178,7 +216,7 @@ pub(super) fn separate_reversals(
         let taken_by = |id: &str| taken.contains(&(t.account_ref.clone(), id.to_string()));
         let stored_free = rows
             .iter()
-            .find(|r| r.debit == debit && !taken_by(&r.id))
+            .find(|r| same_slot(r, t) && !taken_by(&r.id))
             .map(|r| r.id.clone());
         let chosen = match stored_free {
             Some(id) => id,

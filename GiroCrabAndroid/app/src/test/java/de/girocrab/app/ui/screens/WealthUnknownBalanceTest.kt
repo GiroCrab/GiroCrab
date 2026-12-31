@@ -85,6 +85,33 @@ class WealthUnknownBalanceTest {
     }
 
     @Test
+    fun `unvalued holding falls back to the reported depot balance`() {
+        val s = AppUiState(data = VaultSnapshot(
+            accounts = listOf(account("depot", kind = AccountKind.Depot, balanceCents = 50_000)),
+            holdings = listOf(Holding("h", "depot", "Bond", "DE0000000017", 1.0, 0, 0)),
+        ))
+        assertEquals(50_000L, wealthBreakdown(s).depot)
+        assertFalse(wealthBreakdown(s).hasUnknownAssets)
+    }
+
+    @Test
+    fun `asset and liability incompleteness are tracked separately`() {
+        val assetUnknown = AppUiState(data = VaultSnapshot(accounts = listOf(
+            account("cash", balanceCents = 10_000, balanceUnknown = true),
+            account("loan", kind = AccountKind.Loan, balanceCents = -5_000),
+        )))
+        assertTrue(wealthBreakdown(assetUnknown).hasUnknownAssets)
+        assertFalse(wealthBreakdown(assetUnknown).hasUnknownLiabilities)
+
+        val liabilityUnknown = AppUiState(data = VaultSnapshot(accounts = listOf(
+            account("cash", balanceCents = 10_000),
+            account("loan", kind = AccountKind.Loan, balanceCents = -5_000, balanceUnknown = true),
+        )))
+        assertFalse(wealthBreakdown(liabilityUnknown).hasUnknownAssets)
+        assertTrue(wealthBreakdown(liabilityUnknown).hasUnknownLiabilities)
+    }
+
+    @Test
     fun `archived unknown balances do not mark an active group total incomplete`() {
         val active = account("1", balanceCents = 50_000)
         val archivedUnknown = account("old", balanceUnknown = true, archived = true)

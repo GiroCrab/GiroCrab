@@ -11,11 +11,14 @@ use rusqlite::{Connection, params};
 use zeroize::Zeroizing;
 
 use super::Vault;
+use super::free_space::{BACKUP_SUFFIX, RESTORE_SUFFIX, refuse_reserved_name, staging_path};
 use crate::app_log::{AppLogCause, AppLogEvent, record_beside};
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::tr;
 use crate::schema::has_table;
 use crate::secret::raw_key_sql;
+
+pub(super) mod replaced;
 
 /// Shortest password `write_backup` accepts (the macOS dialog requires the same).
 pub(crate) const MIN_BACKUP_PASSWORD_CHARS: usize = 8;
@@ -26,9 +29,11 @@ pub(crate) const MIN_BACKUP_PASSWORD_CHARS: usize = 8;
 /// drops what an older backup still holds, so a backup file can
 /// never repoint a bank endpoint that later receives a PIN, nor bring back a local
 /// API key that was revoked or replaced after the backup was written.
+// Also the browser data of deleted logins the app still has to remove on this device.
 const DEVICE_SETTINGS_WHERE: &str = "key LIKE 'fints.url.%' OR key LIKE 'fints.tan_medium.%' \
      OR key LIKE 'fints.customer_id.%' \
-     OR key LIKE 'pin.%' OR key = 'sync.psd2_auto_hours' OR key = 'local_api.scope'";
+     OR key LIKE 'pin.%' OR key = 'sync.psd2_auto_hours' OR key = 'local_api.scope' \
+     OR key IN ('web.portal_store.removed', 'web.portal_store.removed_orders')";
 
 #[cfg(test)]
 #[test]
@@ -201,7 +206,7 @@ fn login_id_there(id: i64, here: &[(i64, String)], there: &[(i64, String)]) -> O
 /// What SQLite may keep next to a database file.
 const SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
 
-fn remove_with_sidecars(path: &str) {
+pub(super) fn remove_with_sidecars(path: &str) {
     for suffix in ["", SIDECARS[0], SIDECARS[1], SIDECARS[2]] {
         let _ = std::fs::remove_file(format!("{path}{suffix}"));
     }
@@ -213,6 +218,7 @@ impl Vault {
     /// encrypted with `password` instead of the device key.
     pub fn write_backup(&self, dest_path: String, password: String) -> CoreResult<()> {
         let password = Zeroizing::new(password);
+        refuse_reserved_name(&dest_path)?;
         if password.is_empty() {
             return Err(CoreError::invalid(tr(
                 "Bitte ein Passwort für die Sicherung angeben.",
@@ -229,9 +235,10 @@ impl Vault {
         // belongs to this device, not even when writing it breaks off.
         static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _one_at_a_time = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-        let staging = format!("{}.backup", self.path);
+        let staging = self.working_copy(BACKUP_SUFFIX);
         let res = self
-            .export_to(&staging, &password)
+            .db()
+            .and_then(|conn| Self::export_to(&conn, &staging, &password))
             .and_then(|()| drop_device_settings(&staging, &password))
             .and_then(|()| copy_private(&staging, &dest_path));
         remove_with_sidecars(&staging);
@@ -241,14 +248,23 @@ impl Vault {
     /// Replaces this vault's contents with the backup at `backup_path`
     /// (written by [`Vault::write_backup`], opened with `password`). The data
     /// stays under this device's key; an older backup is migrated, one from a
-    /// newer app is refused. Nothing changes if the backup cannot be read.
+    /// newer app is refused. Nothing changes if the backup cannot be read or migrated.
+    /// Does not check what it replaces: use `restore_confirmed_backup` where the
+    /// vault may already hold data.
     pub fn restore_backup(&self, backup_path: String, password: String) -> CoreResult<()> {
-        let password = Zeroizing::new(password);
-        let staging = format!("{}.restore", self.path);
-        remove_with_sidecars(&staging);
-        let res = self.restore_via(&staging, &backup_path, &password);
-        remove_with_sidecars(&staging);
-        res
+        self.restore(&backup_path, password, None).map(|_| ())
+    }
+
+    /// [`restore_backup`](Self::restore_backup) for what the user has confirmed:
+    /// `expected_state` is the `RestorePreview::state` they were shown. `false`: the vault holds
+    /// data and has changed since, nothing is replaced; show the new preview and ask again (#4049).
+    pub fn restore_confirmed_backup(
+        &self,
+        backup_path: String,
+        password: String,
+        expected_state: String,
+    ) -> CoreResult<bool> {
+        self.restore(&backup_path, password, Some(&expected_state))
     }
 }
 
@@ -341,10 +357,36 @@ impl Vault {
         failure.is_none()
     }
 
-    /// Copies the backup into `staging` under the device key, then over the
-    /// open vault (SQLite backup API, same key on both sides).
-    fn restore_via(&self, staging: &str, backup_path: &str, password: &str) -> CoreResult<()> {
-        let tmp = Connection::open(staging)?;
+    /// Beside the vault, with a name no file of the user has. In memory there is no vault file.
+    fn working_copy(&self, suffix: &str) -> String {
+        staging_path(&self.path, suffix).unwrap_or_else(|| format!("{}{suffix}", self.path))
+    }
+
+    fn restore(
+        &self,
+        backup_path: &str,
+        password: String,
+        confirmed: Option<&str>,
+    ) -> CoreResult<bool> {
+        let password = Zeroizing::new(password);
+        let staging = self.working_copy(RESTORE_SUFFIX);
+        remove_with_sidecars(&staging);
+        let res = self.restore_via(&staging, backup_path, &password, confirmed);
+        remove_with_sidecars(&staging);
+        res
+    }
+
+    /// Copies the backup into `staging` under the device key and brings it up to date there,
+    /// then copies it over the open vault (SQLite backup API, same key on both sides; a copy
+    /// that breaks off is rolled back).
+    fn restore_via(
+        &self,
+        staging: &str,
+        backup_path: &str,
+        password: &str,
+        confirmed: Option<&str>,
+    ) -> CoreResult<bool> {
+        let mut tmp = Connection::open(staging)?;
         Self::apply_key(&tmp, &self.kept_key())?;
         // wrong password or no database: the attach or the first read fails
         tmp.execute(
@@ -373,6 +415,11 @@ impl Vault {
         // edit in between must neither hand a stored PIN to another login nor be
         // overwritten by the value read here.
         let mut main = self.db()?;
+        if let Some(state) = confirmed
+            && !self.may_restore(&main, state)?
+        {
+            return Ok(false);
+        }
         let (device, here): (Vec<(String, String, i64)>, _) = {
             let mut stmt = main.prepare(&format!(
                 "SELECT key, value, is_secret FROM settings WHERE {DEVICE_SETTINGS_WHERE}"
@@ -406,17 +453,23 @@ impl Vault {
         }
         tmp.execute_batch(&format!("PRAGMA main.user_version = {version}"))?;
         tmp.execute_batch("DETACH DATABASE bak")?;
+        // Everything that can fail happens before the vault is touched (#4049).
+        Self::migrate(&mut tmp)?;
+        Self::restored_life_wins(&tmp)?;
+        Self::keep_stores_in_use(&tmp)?;
 
         // with the connection held: a price load of the old state writes nothing into the restored one
         self.cancel_price_load();
-        let copied = Backup::new(&tmp, &mut main)?.run_to_completion(256, Duration::ZERO, None);
-        // the pages changed without moving the change count, also when the copy broke off
+        // a copy that breaks off is rolled back: nothing changed, nothing for a sync to write
+        Backup::new(&tmp, &mut main)?.run_to_completion(256, Duration::ZERO, None)?;
+        // the pages changed without moving the change count
         self.data_replaced();
-        copied?;
-        Self::migrate(&mut main)?;
-        Self::restored_life_wins(&main)?;
+        #[cfg(test)]
+        {
+            main.replaced = true;
+        }
         Self::repair(&main);
-        Ok(())
+        Ok(true)
     }
 
     /// A restore says "this state counts" (#1090): the backup's live bank

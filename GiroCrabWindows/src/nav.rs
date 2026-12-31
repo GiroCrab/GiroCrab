@@ -578,7 +578,7 @@ fn build_with(
                 }
                 // An independently excluded child subtree must not mark the core's
                 // displayed amount incomplete merely because one of its accounts is unknown.
-                if sub_group.is_some_and(|g| !g.in_total) {
+                if sub_group.is_some_and(|g| !g.include_in_total) {
                     skip_below = Some(sub_depth);
                     continue;
                 }
@@ -1455,6 +1455,37 @@ mod tests {
         inp.user_groups = &groups;
         let rows = build_with(&inp, &HashSet::new(), &money);
         assert_eq!(group_amount(&rows, "Parent").as_deref(), Some("500 EUR"));
+    }
+
+    #[test]
+    fn included_child_of_excluded_parent_stays_in_parent_sum() {
+        let mut alpha = account(1, "Alpha", "A", AccountKind::Checking, 500);
+        alpha.user_group_uuid = Some("p".into());
+        let mut beta = account(2, "Beta", "A", AccountKind::Checking, 200);
+        beta.user_group_uuid = Some("c".into());
+        beta.balance_unknown = true;
+        let mut child = user_group("c", "Child", Some("p"), 1, false, &[("EUR", 200)]);
+        child.include_in_total = true; // own switch on, but effective via excluded parent off
+        let groups = [
+            user_group("p", "Parent", None, 0, false, &[("EUR", 700)]),
+            child,
+        ];
+        let accounts = [alpha, beta];
+        let folded = HashSet::new();
+        let mut inp = input(&accounts, &[], &folded, GroupMode::Groups, "");
+        inp.user_groups = &groups;
+        let rows = build_with(&inp, &HashSet::new(), &money);
+        assert_eq!(
+            group_amount(&rows, "Parent").as_deref(),
+            Some("700 EUR (unvollständig)")
+        );
+        let mut inp = input(&accounts, &[], &folded, GroupMode::Groups, "a");
+        inp.user_groups = &groups;
+        let rows = build_with(&inp, &HashSet::new(), &money);
+        assert_eq!(
+            group_amount(&rows, "Parent").as_deref(),
+            Some("700 EUR (unvollständig)")
+        );
     }
 
     #[test]

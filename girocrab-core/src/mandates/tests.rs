@@ -146,6 +146,76 @@ Eva Probe;DE02120300000000202051;M-3;2025-03-01;B2B;;;ja\n";
     assert_eq!(v.list_mandates(Some(acc)).unwrap().len(), 2);
 }
 
+/// A list without some of the columns updates the others and leaves the rest of a known mandate alone.
+#[test]
+fn csv_import_keeps_what_the_file_does_not_say() {
+    let (v, _dir) = vault();
+    let acc = v.list_accounts().unwrap()[0].id;
+    let import = |text: &str| {
+        let r = v
+            .import_mandate_rows(acc, parse_mandate_csv(text.into()).rows)
+            .unwrap();
+        assert_eq!((r.created, r.updated, r.failed.len()), (0, 1, 0));
+        v.list_mandates(Some(acc)).unwrap().remove(0)
+    };
+    let old = v
+        .save_mandate(
+            None,
+            MandateInput {
+                account_id: acc,
+                debtor_name: "Mia Beispiel".into(),
+                debtor_iban: "DE89370400440532013000".into(),
+                debtor_bic: "COBADEFFXXX".into(),
+                reference: "M-1".into(),
+                signed_date: "2025-01-15".into(),
+                scheme: MandateScheme::B2b,
+                one_off: true,
+                default_amount_cents: 1250,
+                default_purpose: "Beitrag".into(),
+                note: "zahlt halbjährlich".into(),
+                active: false,
+            },
+        )
+        .unwrap();
+    // used up: an import must not make it collectable again
+    v.mark_collected(vec![old.id], "2025-02-01".into()).unwrap();
+    for header in ["Name;IBAN;Mandatsreferenz;Datum\n", ""] {
+        let m = import(&format!(
+            "{header}Mia Neu;DE89370400440532013000;M-1;2025-01-15"
+        ));
+        assert_eq!(m.debtor_name, "Mia Neu");
+        assert_eq!(
+            (m.debtor_bic, m.scheme),
+            (old.debtor_bic.clone(), old.scheme)
+        );
+        assert!(m.one_off && !m.active && m.last_collected.is_some());
+        assert_eq!(
+            (m.default_amount_cents, m.default_purpose, m.note),
+            (1250, old.default_purpose.clone(), old.note.clone())
+        );
+    }
+    // a new account at another bank: not with the old BIC
+    let m =
+        import("Name;IBAN;Mandatsreferenz;Datum\nMia Neu;DE02120300000000202051;M-1;2025-01-15");
+    assert_eq!(m.debtor_bic, "");
+    // what the file says counts, also an empty cell; there is no column for the note
+    let m = import(
+        "Name;IBAN;BIC;Mandatsreferenz;Datum;Art;Betrag;Zweck;Einmalig;Aktiv\n\
+         Mia Neu;DE02120300000000202051;;M-1;2025-01-15;CORE;;;nein;ja",
+    );
+    assert_eq!(
+        (
+            m.scheme,
+            m.one_off,
+            m.active,
+            m.default_amount_cents,
+            m.default_purpose.as_str(),
+            m.note
+        ),
+        (MandateScheme::Core, false, true, 0, "", old.note)
+    );
+}
+
 #[test]
 fn csv_without_header_uses_the_default_order_and_flags_a_missing_file() {
     let imp = parse_mandate_csv("Mia;DE89370400440532013000;M-1;2025-01-15".into());
@@ -230,6 +300,73 @@ fn collection_files_are_grouped_by_scheme_and_sequence() {
         v.build_collection_files(acc + 1, items(&[a.id]), "2027-01-02".into())
             .is_err()
     );
+}
+
+/// A vault with a run of four files (`FNAL`, `RCUR`, `FRST`, `OOFF`), all due on 2026-12-01.
+fn run_of_four() -> (std::sync::Arc<Vault>, TempDir, Vec<DebitFile>) {
+    let (v, dir) = vault();
+    let acc = v.list_accounts().unwrap()[0].id;
+    v.set_creditor_id(acc, "DE98ZZZ09999999999".into()).unwrap();
+    let mut items = Vec::new();
+    for reference in ["M-FNAL", "M-RCUR", "M-FRST", "M-OOFF"] {
+        let mut m = input(acc, reference);
+        m.one_off = reference == "M-OOFF";
+        let mandate_id = v.save_mandate(None, m).unwrap().id;
+        if matches!(reference, "M-FNAL" | "M-RCUR") {
+            v.mark_collected(vec![mandate_id], "2026-11-01".into())
+                .unwrap();
+        }
+        items.push(CollectionItem {
+            mandate_id,
+            amount_cents: 1500,
+            purpose: String::new(),
+            last_collection: reference != "M-RCUR",
+        });
+    }
+    let files = v
+        .build_collection_files(acc, items, "2026-12-01".into())
+        .unwrap();
+    (v, dir, files)
+}
+
+/// (reference, active, last collection) of every mandate.
+fn states(v: &Vault) -> Vec<(String, bool, Option<String>)> {
+    let mut all = v.list_mandates(None).unwrap();
+    all.sort_by(|a, b| a.reference.cmp(&b.reference));
+    let state = |m: Mandate| (m.reference, m.active, m.last_collected);
+    all.into_iter().map(state).collect()
+}
+
+#[test]
+fn marking_files_switches_off_only_the_mandate_of_the_last_collection() {
+    let (v, _dir, files) = run_of_four();
+    let due = Some("2026-12-01".to_string());
+    let marked = ["M-FNAL", "M-FRST", "M-OOFF", "M-RCUR"]
+        .map(|r| (r.to_string(), r != "M-FNAL", due.clone()));
+    // a second click, or a mandate switched off by hand before, changes nothing
+    for _ in 0..2 {
+        v.mark_files_collected(files.clone(), "2026-12-01".into())
+            .unwrap();
+        assert_eq!(states(&v), marked);
+    }
+}
+
+#[test]
+fn marking_files_stores_all_or_nothing() {
+    let (v, _dir, files) = run_of_four();
+    let before = states(&v);
+    // the switch-off fails after the dates were written
+    v.db()
+        .unwrap()
+        .execute_batch(
+            "CREATE TEMP TRIGGER full BEFORE UPDATE OF active ON mandates
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+        )
+        .unwrap();
+    for order in [files.iter().rev().cloned().collect(), files] {
+        assert!(v.mark_files_collected(order, "2026-12-01".into()).is_err());
+        assert_eq!(states(&v), before);
+    }
 }
 
 #[test]
@@ -739,6 +876,112 @@ fn merge_newest_edit_wins_but_collections_are_never_taken_back() {
     assert_eq!(got.default_amount_cents, 2500);
 }
 
+/// A mandate both devices have, collected before.
+fn shared_mandate(a: &Vault, b: &Vault) {
+    let id = a
+        .save_mandate(None, input(first_account(a), "M-1"))
+        .unwrap()
+        .id;
+    a.mark_collected(vec![id], "2026-09-01".into()).unwrap();
+    merge(b, a);
+    tick();
+}
+
+/// The last collection (`FNAL`) of `M-1` on `v`.
+fn end_mandate(v: &Vault) {
+    let file = DebitFile {
+        file_name: String::new(),
+        scheme: MandateScheme::Core,
+        sequence: "FNAL".into(),
+        count: 1,
+        total_cents: 1500,
+        xml: String::new(),
+        mandate_ids: vec![by_ref(v, "M-1").unwrap().id],
+    };
+    v.mark_files_collected(vec![file], "2026-10-01".into())
+        .unwrap();
+    tick();
+}
+
+/// Edits note and switch of `M-1` on `v`.
+fn edit(v: &Vault, note: &str, active: bool) {
+    let mut m = input(first_account(v), "M-1");
+    m.note = note.into();
+    m.active = active;
+    v.save_mandate(Some(by_ref(v, "M-1").unwrap().id), m)
+        .unwrap();
+    tick();
+}
+
+/// (note, active, last collection) of `M-1`.
+fn seen(v: &Vault) -> (String, bool, Option<String>) {
+    let m = by_ref(v, "M-1").unwrap();
+    (m.note, m.active, m.last_collected)
+}
+
+#[test]
+fn an_edit_that_did_not_know_of_the_last_collection_does_not_switch_the_mandate_on() {
+    for ended_merges_first in [true, false] {
+        let (a, _da) = vault();
+        let (b, _db) = vault();
+        let (c, _dc) = vault();
+        shared_mandate(&a, &b);
+        end_mandate(&a);
+        edit(&b, "neu", true);
+        // a third device has the edit, and the collection without the end (marked by hand, or an older app)
+        merge(&c, &b);
+        c.mark_collected(vec![by_ref(&c, "M-1").unwrap().id], "2026-10-01".into())
+            .unwrap();
+        let (first, second) = if ended_merges_first {
+            (&a, &b)
+        } else {
+            (&b, &a)
+        };
+        merge(first, second);
+        // an edit made before the other device answers is not lost
+        if ended_merges_first {
+            edit(&b, "neuer", true);
+        }
+        for _ in 0..2 {
+            merge(second, first);
+            merge(first, second);
+            merge(&c, first);
+            merge(first, &c);
+            merge(second, &c);
+        }
+        let note = if ended_merges_first { "neuer" } else { "neu" };
+        for v in [&a, &b, &c] {
+            assert_eq!(
+                seen(v),
+                (note.into(), false, Some("2026-10-01".into())),
+                "ended merges first: {ended_merges_first}"
+            );
+        }
+        // switched on again by someone who knows of it
+        edit(&b, "doch", true);
+        for (into, from) in [(&a, &b), (&c, &a), (&b, &c)] {
+            merge(into, from);
+            assert!(seen(into).1, "ended merges first: {ended_merges_first}");
+        }
+    }
+}
+
+/// `b` had deleted it before the end, which therefore wins over the deletion, and entered another one after it.
+#[test]
+fn a_mandate_entered_after_the_end_of_another_one_is_active() {
+    let (a, _da) = vault();
+    let (b, _db) = vault();
+    shared_mandate(&a, &b);
+    b.delete_mandate(by_ref(&b, "M-1").unwrap().id).unwrap();
+    tick();
+    end_mandate(&a);
+    b.save_mandate(None, input(first_account(&b), "M-1"))
+        .unwrap();
+    merge(&a, &b);
+    merge(&b, &a);
+    assert!(seen(&a).1 && seen(&b).1);
+}
+
 #[test]
 fn merge_keeps_a_deleted_mandate_deleted_unless_it_was_edited_afterwards() {
     let (a, _da) = vault();
@@ -759,6 +1002,168 @@ fn merge_keeps_a_deleted_mandate_deleted_unless_it_was_edited_afterwards() {
     b.save_mandate(None, input(acc_b, "M-1")).unwrap();
     merge(&a, &b);
     assert!(by_ref(&a, "M-1").is_some());
+}
+
+/// A one-off mandate known on both devices, collected on the first one only.
+fn used_one_off(a: &Vault, b: &Vault) -> i64 {
+    let mut one_off = input(first_account(a), "M-1");
+    one_off.one_off = true;
+    let id = a.save_mandate(None, one_off).unwrap().id;
+    merge(b, a);
+    tick();
+    a.mark_collected(vec![id], "2026-10-01".into()).unwrap();
+    id
+}
+
+fn edit_note(v: &Vault, reference: &str) {
+    let mut edit = input(first_account(v), reference);
+    edit.one_off = true;
+    edit.note = "neu".into();
+    let id = by_ref(v, reference).unwrap().id;
+    v.save_mandate(Some(id), edit).unwrap();
+}
+
+fn collected(v: &Vault, reference: &str) -> Option<String> {
+    by_ref(v, reference).unwrap().last_collected
+}
+
+#[test]
+fn a_used_mandate_edited_elsewhere_after_its_deletion_comes_back_as_used() {
+    for deleting_device_merges_first in [true, false] {
+        let (a, _da) = vault();
+        let (b, _db) = vault();
+        let id = used_one_off(&a, &b);
+        a.delete_mandate(id).unwrap();
+        tick();
+        edit_note(&b, "M-1");
+        if deleting_device_merges_first {
+            merge(&a, &b);
+            merge(&b, &a);
+        } else {
+            merge(&b, &a);
+            merge(&a, &b);
+        }
+        for v in [&a, &b] {
+            assert_eq!(by_ref(v, "M-1").unwrap().note, "neu");
+            assert_eq!(collected(v, "M-1").as_deref(), Some("2026-10-01"));
+        }
+    }
+}
+
+#[test]
+fn a_used_mandate_with_a_new_reference_does_not_free_the_old_one() {
+    let (a, _da) = vault();
+    let (b, _db) = vault();
+    let id = used_one_off(&a, &b);
+    let mut renamed = input(first_account(&a), "M-2");
+    renamed.one_off = true;
+    a.save_mandate(Some(id), renamed).unwrap();
+    tick();
+    edit_note(&b, "M-1");
+    merge(&a, &b);
+    assert_eq!(collected(&a, "M-1").as_deref(), Some("2026-10-01"));
+    assert_eq!(collected(&a, "M-2").as_deref(), Some("2026-10-01"));
+}
+
+/// The device that deletes the mandate does not know of the collection.
+#[test]
+fn a_collection_survives_a_deletion_by_a_device_that_did_not_know_it() {
+    let (a, _da) = vault();
+    let (b, _db) = vault();
+    let (c, _dc) = vault();
+    used_one_off(&a, &b);
+    merge(&c, &b);
+    b.delete_mandate(by_ref(&b, "M-1").unwrap().id).unwrap();
+    merge(&b, &a); // b learns of the collection after its deletion
+    merge(&a, &b); // and a, which collected, deletes the mandate
+    tick();
+    edit_note(&c, "M-1");
+    for v in [&a, &b] {
+        merge(v, &c);
+        assert_eq!(collected(v, "M-1").as_deref(), Some("2026-10-01"));
+    }
+}
+
+#[test]
+fn a_mandate_entered_again_or_renamed_to_a_deleted_reference_is_unused() {
+    for rename in [false, true] {
+        let (a, _da) = vault();
+        let (b, _db) = vault();
+        let other = a
+            .save_mandate(None, input(first_account(&a), "M-9"))
+            .unwrap();
+        let id = used_one_off(&a, &b);
+        a.delete_mandate(id).unwrap();
+        merge(&b, &a);
+        let mut again = input(first_account(&a), "M-1");
+        again.one_off = true;
+        a.save_mandate(rename.then_some(other.id), again).unwrap();
+        merge(&a, &b);
+        merge(&b, &a);
+        for v in [&a, &b] {
+            assert_eq!(collected(v, "M-1"), None);
+        }
+    }
+}
+
+fn enter_again(v: &Vault, reference: &str) {
+    let mut again = input(first_account(v), reference);
+    again.one_off = true;
+    v.save_mandate(None, again).unwrap();
+}
+
+/// `a` still remembers the collection of the first mandate when the second one is deleted.
+#[test]
+fn a_collection_is_not_handed_to_the_next_mandate_with_the_reference() {
+    let (a, _da) = vault();
+    let (b, _db) = vault();
+    let (c, _dc) = vault();
+    let id = used_one_off(&a, &b);
+    a.delete_mandate(id).unwrap();
+    merge(&b, &a);
+    enter_again(&b, "M-1");
+    merge(&c, &b);
+    b.delete_mandate(by_ref(&b, "M-1").unwrap().id).unwrap();
+    merge(&a, &b);
+    tick();
+    edit_note(&c, "M-1");
+    merge(&a, &c);
+    assert_eq!(by_ref(&a, "M-1").unwrap().note, "neu");
+    assert_eq!(collected(&a, "M-1"), None);
+}
+
+/// `a` still has the first mandate when it learns of the second one.
+#[test]
+fn a_mandate_entered_again_stays_unused_where_the_first_one_was_never_deleted() {
+    let (a, _da) = vault();
+    let (b, _db) = vault();
+    let (c, _dc) = vault();
+    let id = used_one_off(&b, &a);
+    b.delete_mandate(id).unwrap();
+    merge(&c, &b);
+    enter_again(&b, "M-1");
+    merge(&a, &b);
+    merge(&a, &c);
+    assert_eq!(collected(&a, "M-1"), None);
+}
+
+/// `b` entered it again, but a later edit of the first mandate on `c` wins: it is the first one.
+#[test]
+fn an_edit_of_the_used_mandate_that_wins_over_one_entered_again_stays_used() {
+    let (a, _da) = vault();
+    let (b, _db) = vault();
+    let (c, _dc) = vault();
+    let id = used_one_off(&a, &b);
+    merge(&c, &b);
+    a.delete_mandate(id).unwrap();
+    b.delete_mandate(by_ref(&b, "M-1").unwrap().id).unwrap();
+    enter_again(&b, "M-1");
+    tick();
+    edit_note(&c, "M-1");
+    merge(&b, &c);
+    merge(&a, &b);
+    assert_eq!(by_ref(&a, "M-1").unwrap().note, "neu");
+    assert_eq!(collected(&a, "M-1").as_deref(), Some("2026-10-01"));
 }
 
 #[test]

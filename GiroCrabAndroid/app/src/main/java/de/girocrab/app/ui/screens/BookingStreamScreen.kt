@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -300,18 +301,6 @@ fun BookingStreamScreen(
             }
         }
         item {
-            BookingDensityBar(
-                compact = compact,
-                onCompact = { requested ->
-                    if (shouldChangeBookingDensity(compact, requested)) {
-                        compact = requested
-                        onClearSelection()
-                    }
-                },
-                count = shown.size,
-            )
-        }
-        item {
             FilterBar(
                 search = state.search,
                 onSearch = onSearch,
@@ -345,6 +334,13 @@ fun BookingStreamScreen(
                 onDocs = { docsOnly = it; onClearSelection() },
                 analytics = analytics,
                 onAnalytics = { analytics = it; onClearSelection() },
+                compact = compact,
+                onCompact = { requested ->
+                    if (shouldChangeBookingDensity(compact, requested)) {
+                        compact = requested
+                        onClearSelection()
+                    }
+                },
             )
         }
         item {
@@ -353,6 +349,7 @@ fun BookingStreamScreen(
                     AnalyticsPanel(
                         shown, masked, state.flowTotals,
                         topState = topCategoriesState,
+                        demo = state.vaultState == VaultState.Demo,
                         loading = state.vaultState == VaultState.Own && state.flowTotalsLoading,
                     )
                 }
@@ -609,7 +606,7 @@ private fun HeaderPill(label: String, icon: androidx.compose.ui.graphics.vector.
         onClick = onClick,
         shape = RoundedCornerShape(50),
         color = if (filled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primary.copy(alpha = GiroColors.SelectionAlpha),
-        contentColor = if (filled) Color.White else MaterialTheme.colorScheme.primary,
+        contentColor = if (filled) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
     ) {
         Row(Modifier.padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(icon, null, Modifier.size(14.dp))
@@ -621,50 +618,6 @@ private fun HeaderPill(label: String, icon: androidx.compose.ui.graphics.vector.
 
 private fun maskIban(iban: String, masked: Boolean): String =
     if (masked) "•••• •••• ${iban.takeLast(4)}" else iban.chunked(4).joinToString(" ")
-
-/** Local presentation preference, not a booking filter (iOS: BookingDensity.swift). */
-@Composable
-private fun BookingDensityBar(
-    compact: Boolean,
-    onCompact: (Boolean) -> Unit,
-    count: Int,
-    modifier: Modifier = Modifier,
-) {
-    val options = listOf(false to "Standard", true to "Kompakt")
-    Column(modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                "Buchungsdichte",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(
-                bookingCountLabel(count),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-            )
-        }
-        Spacer(Modifier.height(4.dp))
-        // 48 dp row height gives each segment a full MD3 touch target without shrinking chips.
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().height(48.dp)) {
-            options.forEachIndexed { index, (isCompact, label) ->
-                SegmentedButton(
-                    selected = compact == isCompact,
-                    onClick = { onCompact(isCompact) },
-                    shape = SegmentedButtonDefaults.itemShape(index, options.size),
-                    modifier = Modifier.testTag("booking-density-${if (isCompact) "compact" else "standard"}"),
-                ) {
-                    Text(label, maxLines = 1)
-                }
-            }
-        }
-    }
-}
 
 @Composable
 private fun FilterBar(
@@ -684,12 +637,14 @@ private fun FilterBar(
     onDocs: (Boolean) -> Unit,
     analytics: Boolean,
     onAnalytics: (Boolean) -> Unit,
+    compact: Boolean,
+    onCompact: (Boolean) -> Unit,
 ) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(0.dp)) {
         androidx.compose.foundation.text.BasicTextField(
             value = search,
             onValueChange = onSearch,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).height(34.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).heightIn(min = 48.dp),
             singleLine = true,
             textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
             cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
@@ -705,7 +660,7 @@ private fun FilterBar(
                             inner()
                         }
                         if (search.isNotEmpty()) {
-                            IconButton({ onSearch("") }, Modifier.size(28.dp)) { Icon(Icons.Filled.Close, "Suche löschen", Modifier.size(16.dp)) }
+                            IconButton({ onSearch("") }) { Icon(Icons.Filled.Close, "Suche löschen", Modifier.size(16.dp)) }
                         }
                     }
                 }
@@ -732,7 +687,6 @@ private fun FilterBar(
                     selected = analytics,
                     onClick = { onAnalytics(!analytics) },
                     label = { Text("Analysen", Modifier.padding(horizontal = 6.dp)) },
-                    modifier = Modifier.height(30.dp),
                     leadingIcon = { Icon(Icons.Filled.Insights, null, Modifier.size(16.dp)) },
                 )
             }
@@ -741,7 +695,14 @@ private fun FilterBar(
                     selected = tagId == t.id,
                     onClick = { onTag(if (tagId == t.id) null else t.id) },
                     label = { Text("#${t.name}", Modifier.padding(horizontal = 6.dp)) },
-                    modifier = Modifier.height(30.dp),
+                )
+            }
+            item {
+                FilterChip(
+                    selected = compact,
+                    onClick = { onCompact(!compact) },
+                    label = { Text("Kompakt", Modifier.padding(horizontal = 6.dp)) },
+                    modifier = Modifier.testTag("booking-density-compact"),
                 )
             }
             item {
@@ -749,7 +710,6 @@ private fun FilterBar(
                     selected = docsOnly,
                     onClick = { onDocs(!docsOnly) },
                     label = { Text("Dokumente", Modifier.padding(horizontal = 6.dp)) },
-                    modifier = Modifier.height(30.dp),
                     leadingIcon = { Icon(Icons.Filled.AttachFile, null, Modifier.size(16.dp)) },
                 )
             }
@@ -764,7 +724,6 @@ private fun DropdownChip(label: String, options: List<Pair<String, () -> Unit>>,
         AssistChip(
             onClick = { open = true },
             label = { Text(label, Modifier.padding(horizontal = 6.dp), maxLines = 1) },
-            modifier = Modifier.height(30.dp),
             trailingIcon = { Icon(Icons.Filled.ArrowDropDown, null, Modifier.size(16.dp)) },
             border = if (selected) androidx.compose.material3.AssistChipDefaults.assistChipBorder(
                 enabled = true, borderColor = MaterialTheme.colorScheme.primary,
@@ -778,21 +737,25 @@ private fun DropdownChip(label: String, options: List<Pair<String, () -> Unit>>,
     }
 }
 
+// A failed core request must never turn own-account transfers into income and expense.
+internal fun streamTotals(bookings: List<Booking>, demo: Boolean, core: FlowTotals?): FlowTotals? {
+    if (!demo) return core
+    return FlowTotals(
+        incomeCents = bookings.filter { it.amountCents > 0 }.sumOf { it.amountCents },
+        expenseCents = bookings.filter { it.amountCents < 0 }.sumOf { -it.amountCents },
+    )
+}
+
 @Composable
 private fun AnalyticsPanel(
     bookings: List<Booking>,
     masked: Boolean,
     flowTotals: FlowTotals?,
     topState: TopCategoriesState,
-    loading: Boolean = false,
+    demo: Boolean,
+    loading: Boolean,
 ) {
-    // Im eigenen Tresor klassifiziert der Kern (#3148, wie iOS): Umbuchungen zwischen eigenen
-    // Konten zählen nicht doppelt, Erstattungen senken die Ausgaben. Die lokale Rechnung bleibt
-    // nur für Demo und solange die Kernabfrage noch nicht zurück ist.
-    val income = flowTotals?.incomeCents
-        ?: bookings.filter { it.amountCents > 0 }.sumOf { it.amountCents }
-    val expense = flowTotals?.expenseCents
-        ?: bookings.filter { it.amountCents < 0 }.sumOf { -it.amountCents }
+    val totals = streamTotals(bookings, demo, flowTotals)
     Card(
         Modifier.fillMaxWidth().padding(12.dp),
         shape = MaterialTheme.shapes.medium,
@@ -805,12 +768,17 @@ private fun AnalyticsPanel(
                     "Einnahmen und Ausgaben werden geladen …",
                     style = MaterialTheme.typography.bodyMedium,
                 )
+            } else if (totals == null) {
+                Text(
+                    "Einnahmen und Ausgaben sind nicht verfügbar.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
             } else {
-                SumRow("Einnahmen", income, masked)
-                SumRow("Ausgaben", expense, masked)
-                SumRow("Saldo", income - expense, masked)
+                SumRow("Einnahmen", totals.incomeCents, masked)
+                SumRow("Ausgaben", totals.expenseCents, masked)
+                SumRow("Saldo", totals.incomeCents - totals.expenseCents, masked)
             }
-            if (flowTotals != null) {
+            if (!demo && !loading && totals != null) {
                 Text(
                     "Kernsummen für die gewählten Konten und den Zeitraum, ohne Chip- und Dokumentfilter",
                     style = MaterialTheme.typography.bodySmall,
@@ -926,7 +894,7 @@ private fun BookingRow(
                         if (selected) "✓" else if (masked) "••" else if (titleLine.isEmpty()) "?" else merchantInitials(titleLine),
                         style = MaterialTheme.typography.labelLarge,
                         fontSize = MaterialTheme.typography.bodySmall.fontSize,
-                        color = if (selected) Color.White else MaterialTheme.colorScheme.onSecondaryContainer,
+                        color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSecondaryContainer,
                     )
                 }
             }

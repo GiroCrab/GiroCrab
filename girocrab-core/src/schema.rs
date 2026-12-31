@@ -160,7 +160,10 @@
 //!   older build would read one as a keyword rule, so it must not open or merge them.
 //! - 82: `transaction_splits.tags_ms`, the edit stamp of one part's tags (#2773); NULL = the
 //!   booking's `transactions.tags_ms`.
-//! - 83: explicit unknown balance on newly created accounts: `accounts.balance_unknown`
+//! - 83: `hidden_part_tags`, the tags of entries a booking does not show at the moment (#3974).
+//! - 84: `mandate_deletions.last_collected` and `collected_ms` (the deletion it belongs to): a
+//!   deleted mandate that a merge brings back is still known as collected.
+//! - 85: explicit unknown balance on newly created accounts: `accounts.balance_unknown`
 //!   (0 = a balance is known or preserved from before, 1 = no balance was ever reported).
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
@@ -260,8 +263,19 @@ const STEPS: &[Step] = &[
     Step::Hook(advanzia_category_provenance),   // 80 (#3355)
     Step::Sql(""),                              // 81: counter-booking rules (#3510)
     Step::Hook(crate::tags::part_stamps),       // 82 (#2773)
-    Step::Hook(account_balance_unknown),        // 83: unknown balance on new accounts
+    Step::Sql(crate::tags::HIDDEN_PART_TAGS),   // 83 (#3974)
+    Step::Hook(crate::mandates::deletions_keep_the_collection), // 84
+    Step::Hook(account_balance_unknown),        // 85: unknown balance on new accounts
 ];
+
+fn account_balance_unknown(conn: &Connection) -> CoreResult<()> {
+    if !has_column(conn, "main", "accounts", "balance_unknown")? {
+        conn.execute_batch(
+            "ALTER TABLE accounts ADD COLUMN balance_unknown INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    Ok(())
+}
 
 fn advanzia_category_provenance(conn: &Connection) -> CoreResult<()> {
     // Pre-merge Advanzia test vaults used versions 77–79 without the upstream price table.
@@ -452,6 +466,13 @@ fn account_notes(conn: &Connection) -> CoreResult<()> {
 /// whose time lies more than this before its stamp for one the import of v0.8.5 made.
 pub(crate) const ARCHIVE_STAMP_GAP_MS: i64 = 2000;
 
+/// The import of v0.8.5 archived an account wrongly (SQL condition on `accounts`): its time lies
+/// more than [`ARCHIVE_STAMP_GAP_MS`] before its stamp. Not from 2026-12-28 on: since then an
+/// archive someone chose has such a gap too, when it follows a stamp from a clock that is ahead
+/// (`next_version_stamp`). Step 38 needs no such limit, it runs before any of those exist.
+pub(crate) const WRONGLY_ARCHIVED: &str = "(archived_unix IS NOT NULL
+    AND archived_unix * 1000 < archived_ms - 2000 AND archived_ms < 1798416000000)";
+
 /// Step 38 (#998): the MoneyMoney import of v0.8.5 read `cancel_tsp` (when the last refresh of an
 /// account was cancelled there, e.g. a TAN not confirmed) as "closed" and archived accounts that
 /// are in use: they left the totals and syncs skipped them. Such an archive carries MoneyMoney's
@@ -632,6 +653,14 @@ fn builtin_roles(conn: &Connection) -> CoreResult<()> {
                 )?;
             }
         }
+        // Former starter child (#3735): a category of the catalog in the vaults that have it.
+        let (parent, _, (kid, symbol)) = crate::demo::FORMER_REFUND_CATEGORY;
+        conn.execute(
+            "UPDATE categories SET builtin_role=?1 WHERE name=?1
+                AND parent_id IN (SELECT id FROM categories WHERE builtin_role=?2)
+                AND sf_symbol=?3 AND color_hex='#2E9D6A' AND name_ms=0",
+            rusqlite::params![kid, parent, symbol],
+        )?;
         // Historical starter child removed from `STARTER_TREE` in #3247; keep stamping
         // its `builtin_role` so pre-v27 vaults still migrate cleanly through step 75.
         conn.execute(
@@ -884,7 +913,7 @@ fn migrate_transaction(conn: &mut Connection) -> CoreResult<()> {
             let mut rules = crate::vault::Vault::load_rules(&tx)?;
             rules.retain(|r| crate::rules::CompiledRule::compile(r.clone()).is_ok());
             for id in disabled {
-                crate::vault::Vault::refresh_rule_categories(&tx, &rules, id, 0)?;
+                crate::vault::Vault::refresh_rule_categories(&tx, &rules, id, false)?;
             }
         }
     }
@@ -1396,15 +1425,6 @@ fn account_card_balance_derived(conn: &Connection) -> CoreResult<()> {
     Ok(())
 }
 
-fn account_balance_unknown(conn: &Connection) -> CoreResult<()> {
-    if !has_column(conn, "main", "accounts", "balance_unknown")? {
-        conn.execute_batch(
-            "ALTER TABLE accounts ADD COLUMN balance_unknown INTEGER NOT NULL DEFAULT 0;",
-        )?;
-    }
-    Ok(())
-}
-
 /// Keep each row's pre-upgrade key, including tombstones. An existing login is
 /// the baseline, so a later user edit on either device outranks it.
 fn bank_connection_keys(conn: &Connection) -> CoreResult<()> {
@@ -1772,7 +1792,7 @@ pub(crate) mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 83);
+        assert_eq!(SCHEMA_VERSION, 85);
     }
 
     /// A vault written by schema 55 with a pair from the switch to camt whose
@@ -2502,6 +2522,7 @@ pub(crate) mod tests {
     fn legacy_saveback_starter_vault_stays_untouched_across_step_75() {
         let mut conn = schema_at(72);
         crate::demo::seed_starter_on(&conn).unwrap();
+        crate::demo::add_former_refund_starter(&conn).unwrap();
         // no vault of that time has the rule for transfers (#3510)
         conn.execute("DELETE FROM rules WHERE match_kind = 'counter_booking'", [])
             .unwrap();
@@ -2538,6 +2559,23 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert!(!crate::demo::is_untouched_starter(&conn).unwrap());
+    }
+
+    /// A vault from before step 27 with the former category for refunds (#3735) gets its
+    /// `builtin_role`, and with it the translated name.
+    #[test]
+    fn pre_v27_refund_category_is_recognised_as_a_starter_category() {
+        let mut conn = schema_at(26);
+        conn.execute_batch(
+            "INSERT INTO categories(id, parent_id, name, sf_symbol, color_hex, sort_order) VALUES
+                (1, NULL, 'Einnahmen', 'arrow.down.circle.fill', '#2E9D6A', 0),
+                (2, 1, 'Erstattungen', 'arrow.uturn.backward.circle', '#2E9D6A', 2);",
+        )
+        .unwrap();
+        migrate_to_latest(&mut conn);
+        let sql = "SELECT builtin_role FROM categories WHERE id = 2";
+        let role: Option<String> = conn.query_row(sql, [], |r| r.get(0)).unwrap();
+        assert_eq!(role.as_deref(), Some("Erstattungen"));
     }
 
     /// Pre-v27 vault migrating through step 27 (`builtin_roles`) to latest still gets
