@@ -82,6 +82,8 @@ fn summary() -> SyncSummary {
         history_total: 0,
         documents_off: false,
         approval_skipped: false,
+        documents_duplicate: 0,
+        documents_elsewhere: 0,
     }
 }
 
