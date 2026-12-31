@@ -652,19 +652,21 @@ fn the_open_amount_of_a_zero_card_counts_every_booking_once() {
     }
 }
 
-/// AirPlus reports the used limit: its 0 is a genuine one, in the list as in the chart.
+/// AirPlus and both Advanzia portals report a genuine 0, in the list as in the chart.
 #[test]
 fn a_genuine_zero_of_a_card_stays_zero() {
     let day = |back: i64| crate::dates::iso(crate::dates::today() - crate::dates::days(back));
-    let v = vault("rb-genuine-zero");
-    let a = account(&v, "Karte", Some((0, &day(0))));
-    as_card(&v, a);
-    v.db()
-        .unwrap()
-        .execute("UPDATE bank_connections SET connector = 'airplus'", [])
-        .unwrap();
-    add(&v, a, "b1", &day(1), -5_000);
-    let (list, chart) = list_and_chart(&v, a);
-    assert_eq!(list, [(day(1), 0)]);
-    assert_eq!(chart[&day(1)], 0);
+    for connector in ["airplus", "advanzia", "advanzia:gebuhrenfrei"] {
+        let v = vault("rb-genuine-zero");
+        let a = account(&v, "Karte", Some((0, &day(0))));
+        as_card(&v, a);
+        v.db()
+            .unwrap()
+            .execute("UPDATE bank_connections SET connector = ?1", [connector])
+            .unwrap();
+        add(&v, a, "b1", &day(1), -5_000);
+        let (list, chart) = list_and_chart(&v, a);
+        assert_eq!(list, [(day(1), 0)], "{connector}");
+        assert_eq!(chart[&day(1)], 0, "{connector}");
+    }
 }

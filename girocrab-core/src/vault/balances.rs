@@ -195,7 +195,7 @@ pub(crate) fn sum_counted_per_account(
 /// A card whose read zero is a genuine one, never shown as an open amount
 /// (`derives_open_card_balance`).
 const GENUINE_CARD_ZERO_SQL: &str = "EXISTS (SELECT 1 FROM bank_connections c
-     WHERE c.id = a.connection_id AND c.connector IN ('advanzia', 'airplus'))";
+     WHERE c.id = a.connection_id AND c.connector IN ('advanzia', 'advanzia:gebuhrenfrei', 'airplus'))";
 
 /// What the walk needs of one chosen account.
 struct Chosen {
