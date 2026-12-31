@@ -6570,7 +6570,7 @@ QtObject {
     /// Portals without a login page here yet (#4195): not offered for adding, and a fetch says so
     /// instead of opening an empty window. Every portal of the core is either in this list or in
     /// `portalURL` and `portalHosts` (tested in src/web_login.rs).
-    readonly property var unsupportedPortals: ["AirPlus", "AxaShareplan", "BerghausCie", "Edenred", "Raisin", "Sharinbox"]
+    readonly property var unsupportedPortals: ["AirPlus", "AxaShareplan", "BerghausCie", "CommerzbankCards", "Edenred", "Raisin", "Sharinbox"]
     function isUnsupportedPortal(kind) { return unsupportedPortals.indexOf(kind) >= 0 }
     /// ConnectorKind.portalURL (+ the Trade Republic login page of WebLoginSheet).
     function portalURL(kind) {
