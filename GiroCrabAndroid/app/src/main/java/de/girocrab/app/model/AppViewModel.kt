@@ -4064,17 +4064,25 @@ class AppViewModel(
     /** 4.7: saves the chosen overrides (`null` = automatic) and closes the dialog. */
     fun saveHoldingClassification(assetClass: String?, instrument: String?) {
         val key = _state.value.classificationKey ?: return
+        val gen = synchronized(recipientLock) { classificationGen }
         writeThrough(
             "Klassifikation speichern",
             { it },
             onResult = { success ->
-                if (success) {
-                    _state.update {
-                        it.copy(
-                            classificationHoldingId = null,
-                            classificationKey = null,
-                            classificationError = null,
-                        )
+                synchronized(recipientLock) {
+                    if (classificationGen == gen) {
+                        if (success) {
+                            _state.update {
+                                it.copy(
+                                    classificationHoldingId = null,
+                                    classificationKey = null,
+                                    classificationError = null,
+                                )
+                            }
+                        } else {
+                            val message = _state.value.error ?: "Klassifikation konnte nicht gespeichert werden."
+                            _state.update { it.copy(classificationError = message) }
+                        }
                     }
                 }
             },

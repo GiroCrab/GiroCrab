@@ -287,12 +287,14 @@ private fun HoldingClassificationDialog(
 ) {
     val initialClass = state.classificationAssetClass
     val initialInstrument = state.classificationInstrument
-    var assetClass by remember(state.classificationKey) {
-        mutableStateOf(initialClass.takeIf { it.isNotBlank() } ?: "AUTO")
-    }
-    var instrument by remember(state.classificationKey) {
-        mutableStateOf(initialInstrument.takeIf { it.isNotBlank() } ?: "AUTO")
-    }
+    val initialClassChoice = if (state.classificationAssetClassSource.equals("USER", ignoreCase = true)) {
+        initialClass.takeIf { it.isNotBlank() } ?: "AUTO"
+    } else "AUTO"
+    val initialInstrumentChoice = if (state.classificationInstrumentSource.equals("USER", ignoreCase = true)) {
+        initialInstrument.takeIf { it.isNotBlank() } ?: "AUTO"
+    } else "AUTO"
+    var assetClass by rememberSaveable(state.classificationKey) { mutableStateOf(initialClassChoice) }
+    var instrument by rememberSaveable(state.classificationKey) { mutableStateOf(initialInstrumentChoice) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Klassifikation übersteuern") },
@@ -305,6 +307,9 @@ private fun HoldingClassificationDialog(
                 )
                 ChoiceRow("Anlageklasse", assetClass, assetClassOptions) { assetClass = it }
                 ChoiceRow("Instrument", instrument, instrumentOptions) { instrument = it }
+                state.classificationError?.takeIf { it.isNotBlank() }?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
             }
         },
         confirmButton = {
