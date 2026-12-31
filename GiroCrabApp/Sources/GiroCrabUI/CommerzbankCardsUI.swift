@@ -197,7 +197,7 @@ enum CommerzbankCardsScripts {
           if (!Array.isArray(listed) || !listed.length) throw new Error(prefix + 'Keine Karte erkannt.');
           const current = status?.cardContext?.cardInfo?.card?.id;
           const cards = [];
-          let switched = false, failure = null;
+          let switched = false, failure = null, now;
           try {
             for (const c of listed) {
               if (!Number.isInteger(c?.id)) throw new Error(prefix + 'Keine Karte erkannt.');
@@ -224,7 +224,7 @@ enum CommerzbankCardsScripts {
             const active = cards.filter(c => c.status === 'ACTIVE');
             // a card that was not read may be the active one: do not take a blocked one instead
             if (!active.length && failure) throw failure;
-            const now = new Date();
+            now = new Date();
             let fetched = 0;
             for (const c of (active.length ? active : cards)) {
               try {
@@ -248,7 +248,8 @@ enum CommerzbankCardsScripts {
           }
           if (stopped) throw new Error(prefix + 'Abruf abgebrochen.');
           if (cap.lost) throw Object.assign(new Error(relogin), {status: 401});   // also while restoring the card
-          return JSON.stringify({version: 1, fetchedOn: day(new Date()), cards: cards});
+          // the day the ranges were counted from, also when the fetch ends after midnight
+          return JSON.stringify({version: 1, fetchedOn: day(now), cards: cards});
         }
       };
     })();

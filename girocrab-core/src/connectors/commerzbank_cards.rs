@@ -8,7 +8,6 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use jiff::civil::Date;
-use rusqlite::OptionalExtension;
 use serde_json::Value;
 
 use super::{FetchResult, RemoteAccount, RemoteTransaction, SyncSummary};
@@ -509,24 +508,22 @@ fn stored_bookings(db: &rusqlite::Connection, connection_id: i64) -> CoreResult<
 
 /// The day this login was last fetched (`None`: this is the first fetch since it was added). A
 /// stored booking proves a fetch on its booking date or later: one that came from another device
-/// counts, too, although `last_sync_unix` stays with the device.
+/// counts, too, although `last_sync_unix` stays with the device. Adding a deleted login again
+/// keeps its old stamp, but none of its accounts is live then; a restored backup also renews
+/// `created_ms` and keeps them.
 fn last_fetch(db: &rusqlite::Connection, connection_id: i64) -> CoreResult<Option<Date>> {
-    let row: Option<(i64, Option<String>)> = db
-        .query_row(
-            "SELECT c.last_sync_unix,
-                    (SELECT MAX(t.booking_date) FROM transactions t
-                       JOIN accounts a ON a.id = t.account_id
-                      WHERE a.connection_id = c.id AND t.external_id LIKE 'commerzbankcards:%')
-               FROM bank_connections c
-              WHERE c.id = ?1 AND c.last_sync_unix >= IFNULL(c.created_ms, 0) / 1000",
-            [connection_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    Ok(row.and_then(|(synced, booked)| {
-        let booked = booked.and_then(|day| day.parse().ok());
-        crate::dates::local_date_from_unix(synced).max(booked)
-    }))
+    let (synced, booked): (Option<i64>, Option<String>) = db.query_row(
+        "WITH live AS (SELECT id FROM accounts WHERE connection_id = ?1 AND deleted_ms IS NULL)
+         SELECT CASE WHEN last_sync_unix >= IFNULL(created_ms, 0) / 1000
+                       OR EXISTS (SELECT 1 FROM live) THEN last_sync_unix END,
+                (SELECT MAX(booking_date) FROM transactions
+                  WHERE account_id IN live AND external_id LIKE 'commerzbankcards:%')
+           FROM bank_connections WHERE id = ?1",
+        [connection_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let synced = synced.and_then(crate::dates::local_date_from_unix);
+    Ok(synced.max(booked.and_then(|day| day.parse().ok())))
 }
 
 #[uniffi::export]
@@ -923,41 +920,94 @@ mod tests {
         }
     }
 
+    /// Imports a snapshot fetched today and returns the number of warnings.
+    fn import_today(vault: &Arc<Vault>, connection: i64) -> usize {
+        let mut f = fixture();
+        f["fetchedOn"] = json!(crate::dates::local_date(jiff::Timestamp::now()).to_string());
+        vault
+            .clone()
+            .import_commerzbank_cards_snapshot(connection, f.to_string())
+            .unwrap()
+            .warnings
+            .len()
+    }
+
+    /// The login was last fetched 120 days ago, with bookings older than that.
+    fn fetched_long_ago(vault: &Vault) {
+        vault
+            .db()
+            .unwrap()
+            .execute_batch(
+                "UPDATE transactions SET booking_date = date('now', '-130 days');
+                 UPDATE bank_connections SET created_ms = 0,
+                        last_sync_unix = strftime('%s', 'now', '-120 days');",
+            )
+            .unwrap();
+    }
+
     #[test]
     fn a_gap_since_the_last_fetch_is_named_once_in_the_sync_log() {
         let (_dir, vault, connection) = vault("commerzbankcards-gap");
-        let import = || {
-            let mut f = fixture();
-            f["fetchedOn"] = json!(crate::dates::local_date(jiff::Timestamp::now()).to_string());
-            vault
-                .clone()
-                .import_commerzbank_cards_snapshot(connection, f.to_string())
-                .unwrap()
-                .warnings
-                .len()
-        };
-        let set = |sql: &str| vault.db().unwrap().execute(sql, []).unwrap();
-        assert_eq!(import(), 0, "the first fetch");
-        assert_eq!(import(), 0);
-        set("UPDATE transactions SET booking_date = '2020-01-01'");
-        set("UPDATE bank_connections SET created_ms = 0,
-                last_sync_unix = strftime('%s', 'now', '-120 days')");
-        assert_eq!(import(), 1);
+        assert_eq!(import_today(&vault, connection), 0, "the first fetch");
+        assert_eq!(import_today(&vault, connection), 0);
+        fetched_long_ago(&vault);
+        assert_eq!(import_today(&vault, connection), 1);
         let log = vault.list_sync_log(Default::default()).unwrap();
         assert!(log[0].message.contains("0002"), "{}", log[0].message);
-        assert_eq!(import(), 0, "the fetch after it has no gap");
-        // a login that was deleted and added again starts anew
-        set("UPDATE transactions SET booking_date = '2020-01-01'");
-        set(
-            "UPDATE bank_connections SET created_ms = strftime('%s', 'now') * 1000,
-                last_sync_unix = strftime('%s', 'now', '-120 days')",
-        );
-        assert_eq!(import(), 0);
-        // another device fetched since: its bookings are here
-        set("UPDATE bank_connections SET created_ms = 0,
-                last_sync_unix = strftime('%s', 'now', '-120 days')");
-        set("UPDATE transactions SET booking_date = date('now', '-20 days')");
-        assert_eq!(import(), 0);
+        assert_eq!(import_today(&vault, connection), 0, "no gap any more");
+    }
+
+    #[test]
+    fn a_login_added_again_starts_without_a_gap() {
+        let (_dir, vault, connection) = vault("commerzbankcards-gap-readded");
+        import_today(&vault, connection);
+        fetched_long_ago(&vault);
+        vault.delete_bank_connection(connection).unwrap();
+        let again = vault
+            .add_bank_connection(
+                ConnectorKind::CommerzbankCards,
+                "Test Firmenkarte".into(),
+                "test".into(),
+            )
+            .unwrap();
+        assert_eq!(again, connection, "the old login is revived");
+        assert_eq!(import_today(&vault, connection), 0);
+    }
+
+    #[test]
+    fn a_restored_backup_keeps_the_gap() {
+        let (dir, vault, connection) = vault("commerzbankcards-gap-backup");
+        import_today(&vault, connection);
+        fetched_long_ago(&vault);
+        let backup: String = dir.join("backup.girocrab").to_string_lossy().into();
+        let password = "synthetic-password";
+        vault.write_backup(backup.clone(), password.into()).unwrap();
+        vault.restore_backup(backup, password.into()).unwrap();
+        assert_eq!(import_today(&vault, connection), 1);
+    }
+
+    #[test]
+    fn bookings_of_another_device_count_as_its_fetch() {
+        let (_dir, vault, connection) = vault("commerzbankcards-gap-device");
+        import_today(&vault, connection);
+        for (synced, booked, warnings) in [
+            // fetched here long ago, by the other device since
+            ("strftime('%s', 'now', '-120 days')", "-20 days", 0),
+            // never fetched here
+            ("NULL", "-20 days", 0),
+            ("NULL", "-120 days", 1),
+        ] {
+            vault
+                .db()
+                .unwrap()
+                .execute_batch(&format!(
+                    "UPDATE transactions SET booking_date = date('now', '{booked}');
+                     UPDATE bank_connections SET last_sync_unix = {synced};"
+                ))
+                .unwrap();
+            let found = import_today(&vault, connection);
+            assert_eq!(found, warnings, "{synced} {booked}");
+        }
     }
 
     #[test]
