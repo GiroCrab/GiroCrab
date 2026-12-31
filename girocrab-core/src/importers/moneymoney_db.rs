@@ -4551,7 +4551,8 @@ fn import(
         cx.res.transfer_templates_existing = existing;
         cx.res.transfer_templates_skipped = skipped;
     }
-    Vault::apply_rules_to_new(conn, &cx.for_rules)?;
+    let open = Vault::without_cleared(conn, &cx.for_rules)?;
+    Vault::apply_rules_to_changed(conn, &cx.for_rules, &open)?;
     // a category of the database next to an existing split (#1662)
     crate::planning::enforce_split_rules(conn)?;
     Vault::seed_income_roles(conn, Some(last_category))?;

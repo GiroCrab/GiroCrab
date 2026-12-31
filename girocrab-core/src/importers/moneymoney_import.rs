@@ -707,7 +707,8 @@ pub(crate) struct Stats {
     /// The bookings ([`Existing::id`]) the whole of a `held` split booking took
     /// (`without_held_parts`): no other row gets them.
     pub(crate) held_ids: Vec<i64>,
-    /// The bookings for the rules (#2957): new ones, and stored ones whose text the source changed.
+    /// The bookings for the rules (#2957): new ones, and stored ones whose text or note the
+    /// source changed.
     pub(crate) for_rules: HashSet<i64>,
 }
 
@@ -1978,7 +1979,8 @@ fn run(
         )?;
     }
     // New rows without a MoneyMoney category get the regular rule treatment.
-    Vault::apply_rules_to_new(conn, &st.for_rules)?;
+    let open = Vault::without_cleared(conn, &st.for_rules)?;
+    Vault::apply_rules_to_changed(conn, &st.for_rules, &open)?;
     // a category of the export next to an existing split (#1662)
     crate::planning::enforce_split_rules(conn)?;
     Vault::seed_income_roles(conn, Some(last_category))?;
@@ -2307,8 +2309,7 @@ pub(crate) fn merge_rows(
                          WHERE id = ?1",
                         params![e.id, change.purpose, change.booking_text, fp],
                     )?;
-                    st.for_rules
-                        .extend(Vault::without_cleared(conn, &HashSet::from([e.id]))?);
+                    st.for_rules.insert(e.id);
                     changed = true;
                 }
                 remember_source(conn, st.account_id, r, e.id)?;
@@ -2343,6 +2344,7 @@ pub(crate) fn merge_rows(
                     "UPDATE transactions SET note = ?1, note_ms = next_version_stamp(note_ms) WHERE id = ?2",
                     params![note, e.id],
                 )?;
+                st.for_rules.insert(e.id);
                 st.notes += notes;
                 changed = true;
             }

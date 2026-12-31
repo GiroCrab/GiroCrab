@@ -353,6 +353,28 @@ fn a_booking_entered_by_hand_follows_the_other_side() {
     assert_eq!([f.cat(out), f.cat(cash)], [Some(f.transfers); 2]);
 }
 
+/// A category chosen in the editor gives the other side back at once.
+#[test]
+fn a_category_chosen_in_the_editor_releases_the_other_side() {
+    let f = fx();
+    let mut setup = crate::offline::ManualBookingSetup {
+        booking_date: "2026-03-02".into(),
+        amount_cents: 50_00,
+        counterparty: "Geldautomat".into(),
+        purpose: String::new(),
+        category_id: None,
+        note: String::new(),
+    };
+    let save = |id, setup| f.v.save_manual_booking(f.cash, id, setup).unwrap();
+    let cash = save(None, setup.clone());
+    let out = f.add(f.giro, 3, -50_00, "Umbuchung", "");
+    f.run();
+    assert_eq!([f.cat(out), f.cat(cash)], [Some(f.transfers); 2]);
+    setup.category_id = Some(f.coffee);
+    save(Some(cash), setup);
+    assert_eq!([f.cat(out), f.cat(cash)], [None, Some(f.coffee)]);
+}
+
 /// An ordinary rule in the list: whichever stands first wins.
 #[test]
 fn list_position_decides() {

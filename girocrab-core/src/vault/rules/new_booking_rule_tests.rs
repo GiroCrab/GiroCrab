@@ -91,14 +91,18 @@ impl Fx {
         db.last_insert_rowid()
     }
 
-    /// Saves a rule without applying it.
+    /// Saves a rule without applying it. A pattern with a colon is an expression.
     fn rule(&self, category_id: i64, pattern: &str, min: Option<i64>, tags: &[i64]) -> i64 {
         let rule = Rule {
             id: 0,
             name: pattern.into(),
             category_id,
             field: RuleField::Any,
-            match_kind: MatchKind::Keyword,
+            match_kind: if pattern.contains(':') {
+                MatchKind::Expression
+            } else {
+                MatchKind::Keyword
+            },
             pattern: pattern.into(),
             case_sensitive: false,
             min_amount_cents: min,
@@ -277,4 +281,56 @@ fn a_new_amount_is_evaluated_again() {
 
     f.v.set_transaction_category(kiosk, None).unwrap();
     assert_eq!(save(Some(kiosk), 30_00, None).1, None);
+}
+
+/// A category removed by hand says nothing about the loan link and the tags: a new amount still
+/// brings them.
+#[test]
+fn a_new_amount_without_a_category_still_links_and_tags() {
+    let f = fx();
+    let loan = LoanSetup {
+        name: "Raten".into(),
+        original_cents: None,
+        anchor_date: "2020-01-01".into(),
+        anchor_balance_cents: 1_000_00,
+        interest_rate_ppm: Some(0),
+        match_expr: "Kiosk amount<-20".into(),
+    };
+    let loan = f.v.create_manual_loan(loan).unwrap();
+    let tag = f.v.create_tag("Rate".into(), "#808080".into()).unwrap().id;
+    let booking = |cents| manual(cents, "Kiosk", "");
+    let id = f.v.save_manual_booking(f.giro, None, booking(-10_00));
+    let id = id.unwrap();
+    f.v.set_transaction_category(id, Some(f.groceries)).unwrap();
+    f.v.set_transaction_category(id, None).unwrap();
+    f.rule(f.groceries, "Kiosk", None, &[tag]);
+
+    f.v.save_manual_booking(f.giro, Some(id), booking(-30_00))
+        .unwrap();
+    assert_eq!(f.state(id), (None, 1));
+    assert_eq!(f.balance(loan), -970_00);
+}
+
+/// Rules can match notes: a note an import fills in is looked at like a completed purpose.
+#[test]
+fn a_note_filled_in_by_an_import() {
+    let f = fx();
+    let tag = f.v.create_tag("Reise".into(), "#808080".into()).unwrap().id;
+    f.rule(f.groceries, "comment:Urlaub", None, &[tag]);
+    let import = |notes| {
+        let csv = "Datum;Name;Verwendungszweck;Betrag;Notiz\n\
+                   10.05.2026;Kiosk;Eis;-5,00;Urlaub\n11.05.2026;Kiosk;Saft;-6,00;Urlaub\n";
+        f.v.import_moneymoney_data(csv.into(), "a.csv".into(), Some(f.giro), true, notes)
+            .unwrap()
+    };
+    assert_eq!(import(false).imported, 2);
+    let id = |cents| f.one("SELECT id FROM transactions WHERE amount_cents = ?1", cents);
+    let (open, cleared) = (id(-5_00), id(-6_00));
+    f.v.set_transaction_category(cleared, Some(f.groceries))
+        .unwrap();
+    f.v.set_transaction_category(cleared, None).unwrap();
+
+    assert_eq!(import(true).duplicates, 2);
+    assert_eq!(f.state(open), (Some(f.groceries), 1));
+    assert_eq!(f.state(cleared), (None, 1));
 }

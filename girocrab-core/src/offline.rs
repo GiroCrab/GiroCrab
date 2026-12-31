@@ -278,14 +278,16 @@ pub(crate) fn create_in(
     Ok(id)
 }
 
-/// Lets the rules look at the bookings in `new` (#2957) and recomputes the loans and the
-/// account balance.
-fn finish(conn: &Connection, account_id: i64, new: &HashSet<i64>) -> CoreResult<()> {
-    if new.is_empty() {
-        crate::loans::refresh_all(conn)?;
-    } else {
-        Vault::apply_rules_to_new(conn, new)?;
-    }
+/// Lets the rules look at the bookings in `ids`, for a category only at `open` (#2957), and
+/// recomputes the loans and the account balance. Also without any: a counter-booking rule may
+/// have to give the other side back.
+fn finish(
+    conn: &Connection,
+    account_id: i64,
+    ids: &HashSet<i64>,
+    open: &HashSet<i64>,
+) -> CoreResult<()> {
+    Vault::apply_rules_to_changed(conn, ids, open)?;
     crate::opening_balance::refresh(conn, account_id)
 }
 
@@ -501,10 +503,13 @@ impl Vault {
         }
         // a category chosen together with the parts (#1662)
         crate::planning::enforce_split_rules_for(&tx, id)?;
-        let mut for_rules = HashSet::new();
-        if booking_id.is_none() {
-            for_rules.insert(id);
-        }
+        // rules can match amounts: they look at the booking again (the sync merge takes the result
+        // along); a category set or removed by hand and splits stay
+        let for_rules: HashSet<i64> = (booking_id.is_none() || amount_changed)
+            .then_some(id)
+            .into_iter()
+            .collect();
+        let open = Vault::without_cleared(&tx, &for_rules)?;
         // amount and parts sync as one unit (`splits_ms`), the date on its own (`date_ms`);
         // devices book interest themselves, so a corrected credit needs `amount_ms` to win
         if amount_changed {
@@ -515,9 +520,6 @@ impl Vault {
                   WHERE id = ?1",
                 [id],
             )?;
-            // rules can match amounts: `finish` lets them look at the booking again (the sync merge
-            // takes the result along); a category set or removed by hand and splits stay
-            for_rules = Vault::without_cleared(&tx, &HashSet::from([id]))?;
             tx.execute(
                 "UPDATE transactions SET category_id = NULL, rule_id = NULL, category_source = 'none'
                   WHERE id = ?1 AND category_source = 'rule'
@@ -531,7 +533,7 @@ impl Vault {
                 [id],
             )?;
         }
-        finish(&tx, account_id, &for_rules)?;
+        finish(&tx, account_id, &for_rules, &open)?;
         tx.commit()?;
         Ok(id)
     }

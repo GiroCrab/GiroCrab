@@ -6239,6 +6239,15 @@ fn reimport_applies_rules_to_its_own_bookings_only() {
     assert_eq!((by_rule, tags), (Some(category), 1));
     v.set_transaction_category(bakery, None).unwrap();
     v.set_booking_tags(bakery, vec![]).unwrap();
+    v.create_manual_loan(crate::loans::LoanSetup {
+        name: "Kredit".into(),
+        original_cents: None,
+        anchor_date: "2020-01-01".into(),
+        anchor_balance_cents: 1_000_00,
+        interest_rate_ppm: Some(0),
+        match_expr: "Zwei Brötchen".into(),
+    })
+    .unwrap();
 
     change_db(
         &path,
@@ -6250,6 +6259,10 @@ fn reimport_applies_rules_to_its_own_bookings_only() {
     let again = import();
     assert_eq!((again.bookings_new, again.bookings_enriched), (1, 2));
     assert_eq!(state("Bäckerei Schmidt"), (bakery, None, 0));
+    // the loans' expressions still look at its new text
+    let links = v.list_loan_links().unwrap();
+    let linked: Vec<i64> = links.iter().map(|l| l.transaction_id).collect();
+    assert_eq!(linked, [bakery]);
     for name in ["Café Schmidt", "Muster Inc"] {
         let (_, by_rule, tags) = state(name);
         assert_eq!((by_rule, tags), (Some(category), 1), "{name}");
