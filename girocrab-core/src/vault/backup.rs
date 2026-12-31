@@ -249,14 +249,8 @@ impl Vault {
     /// (written by [`Vault::write_backup`], opened with `password`). The data
     /// stays under this device's key; an older backup is migrated, one from a
     /// newer app is refused. Nothing changes if the backup cannot be read or migrated.
-    /// Does not check what it replaces: use `restore_confirmed_backup` where the
-    /// vault may already hold data.
-    pub fn restore_backup(&self, backup_path: String, password: String) -> CoreResult<()> {
-        self.restore(&backup_path, password, None).map(|_| ())
-    }
-
-    /// [`restore_backup`](Self::restore_backup) for what the user has confirmed:
-    /// `expected_state` is the `RestorePreview::state` they were shown. `false`: the vault holds
+    ///
+    /// `expected_state` is the `RestorePreview::state` the user has confirmed. `false`: the vault holds
     /// data and has changed since, nothing is replaced; show the new preview and ask again (#4049).
     pub fn restore_confirmed_backup(
         &self,
@@ -264,7 +258,17 @@ impl Vault {
         password: String,
         expected_state: String,
     ) -> CoreResult<bool> {
-        self.restore(&backup_path, password, Some(&expected_state))
+        self.restore(&backup_path, password, &expected_state)
+    }
+}
+
+#[cfg(test)]
+impl Vault {
+    /// Restores over whatever the vault holds now.
+    pub(crate) fn restore_backup(&self, backup_path: String, password: String) -> CoreResult<()> {
+        let state = self.restore_preview()?.state;
+        assert!(self.restore_confirmed_backup(backup_path, password, state)?);
+        Ok(())
     }
 }
 
@@ -362,12 +366,7 @@ impl Vault {
         staging_path(&self.path, suffix).unwrap_or_else(|| format!("{}{suffix}", self.path))
     }
 
-    fn restore(
-        &self,
-        backup_path: &str,
-        password: String,
-        confirmed: Option<&str>,
-    ) -> CoreResult<bool> {
+    fn restore(&self, backup_path: &str, password: String, confirmed: &str) -> CoreResult<bool> {
         let password = Zeroizing::new(password);
         let staging = self.working_copy(RESTORE_SUFFIX);
         remove_with_sidecars(&staging);
@@ -384,7 +383,7 @@ impl Vault {
         staging: &str,
         backup_path: &str,
         password: &str,
-        confirmed: Option<&str>,
+        confirmed: &str,
     ) -> CoreResult<bool> {
         let mut tmp = Connection::open(staging)?;
         Self::apply_key(&tmp, &self.kept_key())?;
@@ -415,9 +414,7 @@ impl Vault {
         // edit in between must neither hand a stored PIN to another login nor be
         // overwritten by the value read here.
         let mut main = self.db()?;
-        if let Some(state) = confirmed
-            && !self.may_restore(&main, state)?
-        {
+        if !self.may_restore(&main, confirmed)? {
             return Ok(false);
         }
         let (device, here): (Vec<(String, String, i64)>, _) = {
