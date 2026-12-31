@@ -350,6 +350,10 @@ final class BookingGroupingModelTests: XCTestCase {
         XCTAssertEqual(model.grouping.place.side, .income)
         XCTAssertGreaterThan(page.groups.totalCents, 0)
         XCTAssertEqual(page.request, model.groupingRequest, "nothing to load again")
+        let expenses = model.grouping.requestedPlace
+        model.showGroupingSide(.expenses)
+        XCTAssertEqual(model.grouping.requestedPlace, expenses, "wished for already: nothing loads again")
+        XCTAssertEqual(model.grouping.place.side, .income, "the direction the chart shows")
         model.sidebarSelection = .allAccounts
         XCTAssertEqual(model.grouping.place.side, .expenses)
     }
