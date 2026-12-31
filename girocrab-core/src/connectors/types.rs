@@ -692,6 +692,9 @@ pub struct FetchResult {
     /// The comdirect PostBox next to a FinTS login was fetched (#838): its
     /// last fetch date moves on.
     pub postbox_fetched: bool,
+    /// How often the C24 statement window had been reset when this sync began:
+    /// after another reset the window does not move.
+    pub c24_window_generation: Option<String>,
     /// `source_url` of PostBox documents that were listed but could not be downloaded
     /// (`postbox_fetched` is false then): their tries are counted per login.
     pub postbox_failed: Vec<String>,

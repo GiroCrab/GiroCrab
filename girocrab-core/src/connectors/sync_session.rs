@@ -146,6 +146,8 @@ pub struct SyncSession {
     /// The pending full fetch (#1043) this sync reaches back for: done once
     /// its result is stored.
     history: Option<String>,
+    /// See [`FetchResult::c24_window_generation`].
+    pub(super) c24_window_generation: Option<String>,
     /// Set once the fetch is stored, see [`SyncSession::stored`].
     stored: std::sync::OnceLock<SyncSummary>,
 }
@@ -166,6 +168,7 @@ impl SyncSession {
             fetching: AtomicBool::new(false),
             state: AsyncMutex::new(Some(State::Login(Box::new(Active { connector, ctx })))),
             history,
+            c24_window_generation: None,
             stored: std::sync::OnceLock::new(),
         }
     }
@@ -365,6 +368,7 @@ impl SyncSession {
                     data.tan_medium_entered = f.tan_medium_entered;
                     let documents_only = data.documents_only;
                     data.statements_account = f.statements_account;
+                    data.c24_window_generation = self.c24_window_generation.clone();
                     data.quiet = !self.interactive.load(Ordering::SeqCst);
                     let summary = store_fetch(&self.vault, self.kind, f.connection_id, data)?;
                     let _ = self.stored.set(summary.clone());

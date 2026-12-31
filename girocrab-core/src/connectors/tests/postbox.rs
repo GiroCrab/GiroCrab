@@ -244,13 +244,16 @@ fn a_c24_window_reset_during_a_retrieval_is_not_overwritten() {
     let (_dir, v) = vault("girocrab-c24-reset-running");
     let c = connection(&v, "enablebanking:DE:C24");
     v.set_c24_all_accounts(c, true).unwrap();
-    let data = FetchResult {
+    let data = |generation: Option<&str>| FetchResult {
         postbox_fetched: true,
         documents_only: true,
+        c24_window_generation: generation.map(Into::into),
         ..Default::default()
     };
-    store_fetch(&v, ConnectorKind::EnableBanking, c, data).unwrap();
+    store_fetch(&v, ConnectorKind::EnableBanking, c, data(None)).unwrap();
     assert_eq!(v.get_setting(postbox_last_key(c)).unwrap(), None);
+    store_fetch(&v, ConnectorKind::EnableBanking, c, data(Some("1"))).unwrap();
+    assert!(v.get_setting(postbox_last_key(c)).unwrap().is_some());
 }
 
 #[test]

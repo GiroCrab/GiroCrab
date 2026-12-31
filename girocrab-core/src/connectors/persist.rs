@@ -3127,7 +3127,8 @@ fn store_fetch_inner(
                 data.postbox_partial,
             )?
             && !widen
-            && Vault::setting_inner(&tx, &c24_window_reset_key(connection_id))?.is_none()
+            && Vault::setting_inner(&tx, &c24_window_reset_key(connection_id))?
+                == data.c24_window_generation
         {
             tx.execute(
                 "INSERT INTO settings(key, value) VALUES (?1, ?2)
@@ -3483,7 +3484,8 @@ pub(crate) fn reset_c24_window(db: &rusqlite::Connection, connection_id: i64) ->
         [postbox_last_key(connection_id)],
     )?;
     db.execute(
-        "INSERT OR REPLACE INTO settings(key, value) VALUES (?1, '1')",
+        "INSERT INTO settings(key, value) VALUES (?1, '1')
+         ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1",
         [c24_window_reset_key(connection_id)],
     )?;
     Ok(())
@@ -4193,12 +4195,9 @@ impl Vault {
                 self.newest_document_dates(connection_id)?,
             ));
         }
-        if !demo && key_str == super::c24_postbox::C24_KEY {
-            self.db()?.execute(
-                "DELETE FROM settings WHERE key = ?1",
-                [c24_window_reset_key(connection_id)],
-            )?;
-        }
+        // read before the window: a later reset keeps this retrieval from moving it
+        let c24_window_generation =
+            Vault::setting_inner(&*self.db()?, &c24_window_reset_key(connection_id))?;
         if !demo && is_comdirect_fints(&key_str) {
             if let Some(since) = self.postbox_since(connection_id, &ctx, postbox, true)? {
                 let known = self.comdirect_known_documents()?;
@@ -4247,13 +4246,9 @@ impl Vault {
                 since,
             ));
         }
-        Ok(Arc::new(SyncSession::new(
-            self.clone(),
-            kind,
-            connector,
-            ctx,
-            history,
-        )))
+        let mut session = SyncSession::new(self.clone(), kind, connector, ctx, history);
+        session.c24_window_generation = c24_window_generation;
+        Ok(Arc::new(session))
     }
 
     /// `Some(oldest document date)` when this sync also fetches the comdirect
