@@ -159,7 +159,7 @@ Sheet {
                             }
                             Button { text: qsTr("Sichern …"); icon.name: SF.icon("square.and.arrow.down")
                                      onClicked: { sheet.exporting = modelData; saveDialog.open() } }
-                            Button { text: qsTr("Als eingezogen markieren"); enabled: !AppModel.transferBusy
+                            Button { text: qsTr("Als eingezogen markieren"); enabled: !AppModel.transferBusy && !DirectDebits.marking
                                      Accessible.name: text + ", " + modelData.file_name
                                      onClicked: DirectDebits.markCollected([modelData], DirectDebits.collectionDue) }
                         }
@@ -231,7 +231,7 @@ Sheet {
             }
             Button {
                 visible: DirectDebits.collectionFiles.length > 1
-                text: qsTr("Alle als eingezogen markieren"); enabled: !AppModel.transferBusy
+                text: qsTr("Alle als eingezogen markieren"); enabled: !AppModel.transferBusy && !DirectDebits.marking
                 onClicked: DirectDebits.markCollected(DirectDebits.collectionFiles, DirectDebits.collectionDue)
             }
             Button {
