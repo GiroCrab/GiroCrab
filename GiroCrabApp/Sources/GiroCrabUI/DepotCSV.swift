@@ -31,9 +31,11 @@ enum DepotCSV {
         return (cents < 0 ? "-" : "") + "\(a / 100)," + String(format: "%02d", Int(a % 100))
     }
 
-    /// Quantities with every decimal that is stored (coins have eight and more), never as "1e-07".
+    /// Quantities with their decimals (coins have eight and more), never as "1e-07". 15 significant digits are all a
+    /// `Double` keeps exactly; the ones after them show 0.1 + 0.2 as "0,30000000000000004".
     static func quantity(_ q: Double) -> String {
-        let s = Decimal(string: "\(q)").map { "\($0)" } ?? "\(q)"
+        let digits = String(format: "%.15g", q)
+        let s = Decimal(string: digits).map { "\($0)" } ?? digits
         return s.replacingOccurrences(of: ".", with: ",")
     }
 
