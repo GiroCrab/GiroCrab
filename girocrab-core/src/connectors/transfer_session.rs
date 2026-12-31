@@ -67,6 +67,7 @@ impl OrderKind {
 }
 
 /// What the vault notes about an order on its way ([`OrderKind::is_noted`]).
+#[derive(Clone, Copy)]
 enum Note {
     /// It, or its TAN, is about to leave.
     Sending,
@@ -109,6 +110,8 @@ struct TransferState {
     /// The order, or its TAN, may be at the bank and no answer told what became of it. Also true
     /// after a step the caller dropped. The vault holds a note as long ([`OrderKind::is_noted`]).
     in_flight: bool,
+    /// The outcome the vault could not note: the end of the session tries it again.
+    owed: Option<Note>,
     /// The name check the user has not answered yet.
     payee_check: Option<PayeeCheck>,
 }
@@ -144,6 +147,14 @@ impl TransferState {
         }
     }
 
+    /// Notes what became of the order.
+    fn note_outcome(&mut self, vault: &Vault, note: Note) -> CoreResult<()> {
+        self.in_flight = false;
+        let noted = self.note(vault, note);
+        self.owed = noted.is_err().then_some(note);
+        noted
+    }
+
     /// The bank executes nothing before the next step from here.
     fn withdraw_in_flight(&mut self, vault: &Vault) {
         if std::mem::take(&mut self.in_flight)
@@ -153,11 +164,12 @@ impl TransferState {
         }
     }
 
-    /// The bank certainly does not have the order, and will not get it.
+    /// The bank certainly does not have the order, and will not get it. Only a standing order owes that: the
+    /// note of a collection names just mandate and due date, and may later be that of the next attempt.
     fn not_taken(&mut self, vault: &Vault) {
         self.withdraw_in_flight(vault);
         if self.stage == Stage::Submitted
-            && let Err(e) = self.note(vault, Note::NotTaken)
+            && let Err(e) = self.note_outcome(vault, Note::NotTaken)
         {
             eprintln!("transfer: order not taken, not recorded: {e}");
         }
@@ -221,6 +233,7 @@ impl TransferSession {
                 note_id: uuid::Uuid::new_v4().to_string(),
                 stage: Stage::New,
                 in_flight: false,
+                owed: None,
                 payee_check: None,
             }),
         }
@@ -327,6 +340,11 @@ impl TransferSession {
                         && error_leaves_outcome_unknown(&e);
                     if !unknown {
                         st.not_taken(&self.vault);
+                    } else if st.order.is_noted() {
+                        // stored before the dialog ends, as below
+                        let step = self.outcome_unknown(st, e.to_string());
+                        st.connector.finish(&st.ctx).await;
+                        return Ok(step);
                     }
                     st.connector.finish(&st.ctx).await;
                     if unknown {
@@ -415,10 +433,12 @@ impl TransferSession {
                             // reported with the outcome, never as an error the
                             // app would answer by offering to send it again.
                             let recorded = self.record_executed(st, instant);
-                            // accepted, but not stored: at least remember that there may be one
-                            st.in_flight =
-                                recorded.is_err() && st.note(&self.vault, Note::Unclear).is_err();
-                            let record_error = recorded.err().map(|e| e.to_string());
+                            st.in_flight = false;
+                            let record_error = recorded.err().map(|e| {
+                                // at least remember that there may be one
+                                let _ = st.note_outcome(&self.vault, Note::Unclear);
+                                e.to_string()
+                            });
                             if accepted {
                                 st.connector.finish(&st.ctx).await;
                             }
@@ -481,13 +501,14 @@ impl TransferSession {
     /// execution date of a scheduled one). Never under "Geplant": those are certain.
     fn outcome_unknown(&self, st: &mut TransferState, mut reason: String) -> TransferStep {
         st.stage = Stage::OutcomeUnknown;
+        st.in_flight = false;
         let recorded = match &st.order {
             // No optimistic booking: a collection is incoming money, and its mandates do
             // not count as collected. A standing order is no booking, and an unclear one
             // must not count in the forecast. What is not noted yet appears with the
             // next fetch (or does not).
             OrderKind::Debit(_) | OrderKind::Standing(_) | OrderKind::Scheduled(_) => {
-                st.note(&self.vault, Note::Unclear)
+                st.note_outcome(&self.vault, Note::Unclear)
             }
             OrderKind::Batch { batch, summary } => {
                 self.vault
@@ -503,8 +524,6 @@ impl TransferSession {
                 },
             ),
         };
-        // what the vault should have noted, the end of the session tries again
-        st.in_flight = recorded.is_err();
         // Only the marker is lost (nothing else is recorded for an unclear
         // order): the user checks the account either way.
         if let Err(e) = recorded {
@@ -524,10 +543,13 @@ impl TransferSession {
 impl Drop for TransferSession {
     fn drop(&mut self) {
         let st = self.state.get_mut();
-        if !st.in_flight || !st.connector.order_submitted() {
-            st.not_taken(&self.vault);
-        } else if let Err(e) = st.note(&self.vault, Note::Unclear) {
-            eprintln!("transfer: order given up, not recorded: {e}");
+        let note = match st.owed {
+            _ if st.in_flight && st.connector.order_submitted() => Note::Unclear,
+            Some(owed) => owed,
+            None => return st.not_taken(&self.vault),
+        };
+        if let Err(e) = st.note(&self.vault, note) {
+            eprintln!("transfer: session over, outcome not recorded: {e}");
         }
     }
 }

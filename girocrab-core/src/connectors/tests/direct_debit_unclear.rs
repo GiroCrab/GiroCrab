@@ -40,6 +40,8 @@ pub(super) enum Bank {
     DropsBeforeOrder,
     /// Its answer leaves the result open, and it never answers the end of the dialog.
     AnswersUnclearAndHangs,
+    /// The connection drops after the order was sent, and the end of the dialog waits for it.
+    DropsAndHangs,
 }
 
 fn challenge(kind: ChallengeKind) -> Phase {
@@ -98,7 +100,10 @@ impl BankConnector for Bank {
         self.answer().await
     }
     async fn finish(&mut self, _: &ConnectContext) {
-        if matches!(self, Bank::HangsAtTheEnd | Bank::AnswersUnclearAndHangs) {
+        if matches!(
+            self,
+            Bank::HangsAtTheEnd | Bank::AnswersUnclearAndHangs | Bank::DropsAndHangs
+        ) {
             std::future::pending().await
         }
     }
@@ -125,7 +130,7 @@ impl Bank {
     /// To the order itself.
     async fn answer(&self) -> CoreResult<Phase> {
         match self {
-            Bank::Drops | Bank::DropsBeforeOrder => Err(CoreError::Network {
+            Bank::Drops | Bank::DropsAndHangs | Bank::DropsBeforeOrder => Err(CoreError::Network {
                 message: "connection lost".into(),
             }),
             Bank::Refuses => Err(CoreError::Bank {
@@ -640,11 +645,16 @@ async fn a_cancel_after_a_tan_without_an_answer_is_unclear() {
 /// The end of the dialog waits for the network, and the caller may give up meanwhile.
 #[tokio::test(start_paused = true)]
 async fn an_unclear_answer_is_remembered_before_the_dialog_ends() {
-    for cancelled in [false, true] {
+    for (bank, cancelled) in [
+        (Bank::AnswersUnclearAndHangs, false),
+        (Bank::AnswersUnclearAndHangs, true),
+        (Bank::DropsAndHangs, false),
+        (Bank::DropsAndHangs, true),
+    ] {
         let (v, _dir) = vault();
-        let s = session(&v, "M-1", &day(5), Bank::AnswersUnclearAndHangs);
+        let s = session(&v, "M-1", &day(5), bank);
         cut(s.start()).await;
-        assert_eq!(unclear(&after_a_kill(&v).0, "M-1"), Some(day(5)));
+        assert_eq!(unclear(&v, "M-1"), Some(day(5)), "still running");
         if cancelled {
             let limit = std::time::Duration::from_secs(1);
             let outcome = tokio::time::timeout(limit, s.cancel()).await;

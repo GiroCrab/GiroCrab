@@ -176,16 +176,18 @@ async fn an_accepted_order_is_stored_before_the_dialog_ends() {
 
 #[tokio::test(start_paused = true)]
 async fn an_unclear_answer_is_remembered_before_the_dialog_ends() {
-    let (v, _dir) = vault();
-    let s = session(&v, Action::Create, Bank::AnswersUnclearAndHangs);
-    cut(s.start()).await;
-    assert_eq!(unclear(&v).len(), 1, "still running");
-    let limit = std::time::Duration::from_secs(1);
-    let outcome = tokio::time::timeout(limit, s.cancel()).await;
-    let outcome = outcome.expect("answers without the bank");
-    assert!(matches!(outcome, CancelOutcome::CancellationUnknown { .. }));
-    drop(s);
-    assert_eq!(unclear(&v).len(), 1);
+    for bank in [Bank::AnswersUnclearAndHangs, Bank::DropsAndHangs] {
+        let (v, _dir) = vault();
+        let s = session(&v, Action::Create, bank);
+        cut(s.start()).await;
+        assert_eq!(unclear(&v).len(), 1, "still running");
+        let limit = std::time::Duration::from_secs(1);
+        let outcome = tokio::time::timeout(limit, s.cancel()).await;
+        let outcome = outcome.expect("answers without the bank");
+        assert!(matches!(outcome, CancelOutcome::CancellationUnknown { .. }));
+        drop(s);
+        assert_eq!(unclear(&v).len(), 1);
+    }
 }
 
 /// From now on nothing can be written to `table`.
@@ -206,6 +208,33 @@ async fn an_accepted_order_that_cannot_be_listed_is_unclear() {
     };
     assert!(outcome.record_error.is_some());
     assert_eq!(unclear(&v).len(), 1);
+}
+
+/// Otherwise an order the bank certainly does not have is unclear after the next start.
+#[tokio::test]
+async fn a_refusal_that_could_not_be_noted_is_noted_when_the_session_ends() {
+    let full = "CREATE TRIGGER full BEFORE INSERT ON settings WHEN NEW.value LIKE '%settled%'
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END;
+         CREATE TRIGGER full_too BEFORE DELETE ON settings
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END;";
+    for bank in [Bank::Refuses, Bank::RefusesTan, Bank::AsksTan] {
+        let (v, _dir) = vault();
+        let run = |sql: &str| v.db().unwrap().execute_batch(sql).unwrap();
+        run(full);
+        let s = session(&v, Action::Create, bank);
+        let step = s.start().await;
+        match bank {
+            Bank::Refuses => assert!(step.is_err()),
+            Bank::RefusesTan => assert!(s.submit_code("123456".into()).await.is_err()),
+            _ => assert_eq!(s.cancel().await, CancelOutcome::Cancelled),
+        }
+        run("DROP TRIGGER full; DROP TRIGGER full_too;");
+        assert_eq!(unclear(&after_a_kill(&v).0).len(), 1, "control");
+        drop(s);
+        let settled = [serde_json::json!({"state": "settled"})];
+        assert_eq!(notes(&v), settled);
+        assert_eq!(notes(&after_a_kill(&v).0), settled);
+    }
 }
 
 /// Not noted yet, also not while their approval is open.
