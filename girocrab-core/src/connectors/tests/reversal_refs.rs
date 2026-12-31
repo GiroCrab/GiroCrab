@@ -173,7 +173,7 @@ fn devices_that_first_saw_opposite_directions_converge_on_two_bookings() {
     }
 }
 
-fn in_may(day: &str, reference: &str, cents: i64) -> RemoteTransaction {
+fn on(day: &str, reference: &str, cents: i64) -> RemoteTransaction {
     RemoteTransaction {
         booking_date: format!("2026-05-{day}"),
         value_date: format!("2026-05-{day}"),
@@ -188,8 +188,8 @@ fn after_a_sync(reference: &str, on_a: (&str, i64), on_b: (&str, i64)) -> Vec<i6
     for a_merges_first in [true, false] {
         let (a, conn_a, _da) = setup();
         let (b, conn_b, _db) = setup();
-        fetch(&a, conn_a, vec![in_may(on_a.0, reference, on_a.1)]);
-        fetch(&b, conn_b, vec![in_may(on_b.0, reference, on_b.1)]);
+        fetch(&a, conn_a, vec![on(on_a.0, reference, on_a.1)]);
+        fetch(&b, conn_b, vec![on(on_b.0, reference, on_b.1)]);
         let (first, second) = if a_merges_first { (&a, &b) } else { (&b, &a) };
         for (into, from) in [(first, second), (second, first), (first, second)] {
             into.merge_other_vault(from.file_path(), vec![6u8; 32])
@@ -200,14 +200,11 @@ fn after_a_sync(reference: &str, on_a: (&str, i64), on_b: (&str, i64)) -> Vec<i6
             let before = rows(&a);
             assert_eq!(before, rows(&b));
             for v in [(&a, conn_a), (&b, conn_b)] {
-                fetch(v.0, v.1, vec![in_may(on_b.0, reference, on_b.1)]);
+                fetch(v.0, v.1, vec![on(on_b.0, reference, on_b.1)]);
                 fetch(
                     v.0,
                     v.1,
-                    vec![
-                        in_may(on_a.0, reference, on_a.1),
-                        in_may(on_b.0, reference, on_b.1),
-                    ],
+                    vec![on(on_a.0, reference, on_a.1), on(on_b.0, reference, on_b.1)],
                 );
                 assert_eq!(rows(v.0), before);
             }
@@ -245,8 +242,8 @@ fn devices_that_know_one_booking_in_two_versions_keep_one() {
 fn a_correction_that_keeps_the_value_day_stays_one_booking() {
     let (a, conn_a, _da) = setup();
     let (b, conn_b, _db) = setup();
-    fetch(&a, conn_a, vec![in_may("11", "ref-v", 4_000)]);
-    let mut corrected = in_may("14", "ref-v", 2_500);
+    fetch(&a, conn_a, vec![on("11", "ref-v", 4_000)]);
+    let mut corrected = on("14", "ref-v", 2_500);
     corrected.value_date = "2026-05-11".into();
     fetch(&b, conn_b, vec![corrected]);
     a.merge_other_vault(b.file_path(), vec![6u8; 32]).unwrap();
@@ -259,11 +256,11 @@ fn a_correction_that_keeps_the_value_day_stays_one_booking() {
 #[test]
 fn a_fetch_after_a_merge_of_three_devices_stores_no_refund_twice() {
     let devices: Vec<_> = (0..3).map(|_| setup()).collect();
-    let mut other_day = in_may("11", "ref-g", 4_000);
+    let mut other_day = on("11", "ref-g", 4_000);
     other_day.value_date = "2026-05-12".into();
     let known = [
-        in_may("11", "ref-g", 4_000),
-        in_may("14", "ref-g", 2_500),
+        on("11", "ref-g", 4_000),
+        on("14", "ref-g", 2_500),
         other_day,
     ];
     for ((v, conn, _), t) in devices.iter().zip(known) {
@@ -278,7 +275,7 @@ fn a_fetch_after_a_merge_of_three_devices_stores_no_refund_twice() {
                 }
             }
             if round > 3 {
-                let both = vec![in_may("11", "ref-g", 4_000), in_may("14", "ref-g", 2_500)];
+                let both = vec![on("11", "ref-g", 4_000), on("14", "ref-g", 2_500)];
                 fetch(into, *conn, both);
             }
         }
@@ -915,7 +912,7 @@ fn a_booking_without_a_currency_does_not_take_the_row_of_another_currency() {
 }
 
 /// A booking of reference `R` on this day of the year 2026 (`MM-DD`).
-fn on(day: &str, cents: i64) -> RemoteTransaction {
+fn on_day(day: &str, cents: i64) -> RemoteTransaction {
     let mut b = booking("R", cents);
     b.booking_date = format!("2026-{day}");
     b.value_date = b.booking_date.clone();
@@ -937,7 +934,7 @@ fn dated(v: &Vault) -> Vec<String> {
 
 /// The purchase of [`on`]'s refunds: with it the reference is known to name several bookings.
 fn purchase(v: &Vault, conn: i64) {
-    fetch_since(v, conn, "2026-03-01", vec![on("03-10", -60_000)]);
+    fetch_since(v, conn, "2026-03-01", vec![on_day("03-10", -60_000)]);
 }
 
 fn note_on(v: &Vault, day: &str, note: &str) {
@@ -951,11 +948,11 @@ fn note_on(v: &Vault, day: &str, note: &str) {
 fn an_equal_refund_of_a_later_window_is_another_booking() {
     let (v, conn, _dir) = setup();
     purchase(&v, conn);
-    fetch_since(&v, conn, "2026-03-01", vec![on("03-20", 10_000)]);
+    fetch_since(&v, conn, "2026-03-01", vec![on_day("03-20", 10_000)]);
     note_on(&v, "03-10", "Kauf");
     note_on(&v, "03-20", "erste");
     for _ in 0..5 {
-        fetch_since(&v, conn, "2026-04-01", vec![on("04-05", 10_000)]);
+        fetch_since(&v, conn, "2026-04-01", vec![on_day("04-05", 10_000)]);
     }
     assert_eq!(
         dated(&v),
@@ -963,16 +960,16 @@ fn an_equal_refund_of_a_later_window_is_another_booking() {
     );
     note_on(&v, "04-05", "zweite");
     for _ in 0..5 {
-        fetch_since(&v, conn, "2026-05-01", vec![on("05-05", 10_000)]);
+        fetch_since(&v, conn, "2026-05-01", vec![on_day("05-05", 10_000)]);
     }
     note_on(&v, "05-05", "dritte");
 
     // everything at once, in any order, with and without a known start
     let mut all = vec![
-        on("05-05", 10_000),
-        on("04-05", 10_000),
-        on("03-20", 10_000),
-        on("03-10", -60_000),
+        on_day("05-05", 10_000),
+        on_day("04-05", 10_000),
+        on_day("03-20", 10_000),
+        on_day("03-10", -60_000),
     ];
     for since in ["2026-01-01", ""] {
         fetch_since(&v, conn, since, all.clone());
@@ -993,10 +990,10 @@ fn an_equal_refund_of_a_later_window_is_another_booking() {
 #[test]
 fn a_corrected_text_does_not_hand_its_row_to_a_new_refund() {
     let (v, conn, _dir) = setup();
-    fetch_since(&v, conn, "2026-04-01", vec![on("04-05", 10_000)]);
-    let mut corrected = on("04-05", 10_000);
+    fetch_since(&v, conn, "2026-04-01", vec![on_day("04-05", 10_000)]);
+    let mut corrected = on_day("04-05", 10_000);
     corrected.purpose = "berichtigt".into();
-    let listing = vec![on("04-08", 10_000), corrected];
+    let listing = vec![on_day("04-08", 10_000), corrected];
     fetch_since(&v, conn, "2026-04-01", listing);
     assert_eq!(dated(&v), ["04-05 10000", "04-08 10000"]);
 }
@@ -1008,11 +1005,11 @@ fn a_corrected_text_keeps_the_note_beside_an_equal_refund_of_another_day() {
     for other in ["03-10", "03-25"] {
         for newest_first in [false, true] {
             let (v, conn, _dir) = setup();
-            fetch_since(&v, conn, "2026-01-01", vec![on("03-20", 10_000)]);
+            fetch_since(&v, conn, "2026-01-01", vec![on_day("03-20", 10_000)]);
             note_on(&v, "03-20", "erste");
-            let mut corrected = on("03-20", 10_000);
+            let mut corrected = on_day("03-20", 10_000);
             corrected.purpose = "berichtigt".into();
-            let mut listing = vec![on(other, 10_000), corrected];
+            let mut listing = vec![on_day(other, 10_000), corrected];
             listing.sort_by_key(|b| b.booking_date.clone());
             if newest_first {
                 listing.reverse();
@@ -1033,11 +1030,11 @@ fn a_corrected_text_keeps_the_note_beside_an_equal_refund_of_another_day() {
 fn a_refund_moved_across_the_start_adds_one_booking_at_most() {
     let (v, conn, _dir) = setup();
     purchase(&v, conn);
-    fetch_since(&v, conn, "2026-03-01", vec![on("03-30", 10_000)]);
+    fetch_since(&v, conn, "2026-03-01", vec![on_day("03-30", 10_000)]);
     let both = ["03-10 -60000", "03-30 10000", "04-06 10000"];
     for start in ["2026-04-01", "2026-04-06", "2026-01-01", ""] {
         for _ in 0..3 {
-            fetch_since(&v, conn, start, vec![on("04-06", 10_000)]);
+            fetch_since(&v, conn, start, vec![on_day("04-06", 10_000)]);
             assert_eq!(dated(&v), both, "{start}");
         }
     }
@@ -1045,7 +1042,7 @@ fn a_refund_moved_across_the_start_adds_one_booking_at_most() {
     let old = "SELECT id FROM transactions WHERE booking_date = '2026-03-30'";
     let old = v.db().unwrap().query_row(old, [], |r| r.get(0)).unwrap();
     v.delete_bookings(vec![old]).unwrap();
-    fetch_since(&v, conn, "2026-01-01", vec![on("04-06", 10_000)]);
+    fetch_since(&v, conn, "2026-01-01", vec![on_day("04-06", 10_000)]);
     assert_eq!(dated(&v), ["03-10 -60000", "04-06 10000"]);
 }
 
@@ -1055,18 +1052,18 @@ fn a_refund_moved_across_the_start_adds_one_booking_at_most() {
 fn an_ordinary_booking_moved_across_the_start_stays_one() {
     for cents in [-10_000, 10_000] {
         let (v, conn, _dir) = setup();
-        fetch_since(&v, conn, "2026-03-01", vec![on("03-30", cents)]);
+        fetch_since(&v, conn, "2026-03-01", vec![on_day("03-30", cents)]);
         note_on(&v, "03-30", "Notiz");
         for day in ["04-02", "04-02", "04-20"] {
-            fetch_since(&v, conn, "2026-04-01", vec![on(day, cents)]);
+            fetch_since(&v, conn, "2026-04-01", vec![on_day(day, cents)]);
             assert_eq!(dated(&v), [format!("03-30 {cents} Notiz")], "{day}");
         }
-        let two = vec![on("04-20", cents), on("04-21", cents)];
+        let two = vec![on_day("04-20", cents), on_day("04-21", cents)];
         fetch_since(&v, conn, "2026-04-01", two.clone());
         assert_eq!(dated(&v).len(), 2);
 
         let (v, conn, _dir) = setup();
-        fetch_since(&v, conn, "2026-03-01", vec![on("03-30", cents)]);
+        fetch_since(&v, conn, "2026-03-01", vec![on_day("03-30", cents)]);
         fetch_since(&v, conn, "2026-04-01", two);
         assert_eq!(dated(&v).len(), 3);
     }
@@ -1077,8 +1074,8 @@ fn an_ordinary_booking_moved_across_the_start_stays_one() {
 fn a_refund_listed_from_before_the_start_keeps_its_row() {
     let (v, conn, _dir) = setup();
     purchase(&v, conn);
-    fetch_since(&v, conn, "2026-03-01", vec![on("03-30", 10_000)]);
-    let mut corrected = on("03-30", 10_000);
+    fetch_since(&v, conn, "2026-03-01", vec![on_day("03-30", 10_000)]);
+    let mut corrected = on_day("03-30", 10_000);
     corrected.purpose = "berichtigt".into();
     fetch_since(&v, conn, "2026-04-01", vec![corrected]);
     assert_eq!(dated(&v), ["03-10 -60000", "03-30 10000"]);
@@ -1089,13 +1086,13 @@ fn a_refund_listed_from_before_the_start_keeps_its_row() {
 fn a_deleted_refund_stays_deleted_beside_a_later_equal_one() {
     let (v, conn, _dir) = setup();
     purchase(&v, conn);
-    fetch_since(&v, conn, "2026-03-01", vec![on("03-20", 10_000)]);
+    fetch_since(&v, conn, "2026-03-01", vec![on_day("03-20", 10_000)]);
     delete_amount(&v, 10_000);
-    fetch_since(&v, conn, "2026-04-01", vec![on("04-05", 10_000)]);
+    fetch_since(&v, conn, "2026-04-01", vec![on_day("04-05", 10_000)]);
     assert_eq!(dated(&v), ["03-10 -60000", "04-05 10000"]);
-    let mut first = on("03-20", 10_000);
+    let mut first = on_day("03-20", 10_000);
     first.purpose = "berichtigt".into();
-    fetch_since(&v, conn, "2026-01-01", vec![on("04-05", 10_000), first]);
+    fetch_since(&v, conn, "2026-01-01", vec![on_day("04-05", 10_000), first]);
     assert_eq!(dated(&v), ["03-10 -60000", "04-05 10000"]);
 }
 
@@ -1136,25 +1133,25 @@ fn a_corrected_date_adds_no_booking_when_the_start_moves_past_the_old_one() {
     for days in [1, 3, 7] {
         let (v, conn, _dir) = setup();
         fetch_daily(&v, conn, |today, bank| match today {
-            0 => bank.push(on("01-01", -60_000)),
-            5 => bank.push(on("01-06", 10_000)),
+            0 => bank.push(on_day("01-01", -60_000)),
+            5 => bank.push(on_day("01-06", 10_000)),
             12 => redate(&mut bank[1], 5 + days),
             _ => {}
         });
         // corrected before the refund makes the reference one of several bookings
         let (v, conn, _dir) = setup();
         fetch_daily(&v, conn, |today, bank| match today {
-            0 => bank.push(on("01-01", -60_000)),
+            0 => bank.push(on_day("01-01", -60_000)),
             7 => redate(&mut bank[0], days),
-            8 => bank.push(on("01-09", 10_000)),
+            8 => bank.push(on_day("01-09", 10_000)),
             _ => {}
         });
     }
     // dated the day of each fetch, as a booking without any date is
     let (v, conn, _dir) = setup();
     fetch_daily(&v, conn, |today, bank| match today {
-        0 => bank.push(on("01-01", -60_000)),
-        5 => bank.push(on("01-06", 10_000)),
+        0 => bank.push(on_day("01-01", -60_000)),
+        5 => bank.push(on_day("01-06", 10_000)),
         _ if today > 5 => redate(&mut bank[1], today),
         _ => {}
     });
@@ -1172,7 +1169,7 @@ fn a_late_correction_across_the_start_adds_no_booking() {
         })
     {
         let (v, conn, _dir) = setup();
-        let mut bank = vec![on("01-01", -60_000), on("01-03", 10_000)];
+        let mut bank = vec![on_day("01-01", -60_000), on_day("01-03", 10_000)];
         let born = [0, 2][i];
         for today in (0..24).step_by(every) {
             if today >= born + age {
@@ -1205,14 +1202,14 @@ fn a_purchase_stored_under_another_date_is_not_booked_again() {
                               'Beispielladen' FROM accounts WHERE external_ref = 'giro'";
             v.db().unwrap().execute(row, []).unwrap();
         } else {
-            let first = vec![on("01-21", -60_000), on("01-29", 10_000)];
+            let first = vec![on_day("01-21", -60_000), on_day("01-29", 10_000)];
             fetch_since(&v, conn, &day(0), first);
             v.db()
                 .unwrap()
                 .execute("UPDATE transactions SET date_ms = 0", [])
                 .unwrap();
         }
-        let mut bank = vec![on("01-21", -60_000), on("01-29", 10_000)];
+        let mut bank = vec![on_day("01-21", -60_000), on_day("01-29", 10_000)];
         redate(&mut bank[0], 20 + days);
         for start in [20 + days, 20 + days, 27, 28] {
             fetch_since(&v, conn, &day(start), listed(&bank, &day(start)));
@@ -1222,7 +1219,7 @@ fn a_purchase_stored_under_another_date_is_not_booked_again() {
                 "{imported}, {days}, {start}"
             );
         }
-        bank.push(on("02-09", 10_000));
+        bank.push(on_day("02-09", 10_000));
         fetch_since(&v, conn, &day(30), listed(&bank, &day(30)));
         assert_eq!(amounts(&v), [-60_000, 10_000, 10_000], "{imported}, {days}");
     }
@@ -1232,7 +1229,7 @@ fn a_purchase_stored_under_another_date_is_not_booked_again() {
 #[test]
 fn a_deleted_refund_stays_deleted_when_its_date_is_corrected() {
     let (v, conn, _dir) = setup();
-    let mut bank = vec![on("01-01", -60_000), on("01-06", 10_000)];
+    let mut bank = vec![on_day("01-01", -60_000), on_day("01-06", 10_000)];
     fetch_since(&v, conn, &day(0), bank.clone());
     delete_amount(&v, 10_000);
     redate(&mut bank[1], 8);
@@ -1258,7 +1255,7 @@ fn a_corrected_date_adds_no_booking_on_another_device() {
     for late in [8, 9, 13, 17, 100] {
         let (a, conn_a, _da) = setup();
         let (b, conn_b, _db) = setup();
-        let mut bank = vec![on("01-01", -60_000), on("01-06", 10_000)];
+        let mut bank = vec![on_day("01-01", -60_000), on_day("01-06", 10_000)];
         fetch_since(&a, conn_a, &day(0), bank.clone());
         fetch_since(&b, conn_b, &day(0), bank.clone());
         redate(&mut bank[1], 8);
@@ -1285,12 +1282,12 @@ fn a_corrected_date_adds_no_booking_on_another_device() {
 fn a_fetch_that_lists_both_refunds_sorts_out_a_mix_up() {
     let (v, conn, _dir) = setup();
     purchase(&v, conn);
-    let refund = |date| on(date, 10_000);
+    let refund = |date| on_day(date, 10_000);
     fetch_since(&v, conn, "2026-03-01", vec![refund("03-13")]);
     set_note(&v, 10_000, "Jacke");
     fetch_since(&v, conn, "2026-03-14", vec![refund("03-16")]);
     assert_eq!(amounts(&v), [-60_000, 10_000]);
-    let both = vec![refund("03-16"), refund("03-13"), on("03-10", -60_000)];
+    let both = vec![refund("03-16"), refund("03-13"), on_day("03-10", -60_000)];
     fetch_since(&v, conn, "2026-03-01", both);
     assert_eq!(
         dated(&v),
@@ -1313,10 +1310,10 @@ fn random_corrections_store_every_refund_once() {
             ((state >> 33) % n as u64) as i64
         };
         let equal = seed % 3 != 0;
-        let mut bank = vec![on("01-01", -60_000)];
+        let mut bank = vec![on_day("01-01", -60_000)];
         for today in 0..70 {
             if below(8) == 0 {
-                let mut refund = on("01-01", 10_000 + if equal { 0 } else { today });
+                let mut refund = on_day("01-01", 10_000 + if equal { 0 } else { today });
                 redate(&mut refund, today);
                 bank.push(refund);
             }
@@ -1352,7 +1349,7 @@ fn a_date_corrected_by_a_week_on_one_device_adds_no_booking_on_the_other() {
     for a_first in [false, true] {
         let (a, conn_a, _da) = setup();
         let (b, conn_b, _db) = setup();
-        let mut bank = vec![on("01-01", -60_000), on("01-06", 10_000)];
+        let mut bank = vec![on_day("01-01", -60_000), on_day("01-06", 10_000)];
         fetch_since(&a, conn_a, &day(0), bank.clone());
         fetch_since(&b, conn_b, &day(0), bank.clone());
         redate(&mut bank[1], 12);
@@ -1377,7 +1374,7 @@ fn a_date_edited_before_the_login_is_no_day_of_the_bank_after_a_merge() {
     for a_first in [false, true] {
         let (a, conn_a, _da) = setup();
         let (b, conn_b, _db) = setup();
-        let mut bank = vec![on("01-01", -60_000), on("01-06", 10_000)];
+        let mut bank = vec![on_day("01-01", -60_000), on_day("01-06", 10_000)];
         for v in [&a, &b] {
             let db = v.db().unwrap();
             db.execute_batch(
@@ -1433,7 +1430,7 @@ fn a_date_edited_before_the_login_is_no_day_of_the_bank_after_a_merge() {
         for v in [&a, &b] {
             assert_eq!(dated(v).len(), 2, "{a_first}: {:?}", dated(v));
         }
-        bank.push(on("02-10", 10_000));
+        bank.push(on_day("02-10", 10_000));
         for (name, v, conn) in [("a", &a, conn_a), ("b", &b, conn_b)] {
             fetch_since(v, conn, &day(30), listed(&bank, &day(30)));
             assert_eq!(dated(v).len(), 3, "{name}, {a_first}: {:?}", dated(v));
@@ -1447,13 +1444,13 @@ fn an_undated_refund_keeps_its_note_beside_a_dated_one() {
     for undated_first in [false, true] {
         let (v, conn, _dir) = setup();
         let undated = |fetched: &str| {
-            let mut b = on(fetched, 10_000);
+            let mut b = on_day(fetched, 10_000);
             b.bank_dated = false;
             b
         };
         fetch_since(&v, conn, "2026-03-01", vec![undated("03-20")]);
         note_on(&v, "03-20", "ohne Tag");
-        let mut listing = vec![on("03-28", 10_000), undated("04-02")];
+        let mut listing = vec![on_day("03-28", 10_000), undated("04-02")];
         if undated_first {
             listing.reverse();
         }
@@ -1475,7 +1472,7 @@ fn a_date_stamp_is_no_day_of_the_bank() {
 /// What the bank sends instead of a day is none, whatever the connector says.
 #[test]
 fn an_unreadable_date_is_no_day_of_the_bank() {
-    let mut b = on("03-20", 10_000);
+    let mut b = on_day("03-20", 10_000);
     assert_eq!(b.bank_day(), Some(b.booking_date.as_str()));
     for unreadable in ["offen", "0000-00-00", "2026-02-30", ""] {
         b.booking_date = unreadable.into();
