@@ -93,7 +93,7 @@ extension AppModel {
         if refused() { return }
         if origin == .user { stoppedFetch = nil }
         let id = UUID()
-        fetchesStarting.append((id, RequestedFetch(login: connection?.id, targets: targets) { [weak self] in
+        fetchesStarting.append((id, RequestedFetch(login: connection?.id, targets: targets, vaultRevision: vaultRevision) { [weak self] in
             self?.startFetch(connection, by: .app, targets: targets, if: stillWanted, action)
         }))
         withFreshBankingPolicy { [self] in
@@ -1313,17 +1313,17 @@ extension AppModel {
     /// once the order is over (`repeatStoppedFetch`). Never sends the order.
     func pauseFetch() {
         guard canPauseFetch else { return }
-        var stopped = stoppedFetch ?? StoppedFetch()
+        var stopped = stoppedFetch ?? StoppedFetch(vaultRevision: vaultRevision)
         stopped.quiet = quietSyncConnectionID ?? stopped.quiet
         if let flow = advanziaWorkflow, flow.usesBank { stopped.add(flow.pause(in: self)) }
         // the one a finished bank dialog completes; nil: a scheduled one, or none has begun
         let running = syncingConnectionID.flatMap { id in
-            quietSyncConnectionID == id ? nil : fetch(id, syncRunActive ? SyncTargets() : syncTargets)
+            quietSyncConnectionID == id ? nil : fetch(id, syncRunActive ? SyncTargets() : syncTargets, in: syncVaultRevision)
         }
         if let run = syncRun, syncRunActive {
             for e in run.entries where e.isOpen {
-                stopped.add(RequestedFetch(login: e.connectionID, targets: SyncTargets(), inRun: true) { [weak self] in
-                    self?.retryInSyncRun(e.connectionID)
+                stopped.add(RequestedFetch(login: e.connectionID, targets: SyncTargets(), vaultRevision: vaultRevision, inRun: true) {
+                    [weak self] in self?.retryInSyncRun(e.connectionID)
                 })
             }
             setupRequest = nil
@@ -1331,7 +1331,7 @@ extension AppModel {
             webLoginConnection = nil
         } else {
             if let running { stopped.add(running) }
-            if let next = syncQueue.first { stopped.add(fetch(next.id, queuedSyncTargets)) }
+            if let next = syncQueue.first { stopped.add(fetch(next.id, queuedSyncTargets, in: vaultRevision)) }
             for starting in fetchesStarting { stopped.add(starting.fetch) }
         }
         fetchesStarting = []
@@ -1346,8 +1346,8 @@ extension AppModel {
         repeatStoppedFetch()
     }
 
-    private func fetch(_ id: Int64, _ targets: SyncTargets) -> RequestedFetch {
-        RequestedFetch(login: id, targets: targets) { [weak self] in
+    private func fetch(_ id: Int64, _ targets: SyncTargets, in vaultRevision: Int) -> RequestedFetch {
+        RequestedFetch(login: id, targets: targets, vaultRevision: vaultRevision) { [weak self] in
             guard let self, let c = connections.first(where: { $0.id == id }) else { return }
             requestSync(c, by: .app, targets: targets)
         }

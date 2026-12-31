@@ -349,7 +349,8 @@ final class AdvanziaWorkflow {
     func pause(in model: AppModel) -> RequestedFetch {
         cancel()
         let targets = SyncTargets(statementsAccountID: statementAccount, syncAccountID: refreshAccountID)
-        return RequestedFetch(login: connection.id, targets: targets) { [weak model, connection, statementAccount, months, refreshAccountID] in
+        return RequestedFetch(login: connection.id, targets: targets, vaultRevision: model.vaultRevision) {
+            [weak model, connection, statementAccount, months, refreshAccountID] in
             model?.startAdvanzia(connection, by: .app, statementAccount: statementAccount, months: months,
                                  refreshAccountID: refreshAccountID)
         }

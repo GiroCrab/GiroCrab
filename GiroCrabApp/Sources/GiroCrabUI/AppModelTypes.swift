@@ -1402,6 +1402,8 @@ struct RequestedFetch {
     /// nil: a run that has not begun.
     let login: Int64?
     let targets: SyncTargets
+    /// The `AppModel.vaultRevision` it was asked for in: ids repeat across vaults.
+    let vaultRevision: Int
     /// A login of `StoppedFetch.run`.
     var inRun = false
     let start: @MainActor () -> Void
@@ -1412,6 +1414,8 @@ struct RequestedFetch {
 
 /// What „Abruf unterbrechen“ ended (`pauseFetch`), to be asked for again once.
 struct StoppedFetch {
+    /// The vault that is open; another one drops this whole record (`AppModel.vault`).
+    let vaultRevision: Int
     /// What is still missing, in order, each once.
     private(set) var starts: [RequestedFetch] = []
     /// The window of a stopped run, kept with the logins it has fetched.
@@ -1422,8 +1426,9 @@ struct StoppedFetch {
     /// One of them brings all accounts of `login`.
     func bringsWhole(_ login: Int64) -> Bool { starts.contains { $0.login == login && $0.targets.wholeLogin } }
 
+    /// Not one asked for in another vault.
     mutating func add(_ fetch: RequestedFetch) {
-        if !starts.contains(where: fetch.asksForSame) { starts.append(fetch) }
+        if fetch.vaultRevision == vaultRevision, !starts.contains(where: fetch.asksForSame) { starts.append(fetch) }
     }
 
     /// `fetch` is complete after all; what else was asked for of its login is still missing.

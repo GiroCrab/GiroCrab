@@ -684,6 +684,29 @@ final class FetchOrOrderTests: XCTestCase {
         }
     }
 
+    /// Asked for or begun in another vault, stopped in this one: the same id names another login here.
+    func testAFetchOfAnotherVaultIsNotRepeatedHere() async throws {
+        let c = try login
+        let asks: [(String, Bool, () -> Void)] = [
+            ("login", false, { self.model.requestSync(c) }), ("all", false, { self.model.requestSyncAll() }),
+            ("begun", true, { self.model.requestSync(c) }),
+        ]
+        for (what, begun, ask) in asks {
+            let before = fetches.count
+            if !begun { try holdPolicy() }
+            ask()
+            if begun { try await waitUntil("the fetch") { fetches.count == before + 1 && model.activeSession != nil } }
+            try swapVault()
+            try await waitUntil("the accounts") { model.accountsLoaded && !model.transferAccounts.isEmpty }
+            XCTAssertTrue(model.connections.contains { $0.id == c.id }, "control: the id exists here too")
+            try await refuseAndPause()
+            if !begun { try await releasePolicy() }
+            XCTAssertNil(model.stoppedFetch, what)
+            closeForm()
+            try await noRepeat(what, fetches: before + (begun ? 1 : 0))
+        }
+    }
+
     func testTheRepeatIsDropped() async throws {
         let other = try XCTUnwrap(model.syncAllConnections().last)
         let ways: [(String, () throws -> Void)] = [
