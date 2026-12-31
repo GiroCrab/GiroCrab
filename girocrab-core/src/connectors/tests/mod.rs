@@ -5291,6 +5291,90 @@ fn store_fetch_derives_card_balance_after_bookings_and_refreshes_derived_syncs()
     assert_eq!(stored(), (-7_000, today_iso));
 }
 
+/// The holds of a card count into its earlier balances only while the balance has them in it
+/// (#4439): not when they could not be fetched this time and the stored ones stay.
+#[test]
+fn holds_count_only_with_the_balance_they_came_with() {
+    let (v, _path) = demo_vault();
+    let kind = ConnectorKind::EnableBanking;
+    let conn = v
+        .add_bank_connection(kind, String::new(), "card-user".into())
+        .unwrap();
+    let day = |back: i64| crate::dates::iso(crate::dates::today() - crate::dates::days(back));
+    let tx = |id: &str, cents: i64| RemoteTransaction {
+        account_ref: "card-h".into(),
+        external_id: id.into(),
+        booking_date: day(0),
+        value_date: day(0),
+        amount_cents: cents,
+        currency: "EUR".into(),
+        counterparty: format!("Laden {id}"),
+        ..Default::default()
+    };
+    let fetch = |balance_cents: i64, transactions: Vec<RemoteTransaction>, complete: bool| {
+        let refs = |on: bool| {
+            if on {
+                vec!["card-h".to_string()]
+            } else {
+                vec![]
+            }
+        };
+        FetchResult {
+            accounts: vec![RemoteAccount {
+                external_ref: "card-h".into(),
+                name: "Mastercard".into(),
+                owner: String::new(),
+                iban: String::new(),
+                account_number: String::new(),
+                currency: "EUR".into(),
+                kind: AccountKind::CreditCard,
+                balance_cents,
+                balance_date: day(0),
+            }],
+            transactions,
+            hold_prefix: Some("pending-hold-eb-".into()),
+            holds_incomplete: refs(!complete),
+            holds_in_balance: refs(complete),
+            ..Default::default()
+        }
+    };
+    let yesterday = || {
+        let id = v
+            .list_accounts()
+            .unwrap()
+            .into_iter()
+            .find(|a| a.connection_id == Some(conn))
+            .unwrap()
+            .id;
+        let chart = v.balance_history(vec![id], 3).unwrap();
+        chart
+            .iter()
+            .find(|p| p.date == day(1))
+            .unwrap()
+            .balance_cents
+    };
+    let hold = || tx("pending-hold-eb-h1", -2_000);
+    store_fetch(
+        &v,
+        kind,
+        conn,
+        fetch(-10_000, vec![tx("b1", -8_000), hold()], true),
+    )
+    .unwrap();
+    assert_eq!(yesterday(), 0);
+    // the holds could not be fetched: the balance comes without them, the stored one stays
+    store_fetch(&v, kind, conn, fetch(-8_000, vec![tx("b1", -8_000)], false)).unwrap();
+    assert_eq!(yesterday(), 0);
+    store_fetch(
+        &v,
+        kind,
+        conn,
+        fetch(-10_000, vec![tx("b1", -8_000), hold()], true),
+    )
+    .unwrap();
+    assert_eq!(yesterday(), 0);
+}
+
 #[test]
 fn store_fetch_keeps_bank_reported_card_balance_matching_open_sum() {
     let (v, _path) = demo_vault();

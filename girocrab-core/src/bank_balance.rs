@@ -25,6 +25,30 @@ pub(crate) const REPORTED_CARD_ZERO: &str = "EXISTS (
        AND a.balance_derived = 0 AND a.card_balance_derived = 0
        AND (a.balance_date, a.balance_cents, a.currency) = (b.balance_date, b.balance_cents, b.currency))";
 
+/// The stored balance of account `a` has the stored holds in it: noted by the fetch that brought
+/// both (#4439), for exactly this balance, so any other one ends it. Device-local: without the
+/// note the holds count as outside, as for every bank.
+pub(crate) const HOLDS_IN_BALANCE: &str = "EXISTS (
+    SELECT 1 FROM settings s WHERE s.key = 'balance.holds_in.' || a.id
+       AND s.value = a.balance_date || '|' || a.balance_cents || '|' || a.currency)";
+
+/// Notes or forgets [`HOLDS_IN_BALANCE`] for the balance just stored.
+pub(crate) fn note_holds(conn: &Connection, id: i64, holds_in: bool) -> CoreResult<()> {
+    conn.execute(
+        "DELETE FROM settings WHERE key = 'balance.holds_in.' || ?1",
+        [id],
+    )?;
+    if holds_in {
+        conn.execute(
+            "INSERT INTO settings(key, value)
+             SELECT 'balance.holds_in.' || id, balance_date || '|' || balance_cents || '|' || currency
+               FROM accounts WHERE id = ?1",
+            [id],
+        )?;
+    }
+    Ok(())
+}
+
 pub(crate) fn record(conn: &Connection, id: i64) -> CoreResult<()> {
     conn.execute(
         "INSERT INTO bank_balance_observations(account_id, fetched_ms, balance_date, balance_cents, currency)
