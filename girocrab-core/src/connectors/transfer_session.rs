@@ -414,11 +414,11 @@ impl TransferSession {
                             // The money is gone either way: a failed write is
                             // reported with the outcome, never as an error the
                             // app would answer by offering to send it again.
-                            let record_error = self
-                                .record_executed(st, instant)
-                                .err()
-                                .map(|e| e.to_string());
-                            st.in_flight = false;
+                            let recorded = self.record_executed(st, instant);
+                            // accepted, but not stored: at least remember that there may be one
+                            st.in_flight =
+                                recorded.is_err() && st.note(&self.vault, Note::Unclear).is_err();
+                            let record_error = recorded.err().map(|e| e.to_string());
                             if accepted {
                                 st.connector.finish(&st.ctx).await;
                             }
@@ -445,25 +445,16 @@ impl TransferSession {
     /// executed order.
     fn record_executed(&self, st: &TransferState, instant: bool) -> CoreResult<()> {
         match &st.order {
-            // accepted, but not in the list: at least remember that there may be one
-            OrderKind::Standing(o) => self
-                .vault
-                .record_standing_order(st.account_id, o, &st.note_id)
-                .inspect_err(|_| {
-                    let _ = st.note(&self.vault, Note::Unclear);
-                }),
+            OrderKind::Standing(o) => {
+                self.vault
+                    .record_standing_order(st.account_id, o, &st.note_id)
+            }
             OrderKind::Scheduled(o) => self.vault.record_scheduled_order(
                 st.account_id,
                 o,
                 st.connector.new_order_id().as_deref(),
             ),
-            // the mandates do not know of their collection: at least remember that there may be one
-            OrderKind::Debit(d) => self
-                .vault
-                .record_direct_debit(st.account_id, d)
-                .inspect_err(|_| {
-                    let _ = self.vault.record_unclear_debit(d);
-                }),
+            OrderKind::Debit(d) => self.vault.record_direct_debit(st.account_id, d),
             OrderKind::Batch { batch, summary } => {
                 self.vault
                     .record_batch_transfer(st.account_id, batch, summary)
@@ -490,7 +481,6 @@ impl TransferSession {
     /// execution date of a scheduled one). Never under "Geplant": those are certain.
     fn outcome_unknown(&self, st: &mut TransferState, mut reason: String) -> TransferStep {
         st.stage = Stage::OutcomeUnknown;
-        st.in_flight = false;
         let recorded = match &st.order {
             // No optimistic booking: a collection is incoming money, and its mandates do
             // not count as collected. A standing order is no booking, and an unclear one
@@ -513,6 +503,8 @@ impl TransferSession {
                 },
             ),
         };
+        // what the vault should have noted, the end of the session tries again
+        st.in_flight = recorded.is_err();
         // Only the marker is lost (nothing else is recorded for an unclear
         // order): the user checks the account either way.
         if let Err(e) = recorded {

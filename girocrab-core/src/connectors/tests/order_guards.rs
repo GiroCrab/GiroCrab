@@ -384,6 +384,40 @@ async fn the_lost_note_of_a_standing_order_is_stored_again_while_its_approval_is
     }
 }
 
+/// Otherwise no other device learns of it before this vault is opened again.
+#[tokio::test]
+async fn what_could_not_be_noted_as_unclear_is_noted_when_the_session_ends() {
+    let full = "CREATE TRIGGER full BEFORE INSERT ON settings BEGIN SELECT RAISE(ABORT, 'disk full'); END;
+         CREATE TRIGGER full_too BEFORE UPDATE ON mandates BEGIN SELECT RAISE(ABORT, 'disk full'); END;";
+    for accepted in [false, true] {
+        let (v, _dir) = vault();
+        let run = |sql: &str| v.db().unwrap().execute_batch(sql).unwrap();
+        let bank = || bank([Ready, PUSH, Ready]);
+        let sessions = [standing_order(&v, bank()), debit(&v, bank()).0];
+        for s in &sessions {
+            s.start().await.unwrap();
+        }
+        run(full);
+        for s in &sessions {
+            if accepted {
+                let Ok(TransferStep::Finished { outcome }) = s.poll().await else {
+                    panic!("an accepted order must finish");
+                };
+                assert!(outcome.record_error.is_some());
+            } else {
+                let outcome = s.cancel().await;
+                assert!(matches!(outcome, CancelOutcome::CancellationUnknown { .. }));
+            }
+        }
+        run("DROP TRIGGER full; DROP TRIGGER full_too;");
+        assert_eq!(standing_notes(&v)[0], ["sending"], "control");
+        assert_eq!(unclear(&v, "M-1"), None, "control");
+        drop(sessions);
+        assert_eq!(standing_notes(&v)[0], ["open"], "accepted: {accepted}");
+        assert_eq!(unclear(&v, "M-1"), Some(day(5)), "accepted: {accepted}");
+    }
+}
+
 /// An order on its way that the connector does not count as sent yet.
 #[tokio::test(start_paused = true)]
 async fn the_note_of_a_collection_stays_until_its_cancel_is_confirmed() {
