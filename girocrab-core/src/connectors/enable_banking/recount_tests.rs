@@ -529,9 +529,9 @@ async fn a_failed_second_listing_changes_nothing() {
     }
 }
 
-/// The bank shows only its newest bookings and does not say so. Cut off within the day of the
-/// stored refund or right after it, the listing does not count; a complete one does, also when it
-/// is what shows that the refund only got another date.
+/// The bank shows only its newest bookings and does not say so. If the stored refund may have been
+/// cut off, the listing does not count; a complete one does, also when it is what shows that the
+/// refund only got another date.
 #[tokio::test]
 async fn a_listing_cut_off_unsaid_loses_no_refund() {
     for (second, corrected) in [
@@ -556,34 +556,79 @@ async fn a_listing_cut_off_unsaid_loses_no_refund() {
     }
 }
 
+/// Two refunds are stored and the second listing is cut off after one of them: the one it shows
+/// does not vouch for the other, whether that is of the same day or an earlier one.
+#[tokio::test]
+async fn a_listing_that_shows_one_of_two_stored_refunds_does_not_count() {
+    for first in [5, 3] {
+        let mut d = Device::new();
+        d.book(3, "R", PURCHASE);
+        d.book(first, "R", REFUND);
+        d.book(5, "R", REFUND);
+        d.next_start(15).await;
+        d.book(15, "R", REFUND);
+        // `S15`, the new refund and one of day 5
+        d.bank.lock().unwrap().second = Second::Newest(3);
+        d.settles(&format!("{first} and 5")).await;
+    }
+}
+
 /// The account begins on the day of the stored refund, so no listing reaches further back. That
 /// refund is still listed, so an equal one is another. If it is gone, the days decide.
 #[tokio::test]
 async fn at_the_first_day_of_an_account_a_listed_refund_counts() {
-    for (purchase, days) in [(true, 10), (true, 3), (false, 10), (false, 3)] {
-        for corrected in [false, true] {
-            // the limit: corrected by a week or more adds a row
-            if corrected && purchase && days >= 7 {
-                continue;
-            }
-            let mut d = Device::new();
-            if purchase {
-                d.book(5, "R", PURCHASE);
-            }
-            d.book(5, "R", REFUND);
-            d.next_start(5 + days).await;
-            if corrected {
-                d.redate(5, 5 + days);
-                // the purchase shares the day and is found first
-                let mut bank = d.bank.lock().unwrap();
-                if purchase {
-                    bank.bookings[0].1 = 5;
-                    bank.bookings[1].1 = 5 + days;
-                }
-            } else {
-                d.book(5 + days, "R", REFUND);
-            }
-            d.settles(&format!("{purchase}, {days}, {corrected}")).await;
+    for (purchase, days, corrected) in [
+        (true, 10, false),
+        (true, 3, false),
+        (false, 10, false),
+        (false, 3, false),
+        (true, 3, true),
+        (false, 10, true),
+        (false, 3, true),
+    ] {
+        let mut d = Device::new();
+        d.book(5, "R", REFUND);
+        if purchase {
+            d.book(5, "R", PURCHASE);
+        }
+        d.next_start(5 + days).await;
+        if corrected {
+            d.redate(5, 5 + days);
+        } else {
+            d.book(5 + days, "R", REFUND);
+        }
+        d.settles(&format!("{purchase}, {days}, {corrected}")).await;
+    }
+}
+
+/// Known limit: the second listing lacks the stored refund and has nothing earlier. It looks the
+/// same whether the refund got another date or was cut off beside a new one, so the days decide:
+/// a date corrected by a week or more adds a row, a new refund within a week is lost.
+#[tokio::test]
+async fn known_limit_a_refund_gone_from_a_listing_with_nothing_earlier_is_judged_by_the_days() {
+    for (corrected, days, stored, at_the_bank) in [
+        (true, 3, 1, 1),
+        (true, 10, 2, 1),
+        (false, 3, 1, 2),
+        (false, 10, 2, 2),
+    ] {
+        let mut d = Device::new();
+        d.book(5, "R", PURCHASE);
+        d.book(5, "R", REFUND);
+        d.next_start(5 + days).await;
+        if corrected {
+            d.bank.lock().unwrap().bookings[1].1 = 5 + days;
+        } else {
+            d.book(5 + days, "R", REFUND);
+            // without the last one, the stored refund
+            d.bank.lock().unwrap().second = Second::Newest(3);
+        }
+        let refunds = |rows: Vec<(String, i64)>| rows.iter().filter(|r| r.1 == REFUND).count();
+        for requests in [2, 1, 1] {
+            let case = format!("{corrected}, {days}");
+            assert_eq!(d.sync().await, requests, "{case}");
+            assert_eq!(refunds(d.stored()), stored, "{case}");
+            assert_eq!(refunds(d.at_the_bank()), at_the_bank, "{case}");
         }
     }
 }
