@@ -517,8 +517,27 @@ fun GiroCrabRoot(
             restore = { names -> names.mapNotNull { runCatching { MainTab.valueOf(it) }.getOrNull() } },
         ),
     ) { mutableStateOf(emptyList<MainTab>()) }
+    var bookingScopeBeforePortfolio by remember { mutableStateOf<Scope?>(null) }
+    val restoreBookingScope: () -> Unit = {
+        bookingScopeBeforePortfolio?.let { scope ->
+            when (scope) {
+                Scope.All -> vm.selectAll()
+                is Scope.Group -> vm.selectGroup(scope.groupId)
+                is Scope.OneAccount -> vm.selectAccount(scope.accountId)
+            }
+        }
+        bookingScopeBeforePortfolio = null
+    }
+    val enterPortfolio: () -> Unit = {
+        if (tab != MainTab.Portfolio) {
+            bookingScopeBeforePortfolio = state.scope
+            vm.selectAll()
+        }
+    }
     val navigateTo: (MainTab) -> Unit = { next ->
         if (next != tab) {
+            if (next == MainTab.Portfolio) enterPortfolio()
+            else if (tab == MainTab.Portfolio) restoreBookingScope()
             tabHistory = TabBackStack.push(tabHistory, from = tab, to = next)
             tab = next
         }
@@ -526,7 +545,10 @@ fun GiroCrabRoot(
     val popTab: () -> Boolean = {
         val popped = TabBackStack.pop(tabHistory, tab)
         if (popped != null) {
-            tab = popped.first
+            val next = popped.first
+            if (next == MainTab.Portfolio) enterPortfolio()
+            else if (tab == MainTab.Portfolio) restoreBookingScope()
+            tab = next
             tabHistory = popped.second
             true
         } else {
@@ -892,10 +914,7 @@ fun GiroCrabRoot(
                 MainBottomTabs.forEach { t ->
                     NavigationBarItem(
                         selected = tab == t,
-                        onClick = {
-                            if (t == MainTab.Portfolio) vm.selectAll()
-                            navigateTo(t)
-                        },
+                        onClick = { navigateTo(t) },
                         icon = {
                             if (t == MainTab.Documents && state.unseenDocuments > 0) {
                                 BadgedBox(
@@ -1037,12 +1056,7 @@ fun GiroCrabRoot(
                                 offlineDraftVaultKey = state.currentVaultKey
                                 showNewOfflineAccount = true
                             },
-                            onOpenWealth = {
-                                // Vermögen ist eine tresorweite Seite (wie „Vermögen“ in der iOS-Sidebar):
-                                // der zuletzt gewählte Kontofilter darf die Summen nicht auf ein Konto verzerren.
-                                vm.selectAll()
-                                navigateTo(MainTab.Portfolio)
-                            },
+                            onOpenWealth = { navigateTo(MainTab.Portfolio) },
                             onOpenGroups = { showGroups = true },
                             onImportFile = onImportFile,
                           )
@@ -1171,10 +1185,7 @@ fun GiroCrabRoot(
                                 vm.dismissSyncPrompt()
                                 vm.dismissSyncNotice()
                             },
-                            onOpenPortfolio = {
-                                vm.selectAll()
-                                navigateTo(MainTab.Portfolio)
-                            },
+                            onOpenPortfolio = { navigateTo(MainTab.Portfolio) },
                             onOpenDocuments = { navigateTo(MainTab.Documents) },
                         )
                     }
