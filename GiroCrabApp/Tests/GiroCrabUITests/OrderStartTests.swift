@@ -394,7 +394,7 @@ final class OrderStartTests: XCTestCase {
 
             try await waitUntil("the form (\(end))") { model.showCollectionSheet }
             XCTAssertNotNil(model.mandateError, end)
-            let left = ["unclear", "not started"].contains(end) ? [] : Array(files.dropFirst())
+            let left = end == "not started" ? [] : Array(files.dropFirst(end == "unclear" ? 2 : 1))
             XCTAssertEqual(model.collectionFiles.map(\.fileName), left.map(\.fileName), end)
             XCTAssertEqual(model.droppedFilesMayBeHandedIn, left.isEmpty, "\(end): the third file, never sent")
             let ticked = Set(model.collectionLines.filter(\.included).map(\.mandate.id))
@@ -407,6 +407,40 @@ final class OrderStartTests: XCTestCase {
             }
             model.showCollectionSheet = false
         }
+    }
+
+    /// The files after an unclear one stay (#4390), but nothing goes out before another click, and then only they do.
+    func testTheFilesAfterAnUnclearOneWaitForAnotherClick() async throws {
+        fetcher.release()
+        await model.bankingPolicy.refresh()
+        let due = try await prepareCollection()
+        let files = model.collectionFiles
+        XCTAssertEqual(files.count, 3, "control")
+        model.submitCollection(dueDate: due, b2bConfirmed: true, pin: "")
+        try await waitUntil("the first file") { model.activeTransfer != nil }
+        model.debitOutcomeUnknown(reason: "R")
+        let told = try XCTUnwrap(model.mandateError)
+        XCTAssertTrue(told.contains(UnconfirmedTransferCancel.debitUnclear) && told.contains(files[0].fileName), told)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertTrue(sessions.count == 1 && model.activeTransfer == nil && model.debitRun == nil, "not by itself")
+
+        // locked and unlocked: the unclear file does not come back
+        let again = Vault(unsafeFromHandle: try XCTUnwrap(model.vault).uniffiCloneHandle())
+        model.releaseVaultState()
+        model.useVault(again, demo: true)
+        try await waitUntil("the accounts") { model.accountsLoaded && model.canSubmitDebits }
+        await model.reloadMandates()
+        XCTAssertEqual(model.collectionFiles, Array(files.dropFirst()))
+        let sent = { Set(self.model.debitRun?.items.map(\.mandateId) ?? []) }
+
+        model.submitCollection(dueDate: due, b2bConfirmed: true, pin: "")
+        try await waitUntil("the second file (\(model.mandateError ?? ""))") { model.activeTransfer != nil }
+        XCTAssertEqual(model.debitRun?.remaining, Array(files.dropFirst()))
+        XCTAssertEqual(sent(), Set(files.dropFirst().flatMap(\.mandateIds)), "nothing of the unclear file")
+
+        // refused by the core because a mandate changed: all of them go
+        model.finishTransfer(error: CoreError.BankingBlocked(message: "Status"))
+        XCTAssertTrue(model.collectionFiles.isEmpty && model.droppedFilesMayBeHandedIn)
     }
 
     /// Another device collected from a mandate (its entry arrives with the iCloud merge) while the form is open here.
@@ -897,12 +931,13 @@ final class OrderStartTests: XCTestCase {
         addTeardownBlock { for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + suffix) } }
         let other = try Vault.open(path: url.path, key: Data(repeating: 7, count: 32))
         _ = try other.seedDemoData()
+        let account = model.transferDraft.accountID
         model.startTransfer()
         try await waitUntil("the policy download") { fetcher.calls == 1 }
         model.useVault(other, demo: true)
         XCTAssertNil(model.waitingOrderStart, "over at the switch, not when the download returns")
         XCTAssertFalse(model.transferBusy)
-        XCTAssertTrue(model.canSendTransfer(from: model.transferDraft.accountID), "the account id exists there too")
+        XCTAssertTrue(model.canSendTransfer(from: account), "the account id exists there too")
         try await releaseDownload()
         XCTAssertTrue(sessions.isEmpty)
         XCTAssertFalse(model.transferBusy)

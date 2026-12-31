@@ -65,6 +65,73 @@ final class DirectDebitTests: XCTestCase {
     }
     #endif
 
+    /// A vault of its own with made-up data, for the switch from the demo.
+    private func secondVault() throws -> Vault {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("GiroCrab-Mandate-\(UUID().uuidString)")
+        addTeardownBlock { for s in ["", "-wal", "-shm", ".lock"] { try? FileManager.default.removeItem(atPath: url.path + s) } }
+        return try AppModel.openSeededDemoVault(at: url, key: Data(repeating: 9, count: 32))
+    }
+
+    /// Mandate and account ids repeat across vaults: files of the demo must not mark mandates of the own vault.
+    func testAnotherVaultDropsTheFormAndItsFiles() async throws {
+        let own = try secondVault()
+        await model.reloadMandates()
+        let shown = try XCTUnwrap(model.effectiveMandateAccount?.id)
+        // in the own vault the same ids are mandates of an account that the page does not show
+        let accounts = try own.listAccounts().filter { $0.iban.isEmpty && $0.id != shown }.map(\.id)
+        for (id, iban) in zip(accounts, ["DE93999999990000000001", "DE66999999990000000002"]) {
+            try own.setAccountKind(accountId: id, kind: .checking)
+            try own.setAccountIban(accountId: id, iban: iban)
+        }
+        for m in try own.listMandates(accountId: shown) {
+            var draft = MandateDraft(m)
+            draft.accountID = accounts[1]
+            _ = try own.saveMandate(id: m.id, input: draft.input)
+        }
+        let before = try own.listMandates(accountId: accounts[1])
+
+        model.openCollection()
+        for i in model.collectionLines.indices { model.collectionLines[i].lastCollection = true }
+        model.buildCollection(dueDate: Date())
+        await settle()
+        XCTAssertTrue(model.collectionFiles.contains { $0.sequence == "FNAL" })
+        model.editMandate(try XCTUnwrap(model.mandates.first))
+
+        model.useVault(own, demo: false)  // as `showOwnVault()` does
+        model.stopAutoSync()
+        model.mandateAccountID = accounts[0]
+        await model.reloadMandates()
+        XCTAssertFalse(model.showCollectionSheet)
+        XCTAssertTrue(model.collectionFiles.isEmpty)
+        XCTAssertNil(model.mandateDraft)
+        // what the buttons of the two forms do with what is left
+        if !model.collectionFiles.isEmpty { model.markCollected(model.collectionFiles, dueDate: Date()) }
+        model.saveMandateDraft()
+        await settle()
+        XCTAssertEqual(try own.listMandates(accountId: accounts[1]), before)
+    }
+
+    /// The files of the own vault may be at the bank already: the demo does not take their place unasked.
+    func testTheDemoWaitsForAnOpenForm() async throws {
+        model.demoActive = false
+        await model.reloadMandates()
+        let own = model.vault
+        for open in [{ self.model.openCollection() }, { self.model.editMandate(self.model.mandates[0]) }] {
+            open()
+            model.toast = nil
+            model.showSettings = true
+            model.loadDemoData()  // iPhone: „Demo-Daten laden“ in the settings
+            XCTAssertFalse(model.showSettings)
+            model.showDemo()
+            XCTAssertTrue(model.vault === own)
+            XCTAssertNotNil(model.toast)
+            model.showCollectionSheet = false
+            model.mandateDraft = nil
+        }
+        model.showDemo()
+        XCTAssertFalse(model.vault === own, "control")
+    }
+
     func testSavingADraftAddsAMandateAndRejectsBadInput() async throws {
         await model.reloadMandates()
         model.newMandate()
@@ -272,8 +339,8 @@ final class DirectDebitTests: XCTestCase {
         }
     }
 
-    /// The message is about the unclear file, the hint about the others: with one file there is nothing to hint at.
-    func testAnUnclearOutcomeHintsAtTheOtherFilesOnly() async throws {
+    /// Only the unclear file goes; with others left the message names it.
+    func testAnUnclearOutcomeKeepsTheOtherFiles() async throws {
         await model.reloadMandates()
         for single in [true, false] {
             model.openCollection()
@@ -281,9 +348,42 @@ final class DirectDebitTests: XCTestCase {
             model.buildCollection(dueDate: Calendar.current.date(byAdding: .day, value: 5, to: Date())!)
             await settle()
             XCTAssertEqual(model.collectionFiles.count == 1, single, "control")
+            let files = model.collectionFiles
+            model.debitOutcomeUnknown(reason: "")
+            XCTAssertEqual(model.collectionFiles, Array(files.dropFirst()))
+            XCTAssertFalse(model.droppedFilesMayBeHandedIn)
+            XCTAssertEqual(model.mandateError?.contains(files[0].fileName), !single)
+            let ticked = Set(model.collectionLines.filter(\.included).map(\.id))
+            XCTAssertEqual(ticked, Set(files.dropFirst().flatMap(\.mandateIds)))
+            guard !single else { continue }
+            // another one, and then the day passes: the message speaks of a list only while there is one
+            model.debitOutcomeUnknown(reason: "")
+            XCTAssertTrue(model.mandateError?.contains(files[1].fileName) == true && model.collectionFiles.count == 1)
+            model.collectionFiles = files
+            model.collectionDue = Date(timeIntervalSinceNow: -86_400)
             model.debitOutcomeUnknown(reason: "")
             XCTAssertTrue(model.collectionFiles.isEmpty)
-            XCTAssertEqual(model.droppedFilesMayBeHandedIn, !single)
+            XCTAssertEqual(model.mandateError?.contains(files[0].fileName), false)
+        }
+    }
+
+    /// Files handed in by hand are marked one by one (#4390): the others were not, or their outcome is unclear.
+    func testMarkingOneFileKeepsTheOthers() async throws {
+        await model.reloadMandates()
+        model.openCollection()
+        model.buildCollection(dueDate: Calendar.current.date(byAdding: .day, value: 5, to: Date())!)
+        await settle()
+        let files = model.collectionFiles
+        XCTAssertEqual(files.count, 3, "control")
+        for (n, file) in files.enumerated() {
+            model.markCollected([file], dueDate: model.collectionDue)
+            await settle()
+            await model.reloadMandates()
+            XCTAssertNil(model.mandateError)
+            let marked = Set(model.mandates.filter { $0.lastCollected == DateText.iso(model.collectionDue) }.map(\.id))
+            XCTAssertEqual(marked, Set(files.prefix(n + 1).flatMap(\.mandateIds)))
+            XCTAssertEqual(model.collectionFiles, Array(files.dropFirst(n + 1)))
+            XCTAssertEqual(model.showCollectionSheet, n < 2, "closed with the last one")
         }
     }
 

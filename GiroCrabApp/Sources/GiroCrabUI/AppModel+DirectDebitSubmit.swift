@@ -69,8 +69,8 @@ extension AppModel {
     }
 
     /// The bank has these debits, or may have them: files built anew must not contain them unasked.
-    private func untick(_ file: DebitFile) {
-        let ids = Set(file.mandateIds)
+    func untick(_ files: [DebitFile]) {
+        let ids = Set(files.flatMap(\.mandateIds))
         for i in collectionLines.indices where ids.contains(collectionLines[i].mandate.id) {
             collectionLines[i].included = false
         }
@@ -86,7 +86,7 @@ extension AppModel {
         plannedVersion += 1
         mandatesVersion += 1
         guard var run = debitRun else { return }
-        untick(run.remaining.removeFirst())
+        untick([run.remaining.removeFirst()])
         collectionFiles = run.remaining  // what the form offers when it comes back after a cancel or an error
         if run.remaining.isEmpty {
             debitRun = nil
@@ -113,17 +113,22 @@ extension AppModel {
         reopenCollection()  // the lines and files are still there
     }
 
+    /// The unclear file goes and its mandates are not ticked any more. The files after it were never sent and hold
+    /// other mandates (the core takes each only once per run): they stay, and go out after another click.
     func debitOutcomeUnknown(reason: String) {
         pollTask?.cancel()
         activeChallenge = nil
         activeTransfer = nil
         transferBusy = false
         activeTransferIsDebit = false
-        if let file = debitRun?.remaining.first { untick(file) }
+        let sent = debitRun?.remaining ?? collectionFiles
+        untick(Array(sent.prefix(1)))
         debitRun = nil
-        collectionFiles = Array(collectionFiles.dropFirst())  // the message below is about this one
-        dropOfferedFiles()
-        mandateError = String(localized: "Ob die Bank den Einzug angenommen hat, ist unklar. Bitte erst im Online-Banking prüfen und die Einzüge nicht erneut einreichen, bevor das geklärt ist.") + " " + reason
-        reopenCollection()
+        collectionFiles = Array(sent.dropFirst())
+        mandateError = UnconfirmedTransferCancel.debitUnclear + " " + reason
+        reopenCollection()  // it can drop the others: the day passed, or a mandate changed
+        if let unclear = sent.first, !collectionFiles.isEmpty {
+            mandateError? += " " + String(localized: "Das betrifft „\(unclear.fileName)“. Die Dateien danach hat GiroCrab nicht gesendet.")
+        }
     }
 }

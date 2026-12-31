@@ -2226,6 +2226,7 @@ fn dispatch_vault(v: &Vault, method: &str, a: &Value) -> Option<R> {
         "preview_rules_tags_file" => Some(preview_rules_tags_file(v, a)),
         "import_rules_and_tags_selected" => Some(import_rules_and_tags_selected(v, a)),
         "split_editor_data" => Some(split_editor_data(v, a)),
+        "split_losses" => Some(split_losses(v, a)),
         "set_transaction_splits" => Some(set_transaction_splits(v, a)),
         _ => dispatch_vault_methods(v, method, a),
     }
@@ -2258,11 +2259,30 @@ fn split_editor_data(v: &Vault, a: &Value) -> R {
     }))
 }
 
+/// What a save of `splits` would lose, for the question before it (#4049).
+fn split_losses(v: &Vault, a: &Value) -> R {
+    let splits = split_rows(a)?.into_iter().map(|row| row.part).collect();
+    ok(v.split_losses(arg(a, "transaction_id")?, splits)
+        .map_err(|e| e.to_string())?)
+}
+
 /// `split_state`: from the `split_editor_data` the edit is based on; the core refuses to replace
 /// a split that changed since (#4049).
 fn set_transaction_splits(v: &Vault, a: &Value) -> R {
+    let rows = split_rows(a)?;
+    v.save_tagged_splits(arg(a, "transaction_id")?, rows, arg(a, "split_state")?)
+        .map_err(|e| match e {
+            // the sheet shows it: a split changed meanwhile is no invalid input
+            girocrab_core::CoreError::InvalidInput { message } => message,
+            e => e.to_string(),
+        })?;
+    ok(())
+}
+
+/// The parts of the split sheet; their amounts cross the QML bridge as strings.
+fn split_rows(a: &Value) -> Result<Vec<girocrab_core::models::TaggedSplitInput>, String> {
     let splits: Vec<Value> = arg(a, "splits")?;
-    let rows = splits
+    splits
         .into_iter()
         .map(|mut part| {
             part["amount_cents"] = json!(split_cents(&part, "amount_cents")?);
@@ -2271,14 +2291,7 @@ fn set_transaction_splits(v: &Vault, a: &Value) -> R {
                 tag_ids: None, // not edited in this sheet
             })
         })
-        .collect::<Result<Vec<_>, String>>()?;
-    v.save_tagged_splits(arg(a, "transaction_id")?, rows, arg(a, "split_state")?)
-        .map_err(|e| match e {
-            // the sheet shows it: a split changed meanwhile is no invalid input
-            girocrab_core::CoreError::InvalidInput { message } => message,
-            e => e.to_string(),
-        })?;
-    ok(())
+        .collect()
 }
 
 fn cashflow_by_period_totals(v: &Vault, a: &Value) -> R {
@@ -4251,6 +4264,14 @@ mod tests {
         assert_eq!(saved["parts"][0]["amount_cents"], amounts[0]);
         assert_eq!(saved["parts"][1]["amount_cents"], amounts[1]);
         assert_eq!(saved["stored_parts_differ"], false);
+        // the question before parts go gets the same rows, amounts as strings (#4049)
+        assert_eq!(
+            call(
+                "split_losses",
+                json!({ "transaction_id": b["id"], "splits": saved["parts"] })
+            ),
+            json!({ "refunds": false, "loans": false, "tags": false })
+        );
         // the sheet was opened before this split was stored: it must not replace it (#4049)
         for splits in [
             json!([]),

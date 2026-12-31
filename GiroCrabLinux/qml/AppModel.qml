@@ -4883,6 +4883,11 @@ QtObject {
         if (!booking) { done(null); return }   // not known (any more)
         coreAsync("split_editor_data", { transaction_id: booking.id }, done, () => done(null))
     }
+    /// What a save of `parts` would lose, for the question before it (`SplitLosses` of the core,
+    /// #4049); `null` when it can't be read.
+    function splitLosses(parts, booking) {
+        return coreOrNull("split_losses", { transaction_id: booking.id, splits: parts })
+    }
     /// Error text, or "" on success. `splitState` is the one of the `splitEditorData` the edit is
     /// based on (#4049). Through `run()`, so the held bookings show the new parts;
     /// the error goes to the sheet, not the alert.
@@ -5911,7 +5916,12 @@ QtObject {
         payeeCheck = null; activeChallenge = null; activeTransfer = null; transferBusy = false
         setDraft({ pin: "" })
         transferError = parseCoreError(err).message
-        if (activeTransferIsDebit) { activeTransferIsDebit = false; transferError = ""; DirectDebits.failRun(parseCoreError(err).message) }
+        if (activeTransferIsDebit) {
+            activeTransferIsDebit = false; transferError = ""
+            // refused by the core (a mandate changed meanwhile): the files must not be saved, marked or sent again either
+            if (parseCoreError(err).kind === "BankingBlocked") DirectDebits.collectionFiles = []
+            DirectDebits.failRun(parseCoreError(err).message)
+        }
         else if (activeTransferIsStanding) { activeTransferIsStanding = false; Payments.failStandingOrder() }
         else if (activeTransferIsBatch) { activeTransferIsBatch = false; Payments.failBatch() }
         else showTransferSheet = true
