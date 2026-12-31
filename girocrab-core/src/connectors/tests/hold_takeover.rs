@@ -800,6 +800,31 @@ impl Sync {
         let lines = amounts.map(line).to_vec();
         self.v.set_transaction_splits(id, lines).unwrap();
     }
+
+    /// The parts of a split booking, the larger expense first.
+    fn parts(&self, external_id: &str) -> Vec<String> {
+        let id = self.id(external_id);
+        let db = self.v.db().unwrap();
+        let sql =
+            "SELECT uuid FROM transaction_splits WHERE transaction_id = ?1 ORDER BY amount_cents";
+        let mut q = db.prepare(sql).unwrap();
+        let rows = q.query_map([id], |r| r.get(0)).unwrap();
+        rows.map(Result::unwrap).collect()
+    }
+
+    fn set_part_tag(&self, external_id: &str, part: &str, tag: &str) {
+        let (id, tags) = (self.id(external_id), vec![self.tag(tag)]);
+        self.v.set_part_tags(id, part.into(), tags).unwrap();
+    }
+
+    fn part_tags(&self, external_id: &str, part: &str) -> Vec<String> {
+        let id = self.id(external_id);
+        let all = crate::tags::part_tags_for_bookings(&self.v.db().unwrap(), &[id]).unwrap();
+        let tags = all.get(&(id, part.to_string()));
+        let mut names: Vec<_> = tags.into_iter().flatten().map(|t| t.name.clone()).collect();
+        names.sort();
+        names
+    }
 }
 
 const HOLD: &str = "pending-hold-eb-R";
@@ -998,60 +1023,81 @@ fn every_part_of_a_split_booking_gets_the_tags_of_the_hold() {
     }
 }
 
+/// A split booking beside its hold on both devices; `tagged`: the hold has its tag already.
+fn split_beside_its_hold(tagged: bool) -> (Sync, Sync, Vec<String>) {
+    let (mac, phone) = (Sync::enable_banking(), Sync::enable_banking());
+    mac.fetch(vec![eb("R", -50_00)]);
+    if tagged {
+        mac.set_tags(HOLD, &["Urlaub"]);
+    }
+    mac.wait();
+    mac.fetch(vec![eb("R", -50_00), booking("R", "2026-05-19", -50_00)]);
+    mac.split("R", [-20_00, -30_00]);
+    phone.merge(&mac);
+    let parts = mac.parts("R");
+    (mac, phone, parts)
+}
+
+fn pause() {
+    std::thread::sleep(std::time::Duration::from_millis(3));
+}
+
 /// Each part keeps a time of its own: editing one part here does not make the tags handed to the
 /// other one newer than what was entered on another device.
 #[test]
 fn an_edit_of_one_part_does_not_beat_an_edit_of_the_other_on_another_device() {
-    let (mac, phone) = (Sync::enable_banking(), Sync::enable_banking());
-    let pause = || std::thread::sleep(std::time::Duration::from_millis(3));
-    let posted = || booking("R", "2026-05-19", -50_00);
-    mac.fetch(vec![eb("R", -50_00)]);
-    mac.set_tags(HOLD, &["Urlaub"]);
-    mac.wait();
-    mac.fetch(vec![eb("R", -50_00), posted()]);
-    mac.split("R", [-20_00, -30_00]);
-    phone.merge(&mac);
-    let split = mac.id("R");
-    let parts: Vec<String> = mac
-        .v
-        .db()
-        .unwrap()
-        .prepare(
-            "SELECT uuid FROM transaction_splits WHERE transaction_id = ?1 ORDER BY amount_cents",
-        )
-        .unwrap()
-        .query_map([split], |r| r.get(0))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    let edit = |s: &Sync, part: &String, tag: &str| {
-        let tags = vec![s.tag(tag)];
-        s.v.set_part_tags(s.id("R"), part.clone(), tags).unwrap();
-    };
-    let names = |s: &Sync, part: &String| -> Vec<String> {
-        let id = s.id("R");
-        let all = crate::tags::part_tags_for_bookings(&s.v.db().unwrap(), &[id]).unwrap();
-        let mut names: Vec<_> = all
-            .get(&(id, part.clone()))
-            .map(|tags| tags.iter().map(|t| t.name.clone()).collect())
-            .unwrap_or_default();
-        names.sort();
-        names
-    };
+    let (mac, phone, parts) = split_beside_its_hold(true);
     pause();
-    edit(&phone, &parts[1], "Arbeit");
+    phone.set_part_tag("R", &parts[1], "Arbeit");
     pause();
-    edit(&mac, &parts[0], "Privat");
-    mac.fetch(vec![posted()]);
-    assert_eq!(names(&mac, &parts[0]), ["Privat", "Urlaub"]);
-    assert_eq!(names(&mac, &parts[1]), ["Urlaub"]);
+    mac.set_part_tag("R", &parts[0], "Privat");
+    mac.fetch(vec![booking("R", "2026-05-19", -50_00)]);
+    assert_eq!(mac.part_tags("R", &parts[0]), ["Privat", "Urlaub"]);
+    assert_eq!(mac.part_tags("R", &parts[1]), ["Urlaub"]);
     mac.merge(&phone);
     phone.merge(&mac);
     for s in [&mac, &phone] {
-        assert_eq!(names(s, &parts[0]), ["Privat", "Urlaub"]);
-        assert_eq!(names(s, &parts[1]), ["Arbeit"]);
+        assert_eq!(s.part_tags("R", &parts[0]), ["Privat", "Urlaub"]);
+        assert_eq!(s.part_tags("R", &parts[1]), ["Arbeit"]);
     }
     assert_eq!(phone.tags("R"), mac.tags("R"));
+}
+
+/// The other device has the part as it was before the hand-over: that state must not win.
+#[test]
+fn the_tags_of_the_hold_pass_the_stamp_of_an_edited_part() {
+    // with equal stamps the tag's random uuid decides: several, so that one of them would win
+    for tag in [
+        "Arbeit", "Auto", "Haus", "Kind", "Privat", "Reise", "Sport", "Zoo",
+    ] {
+        let (mac, phone, parts) = split_beside_its_hold(true);
+        pause();
+        mac.set_part_tag("R", &parts[0], tag);
+        phone.merge(&mac);
+        mac.fetch(vec![booking("R", "2026-05-19", -50_00)]);
+        mac.merge(&phone);
+        phone.merge(&mac);
+        for s in [&mac, &phone] {
+            let tags = s.part_tags("R", &parts[0]);
+            assert_eq!(tags.len(), 2, "{tag}: {tags:?}");
+        }
+    }
+}
+
+/// The hold was tagged after the other device's edit of the part.
+#[test]
+fn later_tags_of_the_hold_beat_an_older_edit_of_a_part() {
+    let (mac, phone, parts) = split_beside_its_hold(false);
+    pause();
+    phone.set_part_tag("R", &parts[0], "Alt");
+    pause();
+    mac.set_tags(HOLD, &["Urlaub"]);
+    mac.fetch(vec![booking("R", "2026-05-19", -50_00)]);
+    mac.merge(&phone);
+    phone.merge(&mac);
+    for s in [&mac, &phone] {
+        assert_eq!(s.part_tags("R", &parts[0]), ["Urlaub"]);
+    }
 }
 
 /// Both devices know the hold's tags before they see it being booked. A rule tags the booking on
