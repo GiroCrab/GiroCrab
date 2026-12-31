@@ -315,3 +315,43 @@ fn a_deleted_document_comes_back_once() {
     );
     assert_eq!(stored(&v).len(), 1);
 }
+
+/// The bank's name of a copy the fetch skipped is kept (#4111): a Volkswagen Bank statement stays
+/// in the list of its login and is not fetched again on every sync, until the user deletes the
+/// copy (#3020).
+#[test]
+fn the_bank_name_of_a_skipped_copy_is_known_until_the_copy_is_deleted() {
+    let (_dir, v) = vault("girocrab-dedup-name");
+    let c = connection(&v);
+    let copy = imported(&v, None, None);
+    let data = FetchResult {
+        accounts: vec![account("giro")],
+        documents: vec![fetched("giro", "volkswagenbank:archive:A")],
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::Ffb, c, data).unwrap();
+    let state = crate::secret::SecretJson::from(serde_json::json!({"documents": ["123:A"]}));
+    let forgotten = |v: &Vault| {
+        crate::connectors::volkswagen_bank::forget_missing(&v.db().unwrap(), &state)
+            .unwrap()
+            .is_some()
+    };
+    assert!(!forgotten(&v), "the statement is known by the bank's name");
+    v.delete_document(copy).unwrap();
+    assert!(forgotten(&v), "deleted: fetched once more");
+}
+
+/// The connectors that list what they know by prefix see the names too.
+#[test]
+fn the_known_documents_of_a_login_include_skipped_copies() {
+    let (_dir, v) = vault("girocrab-dedup-listed");
+    let c = connection(&v);
+    imported(&v, None, None);
+    let data = FetchResult {
+        accounts: vec![account("giro")],
+        documents: vec![fetched("giro", "ffb:postfach:7")],
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::Ffb, c, data).unwrap();
+    assert!(v.ffb_stored_documents().unwrap().contains("7"));
+}

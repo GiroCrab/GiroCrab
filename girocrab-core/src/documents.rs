@@ -55,15 +55,17 @@ CREATE INDEX IF NOT EXISTS booking_documents_info ON booking_documents(
 /// the condition of the partial index `booking_documents_source`; without it
 /// SQLite can't use that index for a bound value and scans the whole table,
 /// reading past every stored file (`source_url` comes after the blob), once per
-/// looked-up document.
+/// looked-up document. A further bank name of a stored document (`document_sources`, #4111)
+/// counts too.
 pub(crate) const DOCUMENT_EXISTS_SQL: &str =
-    "SELECT EXISTS (SELECT 1 FROM booking_documents WHERE source_url = ?1 AND source_url != '')";
+    "SELECT EXISTS (SELECT 1 FROM booking_documents WHERE source_url = ?1 AND source_url != '')
+         OR EXISTS (SELECT 1 FROM document_sources WHERE source_url = ?1)";
 
-/// Step 85 (#4111): further bank names of a stored document, for the fetch of #4212 (nothing
-/// writes them yet): a fetch that finds a document's content already in the vault is to store no
-/// second copy and note the bank's `source_url` here, so the connector knows that document and
-/// does not download it again. Deleting the document
-/// deletes its names, so it comes back once (#3020). Kept on this device only, not merged.
+/// Step 85 (#4111): further bank names of a stored document: a fetch that finds a document's
+/// content already in the vault stores no second copy and notes the bank's `source_url` here
+/// ([`remember_source`]), so the connector knows that document and does not download it again.
+/// Deleting the document deletes its names, so it comes back once (#3020). Kept on this device
+/// only, not merged.
 pub(crate) const SOURCES_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS document_sources (
     source_url  TEXT    NOT NULL PRIMARY KEY,
@@ -126,6 +128,38 @@ pub(crate) fn adopt_copy(
             .optional()?;
     }
     Ok(Some(assigned))
+}
+
+/// The bank's name `source_url` of a delivered document whose content `sha` is stored already
+/// (#4111), kept with the oldest copy: [`source_known`] then knows it. Nothing when the name is
+/// empty or known.
+const REMEMBER_SOURCE_SQL: &str = "INSERT OR IGNORE INTO document_sources(source_url, document_id)
+                               SELECT ?1, id FROM booking_documents INDEXED BY booking_documents_hash
+                                WHERE content_sha256 = ?2 AND ?1 != ''
+                                  AND NOT EXISTS (SELECT 1 FROM booking_documents
+                                                   WHERE source_url = ?1 AND source_url != '')
+                                ORDER BY id LIMIT 1";
+
+/// Notes `source_url` as a further name of the stored copy of `sha` (see [`REMEMBER_SOURCE_SQL`]).
+pub(crate) fn remember_source(conn: &Connection, sha: &str, source_url: &str) -> CoreResult<()> {
+    conn.prepare_cached(REMEMBER_SOURCE_SQL)?
+        .execute(params![source_url, sha])?;
+    Ok(())
+}
+
+/// Every `source_url` starting with `prefix` the vault knows: of a stored document or a further
+/// name of one (#4111). Read from the indexes, the PDF bytes are never read.
+pub(crate) fn sources_with_prefix(conn: &Connection, prefix: &str) -> CoreResult<Vec<String>> {
+    // `;` follows `:`: the range is every source_url with the prefix
+    let end = format!("{};", prefix.trim_end_matches(':'));
+    let mut st = conn.prepare_cached(
+        "SELECT source_url FROM booking_documents
+          WHERE source_url != '' AND source_url >= ?1 AND source_url < ?2
+         UNION
+         SELECT source_url FROM document_sources WHERE source_url >= ?1 AND source_url < ?2",
+    )?;
+    let rows = st.query_map(params![prefix, end], |r| r.get(0))?;
+    rows.collect::<Result<_, _>>().map_err(Into::into)
 }
 
 /// Is a document stored under `source_url`?
