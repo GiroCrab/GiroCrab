@@ -117,7 +117,7 @@ impl Bank {
             json!({
                 "entry_reference": if b.2.starts_with('#') { "" } else { b.2.trim_start_matches('?') },
                 "remittance_information": [if b.2.starts_with('#') { &b.2 } else { "" }],
-                "booking_date": Some(day(b.1)).filter(|_| !b.2.starts_with('?')),
+                "booking_date": (!b.2.starts_with('?')).then(|| day(b.1)),
                 "status": if b.2.starts_with('~') { "PDNG" } else { "BOOK" },
                 "credit_debit_indicator": if b.3 < 0 { "DBIT" } else { "CRDT" },
                 "transaction_amount": { "amount": (b.3.abs() / 100).to_string(), "currency": "EUR" },

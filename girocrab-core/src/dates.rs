@@ -31,7 +31,7 @@ pub(crate) fn next_version_stamp(replaced: i64) -> i64 {
 }
 
 /// The bank's day in `transactions.date_ms` (#4051), which else holds the stamp of a date edit: a
-/// day is midnight UTC, a stamp is not (`save_manual_booking` makes it odd).
+/// day is midnight UTC to the millisecond, the moment of an edit is not.
 pub(crate) const BANK_DAY_SQL: &str = "CASE WHEN t.date_ms > 0 AND t.date_ms % 86400000 = 0
                      THEN date(t.date_ms / 1000, 'unixepoch') END";
 
