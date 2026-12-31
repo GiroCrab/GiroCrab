@@ -829,6 +829,26 @@ final class FetchOrOrderTests: XCTestCase {
         }
     }
 
+    /// "Kontoauszüge abrufen", stopped while it is just being stored: the whole login that waited behind it still comes.
+    func testStoredStatementsLeaveTheWaitingFetchOfTheirLogin() async throws {
+        let c = try login
+        let account = try XCTUnwrap(model.allAccounts.first { $0.connectionId == c.id && !$0.isArchived })
+        model.fetchStatements(for: account)
+        model.requestSync(c, targets: SyncTargets())
+        try await waitUntil("the statements") { fetches.count == 1 && model.activeSession != nil }
+        XCTAssertEqual(model.syncQueue.map(\.id), [c.id], "control")
+        XCTAssertNil(fetches[0].login, "control: the statements")
+        fetches[0].kept = summary
+        try await refuseAndPause()
+        XCTAssertEqual(model.stoppedFetch?.bringsWhole(c.id), true)
+        closeForm()
+        try await waitUntil("the repeat") { fetches.count == 2 }
+        XCTAssertEqual(fetches[1].login, c.id)
+        try await end(fetches[1], .finished)
+        model.toast = nil
+        try await noRepeat("again", fetches: 2)
+    }
+
     /// The repeat brings the account of the new standing order with the rest of its login.
     func testANewStandingOrderDoesNotFetchTheSameLoginTwice() async throws {
         let c = try login
