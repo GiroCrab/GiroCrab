@@ -940,7 +940,8 @@ impl Vault {
                 .collect();
             let mut below = Vec::new();
             let mut is_in = |name: &str, picked: &[i64], subcategories: bool| {
-                if !subcategories {
+                // `VALUES` needs a row; `IN ()` matches nothing
+                if !subcategories || picked.is_empty() {
                     return format!("IN ({})", sql_int_list(picked));
                 }
                 // UNION, not UNION ALL: a category picked next to its parent is there once
@@ -951,15 +952,21 @@ impl Vault {
                 ));
                 format!("IN (SELECT id FROM {name})")
             };
-            let mut matches = is_in("sub", &picked, filter.include_subcategories);
+            let mut matches = Vec::new();
+            if !picked.is_empty() {
+                matches.push(is_in("sub", &picked, filter.include_subcategories));
+            }
             if let Some(from) = &filter.opened_in {
-                let within = is_in("chosen", &from.category_ids, from.include_subcategories);
-                matches = format!("{matches} AND {} {within}", entry_sql::CATEGORY);
+                matches.push(is_in(
+                    "chosen",
+                    &from.category_ids,
+                    from.include_subcategories,
+                ));
             }
             if !below.is_empty() {
                 cte = format!("WITH RECURSIVE {} ", below.join(", "));
             }
-            Some(matches)
+            Some(matches.join(&format!(" AND {} ", entry_sql::CATEGORY)))
         } else {
             None
         };
@@ -1618,9 +1625,9 @@ fn narrows_by_tags(filter: &BookingFilter) -> bool {
     !filter.tag_ids.is_empty() || filter.untagged_only
 }
 
-/// Whether `filter` names one or several categories.
+/// Whether `filter` names one or several categories, also only those a group was opened in.
 fn narrows_by_category(filter: &BookingFilter) -> bool {
-    filter.category_id.is_some() || !filter.category_ids.is_empty()
+    filter.category_id.is_some() || !filter.category_ids.is_empty() || filter.opened_in.is_some()
 }
 
 /// Whether `filter` names a condition a part of a split booking must meet by itself
