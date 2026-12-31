@@ -1767,12 +1767,9 @@ impl BankConnector for FinTsConnector {
         kept.pending_receipts
             .retain(|code| self.stored.pending_receipts.contains(code));
         if let Some(pf) = kept.postfach.as_mut() {
-            pf.documents = self
-                .stored
-                .postfach
-                .as_ref()
-                .map(|s| s.documents.clone())
-                .unwrap_or_default();
+            let stored = self.stored.postfach.clone().unwrap_or_default();
+            pf.documents.clone_from(&stored.documents);
+            pf.sources.clone_from(&stored.sources);
         }
         SecretJson::encode(&kept).ok()
     }
@@ -1865,6 +1862,11 @@ impl BankConnector for FinTsConnector {
 
     fn order_submitted(&self) -> bool {
         self.order_submitted
+    }
+
+    fn approval_open_in_app(&self) -> bool {
+        let open = self.vop_resume.as_ref();
+        open.is_some_and(|(c, _)| c.kind == crate::connectors::ChallengeKind::DecoupledPush)
     }
 
     fn new_order_id(&self) -> Option<String> {

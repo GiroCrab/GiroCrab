@@ -89,7 +89,7 @@ fn keep_purchase_price(old: &[KeptPurchase], h: &mut crate::models::Holding) {
 }
 
 /// The stored positions of `to` take the purchase prices `from` has for them (#2997).
-pub(super) fn take_purchase_prices(
+pub(crate) fn take_purchase_prices(
     conn: &rusqlite::Connection,
     from: i64,
     to: i64,
@@ -1634,8 +1634,13 @@ fn store_fetch_inner(
             .find(|b| !b.is_empty())
             .unwrap_or_else(|| generic_bank_name.clone());
         super::account_selection::drop_accountless_entry(&tx, kind, connection_id, &data)?;
-        let (blocked_refs, pending_refs) =
-            super::account_selection::prepare(&tx, kind, connection_id, &data)?;
+        // documents alone say nothing about which accounts the bank has
+        let (blocked_refs, pending_refs) = if data.documents_only {
+            let skipped = super::account_selection::skipped_refs(&tx, connection_id)?;
+            (skipped.into_iter().collect(), Default::default())
+        } else {
+            super::account_selection::prepare(&tx, kind, connection_id, &data)?
+        };
         let deferred = (!pending_refs.is_empty()
             && (dab_incarnation.is_none()
                 || data
@@ -1704,6 +1709,22 @@ fn store_fetch_inner(
             )?;
         }
         let mut account_ids: HashMap<String, i64> = HashMap::new();
+        let linked = |db: &rusqlite::Connection| -> CoreResult<std::collections::HashSet<i64>> {
+            let mut stmt = db.prepare(
+                "SELECT id FROM accounts
+                  WHERE connection_id = ?1 AND access_revoked = 0
+                    AND deleted_ms IS NULL AND archived_unix IS NULL",
+            )?;
+            let ids = stmt.query_map([connection_id], |r| r.get(0))?;
+            Ok(ids.collect::<Result<_, _>>()?)
+        };
+        let c24: bool = tx.query_row(
+            "SELECT connector = ?2 FROM bank_connections WHERE id = ?1",
+            params![connection_id, super::c24_postbox::C24_KEY],
+            |r| r.get(0),
+        )?;
+        let linked_before = linked(&tx)?;
+        let fetched_before = Vault::setting_inner(&tx, &postbox_last_key(connection_id))?.is_some();
         let mut reported_card_zeros = HashSet::new();
         let visa = kind == ConnectorKind::AmazonVisa;
         let visa_date = (visa && !data.simulated).then(crate::dates::today_iso);
@@ -2044,6 +2065,8 @@ fn store_fetch_inner(
             {
                 crate::bank_balance::record(&tx, id)?;
             }
+            let holds_in = data.holds_in_balance.contains(&acc.external_ref);
+            crate::bank_balance::note_holds(&tx, id, holds_in)?;
             let credit_limit = data
                 .credit_limits
                 .iter()
@@ -2894,6 +2917,20 @@ fn store_fetch_inner(
         let mut postbox_added = 0u32;
         let mut documents_stored = 0u32;
         let mut same_file = 0u32;
+        // e-Postfach documents: received, stored, stored without an account, failed
+        let mut postfach = [0u32; 4];
+        let mut documents_elsewhere = 0u32;
+        let asked_account: Option<i64> = match &data.statements_account {
+            Some(asked) => tx
+                .query_row(
+                    "SELECT id FROM accounts WHERE connection_id = ?1 AND external_ref = ?2",
+                    params![connection_id, asked],
+                    |r| r.get(0),
+                )
+                .optional()?,
+            None => None,
+        };
+        let mut duplicates = 0u32;
         // switched off at a bank that delivers documents: the log says so
         let documents_off = !documents_enabled && kind_delivers_documents(kind);
         let documents_incomplete = data.documents_incomplete;
@@ -2912,19 +2949,15 @@ fn store_fetch_inner(
                 .ok()
                 .flatten()
             };
-            // no account given: the document stays without one (PostBox, #838)
+            // no account given, or one this login does not have: the document stays
+            // without one, never on another account of the fetch (PostBox #838, #4112)
             let acc_id = if d.account_ref.is_empty() {
                 None
             } else {
-                let Some(id) = account_ids
+                account_ids
                     .get(&d.account_ref)
                     .copied()
                     .or_else(|| by_ref(&tx))
-                    .or_else(|| account_ids.values().next().copied())
-                else {
-                    continue;
-                };
-                Some(id)
             };
             let booking_id: Option<i64> = match (&d.booking_external_id, acc_id) {
                 (Some(ext), Some(acc_id)) => tx
@@ -2971,6 +3004,12 @@ fn store_fetch_inner(
                 None => false,
             };
             same_file += u32::from(stored_already);
+            // the log's count: content already stored, but not under this name (#4111)
+            if stored_already
+                && (d.source_url.is_empty() || !crate::documents::source_known(&tx, &d.source_url)?)
+            {
+                duplicates += 1;
+            }
             // without bytes (download failed) only a stored copy gets its account
             let added = if d.bytes.is_empty() || stored_already {
                 Ok(None)
@@ -2989,8 +3028,23 @@ fn store_fetch_inner(
                     &d.delivered,
                 )
             };
+            if d.source_url
+                .starts_with(super::sparkasse_postfach::SOURCE_PREFIX)
+            {
+                postfach[0] += 1;
+                match &added {
+                    Ok(Some(_)) => {
+                        postfach[1] += 1;
+                        postfach[2] += u32::from(acc_id.is_none());
+                    }
+                    Ok(None) => {}
+                    Err(_) => postfach[3] += 1,
+                }
+            }
             if let Ok(Some(id)) = &added {
                 documents_stored += 1;
+                documents_elsewhere +=
+                    u32::from(data.statements_account.is_some() && acc_id != asked_account);
                 if match_rules.is_some() && booking_id.is_none() && acc_id.is_some() {
                     changed_document_ids.insert(*id);
                 }
@@ -3000,7 +3054,8 @@ fn store_fetch_inner(
                     if d.source_url.starts_with("comdirect:postbox:")
                         || d.source_url
                             .starts_with(super::consorsbank_archive::SOURCE_PREFIX)
-                        || d.source_url.starts_with(super::ing_postbox::SOURCE_PREFIX) =>
+                        || d.source_url.starts_with(super::ing_postbox::SOURCE_PREFIX)
+                        || d.source_url.starts_with(super::c24_postbox::SOURCE_PREFIX) =>
                 {
                     postbox_added += 1
                 }
@@ -3032,10 +3087,49 @@ fn store_fetch_inner(
                 data.documents.len()
             ));
         }
+        let [received, stored, unassigned, failed] = postfach;
+        if received > 0 {
+            crate::depot_debug::log(&format!(
+                "sparkasse postfach: received={received} saved={stored} unassigned={unassigned} duplicate_by_content={} failed={failed}",
+                received - stored - failed
+            ));
+            if failed > 0 {
+                data.warnings.push(trf(
+                    "{0} Dokumente aus dem Postfach konnten nicht gespeichert werden.",
+                    &[&failed],
+                ));
+            }
+            let loaded = received - failed;
+            // Without a hint, a statements fetch that adds nothing to its account makes the
+            // app say the bank may offer no statements per FinTS (`statementsNote`).
+            if data.single_account && data.hints.is_empty() && loaded > 0 {
+                if stored == 0 && failed == 0 && data.warnings.is_empty() {
+                    data.hints.push(if loaded == 1 {
+                        tr("1 Dokument geladen, es war schon vorhanden.").into()
+                    } else {
+                        trf(
+                            "{0} Dokumente geladen, alle waren schon vorhanden.",
+                            &[&loaded],
+                        )
+                    });
+                } else if documents_elsewhere == 0 {
+                    data.hints.push(if loaded == 1 {
+                        tr("1 Dokument aus dem Postfach geladen.").into()
+                    } else {
+                        trf("{0} Dokumente aus dem Postfach geladen.", &[&loaded])
+                    });
+                }
+            }
+        }
         // listed, even when single documents did not come (those are in the warnings)
         let postbox_listed =
             data.postbox_fetched || data.postbox_partial || !data.postbox_failed.is_empty();
         let postbox_documents = postbox_listed.then_some(postbox_added);
+        // A newly linked C24 account needs its older statements: forget the window.
+        let widen = c24 && fetched_before && !linked(&tx)?.is_subset(&linked_before);
+        if widen {
+            reset_c24_window(&tx, connection_id)?;
+        }
         if postbox_listed
             && Vault::postbox_done(
                 &tx,
@@ -3043,6 +3137,8 @@ fn store_fetch_inner(
                 &data.postbox_failed,
                 data.postbox_partial,
             )?
+            && Vault::setting_inner(&tx, &c24_window_reset_key(connection_id))?
+                == data.c24_window_generation
         {
             tx.execute(
                 "INSERT INTO settings(key, value) VALUES (?1, ?2)
@@ -3148,7 +3244,7 @@ fn store_fetch_inner(
                     [id],
                 )?;
             }
-        } else {
+        } else if !data.documents_only {
             tx.execute(
                 "UPDATE bank_connections SET last_sync_unix = strftime('%s','now') WHERE id = ?1",
                 [connection_id],
@@ -3245,6 +3341,7 @@ fn store_fetch_inner(
         if documents_stored == 0
             && !documents_incomplete
             && !data.single_account
+            && !data.documents_only
             && documents_fetch_on(&db, connection_id).unwrap_or(false)
         {
             let _ = db.execute(
@@ -3263,6 +3360,7 @@ fn store_fetch_inner(
             warnings,
             hints,
             documents_imported: documents_stored,
+            documents_duplicate: duplicates,
             security_transactions: data.security_transactions.len() as u32,
             holdings: data.holdings.len() as u32,
             history_incomplete: data.history_incomplete,
@@ -3270,6 +3368,7 @@ fn store_fetch_inner(
             history_total: data.history_total,
             documents_off,
             approval_skipped: data.approval_skipped,
+            documents_elsewhere,
         })
     }
 }
@@ -3383,6 +3482,28 @@ pub(crate) fn postbox_key(connection_id: i64) -> String {
 /// Vault setting key: date (YYYY-MM-DD) of the last PostBox fetch of a login.
 pub(crate) fn postbox_last_key(connection_id: i64) -> String {
     format!("comdirect.postbox.last.{connection_id}")
+}
+
+fn c24_window_reset_key(connection_id: i64) -> String {
+    format!("c24_window_reset:{connection_id}")
+}
+
+/// Forgets the C24 statement window, also for a retrieval that is running.
+pub(crate) fn reset_c24_window(db: &rusqlite::Connection, connection_id: i64) -> CoreResult<()> {
+    db.execute(
+        "DELETE FROM settings WHERE key = ?1",
+        [postbox_last_key(connection_id)],
+    )?;
+    db.execute(
+        "INSERT INTO settings(key, value) VALUES (?1, '1')
+         ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1",
+        [c24_window_reset_key(connection_id)],
+    )?;
+    Ok(())
+}
+
+fn c24_all_key(connection_id: i64) -> String {
+    format!("c24.all_accounts.{connection_id}")
 }
 
 /// Vault setting key: JSON `{source_url: tries}` of PostBox documents that did not download.
@@ -3512,6 +3633,16 @@ impl Vault {
     ) -> Result<(), CoreError> {
         let db = self.db()?;
         if !enabled {
+            let c24: Option<bool> = db
+                .query_row(
+                    "SELECT connector = ?2 FROM bank_connections WHERE id = ?1",
+                    params![connection_id, super::c24_postbox::C24_KEY],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if c24 == Some(true) {
+                reset_c24_window(&db, connection_id)?;
+            }
             db.execute(
                 "DELETE FROM settings WHERE key IN (?1, ?2, ?3)",
                 params![
@@ -3532,7 +3663,7 @@ impl Vault {
             .ok_or_else(|| CoreError::NotFound {
                 what: trf("Bankzugang {0}", &[&connection_id]),
             })?;
-        if is_consorsbank_fints(&key) || is_ing_fints(&key) {
+        if is_consorsbank_fints(&key) || is_ing_fints(&key) || key == super::c24_postbox::C24_KEY {
             db.execute(
                 "INSERT INTO settings(key, value) VALUES (?1, '1')
                  ON CONFLICT(key) DO UPDATE SET value = '1'",
@@ -3556,6 +3687,23 @@ impl Vault {
             [postbox_key(connection_id)],
         )?;
         Ok(())
+    }
+
+    /// C24: statements of every account at the bank, not only the connection's.
+    pub fn set_c24_all_accounts(&self, connection_id: i64, all: bool) -> Result<(), CoreError> {
+        let db = self.db()?;
+        db.execute(
+            "INSERT INTO settings(key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = ?2",
+            params![c24_all_key(connection_id), if all { "1" } else { "0" }],
+        )?;
+        reset_c24_window(&db, connection_id)?;
+        Ok(())
+    }
+
+    pub fn c24_all_accounts(&self, connection_id: i64) -> Result<bool, CoreError> {
+        let db = self.db()?;
+        Ok(Vault::setting_inner(&db, &c24_all_key(connection_id))?.as_deref() == Some("1"))
     }
 
     /// Is the PostBox fetch through comdirect's REST API on for this login?
@@ -4068,6 +4216,9 @@ impl Vault {
                 self.newest_document_dates(connection_id)?,
             ));
         }
+        // read before the window: a later reset keeps this retrieval from moving it
+        let c24_window_generation =
+            Vault::setting_inner(&*self.db()?, &c24_window_reset_key(connection_id))?;
         if !demo && is_comdirect_fints(&key_str) {
             if let Some(since) = self.postbox_since(connection_id, &ctx, postbox, true)? {
                 let known = self.comdirect_known_documents()?;
@@ -4092,6 +4243,20 @@ impl Vault {
                 since,
             ));
         } else if !demo
+            && key_str == super::c24_postbox::C24_KEY
+            && let Some(since) = self.postbox_since(connection_id, &ctx, postbox, false)?
+        {
+            let known = self.c24_known_documents()?;
+            let all = self.c24_all_accounts(connection_id)?;
+            connector = Box::new(
+                super::comdirect_postbox::FintsWithPostbox::with_source(
+                    connector,
+                    Box::new(super::c24_postbox::C24Postbox::new(known, all)),
+                    since,
+                )
+                .with_fallback_accounts(self.c24_fallback_accounts(connection_id)?),
+            );
+        } else if !demo
             && is_ing_fints(&key_str)
             && let Some(since) = self.postbox_since(connection_id, &ctx, postbox, false)?
         {
@@ -4102,13 +4267,9 @@ impl Vault {
                 since,
             ));
         }
-        Ok(Arc::new(SyncSession::new(
-            self.clone(),
-            kind,
-            connector,
-            ctx,
-            history,
-        )))
+        let mut session = SyncSession::new(self.clone(), kind, connector, ctx, history);
+        session.c24_window_generation = c24_window_generation;
+        Ok(Arc::new(session))
     }
 
     /// `Some(oldest document date)` when this sync also fetches the comdirect
@@ -4273,6 +4434,53 @@ impl Vault {
         let db = self.db()?;
         let prefix = super::ing_postbox::SOURCE_PREFIX;
         // `;` follows `:`: the range is every source_url with the prefix
+        let end = format!("{};", prefix.trim_end_matches(':'));
+        let mut st = db.prepare(
+            "SELECT source_url FROM booking_documents
+              WHERE source_url != '' AND source_url >= ?1 AND source_url < ?2",
+        )?;
+        let rows = st.query_map(params![prefix, end], |r| r.get::<_, String>(0))?;
+        let mut known = std::collections::HashSet::new();
+        for source in rows {
+            if let Some(key) = source?.strip_prefix(prefix) {
+                known.insert(key.to_string());
+            }
+        }
+        Ok(known)
+    }
+
+    /// The stored accounts of a C24 login, to assign its statements when the bookings
+    /// fail. Only what assigning needs: they are never stored back.
+    pub(crate) fn c24_fallback_accounts(
+        &self,
+        connection_id: i64,
+    ) -> CoreResult<Vec<super::RemoteAccount>> {
+        let db = self.db()?;
+        let mut st = db.prepare(
+            "SELECT external_ref, iban, account_number, currency, kind FROM accounts
+              WHERE connection_id = ?1 AND external_ref != '' AND access_revoked = 0
+                AND archived_unix IS NULL AND deleted_ms IS NULL",
+        )?;
+        let rows = st.query_map([connection_id], |r| {
+            Ok(super::RemoteAccount {
+                external_ref: r.get(0)?,
+                name: String::new(),
+                owner: String::new(),
+                iban: r.get(1)?,
+                account_number: r.get(2)?,
+                currency: r.get(3)?,
+                kind: AccountKind::from_str(&r.get::<_, String>(4)?),
+                balance_cents: 0,
+                balance_date: String::new(),
+            })
+        })?;
+        rows.collect::<Result<_, _>>().map_err(Into::into)
+    }
+
+    /// Keys of the C24 statements already stored (from `source_url`).
+    pub(crate) fn c24_known_documents(&self) -> CoreResult<std::collections::HashSet<String>> {
+        let db = self.db()?;
+        let prefix = super::c24_postbox::SOURCE_PREFIX;
         let end = format!("{};", prefix.trim_end_matches(':'));
         let mut st = db.prepare(
             "SELECT source_url FROM booking_documents
@@ -5697,12 +5905,16 @@ fn adopt_unlinked(
         norm(&acc.account_number),
         norm(&acc.external_ref),
     ];
+    // Of a Commerzbank card only the last four digits are known: a card of another bank can end
+    // the same way.
+    let digits_only = acc.external_ref.starts_with("commerzbankcards:");
     let matches: Vec<i64> = rows
         .iter()
-        .filter(|(_, iban, num, _, _)| {
+        .filter(|(_, iban, num, _, bank)| {
             [norm(iban), norm(num)]
                 .iter()
                 .any(|f| !f.is_empty() && ours.contains(f))
+                && (!digits_only || bank.eq_ignore_ascii_case(bank_name))
         })
         .map(|r| r.0)
         .collect();

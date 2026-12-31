@@ -100,7 +100,8 @@ final class VaultKeyProtectionTests: XCTestCase {
 
     private func reset() {
         for name in ["GIROCRAB_NO_KEYCHAIN", "GIROCRAB_DEMO_SEED"] { unsetenv(name) }
-        AppDefaults.store.removeObject(forKey: VaultKeyManager.syncDefaultsKey)
+        VaultKeyManager.launchOptions = .current
+        for key in [VaultKeyManager.syncDefaultsKey, VaultKeyManager.requireBiometricsDefaultsKey] { AppDefaults.store.removeObject(forKey: key) }
     }
 
     /// `opened`: the key that opened the vault before.
@@ -580,15 +581,26 @@ final class VaultKeyProtectionTests: XCTestCase {
 
     // MARK: - Throw-away keys
 
-    func testADemoRunNeverChangesTheKeychain() async {
-        setenv("GIROCRAB_DEMO_SEED", "1", 1)
-        for sharing in [false, true] {
+    /// Started by the environment or, `launch`, only by an argument.
+    func testADemoRunNeverChangesTheKeychain() async throws {
+        for (launch, sharing) in [(nil, false), ("--demo-seed", false), ("--demo-seed", true), ("--fresh-vault", true)] as [(String?, Bool)] {
+            reset()
+            if let launch {
+                VaultKeyManager.launchOptions = LaunchOptions(arguments: [launch], environment: [:])
+            } else { setenv("GIROCRAB_DEMO_SEED", "1", 1) }
             let keychain = FakeVaultKeychain(own: own, icloud: FakeICloud(own))
+            keychain.marker = VaultKeyManager.biometricsOffValue(for: own)
             let manager = await manager(keychain, sharing: sharing)
             await assertRefused(.throwAwayKey) { try await manager.setICloudKeychainSync(!sharing, mayRemoveSharedKey: true) }
             await assertRefused(.throwAwayKey) { try manager.importKey(pasted, replacing: own) }
             manager.vaultOpened(with: pasted)
-            XCTAssertEqual(keychain.changes, [])
+            try manager.storeRecoveredKey(pasted)
+            try await manager.setRequireBiometrics(true)
+            manager.destroyKey()
+            XCTAssertEqual(keychain.changes, [], launch ?? "environment")
+            XCTAssertNotNil(keychain.marker)
+            let key = try await manager.unlock()
+            XCTAssertNotEqual(key, own, "a throw-away key")
             XCTAssertEqual(manager.syncViaICloudKeychain, sharing)
         }
     }

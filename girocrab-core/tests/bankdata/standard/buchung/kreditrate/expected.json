@@ -1,0 +1,63 @@
+{
+  "after_fetch": [
+    {
+      "accounts": [
+        {
+          "name": "Giro",
+          "kind": "checking",
+          "balance_cents": 1012500
+        }
+      ],
+      "bookings": [
+        {
+          "account": "Giro",
+          "external_id": "camt:KR-1",
+          "booking_date": "2026-10-15",
+          "value_date": "2026-10-15",
+          "amount_cents": 1000000,
+          "counterparty": "Musterbank AG",
+          "purpose": "Auszahlung Darlehen 4711",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Loan",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false,
+          "gvc": "166"
+        },
+        {
+          "account": "Giro",
+          "external_id": "camt:KR-2",
+          "booking_date": "2026-11-16",
+          "value_date": "2026-11-16",
+          "amount_cents": -25000,
+          "counterparty": "Musterbank AG",
+          "purpose": "Kreditrate 11/2026 Vertrag 4711",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Loan",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false,
+          "gvc": "105"
+        },
+        {
+          "account": "Giro",
+          "external_id": "camt:KR-3",
+          "booking_date": "2026-11-30",
+          "value_date": "2026-11-30",
+          "amount_cents": -120000,
+          "counterparty": "Musterbank AG",
+          "purpose": "Baufinanzierung, Leistungen zum 30.11.2026",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false,
+          "gvc": "105"
+        }
+      ]
+    }
+  ]
+}

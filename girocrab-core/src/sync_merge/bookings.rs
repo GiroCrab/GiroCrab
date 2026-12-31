@@ -205,6 +205,7 @@ impl BookingFields {
             [&a.hidden_tags, &b.hidden_tags],
             &parts(self),
             a.tags_ms.max(b.tags_ms),
+            [a.splits_ms, b.splits_ms],
         );
     }
 

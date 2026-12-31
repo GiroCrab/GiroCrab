@@ -253,7 +253,6 @@ private class LockVault(
     override fun getSetting(key: String): String? = null
     override fun fintsProductIdMode(): String = ""
     override fun fintsProductIdSource(): String = ""
-    override fun restoreBackup(backupPath: String, password: String) = unused("restoreBackup")
     override fun createOfflineAccount(name: String, kind: String, currency: String, openingCents: Long): Long =
         unused("createOfflineAccount")
     override fun checkpoint() = Unit

@@ -16,7 +16,7 @@ extension AppModel {
 
     /// Same condition as the default application (`sharesEnableBankingKey`).
     private var sharesEnableBankingLogins: Bool {
-        VaultKeyManager.shared.syncViaICloudKeychain && !demoActive && vault != nil
+        VaultKeyManager.shared.syncViaICloudKeychain && !VaultKeyManager.keychainBypassed && !demoActive && vault != nil
     }
 
     /// Reconciles the logins' applications with the store. Runs after the

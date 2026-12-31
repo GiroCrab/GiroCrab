@@ -782,6 +782,9 @@ extension AppModel {
                 : String(localized: "\(n) neue Dokumente aus dem Online-Archiv")
         }
         guard let n = s.postboxDocuments else {
+            if c.connector != .finTsGeneric {
+                return ([String(localized: "Kontoauszüge von C24 nicht abgerufen.")] + s.warnings).joined(separator: " ")
+            }
             return String(localized: "Postbox nicht abgerufen. Bitte Client-ID und Client-Secret der comdirect-API prüfen.")
         }
         return n == 0
@@ -1044,7 +1047,10 @@ extension AppModel {
                 let report = { [self] (unplaced: Int) in
                     documentsVersion += 1
                     let n = max(0, accountDocuments(accountID).count - before)
-                    var note = Self.statementsNote(name, added: n, hints: hints, finTS: finTS)
+                    let elsewhere = finTS ? Int(s.documentsElsewhere) : 0
+                    var note = Self.statementsNote(name, added: n, hints: hints, finTS: finTS && elsewhere == 0)
+                    if elsewhere == 1 { note += " · " + String(localized: "1 weiteres Dokument liegt unter „Belege & Postbox“.") }
+                    if elsewhere > 1 { note += " · " + String(localized: "\(elsewhere) weitere Dokumente liegen unter „Belege & Postbox“.") }
                     // a partial download or a failed placement must not look like a finished fetch
                     if !warnings.isEmpty { note += " · " + warnings.joined(separator: " / ") }
                     if unplaced > 0 { note += " · " + String(localized: "\(unplaced) Dokumente konnten keinem Konto zugeordnet werden.") }
@@ -1268,7 +1274,11 @@ extension AppModel {
         let generation = syncGeneration
         guard inRun, s != nil else {
             syncingConnectionID = nil
-            Task { await self.end(s, givenUp, message: message) }
+            fetchesEnding += 1
+            Task {
+                await self.end(s, givenUp, message: message)
+                self.fetchesEnding -= 1
+            }
             // no bank dialog to wait for (a PIN or setup prompt was open): the run is over now
             if inRun { syncNextInQueue() }
             return
@@ -1366,7 +1376,7 @@ extension AppModel {
     /// What the bank would not give is no success (#1627).
     private func logFinishedSync(_ s: SyncSummary, connection: BankConnection, source: SyncLogSource) {
         logSync(connectionID: connection.id, source: source, outcome: s.warnings.isEmpty ? .ok : .partial,
-                message: connection.connector == .tradeRepublic ? Self.syncLogMessage(s) : (s.warnings + s.hints).joined(separator: " / "),
+                message: connection.connector == .tradeRepublic ? Self.syncLogMessage(s) : Self.syncLogNotes(s),
                 imported: Int(s.transactionsImported))
     }
 

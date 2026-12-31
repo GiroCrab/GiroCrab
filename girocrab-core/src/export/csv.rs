@@ -231,33 +231,13 @@ pub(crate) fn render_booking_csv(
             .then(|| daily.get(&b.booking_date).copied())
             .flatten();
         previous_date = Some(b.booking_date.clone());
-        let counterparty = if b.merchant_name.is_empty() {
-            b.counterparty
-        } else {
-            b.merchant_name
-        };
-        let mut purpose = if request.first_line_only {
-            let first = b
-                .purpose
-                .trim()
-                .split(['\r', '\n'])
-                .next()
-                .unwrap_or_default()
-                .trim();
-            let clean = crate::merchants::clean_purpose(first);
-            if clean.is_empty() {
-                first.into()
-            } else {
-                clean
-            }
-        } else if b.clean_purpose.is_empty() {
-            b.purpose
-        } else {
-            b.clean_purpose
-        };
-        if purpose.trim().to_lowercase() == counterparty.trim().to_lowercase() {
-            purpose.clear();
-        }
+        let counterparty = csv_name(&b).to_string();
+        let purpose = csv_purpose(
+            &b.purpose,
+            &b.clean_purpose,
+            &counterparty,
+            request.first_line_only,
+        );
         rows.push(ExportCsvRow {
             date: b.booking_date,
             account_name: b.account_name,
@@ -286,6 +266,46 @@ pub(crate) fn render_booking_csv(
         filename,
         booking_count,
     }
+}
+
+/// The name the export writes for a booking: the one the list shows.
+pub(crate) fn csv_name(b: &Booking) -> &str {
+    if b.merchant_name.is_empty() {
+        &b.counterparty
+    } else {
+        &b.merchant_name
+    }
+}
+
+/// The purpose as the export writes it; empty when it only repeats the counterparty.
+pub(crate) fn csv_purpose(
+    purpose: &str,
+    clean_purpose: &str,
+    counterparty: &str,
+    first_line_only: bool,
+) -> String {
+    let text = if first_line_only {
+        let first = purpose
+            .trim()
+            .split(['\r', '\n'])
+            .next()
+            .unwrap_or_default()
+            .trim();
+        let clean = crate::merchants::clean_purpose(first);
+        if clean.is_empty() {
+            first.into()
+        } else {
+            clean
+        }
+    } else if clean_purpose.is_empty() {
+        purpose.to_string()
+    } else {
+        clean_purpose.to_string()
+    };
+    if text.trim().to_lowercase() == counterparty.trim().to_lowercase() {
+        return String::new();
+    }
+    text
 }
 
 /// Excel CSV (UTF-8 BOM, semicolon, decimal comma, CRLF).
@@ -386,13 +406,26 @@ pub(crate) fn csv_field(v: &str) -> String {
 
 /// [`csv_field`] with the formula guard for free text: a leading `=`, `+`,
 /// `-`, `@`, tab or CR makes Excel/Numbers evaluate the cell (`-2+3`,
-/// `=HYPERLINK(…)`), so it is prefixed with `'`.
+/// `=HYPERLINK(…)`), so it is prefixed with `'`. A text that already looks
+/// guarded gets one more, or [`csv_unguard`] would take its own away.
 pub(crate) fn csv_text(v: &str) -> String {
-    if v.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+    if looks_like_formula(v) {
         csv_field(&format!("'{v}"))
     } else {
         csv_field(v)
     }
+}
+
+/// The text [`csv_text`] wrote, without its guard.
+pub(crate) fn csv_unguard(v: &str) -> &str {
+    v.strip_prefix('\'')
+        .filter(|text| looks_like_formula(text))
+        .unwrap_or(v)
+}
+
+fn looks_like_formula(v: &str) -> bool {
+    v.trim_start_matches('\'')
+        .starts_with(['=', '+', '-', '@', '\t', '\r'])
 }
 
 /// Formats cents as `-1234,56` (German decimal comma, no grouping).
@@ -540,10 +573,29 @@ mod tests {
             "{one_account:?}"
         );
 
-        request.filter.account_ids = vec![reserve];
+        // an account opened as a group of all accounts shows its own balance, in the list too
+        request.filter.account_ids = Vec::new();
+        request.filter.opened_account = Some(account);
+        let opened = vault.export_booking_csv(request.clone()).unwrap();
+        assert_eq!(opened.text, one_account.text);
+        let page = vault
+            .list_transactions(crate::BookingFilter {
+                with_balances: true,
+                ..request.filter.clone()
+            })
+            .unwrap();
+        assert_eq!(page.running_balances[0].balance_cents, 9_000);
+        assert_eq!(page.day_balances[0].balance_cents, 9_000);
+
+        // without a row the balance line still names the chosen or opened account
+        request.filter.opened_account = Some(reserve);
         request.booking_ids = None;
         request.current_balance = true;
+        let empty_group = vault.export_booking_csv(request.clone()).unwrap();
+        request.filter.opened_account = None;
+        request.filter.account_ids = vec![reserve];
         let empty_period = vault.export_booking_csv(request).unwrap();
+        assert_eq!(empty_group.text, empty_period.text);
         assert_eq!(empty_period.booking_count, 0);
         assert!(
             empty_period

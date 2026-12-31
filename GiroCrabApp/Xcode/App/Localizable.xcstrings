@@ -678,6 +678,17 @@
         }
       }
     },
+    "%@ – Commerzbank Firmenkartenportal" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ – Commerzbank card portal"
+          }
+        }
+      }
+    },
     "%@ – Direkt-Login" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1436,6 +1447,17 @@
         }
       }
     },
+    "%lld Dubletten übersprungen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld duplicates skipped"
+          }
+        }
+      }
+    },
     "%lld Jahre" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1443,6 +1465,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld years"
+          }
+        }
+      }
+    },
+    "%lld Kategorien" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld categories"
           }
         }
       }
@@ -2614,6 +2647,17 @@
         }
       }
     },
+    "%lld weitere Dokumente liegen unter „Belege & Postbox“." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld more documents are in “Documents & Postbox”."
+          }
+        }
+      }
+    },
     "%lld weitere – Suche eingrenzen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3708,6 +3752,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Remove 1 unused tag?"
+          }
+        }
+      }
+    },
+    "1 weiteres Dokument liegt unter „Belege & Postbox“." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1 more document is in “Documents & Postbox”."
           }
         }
       }
@@ -5808,6 +5863,17 @@
         }
       }
     },
+    "Alle als eingezogen markieren" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mark All as Collected"
+          }
+        }
+      }
+    },
     "Alle als gelesen markieren" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7564,6 +7630,17 @@
         }
       }
     },
+    "Auch andere C24-Konten abrufen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Also fetch other C24 accounts"
+          }
+        }
+      }
+    },
     "Auch eine CSV-Datei mit Datum und Kurs." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7890,6 +7967,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sending the order to the bank …"
+          }
+        }
+      }
+    },
+    "Auftraggeber" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Payer"
           }
         }
       }
@@ -11642,6 +11730,17 @@
         }
       }
     },
+    "Bitte zuerst das offene Formular schließen, auch unter „Lastschriften“, oder den laufenden Auftrag beenden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Please close the open form first, also under “Direct Debits”, or finish the running order."
+          }
+        }
+      }
+    },
     "Blau" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -12023,6 +12122,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Show bookings in account"
+          }
+        }
+      }
+    },
+    "Buchungen in anderen Währungen: %lld" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bookings in other currencies: %lld"
           }
         }
       }
@@ -12583,6 +12693,28 @@
         }
       }
     },
+    "Commerzbank Firmenkartenportal: %u Konten aktualisiert, %u neue Buchungen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Commerzbank card portal: %1$u accounts updated, %2$u new transactions."
+          }
+        }
+      }
+    },
+    "Commerzbank Firmenkartenportal: Die Portalantwort konnte nicht gelesen werden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Commerzbank card portal: The portal response could not be read."
+          }
+        }
+      }
+    },
     "Community & Diskussionen (GitHub)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -13101,6 +13233,17 @@
         }
       }
     },
+    "Das betrifft „%@“. Die Dateien danach hat GiroCrab nicht gesendet." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This is about “%@”. GiroCrab has not sent the files after it."
+          }
+        }
+      }
+    },
     "Das erste eingeblendete Element steht ganz links." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -13163,6 +13306,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "This applies to all depots holding this security. Prices entered by hand and prices from depot fetches stay. A new import can bring the deleted prices back."
+          }
+        }
+      }
+    },
+    "Das ist ein Demo-Lauf. Um eigene Konten anzulegen, starten Sie GiroCrab ohne Startoptionen oder Umgebungsvariablen für Demo oder Entwicklung." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This is a demo run. To add your own accounts, start GiroCrab without launch options or environment variables for demo or development."
           }
         }
       }
@@ -14208,6 +14362,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The “GiroCrab” folder in iCloud Drive already contains other files. Your existing data stays unchanged in its current folder and keeps syncing there."
+          }
+        }
+      }
+    },
+    "Der Privatmodus verdeckt die Portalseite. Schalten Sie ihn aus, um sich anzumelden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Privacy mode covers the portal page. Turn it off to sign in."
           }
         }
       }
@@ -19088,6 +19253,17 @@
         }
       }
     },
+    "Entwickler-Tresor: Sein Schlüssel ist öffentlich bekannt. Bitte keine echten Zugangsdaten eintragen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Developer vault: its key is publicly known. Please do not enter real credentials."
+          }
+        }
+      }
+    },
     "EquatePlus: %lld Programme aktualisiert." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -23300,6 +23476,17 @@
         }
       }
     },
+    "Gruppen unter null: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Groups below zero: %@"
+          }
+        }
+      }
+    },
     "Gruppenübersicht" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -23318,6 +23505,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Group"
+          }
+        }
+      }
+    },
+    "Gruppieren nach" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Group by"
           }
         }
       }
@@ -23737,6 +23935,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The recipients of your payments appear here once transactions with an IBAN have been retrieved."
+          }
+        }
+      }
+    },
+    "Hier kam mehr zurück, als ausgegeben oder eingenommen wurde. Die Summe zählt sie mit, das Diagramm zeigt sie nicht." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "More came back here than was spent or received. The sum counts them, the chart does not show them."
           }
         }
       }
@@ -26878,6 +27087,17 @@
         }
       }
     },
+    "Keine Ausgaben im Zeitraum" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No expenses in this period"
+          }
+        }
+      }
+    },
     "Keine Ausschüttungen gespeichert" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -27039,6 +27259,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No documents"
+          }
+        }
+      }
+    },
+    "Keine Einnahmen im Zeitraum" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No income in this period"
           }
         }
       }
@@ -28518,6 +28749,17 @@
         }
       }
     },
+    "Kontoauszüge aus dem C24 Web-Banking für die hier aktiven Konten und ihre Pockets, höchstens einmal pro Woche beim Abruf. Sie scannen dafür einen QR-Code mit der C24-App und geben Ihre Web-PIN ein. Die PIN wird nicht gespeichert. Die Schnittstelle ist inoffiziell." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Statements from C24 web banking for the accounts active here and their pockets, at most once a week when syncing. You scan a QR code with the C24 app and enter your web PIN. The PIN is not stored. The interface is unofficial."
+          }
+        }
+      }
+    },
     "Kontoauszüge automatisch beim Sync abrufen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -28547,6 +28789,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Statements and documents (%1$u, %2$@)"
+          }
+        }
+      }
+    },
+    "Kontoauszüge von C24 nicht abgerufen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "C24 statements not fetched."
           }
         }
       }
@@ -30886,6 +31139,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sign in in the browser window using your email, access code and 2FA. GiroCrab reads transactions directly from the portal – no API keys are needed. The session is retained for later retrieval."
+          }
+        }
+      }
+    },
+    "Melden Sie sich im Firmenkartenportal an. Sobald die Startseite mit Ihrer Karte und den Transaktionen erscheint, startet der Abruf von selbst." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sign in to the card portal. As soon as the home page with your card and its transactions appears, the download starts by itself."
           }
         }
       }
@@ -33346,6 +33610,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Neutral"
+          }
+        }
+      }
+    },
+    "Neutrale Buchungen: %lld" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Neutral bookings: %lld"
           }
         }
       }
@@ -36086,6 +36361,17 @@
         }
       }
     },
+    "Pfad" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Path"
+          }
+        }
+      }
+    },
     "Pfad kopieren" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -36938,13 +37224,13 @@
         }
       }
     },
-    "Programme können dann neue Regeln anlegen, die nur für geteilte Konten gelten und nur geteilte Felder durchsuchen. Dafür müssen auch IBANs und Kontonummern geteilt sein, weil eine Regel die vollständigen Texte durchsucht. Neue Regeln kommen nach Ihren eigenen und können sofort Buchungen ohne Kategorie zuordnen. Bestehende Regeln und gesetzte Kategorien bleiben unverändert." : {
+    "Programme können neue Regeln für geteilte Konten anlegen. Solange IBANs und Kontonummern nicht geteilt sind, gehen aus Sicherheitsgründen nur Stichwörter ohne Ziffern.\n\nNeue Regeln stehen in der Liste unter den vorhandenen. Passen mehrere Regeln, bestimmt die obere die Kategorie, Ihre bisherigen haben also Vorrang. Tags fügt jede passende Regel hinzu. Neue Regeln können sofort Buchungen ohne Kategorie zuordnen. Bestehende Regeln und gesetzte Kategorien bleiben unverändert." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Programs can then add new rules that apply only to shared accounts and only search shared fields. This also requires sharing IBANs and account numbers, because a rule searches the complete texts. New rules come after your own and can assign bookings without a category right away. Existing rules and assigned categories stay unchanged."
+            "value" : "Programs can add new rules for shared accounts. As long as IBANs and account numbers are not shared, only keywords without digits are possible, for security reasons.\n\nNew rules are listed below the existing ones. If several rules match, the upper one sets the category, so your existing rules take precedence. Every matching rule adds its tags. New rules can assign bookings without a category right away. Existing rules and assigned categories stay unchanged."
           }
         }
       }
@@ -42752,6 +43038,17 @@
         }
       }
     },
+    "Umbuchungen und andere, die weder als Ausgabe noch als Einnahme zählen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transfers between your own accounts and others that count neither as spending nor as income."
+          }
+        }
+      }
+    },
     "Umfang" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -43293,6 +43590,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Include subcategories"
+          }
+        }
+      }
+    },
+    "Unterm Strich keine Ausgaben im Zeitraum" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On balance, no expenses in this period"
+          }
+        }
+      }
+    },
+    "Unterm Strich keine Einnahmen im Zeitraum" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On balance, no income in this period"
           }
         }
       }
@@ -43958,6 +44277,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sales"
+          }
+        }
+      }
+    },
+    "Verlauf" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "History"
           }
         }
       }
@@ -45207,6 +45537,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "What the change means"
+          }
+        }
+      }
+    },
+    "Was hier nicht mitzählt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "What is not counted here"
           }
         }
       }
@@ -47750,6 +48091,17 @@
         }
       }
     },
+    "Zurück zu %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Back to %@"
+          }
+        }
+      }
+    },
     "Zurück zu heute" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -47961,6 +48313,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Purpose"
+          }
+        }
+      }
+    },
+    "Zwischen Ausgaben und Einnahmen wechseln" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Switch between expenses and income"
           }
         }
       }
@@ -48612,6 +48975,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "no complete plan overview"
+          }
+        }
+      }
+    },
+    "laufend" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ongoing"
           }
         }
       }

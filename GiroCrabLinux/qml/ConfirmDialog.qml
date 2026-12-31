@@ -28,9 +28,20 @@ Sheet {
     ColumnLayout {
         width: dlg.availableWidth
         spacing: 12
-        Text { text: dlg.heading; font.pixelSize: Theme.body + 2; font.weight: Font.Bold; color: Theme.text; wrapMode: Text.WordWrap; Layout.fillWidth: true }
-        Text { text: dlg.message; visible: text !== ""; font.pixelSize: Theme.body; color: Theme.secondary; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+        Text { id: title; text: dlg.heading; font.pixelSize: Theme.body + 2; font.weight: Font.Bold; color: Theme.text; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+        // a long message scrolls in a small window, so the buttons stay in reach
+        ScrollView {
+            id: scroll
+            visible: dlg.message !== ""
+            readonly property real chrome: title.height + (dlg.stackedButtons ? stack : row).implicitHeight + 2 * 12
+            Layout.fillWidth: true
+            Layout.preferredHeight: Math.min(body.implicitHeight, Math.max(40, dlg.maxBodyHeight - chrome))
+            ScrollBar.vertical: ScrollViewBar {}
+            contentWidth: availableWidth
+            Text { id: body; width: scroll.availableWidth; text: dlg.message; font.pixelSize: Theme.body; color: Theme.secondary; wrapMode: Text.WordWrap }
+        }
         RowLayout {
+            id: row
             visible: !dlg.stackedButtons
             Layout.fillWidth: true
             Item { Layout.fillWidth: true }
@@ -48,6 +59,7 @@ Sheet {
         }
         // stackedButtons: .confirmationDialog order – secondary on top, cancel last
         ColumnLayout {
+            id: stack
             visible: dlg.stackedButtons
             Layout.fillWidth: true
             spacing: 6

@@ -8,7 +8,7 @@ extension AppModel {
         let magic = Self.isMagicDemoLogin(login.trimmingCharacters(in: .whitespacesAndNewlines))
         let prepare = { [self] in
             guard magic || bankingAllowsAdding(bankingGate(forNew: .advanzia)) else { completion(nil); return }
-            runInOwnVault(allowDemo: magic) { [weak self] in completion(self?.pinVault()) }
+            if !runInOwnVault(allowDemo: magic, { [weak self] in completion(self?.pinVault()) }) { completion(nil) }
         }
         if magic { prepare() } else { withFreshBankingPolicy(prepare) }
     }

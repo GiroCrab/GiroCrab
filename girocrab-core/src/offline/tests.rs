@@ -1312,3 +1312,85 @@ fn delete_manual_booking_removes_its_loan_links() {
         "soft-deleting a manual booking must not leave orphan loan_links"
     );
 }
+
+/// The KPI tiles of a single account never add up different currencies (#569): they are in the
+/// account's own, the others are named next to them.
+#[test]
+fn tiles_of_a_single_account_keep_currencies_apart() {
+    use crate::models::BookingFilter;
+    let v = vault("offline-single-account-currencies");
+    let account = |name: &str, currency: &str| {
+        v.create_offline_account(name.into(), AccountKind::Cash, currency.into(), 0)
+            .unwrap()
+    };
+    let (eur, usd) = (account("Kasse", "EUR"), account("Dollar", "USD"));
+    // (account, amount, currency of the booking)
+    for (acc, cents, currency) in [
+        (eur, -5_00, "EUR"),
+        (eur, -20_00, "USD"),
+        (eur, -1_00, ""),
+        (usd, -7_00, "usd"),
+        (usd, -2_00, ""),
+        (usd, -3_00, "EUR"),
+    ] {
+        let id = v
+            .save_manual_booking(acc, None, setup("2026-11-02", cents, "Laden"))
+            .unwrap();
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE transactions SET currency = ?2 WHERE id = ?1",
+                rusqlite::params![id, currency],
+            )
+            .unwrap();
+    }
+    for (acc, own, other, other_cents) in [(eur, 6_00, "USD", 20_00), (usd, 9_00, "EUR", 3_00)] {
+        for (respect_in_total, copies) in [(false, 1), (true, 1), (false, 2)] {
+            let filter = BookingFilter {
+                account_ids: vec![acc; copies],
+                respect_in_total,
+                ..Default::default()
+            };
+            let page = v.list_transactions(filter.clone()).unwrap();
+            assert_eq!(page.consumption_cents, -own, "next to {other}");
+            assert_eq!(page.transactions.len(), 3, "the list keeps every booking");
+            let others = v.flow_other_currencies(filter).unwrap();
+            let others: Vec<_> = others
+                .iter()
+                .map(|f| (f.currency.as_str(), f.consumption_cents))
+                .collect();
+            assert_eq!(others, [(other, other_cents)]);
+        }
+        let flow = v.selection_flow(vec![acc], None, None).unwrap();
+        assert_eq!(flow.consumption_cents, own);
+    }
+}
+
+/// A loan counts the instalments paid from other accounts: euros here, though the loan is in
+/// dollars. Its tiles must not lose them.
+#[test]
+fn tiles_of_a_dollar_loan_keep_its_euro_instalments() {
+    use crate::models::BookingFilter;
+    let v = vault("offline-dollar-loan");
+    let iban = "DE02120300000000202051";
+    let loan = v
+        .create_offline_loan("Darlehen USA".into(), "USD".into(), 100_000_00, 90_000_00)
+        .unwrap();
+    v.set_account_iban(loan, iban.into()).unwrap();
+    let cash = v
+        .create_offline_account("Kasse".into(), AccountKind::Cash, "EUR".into(), 0)
+        .unwrap();
+    let mut rate = setup("2026-11-02", -700_07, "Bank");
+    rate.purpose = format!("Rate {iban}");
+    v.save_manual_booking(cash, None, rate).unwrap();
+    let filter = BookingFilter {
+        account_ids: vec![loan],
+        ..Default::default()
+    };
+    let page = v.list_transactions(filter.clone()).unwrap();
+    assert_eq!(page.transactions.len(), 1);
+    assert_eq!(page.expense_cents, -700_07);
+    assert!(v.flow_other_currencies(filter).unwrap().is_empty());
+    let flow = v.selection_flow(vec![loan], None, None).unwrap();
+    assert_eq!(flow.consumption_cents + flow.invested_cents, 700_07);
+}
