@@ -906,7 +906,8 @@ extension AppModel {
     }
 
     /// The list on screen is that of an opened group; the next one may load already.
-    var showsOpenedGroup: Bool { shownListFilter?.side != nil }
+    /// `page` first: views observe it, not the filter, and draw again with the next list.
+    var showsOpenedGroup: Bool { page != nil && shownListFilter?.side != nil }
 
     private var listsDepotFolder: Bool {
         #if os(macOS)

@@ -253,13 +253,15 @@ extension AppModel {
         case .income: notes = [PrintDirection.income.title]
         case .expense: notes = [PrintDirection.expenses.title]
         }
+        if listsOpenedGroup { // before the names, as the core prints it
+            let side = (grouping.place.side == .income ? PrintDirection.income : .expenses).title
+            if !notes.contains(side) { notes.append(side) }
+        }
         // the title may name only how many
         if let names = pickedCategoryNames, let count = shownSelection?.categoryIDs.count {
             notes.append(String(localized: "\(count) Kategorien: \(names)"))
         }
         if listsOpenedGroup {
-            let side = (grouping.place.side == .income ? PrintDirection.income : .expenses).title
-            if !notes.contains(side) { notes.append(side) }
             notes += grouping.path.filter { account || $0.dimension != .account }.map(title)
         }
         if let note = tagFilterNote { notes.append(note) }

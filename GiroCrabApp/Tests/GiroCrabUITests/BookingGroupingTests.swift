@@ -566,17 +566,19 @@ final class BookingGroupingModelTests: XCTestCase {
             XCTAssertEqual(model.page.map { -$0.expenseCents }, group.sumCents, group.name)
             XCTAssertLessThan(model.bookings.count, rows.count)
             XCTAssertNil(model.headerBalance, "the sum of one group is not that of the title")
-            XCTAssertEqual(notes(), picked + [PrintDirection.expenses.title, group.name])
+            XCTAssertEqual(notes(), [PrintDirection.expenses.title] + picked + [group.name])
             XCTAssertEqual(model.exportFilter(accountIDs: nil, period: .all, options: nil, ignoreListFilters: true).categoryIds, [])
             model.goUpInGroups(to: 0)
-            XCTAssertNil(model.headerBalance, "the list of the group is still on screen")
+            let draws = expectation(description: "the header draws again with the whole list")
+            withObservationTracking { XCTAssertNil(model.headerBalance, "the list of the group is still on screen") } onChange: { draws.fulfill() }
             await settle(model)
+            await fulfillment(of: [draws], timeout: 5)
             XCTAssertEqual(model.headerBalance?.cents, whole)
             XCTAssertEqual(model.bookings.map(\.id), rows)
         }
     }
 
-    /// Without subcategories an opened one is left, also below several categories and on the way back.
+    /// Without subcategories an opened one is left; one of several picked categories stays open, also on the way back.
     func testSeveralCategoriesLeaveASubcategoryThatIsSwitchedOff() async throws {
         let model = demo()
         let parent = try XCTUnwrap(model.categoryTree.first { $0.children?.isEmpty == false && $0.category.totalCents < 0 })
@@ -592,11 +594,16 @@ final class BookingGroupingModelTests: XCTestCase {
         XCTAssertEqual(model.grouping.path.count, 2)
         model.includeSubcategories = false
         await settle(model)
-        XCTAssertTrue(model.grouping.path.isEmpty)
+        let picked = [BookingGroupKey.category(categoryId: parent.id, direct: false)]
+        XCTAssertEqual(model.grouping.path.map(\.key), picked)
+        XCTAssertNotEqual(model.grouping.place.by, .category, "nothing to divide it by")
+        XCTAssertTrue(model.bookings.allSatisfy { $0.splitCount > 0 || $0.categoryId == parent.id }, "only bookings directly in it")
+        model.goUpInGroups(to: 0)
+        await settle(model)
+        XCTAssertEqual(model.currentFilter.categoryIds, [parent.id, other.id].sorted())
         model.goBack()
         await settle(model)
-        XCTAssertTrue(model.grouping.path.isEmpty)
-        XCTAssertEqual(model.currentFilter.categoryIds, [parent.id, other.id].sorted())
+        XCTAssertEqual(model.grouping.path.map(\.key), picked)
     }
 
     func testBackDoesNotReopenASubcategoryThatIsSwitchedOff() async throws {

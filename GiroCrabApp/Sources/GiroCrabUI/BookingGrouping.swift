@@ -149,8 +149,10 @@ struct BookingGrouping: Equatable {
     }
 
     /// The list goes without subcategories: an opened one is no longer in it, and they divide nothing.
+    /// Below several categories the first step only picks one of them.
     mutating func leaveCategories(in scope: GroupingScope) {
-        if let first = place.opened.firstIndex(where: { $0.dimension == .category }) {
+        let steps = place.opened.indices.filter { place.opened[$0].dimension == .category }
+        if let first = steps.dropFirst(scope.categoryID == nil ? 1 : 0).first {
             place.opened.removeSubrange(first...)
         } else if place.by != .category {
             return
