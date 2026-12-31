@@ -292,7 +292,10 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
         [keep],
         |r| r.get(0),
     )?;
-    if !keep_has_holdings {
+    if keep_has_holdings {
+        // a purchase price the user entered only in the other copy
+        crate::connectors::take_purchase_prices(conn, dup, keep)?;
+    } else {
         conn.execute(
             "UPDATE holdings SET account_id = ?1 WHERE account_id = ?2",
             params![keep, dup],
@@ -2242,7 +2245,8 @@ mod tests {
     }
 
     /// A login stored twice, its account deleted in one copy: balance, name, note and holdings are
-    /// those of the copy in use, also when the deleted one belongs to the older login.
+    /// those of the copy in use, also when the deleted one belongs to the older login. Only a
+    /// purchase price missing there comes from the deleted copy.
     #[test]
     fn dedup_keeps_the_details_of_the_copy_in_use() {
         for (gone, live) in [(901, 902), (902, 901)] {
@@ -2250,15 +2254,17 @@ mod tests {
             let db = v.db().unwrap();
             db.execute("INSERT INTO account_groups(id, name) VALUES (900, 'G')", [])
                 .unwrap();
-            for (id, name, cents, deleted) in
-                [(gone, "Alt", 100, "50"), (live, "Haushalt", 200, "NULL")]
-            {
+            for (id, name, cents, deleted, price) in [
+                (gone, "Alt", 100, "50", 7),
+                (live, "Haushalt", 200, "NULL", 0),
+            ] {
                 db.execute_batch(&format!(
                     "INSERT INTO bank_connections(id, connector, display_name, login_name, created_ms)
                      VALUES ({id}, 'fints:52090000', 'VB', '1234567890', 1);
                      INSERT INTO accounts(id, connection_id, group_id, external_ref, name, note, balance_cents, created_ms, deleted_ms)
                      VALUES ({id}, {id}, 900, 'DE1', '{name}', 'Notiz {name}', {cents}, 1, {deleted});
-                     INSERT INTO holdings(account_id, name) VALUES ({id}, 'Fonds {name}');"
+                     INSERT INTO holdings(account_id, isin, name, purchase_price_cents)
+                     VALUES ({id}, 'A', '{name} A', {price}), ({id}, 'B', '{name} B', {price} + 1);"
                 ))
                 .unwrap();
             }
@@ -2267,13 +2273,19 @@ mod tests {
             let db = v.db().unwrap();
             let shown: (i64, String, String, i64, String) = db
                 .query_row(
-                    "SELECT a.connection_id, a.name, a.note, a.balance_cents, group_concat(h.name)
+                    "SELECT a.connection_id, a.name, a.note, a.balance_cents, group_concat(h.name || ' ' || h.purchase_price_cents, ', ' ORDER BY h.isin)
                        FROM accounts a JOIN holdings h ON h.account_id = a.id WHERE a.deleted_ms IS NULL",
                     [],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
                 )
                 .unwrap();
-            let expected = (901, "Haushalt", "Notiz Haushalt", 200, "Fonds Haushalt");
+            let expected = (
+                901,
+                "Haushalt",
+                "Notiz Haushalt",
+                200,
+                "Haushalt A 7, Haushalt B 1",
+            );
             let shown = (shown.0, &*shown.1, &*shown.2, shown.3, &*shown.4);
             assert_eq!(shown, expected, "deleted: {gone}");
         }
