@@ -1290,8 +1290,8 @@ public final class AppModel {
     var transferBusy = false
     /// Observed: a stopped fetch waits for its end (`mayRepeatFetch`).
     var waitingOrderStart: (id: UUID, action: @MainActor () -> Void)?
-    /// Fetches waiting for the banking policy (`startFetch`), each with its login (nil: a run) and how to ask again.
-    var fetchesStarting: [(id: UUID, login: Int64?, start: @MainActor () -> Void)] = []
+    /// Fetches waiting for the banking policy (`startFetch`).
+    var fetchesStarting: [(id: UUID, fetch: RequestedFetch)] = []
     /// Dropped by a fetch the user asks for or cancels, and with the vault.
     var stoppedFetch: StoppedFetch?
     /// The click in the form on screen was refused because of a fetch (`orderRefusal`).

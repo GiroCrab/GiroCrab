@@ -1397,21 +1397,50 @@ enum FetchOrigin {
     case app
 }
 
+/// A fetch as it was asked for, and how to ask for it again.
+struct RequestedFetch {
+    /// nil: a run that has not begun.
+    let login: Int64?
+    let targets: SyncTargets
+    /// A login of `StoppedFetch.run`.
+    var inRun = false
+    let start: @MainActor () -> Void
+
+    /// Not one of another account of the login.
+    func asksForSame(as other: RequestedFetch) -> Bool { login == other.login && targets == other.targets }
+}
+
 /// What „Abruf unterbrechen“ ended (`pauseFetch`), to be asked for again once.
 struct StoppedFetch {
-    /// One per fetch, in order, with its login (nil: a run that had not begun).
-    var starts: [(login: Int64?, start: @MainActor () -> Void)]
-    /// The logins among them that are fetched with all their accounts.
-    var whole: Set<Int64> = []
+    /// What is still missing, in order, each once.
+    private(set) var starts: [RequestedFetch] = []
     /// The window of a stopped run, kept with the logins it has fetched.
     var run: SyncRun?
     /// The login of a scheduled fetch: only the schedule starts it again.
     var quiet: Int64?
+
+    /// One of them brings all accounts of `login`.
+    func bringsWhole(_ login: Int64) -> Bool { starts.contains { $0.login == login && $0.targets.wholeLogin } }
+
+    mutating func add(_ fetch: RequestedFetch) {
+        if !starts.contains(where: fetch.asksForSame) { starts.append(fetch) }
+    }
+
+    /// `fetch` is complete after all; what else was asked for of its login is still missing.
+    mutating func remove(_ fetch: RequestedFetch) { starts.removeAll(where: fetch.asksForSame) }
+
+    /// What is asked for next; the rest stays for later. The logins of a run go together, it takes no others.
+    mutating func takeNext() -> [RequestedFetch] {
+        let next = run == nil ? Array(starts.prefix(1)) : starts.filter(\.inRun)
+        if run == nil { starts.removeFirst(next.count) } else { starts.removeAll(where: \.inRun) }
+        run = nil
+        return next
+    }
 }
 
 /// What a sync was asked for besides (or instead of) the login's bookings. Every request carries
 /// its own: the one in the model belongs to the sync that runs, or to its prompt or retry.
-struct SyncTargets {
+struct SyncTargets: Equatable {
     var statementsAccountID: Int64?
     var statementsCountBefore = 0
     var postboxConnectionID: Int64?

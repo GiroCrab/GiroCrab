@@ -752,6 +752,83 @@ final class FetchOrOrderTests: XCTestCase {
         }
     }
 
+    /// The app fetches a login just added, and that is stopped for a second order: the rest of the run and this login
+    /// both come back, one after the other, and a cancel ends both.
+    func testARunAndAFetchOfTheAppStoppedAfterItAreBothRepeated() async throws {
+        let c = try login
+        for cancelled in [false, true] {
+            let before = fetches.count
+            model.requestSyncAll()
+            let logins = try XCTUnwrap(model.syncRun).entries.map(\.connectionID)
+            try await waitUntil("the first login") { fetches.count == before + 1 }
+            fetches[before].answer.open(.success(.finished(summary: summary)))
+            try await waitUntil("the second login") { fetches.count == before + 2 }
+            try await refuseAndPause()
+            closeForm()
+            model.finishAddingPsd2Connection(c.id)  // not in the rest of the run
+            try await waitUntil("the app's own fetch") { fetches.count == before + 3 && model.activeSession != nil }
+            try await refuseAndPause()
+            closeForm()
+            let rest = Array(logins.dropFirst())
+            try await waitUntil("the run") { fetches.count == before + 4 && model.syncRunActive }
+            if cancelled {
+                model.cancelAllSync()
+                try await waitUntil("the end of the run") { !model.fetchUsesBankDialog }
+                model.closeSyncRun()
+                model.toast = nil
+                try await noRepeat("after a cancel", fetches: before + 4)
+                XCTAssertNil(model.stoppedFetch)
+                continue
+            }
+            for i in rest.indices {
+                try await waitUntil("login \(i) of the rest") { fetches.count == before + 4 + i }
+                fetches[before + 3 + i].answer.open(.success(.finished(summary: summary)))
+            }
+            try await waitUntil("the end of the run") { model.syncRun?.isFinished == true }
+            XCTAssertEqual(fetches[(before + 3)...].map(\.login), rest)
+            model.closeSyncRun()
+            model.toast = nil
+            try await waitUntil("the login just added") { fetches.count == before + 4 + rest.count }
+            XCTAssertEqual(fetches.last?.login, c.id)
+            try await end(try XCTUnwrap(fetches.last), .finished)
+            model.toast = nil
+            try await noRepeat("again", fetches: before + 4 + rest.count)
+        }
+    }
+
+    /// The app fetches the account of a new standing order, and that is stopped for a second order, maybe while it is just
+    /// being stored: the account of the same login the user asked for comes back all the same, once.
+    func testAStoppedAccountOutlivesAFetchOfAnotherOneOfItsLogin() async throws {
+        let live = model.connections.filter(model.supportsAccountSync).map { c in
+            model.allAccounts.filter { $0.connectionId == c.id && !$0.isArchived }
+        }
+        let two = try XCTUnwrap(live.first { $0.count > 1 })
+        let (asked, other) = (two[0], two[1])
+        XCTAssertTrue(model.setConnectionPin(try XCTUnwrap(asked.connectionId), "12345"))
+        for stored in [true, false] {
+            let before = fetches.count
+            model.requestSyncAccount(asked)
+            try await waitUntil("the fetch") { fetches.count == before + 1 && model.activeSession != nil }
+            try await refuseAndPause()
+            closeForm()
+            model.demoActive = false  // the demo has no bank to ask
+            acceptStandingOrder(for: other)
+            model.demoActive = true
+            try await waitUntil("the app's own fetch") { fetches.count == before + 2 && model.activeSession != nil }
+            if stored { fetches[before + 1].kept = summary }
+            try await refuseAndPause()
+            closeForm()
+            for (i, account) in (stored ? [asked] : [asked, other]).enumerated() {
+                try await waitUntil("repeat \(i) (stored: \(stored))") { fetches.count == before + 3 + i }
+                XCTAssertEqual(fetches[before + 2 + i].account, account.id, "stored: \(stored)")
+                try await end(fetches[before + 2 + i], .finished)
+                model.toast = nil
+            }
+            try await noRepeat("again", fetches: before + (stored ? 3 : 4))
+            XCTAssertNil(model.stoppedFetch)
+        }
+    }
+
     /// The repeat brings the account of the new standing order with the rest of its login.
     func testANewStandingOrderDoesNotFetchTheSameLoginTwice() async throws {
         let c = try login
