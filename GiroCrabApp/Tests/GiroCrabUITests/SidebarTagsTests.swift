@@ -459,6 +459,11 @@ final class SidebarTagsTests: XCTestCase {
         let model = demo()
         model.sidebarSelection = .tag(try tag("Auto", model))
         XCTAssertEqual(model.titlePrivacy, .tagNames)
+        let title = { (hidden: ReportRedaction) in
+            try DrawnContent(StreamHeaderCard(part: .band).environment(model).environment(\.reportRedaction, hidden).frame(width: 900))
+        }
+        XCTAssertTrue(try title([]).contains("Auto"), "control")
+        XCTAssertFalse(try title(.tagNames).contains("Auto"))
         model.sidebarSelection = .allAccounts
         XCTAssertEqual(model.titlePrivacy, .labels)
     }
