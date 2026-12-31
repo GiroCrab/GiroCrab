@@ -1460,9 +1460,13 @@ impl<'a> Runner<'a> {
         // filter as rows (`row_wanted`).
         let parsed = docs.len();
         docs.retain(|d| self.account_ref_wanted(ctx, &d.account_ref));
-        // a dropped document is never stored: its row must not wait for it
+        // a dropped document is never stored: a row of only dropped documents must not wait
+        // for them. A row that keeps some (a bundle with a file per account, #4112) keeps
+        // waiting for the others, so a fetch for their account asks for the row again.
         for urls in covered.values_mut() {
-            urls.retain(|u| docs.iter().any(|d| &d.source_url == u));
+            if !urls.iter().any(|u| docs.iter().any(|d| &d.source_url == u)) {
+                urls.clear();
+            }
         }
         crate::depot_debug::log(&format!(
             "sparkasse postfach: kept={} dropped_other_account={} unassigned={}",
