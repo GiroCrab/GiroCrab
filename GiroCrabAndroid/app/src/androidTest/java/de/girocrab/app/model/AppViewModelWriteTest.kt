@@ -152,7 +152,8 @@ class AppViewModelWriteTest {
         }
 
         var preview = RestorePreview(state = "leer")
-        override fun restorePreview() = preview
+        var onPreview: () -> Unit = {}
+        override fun restorePreview() = preview.also { onPreview() }
         override fun restoreConfirmedBackup(backupPath: String, password: String, expectedState: String): Boolean {
             if (expectedState != preview.state) return false
             restorePath = backupPath
@@ -1618,7 +1619,11 @@ class AppViewModelWriteTest {
     /** Cancelling or locking drops the question; the vault keeps its data. */
     @Test
     fun cancellingOrLockingDropsTheRestoreQuestion() = runBlocking {
-        for (answer in listOf<(AppViewModel) -> Unit>({ it.cancelBackupRestore() }, { it.lock() })) {
+        for (answer in listOf<(AppViewModel) -> Unit>(
+            { it.cancelBackupRestore() },
+            { it.lock() },
+            { it.lockForBackground() },
+        )) {
             val vault = RecordingVault()
             vault.preview = RestorePreview(needsConfirmation = true, rules = 1, state = "a")
             val vm = AppViewModel()
@@ -1632,6 +1637,21 @@ class AppViewModelWriteTest {
             assertFalse(vm.backup.value.busy)
             assertNull(vault.restorePath)
         }
+    }
+
+    /** The lock arrives while the core still looks: the question must not appear above it. */
+    @Test
+    fun aBackgroundLockDuringTheCheckKeepsTheQuestionAway() = runBlocking {
+        val vault = RecordingVault()
+        vault.preview = RestorePreview(needsConfirmation = true, rules = 1, state = "a")
+        val vm = AppViewModel()
+        withContext(Dispatchers.Main) { vm.adoptOwnVault(VaultSnapshot(), vault) }
+        vault.onPreview = { vm.lockForBackground() }
+        stageAndRestore(vm)
+        assertTrue(vm.state.value.backgroundLocked)
+        assertNull(vm.backup.value.restoreQuestion)
+        withContext(Dispatchers.Main) { assertNull(vm.confirmRestore()) }
+        assertNull(vault.restorePath)
     }
 
     private suspend fun stageAndRestore(vm: AppViewModel, asks: Boolean = false) {

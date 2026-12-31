@@ -1625,6 +1625,8 @@ class AppViewModel(
             pendingBackgroundLock = true
             return
         }
+        // The question would stay usable above the lock screen (#4478 review).
+        if (pendingRestore != null) cancelBackupRestore()
         _state.update { it.copy(backgroundLocked = true) }
     }
 
@@ -2369,8 +2371,8 @@ class AppViewModel(
                 // meldet (#2706). Den betroffenen Tresor schließen und beim Entsperren neu lesen.
                 if (question == null && ownVault === vault) lock()
             }
-            // Locked meanwhile: the figures of a closed vault stay hidden.
-            if (question != null && ownVault === vault) {
+            // Locked meanwhile, also in the background: the figures stay hidden.
+            if (question != null && ownVault === vault && !_state.value.backgroundLocked) {
                 pendingRestore = PendingRestore(request.file, request.password, question.preview.state)
                 _backup.update { it.copy(restoreQuestion = question) }
             }
