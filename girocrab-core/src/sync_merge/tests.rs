@@ -9098,6 +9098,51 @@ fn login_fold_review_rename_into_older_row_survives_a_stale_peer() {
     }
 }
 
+/// Another device renamed "z" to "a", which this one has too: the PIN stored here for "z"
+/// is not sent for "a", and the one stored for "a" stays.
+#[test]
+fn a_rename_from_another_device_leaves_the_pin_of_the_former_login_behind() {
+    // `both_known`: the other device had "a" as well and has already folded the two
+    for both_known in [false, true] {
+        for z_first in [false, true] {
+            for own_pin in [None, Some("pin-a")] {
+                let dir = temp_dir("fold-pin");
+                let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+                if !z_first {
+                    add_login_with_booking(&b, "a", "A");
+                }
+                let z = add_login_with_booking(&a, "z", "Z");
+                merge(&b, &a);
+                if z_first {
+                    add_login_with_booking(&b, "a", "A");
+                }
+                if both_known {
+                    merge(&a, &b);
+                }
+                for (login, pin) in [("a", own_pin), ("z", Some("pin-z"))] {
+                    let id = n(
+                        &b,
+                        &format!("SELECT id FROM bank_connections WHERE login_name = '{login}'"),
+                    );
+                    b.set_connection_pin(id, pin.map(str::to_owned)).unwrap();
+                }
+                a.update_bank_connection(z, "Bank".into(), "a".into())
+                    .unwrap();
+                merge(&b, &a);
+                let case = format!("{both_known} {z_first} {own_pin:?}");
+                assert_eq!(live_login_accounts(&b), ["a/A", "a/Z"], "{case}");
+                let id = n(&b, "SELECT id FROM bank_connections");
+                let pins = "SELECT key || '=' || value FROM settings WHERE key LIKE 'pin.conn.%'";
+                let expected: Vec<_> = own_pin
+                    .map(|p| format!("pin.conn.{id}={p}"))
+                    .into_iter()
+                    .collect();
+                assert_eq!(uuids(&b, pins), expected, "{case}");
+            }
+        }
+    }
+}
+
 #[test]
 fn sync_bank_code_change_keeps_accounts_and_bookings_in_their_bank() {
     for reverse in [false, true] {

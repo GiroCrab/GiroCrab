@@ -165,8 +165,20 @@ fn fold_shared_origins(
         matches.dedup_by_key(|r| r.id);
         if matches.len() > 1 {
             let keep = matches[0];
+            // The login the peer brings may be the one of a duplicate: then that row's
+            // secrets belong to it, not those of the kept row.
+            let owner = matches[1..].iter().find(|r| {
+                r.live
+                    && r.current == remote.current
+                    && r.current != keep.current
+                    && (remote.login_ms, &remote.current) > (keep.login_ms, &keep.current)
+            });
+            if let Some(owner) = owner {
+                crate::vault::connections::forget_former_login(conn, keep.id, owner.id)?;
+            }
+            let current = owner.map_or(&keep.current, |r| &r.current);
             for duplicate in &matches[1..] {
-                if !duplicate.live || duplicate.current != keep.current {
+                if !duplicate.live || duplicate.current != *current {
                     crate::vault::Vault::purge_connection_secrets(conn, duplicate.id)?;
                 }
                 crate::vault::connections::fold_duplicate_connection(conn, keep.id, duplicate.id)?;
@@ -179,7 +191,12 @@ fn fold_shared_origins(
 
 /// A remote login edit may only become a duplicate after its timestamp wins.
 /// Translate every incoming account reference to the surviving local connection.
-pub(super) fn fold_merged_logins(conn: &Connection, map: &mut HashMap<i64, i64>) -> CoreResult<()> {
+/// `renamed`: the local rows that got another login in this merge.
+pub(super) fn fold_merged_logins(
+    conn: &Connection,
+    map: &mut HashMap<i64, i64>,
+    renamed: &HashSet<i64>,
+) -> CoreResult<()> {
     let mut rows = read(conn, "main")?;
     rows.retain(|r| r.live && r.has_login);
     rows.sort_by(|a, b| {
@@ -198,6 +215,13 @@ pub(super) fn fold_merged_logins(conn: &Connection, map: &mut HashMap<i64, i64>)
         let keep = group[0];
         if keep.login_ms == 0 || !group.iter().any(|row| touched.contains(&row.id)) {
             continue;
+        }
+        let owner = group.iter().find(|r| !renamed.contains(&r.id));
+        let owner = owner.unwrap_or(&keep).id;
+        for row in group {
+            if row.id != owner && renamed.contains(&row.id) {
+                crate::vault::connections::forget_former_login(conn, row.id, owner)?;
+            }
         }
         for duplicate in &group[1..] {
             crate::vault::connections::fold_duplicate_connection(conn, keep.id, duplicate.id)?;

@@ -135,8 +135,13 @@ pub(crate) fn store_state(
 /// left alone. Returns the number removed.
 /// All or nothing: runs in a savepoint (works inside a caller's transaction too).
 pub(crate) fn deduplicate(conn: &Connection) -> CoreResult<u32> {
+    deduplicate_renamed(conn, None)
+}
+
+/// Like [`deduplicate`], right after the login name of `renamed` was changed.
+fn deduplicate_renamed(conn: &Connection, renamed: Option<i64>) -> CoreResult<u32> {
     conn.execute_batch("SAVEPOINT dedup_logins")?;
-    match deduplicate_inner(conn) {
+    match deduplicate_inner(conn, renamed) {
         Ok(n) => {
             conn.execute_batch("RELEASE dedup_logins")?;
             Ok(n)
@@ -420,6 +425,32 @@ fn keep_live_copy(conn: &Connection, keep: i64, gone: i64) -> CoreResult<()> {
     Ok(())
 }
 
+/// `renamed` just got the login name of `owner` and the two are about to be folded: what
+/// `renamed` stored to sign in belongs to its former login name, so it goes and `owner`'s counts.
+/// The customer ID (#3879) and the Enable Banking application only give way to one that
+/// `owner` has: neither is tied to the login name, and the key may be the only copy.
+pub(crate) fn forget_former_login(conn: &Connection, renamed: i64, owner: i64) -> CoreResult<()> {
+    conn.execute(
+        "DELETE FROM settings WHERE key IN (?1, ?2, ?3)
+            OR substr(key, 1, length(?1) + 1) = ?1 || '.'",
+        params![
+            pin_key(renamed),
+            format!("fints.tan_medium.{renamed}"),
+            format!("fints.tan_function.{renamed}"),
+        ],
+    )?;
+    super::paypal_logins::forget(conn, renamed)?;
+    let customer = crate::connectors::fints::customer_id_key;
+    conn.execute(
+        "DELETE FROM settings WHERE key = ?1 AND EXISTS (SELECT 1 FROM settings WHERE key = ?2)",
+        params![customer(renamed), customer(owner)],
+    )?;
+    if super::enable_banking_apps::effective(conn, owner)?.is_some() {
+        super::enable_banking_apps::forget(conn, renamed)?;
+    }
+    Ok(())
+}
+
 /// Fold a proven duplicate inside the caller's transaction.
 pub(crate) fn fold_duplicate_connection(conn: &Connection, keep: i64, id: i64) -> CoreResult<()> {
     // move accounts; merge accounts with the same external_ref
@@ -542,7 +573,7 @@ pub(crate) fn fold_duplicate_connection(conn: &Connection, keep: i64, id: i64) -
     Ok(())
 }
 
-fn deduplicate_inner(conn: &Connection) -> CoreResult<u32> {
+fn deduplicate_inner(conn: &Connection, mut renamed: Option<i64>) -> CoreResult<u32> {
     let rows: Vec<(i64, String, String, String)> = {
         let mut st =
             conn.prepare("SELECT id, connector, login_name, bank_code FROM bank_connections WHERE deleted_ms IS NULL ORDER BY id")?;
@@ -571,6 +602,9 @@ fn deduplicate_inner(conn: &Connection) -> CoreResult<u32> {
         };
         let identity = (kind_s, bank, norm.to_ascii_lowercase());
         if let Some(&keep) = keepers.get(&identity) {
+            if let Some(r) = renamed.take_if(|r| *r == keep || *r == id) {
+                forget_former_login(conn, r, if r == keep { id } else { keep })?;
+            }
             fold_duplicate_connection(conn, keep, id)?;
             removed += 1;
         } else {
@@ -667,7 +701,7 @@ impl Vault {
              WHERE connection_id = ?2 AND bank_name IN (?3, ?4, '') AND bank_name <> ?1",
             params![name, connection_id, old_name, generic],
         )?;
-        deduplicate(&tx)?;
+        deduplicate_renamed(&tx, (login != old_login).then_some(connection_id))?;
         tx.commit()?;
         Ok(())
     }
@@ -2623,6 +2657,129 @@ mod tests {
             );
         }
         let _ = std::fs::remove_file(p);
+    }
+
+    /// Two logins at one bank, each with the given PIN and what else belongs to its login name.
+    fn two_logins(file: &str, pins: [Option<&str>; 2]) -> (std::sync::Arc<Vault>, [i64; 2]) {
+        let p = crate::test_support::thread_temp_path(file);
+        let v = Vault::open(p.to_string_lossy().to_string(), vec![4u8; 32]).unwrap();
+        let ids = ["max", "erika"].map(|login| {
+            let db = v.db().unwrap();
+            db.execute("INSERT INTO bank_connections(connector, display_name, login_name) VALUES ('fints:52090000', 'VB', ?1)", [login]).unwrap();
+            db.last_insert_rowid()
+        });
+        for (id, pin) in ids.into_iter().zip(pins) {
+            let Some(pin) = pin else { continue };
+            v.set_connection_pin(id, Some(pin.into())).unwrap();
+            v.set_setting(format!("pin.conn.{id}.login"), pin.into())
+                .unwrap();
+            v.set_setting(format!("fints.customer_id.{id}"), format!("kunde-{pin}"))
+                .unwrap();
+            for key in ["paypal.client_id", "paypal.client_secret"] {
+                v.set_setting(format!("{key}.conn.{id}"), pin.into())
+                    .unwrap();
+            }
+        }
+        (v, ids)
+    }
+
+    /// The one login left holds exactly what was stored with `pin`; nothing else is left.
+    fn assert_only_secrets_of(v: &Vault, pin: Option<&str>) {
+        let live = v.list_bank_connections().unwrap();
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].login_name, "max");
+        let db = v.db().unwrap();
+        let id = live[0].id;
+        assert_eq!(
+            Vault::setting_inner(&db, &pin_key(id)).unwrap().as_deref(),
+            pin
+        );
+        let get = |key: String| Vault::setting_inner(&db, &key).unwrap();
+        assert_eq!(get(format!("paypal.client_id.conn.{id}")).as_deref(), pin);
+        // the customer ID follows a renamed login, but never replaces one (#3879)
+        let customer = format!("kunde-{}", pin.unwrap_or("erikas"));
+        assert_eq!(get(format!("fints.customer_id.{id}")), Some(customer));
+        let foreign: i64 = db
+            .query_row(
+                "SELECT count(*) FROM settings WHERE value = 'erikas'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(foreign, 0);
+    }
+
+    /// Renamed to the login name of another one: the PIN stored under the former name must
+    /// not be sent for that login, whichever of the two rows is older.
+    #[test]
+    fn renaming_into_an_existing_login_keeps_only_the_secrets_of_that_login() {
+        for maxs in [None, Some("maxs")] {
+            let (v, [_, erika]) = two_logins("renamed-newer.db", [maxs, Some("erikas")]);
+            v.update_bank_connection(erika, "VB".into(), "max".into())
+                .unwrap();
+            assert_only_secrets_of(&v, maxs);
+
+            let (v, [older, newer]) = two_logins("renamed-older.db", [Some("erikas"), maxs]);
+            v.db()
+                .unwrap()
+                .execute_batch(&format!(
+                    "UPDATE bank_connections SET login_name = 'erika' WHERE id = {older};
+                     UPDATE bank_connections SET login_name = 'max' WHERE id = {newer};"
+                ))
+                .unwrap();
+            v.update_bank_connection(older, "VB".into(), "max".into())
+                .unwrap();
+            assert_only_secrets_of(&v, maxs);
+        }
+    }
+
+    /// A corrected typo with no other login of that name keeps the PIN, and so does a true
+    /// duplicate, even one renamed long before its PIN was stored.
+    #[test]
+    fn a_corrected_login_and_a_true_duplicate_keep_their_pin() {
+        let (v, [first, second]) = two_logins("typo.db", [None, None]);
+        v.set_connection_pin(second, Some("richtig".into()))
+            .unwrap();
+        v.update_bank_connection(second, "VB".into(), "erika2".into())
+            .unwrap();
+        assert!(v.connection_status(second).unwrap().has_pin);
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE bank_connections SET login_name = 'erika2' WHERE id = ?1",
+                [first],
+            )
+            .unwrap();
+        assert_eq!(deduplicate(&v.db().unwrap()).unwrap(), 1);
+        assert_eq!(
+            v.get_setting(pin_key(first)).unwrap().as_deref(),
+            Some("richtig")
+        );
+    }
+
+    /// The application of the renamed login gives way to the one the other login signs with,
+    /// but the only application there is stays.
+    #[test]
+    fn renaming_drops_an_enable_banking_application_only_when_there_is_another() {
+        use crate::vault::enable_banking_apps::{APP_ID_KEY, PEM_KEY, effective, own_keys};
+        for default in [false, true] {
+            let (v, [max, erika]) = two_logins("renamed-eb.db", [None, None]);
+            {
+                let db = v.db().unwrap();
+                let set = |key: &str, value: &str| Vault::set_setting_inner(&db, key, value);
+                for key in own_keys(erika) {
+                    set(&key, "erikas").unwrap();
+                }
+                for key in [APP_ID_KEY, PEM_KEY].iter().filter(|_| default) {
+                    set(key, "standard").unwrap();
+                }
+            }
+            v.update_bank_connection(erika, "VB".into(), "max".into())
+                .unwrap();
+            let (app, _, own) = effective(&v.db().unwrap(), max).unwrap().unwrap();
+            let expected = if default { "standard" } else { "erikas" };
+            assert_eq!((app.as_str(), own), (expected, !default));
+        }
     }
 
     /// The key file moves with its own counter and bank keys, not with leftovers of
