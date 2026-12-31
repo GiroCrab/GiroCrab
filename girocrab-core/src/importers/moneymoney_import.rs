@@ -68,6 +68,8 @@ pub struct MmRow {
     /// The export may mix currencies of one login ([`super::account_export`]): into an account
     /// go only the rows of its currency.
     pub(crate) one_currency_only: bool,
+    /// From GiroCrab's own CSV export ([`super::own_export`]).
+    pub(crate) own_export: bool,
     /// Parts of a split booking (database import, #877): the row is stored as a
     /// GiroCrab split booking. Empty = no split.
     pub splits: Vec<MmSplit>,
@@ -489,6 +491,7 @@ pub fn parse_csv_export(text: &str) -> CoreResult<Vec<MmRow>> {
     let account_export =
         super::account_export::Layout::detect(&headers, &mut cols, &rows[hi + 1..]);
     let moneystats = super::moneystats::Layout::detect(&headers, &mut cols);
+    let own_export = super::own_export::Layout::detect(&headers, &mut cols);
     let booking_text_columns =
         ["beschreibung", "transaktionstyp"].map(|name| headers.iter().position(|h| h == name));
     let mut out = Vec::new();
@@ -513,6 +516,9 @@ pub fn parse_csv_export(text: &str) -> CoreResult<Vec<MmRow>> {
                 && !a.complete(&mut row)
             {
                 continue;
+            }
+            if let Some(o) = &own_export {
+                o.complete(&mut row);
             }
             if has_subcategory {
                 row.category_parts = [Field::Category, Field::Subcategory]
@@ -3233,6 +3239,7 @@ impl Vault {
         let suggested_account_id = suggest_account(&tx, &decode(&data), &rows, &file_name)?;
         // the samples look like the booking list: with the user's merchant changes (#1373)
         let merchants = self.merchant_rules(&tx)?;
+        let rows = super::own_export::restore_stored(&tx, rows, target_account_id, &merchants)?;
         // Preview counts rows and duplicates without resolving categories so
         // ambiguous category paths do not block imports with categories off.
         let st = run(&tx, &rows, &file_name, target_account_id, false, false)?;
@@ -3333,7 +3340,9 @@ impl Vault {
                 &file_name,
                 target_account_id,
             )?;
-            super::account_export::select_rows(&db, rows, target_account_id)?
+            let rows = super::account_export::select_rows(&db, rows, target_account_id)?;
+            let merchants = self.merchant_rules(&db)?;
+            super::own_export::restore_stored(&db, rows, target_account_id, &merchants)?
         };
         if preserve_categories {
             let variants = case_variant_paths(&rows);
