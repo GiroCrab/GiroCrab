@@ -528,9 +528,10 @@ pub struct RemoteTransaction {
 }
 
 impl RemoteTransaction {
-    /// The booking day if it is known to be the bank's.
+    /// The booking day if it is known to be the bank's and is a day at all.
     pub(crate) fn bank_day(&self) -> Option<&str> {
-        self.bank_dated.then_some(self.booking_date.as_str())
+        (self.bank_dated && crate::dates::parse_iso(&self.booking_date).is_some())
+            .then_some(self.booking_date.as_str())
     }
 
     /// Booking content without the occurrence counter (dates, amount,
