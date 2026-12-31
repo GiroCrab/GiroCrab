@@ -39,6 +39,7 @@ extension AppModel {
     func advanziaDidImport(pin: VaultPin) async {
         await pin.checkpoint()
         guard isCurrent(pin), !Task.isCancelled else { return }
+        let groupsVersion = accountGroupsVersion
         do {
             let metadata = try await pin.run { v in
                 let connections = try v.listBankConnections()
@@ -47,10 +48,16 @@ extension AppModel {
             }
             guard isCurrent(pin), !Task.isCancelled else { return }
             endSelectionLoad()
+            let edited = categoryRefreshTask != nil
             categoryRefreshTask?.cancel()
-            applyAccountGroups(metadata.0, metadata.1)
-            connections = metadata.2
-            connectionKeys = Dictionary(uniqueKeysWithValues: metadata.3)
+            categoryRefreshTask = nil // a cancelled one does not clear itself
+            if !edited, accountGroupsVersion == groupsVersion {
+                applyAccountGroups(metadata.0, metadata.1)
+                connections = metadata.2
+                connectionKeys = Dictionary(uniqueKeysWithValues: metadata.3)
+            } else {
+                reloadAccounts() // a booking changed meanwhile: the balances read above may be older
+            }
             tags = metadata.4
             refreshSelectedBookingHistory()
             refreshSidebarCounts()
@@ -82,13 +89,18 @@ extension AppModel {
 
     func advanziaSettingsDidSave(pin: VaultPin) async {
         await pin.checkpoint()
+        let groupsVersion = accountGroupsVersion
         do {
             let metadata = try await pin.run { v in
                 (try v.listAccountGroups(), try v.listUserGroups(), try v.listBankConnections())
             }
             guard isCurrent(pin), !Task.isCancelled else { return }
-            applyAccountGroups(metadata.0, metadata.1)
-            connections = metadata.2
+            if accountGroupsVersion == groupsVersion {
+                applyAccountGroups(metadata.0, metadata.1)
+                connections = metadata.2
+            } else {
+                reloadAccounts() // as in `advanziaDidImport`
+            }
         } catch {
             guard isCurrent(pin) else { return }
             errorMessage = String(localized: "Daten gespeichert. Die Anzeige konnte nicht aktualisiert werden; bitte den Tresor erneut öffnen.")

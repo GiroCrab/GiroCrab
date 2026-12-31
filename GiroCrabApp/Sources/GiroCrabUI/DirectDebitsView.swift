@@ -72,8 +72,8 @@ struct DirectDebitsView: View {
         .onChange(of: model.creditorID) { old, new in
             creditorText = Self.creditorTextAfterReload(current: creditorText, atStart: old, saved: new)
         }
-        .capturableSheet(item: $model.mandateDraft) { MandateEditorSheet(initial: $0) }
-        .capturableSheet(isPresented: $model.showCollectionSheet) {
+        .capturableSheet(item: $model.mandateDraft, onDismiss: model.bookingWindowDismissed) { MandateEditorSheet(initial: $0) }
+        .capturableSheet(isPresented: $model.showCollectionSheet, onDismiss: model.bookingWindowDismissed) {
             CollectionSheet().interactiveDismissDisabled(model.transferBusy)
         }
         .fileImporter(isPresented: $showImporter, allowedContentTypes: [.commaSeparatedText, .plainText, .text, .xml]) { result in
