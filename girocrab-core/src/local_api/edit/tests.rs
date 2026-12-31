@@ -902,6 +902,56 @@ fn explicit_part_tags_require_both_permissions_and_replace_atomically() {
     assert_eq!(booking(&v, id)["tags"], json!([]));
 }
 
+/// #4096: a retained part keeps its category when `category_id` is omitted, like its note and
+/// tags; `null` still clears it and a new part of a split booking starts without one.
+#[test]
+fn set_splits_keeps_the_category_of_a_retained_part() {
+    let (_d, v) = demo();
+    let giro = account_id(&v, "Musterbank Girokonto");
+    let cats = v.list_categories(None, None).unwrap();
+    let (cat1, cat2) = (cats[0].id, cats[1].id);
+    v.set_local_api_scope(ShareScope {
+        enabled: true,
+        account_ids: vec![giro],
+        allow_split_edits: true,
+        ..Default::default()
+    })
+    .unwrap();
+    let (id, _, _) = uncategorized(&v, giro);
+    let amount = booking(&v, id)["amount_cents"].as_i64().unwrap();
+    let set = |parts: Value| {
+        let params = on_current(&v, json!({ "transaction_id": id, "parts": parts }));
+        ok(&v, "set_splits", params)["parts"].clone()
+    };
+    let categories = |parts: &Value| -> Vec<Value> {
+        let parts = parts.as_array().unwrap();
+        parts.iter().map(|p| p["category_id"].clone()).collect()
+    };
+
+    let split = set(json!([
+        { "amount_cents": 1, "category_id": cat1 },
+        { "amount_cents": amount - 1, "category_id": cat2 }
+    ]));
+    let (first, second) = (&split[0]["uuid"], &split[1]["uuid"]);
+
+    // New amounts in another order: the category follows the uuid, not the position.
+    let kept = set(json!([
+        { "uuid": second, "amount_cents": amount - 2 },
+        { "uuid": first, "amount_cents": 2 }
+    ]));
+    assert_eq!(categories(&kept), [json!(cat2), json!(cat1)]);
+
+    let changed = set(json!([
+        { "uuid": first, "amount_cents": 1, "category_id": null },
+        { "uuid": second, "amount_cents": amount - 2 },
+        { "amount_cents": 1 }
+    ]));
+    assert_eq!(
+        categories(&changed),
+        [Value::Null, json!(cat2), Value::Null]
+    );
+}
+
 /// #4049: an edit replaces all parts, so it only counts for the split the client has read.
 #[test]
 fn set_splits_refuses_an_edit_based_on_another_split() {

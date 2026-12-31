@@ -51,6 +51,9 @@ pub enum AppLogEvent {
     SafetyBackupFailed { cause: AppLogCause },
     /// The core reset the vault's connection after one of its calls crashed.
     VaultRecovered,
+    /// The vault was synced with another device while this one's clock was wrong by so many
+    /// minutes (negative: behind).
+    SyncedWithWrongClock { minutes_ahead: i64 },
 }
 
 /// The step of a vault sync that failed.
@@ -140,6 +143,7 @@ impl AppLogEvent {
                 ..
             }
             | Self::SafetyBackupFailed { .. }
+            | Self::SyncedWithWrongClock { .. }
             | Self::VaultRecovered => AppLogSeverity::Warning,
             Self::VaultSyncFailed { .. }
             | Self::VaultUnlockFailed { .. }
@@ -168,6 +172,14 @@ impl AppLogEvent {
                 "Sicherheitskopie des Tresors nicht angelegt ({0})",
                 &[&cause.text()],
             ),
+            Self::SyncedWithWrongClock { minutes_ahead } => {
+                let text = if *minutes_ahead > 0 {
+                    "Tresor-Abgleich mit falscher Uhr: {0} vor"
+                } else {
+                    "Tresor-Abgleich mit falscher Uhr: {0} nach"
+                };
+                trf(text, &[&crate::clock::duration(minutes_ahead * 60_000)])
+            }
             Self::VaultRecovered => {
                 tr("Verbindung zum Tresor nach einem Absturz im Core wiederhergestellt").into()
             }

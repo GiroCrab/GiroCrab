@@ -119,7 +119,7 @@
           "counterparty": "Zalando SE",
           "purpose": "Erstattung Bestellung 4711",
           "purpose_code": "",
-          "category": "Einnahmen › Erstattungen",
+          "category": "",
           "flow": "Income",
           "transfer_reason": "",
           "is_salary": false,

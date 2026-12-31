@@ -106,6 +106,10 @@ data class BankConnection(
     val lastSyncUnix: Long? = null,
     /** Alle Konten dieses Zugangs sind archiviert. */
     val allAccountsArchived: Boolean = false,
+    /** Whether this connector offers automatic document/statement fetching. */
+    val documentsFetchSupported: Boolean = false,
+    /** Stored preference for automatic document fetching; default is on. */
+    val documentsFetchEnabled: Boolean = true,
 )
 
 /**

@@ -46,7 +46,7 @@ extension AppModel {
         // FNZ: direct login with the Zugangs-ID + PIN (PIN sheet, "PIN im
         // Tresor speichern"). The browser window with the FNZsecure approval
         // is the fallback, offered in the PIN sheet and on a missing PIN.
-        if !isDemo, [.advanzia, .airPlus, .amazonOrders, .quirion, .sharinbox, .axaShareplan, .unionInvestment, .berghausCie, .raisin, .schwaebischHall, .equatePlus, .edenred].contains(c.connector) { return true }
+        if !isDemo, [.advanzia, .airPlus, .commerzbankCards, .amazonOrders, .quirion, .sharinbox, .axaShareplan, .unionInvestment, .berghausCie, .raisin, .schwaebischHall, .equatePlus, .edenred].contains(c.connector) { return true }
         guard !isDemo, c.connector == .americanExpress || c.connector == .amazonVisa else { return false }
         return nil
     }
@@ -294,6 +294,7 @@ extension ConnectorKind {
         case .axaShareplan: return URL(string: "https://espace-salarie.axa-mon-epargne-entreprises.com/")
         case .unionInvestment: return URL(string: "https://anlegen.meindepot.union-investment.de/dashboard/super")
         case .airPlus: return URL(string: AirPlusScripts.origin + "/")
+        case .commerzbankCards: return CommerzbankCardsScripts.loginURL
         case .berghausCie: return URL(string: "https://my.berghauscie.de/")
         case .raisin: return URL(string: "https://www.raisin.com/de-de/login/")
         case .schwaebischHall: return SchwaebischHallScripts.loginURL
@@ -331,6 +332,8 @@ extension ConnectorKind {
         // sign-in (Keycloak) and API run on service.*; the captcha on frcapi.com is a sub-resource
         case .unionInvestment: return ["anlegen.meindepot.union-investment.de", "service.meindepot.union-investment.de"]
         case .airPlus: return ["businesstravelportal.airplus.com", "sso.service.airplus.com"]
+        // sign-in, portal pages and data interface share one host; reCAPTCHA is a sub-resource
+        case .commerzbankCards: return ["firmenkartenportal.commerzbank.com"]
         // the portal page and its GraphQL service (sign-in and data)
         case .berghausCie: return ["my.berghauscie.de", "bc-cms.herokuapp.com"]
         // the portal page (sign-in, SMS code) and its API
@@ -370,6 +373,8 @@ func portalRecord(_ name: String, belongsTo hosts: [String]) -> Bool {
 @MainActor
 @discardableResult
 func removePortalDataStore(_ id: UUID) async -> Bool {
+    // as for the passwords (`AdvanziaKeychainClient.system`): the browser data can be the user's
+    if VaultKeyManager.isThrowAwayRun { return true }
     // WebKit crashes (SIGSEGV in `removeDataStoreWithIdentifierImpl`) on a class-level
     // data store call while this process has made no data store yet, as right after an
     // unlock (#3210): make the default one first.
@@ -406,7 +411,8 @@ extension AppModel {
     /// connection incarnation; a vault swap meanwhile returns the nonpersistent
     /// fallback without leaving a late store unqueued.
     func portalDataStore(_ c: BankConnection) async -> WKWebsiteDataStore {
-        guard let pin = pinVault() else { return .nonPersistent() }
+        // nobody would delete one made in a throw-away run (`removePortalDataStore`)
+        guard !VaultKeyManager.isThrowAwayRun, let pin = pinVault() else { return .nonPersistent() }
         let candidate = UUID().uuidString
         let claimed: String?
         do {
@@ -450,7 +456,7 @@ extension AppModel {
             store = (stored ?? nil).flatMap(UUID.init(uuidString:))
         }
         await clearPortalSession(c.connector)
-        guard let store else { return }
+        guard !VaultKeyManager.isThrowAwayRun, let store else { return }
         let data = WKWebsiteDataStore(forIdentifier: store)
         let types = WKWebsiteDataStore.allWebsiteDataTypes()
         await data.removeData(ofTypes: types, for: await data.dataRecords(ofTypes: types))
@@ -560,7 +566,8 @@ extension AppModel {
     }
 }
 
-/// `PortalWebSheet` in the login's own data store, once that is known (#3001).
+/// `PortalWebSheet` (or the portal's own sheet) in the login's own data store, once that is
+/// known (#3001).
 struct PortalLoginSheet: View {
     @Environment(AppModel.self) private var model
     let connection: BankConnection
@@ -568,7 +575,11 @@ struct PortalLoginSheet: View {
 
     var body: some View {
         if let store {
-            PortalWebSheet(connection: connection, dataStore: store)
+            if connection.connector == .commerzbankCards {
+                CommerzbankCardsWebSheet(connection: connection, dataStore: store)
+            } else {
+                PortalWebSheet(connection: connection, dataStore: store)
+            }
         } else {
             ProgressView()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1350,7 +1361,7 @@ final class PortalBrowser {
     /// Runs in an isolated script world; does not submit. `onlyHost` is checked there too.
     func fillLogin(user: String, password: String, onlyHost: String? = nil,
                    usernameFirst: Bool = false, requireLoginForm: Bool = false,
-                   codeEntryURL: URL? = nil) async -> Bool {
+                   codeEntryURL: URL? = nil, signInPath: String? = nil) async -> Bool {
         guard onPortal else { return false }
         let js = Self.loginFieldsJS + """
 
@@ -1406,6 +1417,15 @@ final class PortalBrowser {
           if (texts.filter(function(i) { return i.type === 'tel'; }).length === 4) return 'code-form-not-verified';
         }
         if (requireLoginForm && !loginUser) return false;
+        // Commerzbank cards: the code of the second factor is typed on the same address, one
+        // character per password field. Checked here again, the page may have changed meanwhile.
+        var signInForm = function(chosen) {
+          if (!signInPath) return true;
+          var fields = document.querySelectorAll('input[type=password]');
+          return location.pathname === signInPath && fields.length === 1 && (!chosen || fields[0] === chosen)
+            && (fields[0].maxLength < 0 || fields[0].maxLength > 6) && !/one-time-code/i.test(fields[0].autocomplete || '');
+        };
+        if (!signInForm()) return false;
         if (password && !pw && !usernameFirst) return false;
         // a username-only page (the password comes on the next one) names its
         // field e-mail — or none of it, and the field is just typed `email`.
@@ -1432,10 +1452,10 @@ final class PortalBrowser {
         // another user name is typed in: someone else signs in, write nothing and end
         // the autofill (false would retry this page on every poll)
         if (u && u.value && u.value !== user) return true;
-        if (usernameFirst && pw && !u) return false;
+        if ((usernameFirst || signInPath) && pw && !u) return false;
         if (u && !u.value) set(u, user);
         // The username events can replace the password element in a reactive form.
-        if (pw && password && (!pw.isConnected || !vis(pw) || !editable(pw))) return false;
+        if (pw && password && (!pw.isConnected || !vis(pw) || !editable(pw) || !signInForm(pw))) return false;
         // a password the user already typed stays; only its emptiness is checked
         if (pw && password && pw.value === '') {
           set(pw, password);
@@ -1451,7 +1471,8 @@ final class PortalBrowser {
                                                                                 "usernameFirst": usernameFirst,
                                                                                 "requireLoginForm": requireLoginForm,
                                                                                 "codeHost": codeEntryURL?.host ?? "",
-                                                                                "codePath": codeEntryURL?.path ?? ""],
+                                                                                "codePath": codeEntryURL?.path ?? "",
+                                                                                "signInPath": signInPath ?? ""],
                                                         contentWorld: .defaultClient)
         if let status = result as? String,
            ["code-filled", "code-skipped", "code-form-not-verified", "code-account-not-recognized", "code-form-changed"].contains(status) {
@@ -2793,9 +2814,11 @@ struct PortalWebSheet: View {
     /// Fills the stored user name and password into the portal's login form. True once
     /// done (filled, or the form holds another user's login), or when nothing is stored;
     /// false while the form is not there yet, the vault has not answered, or privacy
-    /// mode / a bug-report capture hides personal data.
+    /// mode / a bug-report capture hides personal data. `stillWanted` is asked again after the
+    /// vault was read: false types nothing (the window was closed, another sign-in was started).
     static func fillStoredLogin(_ connection: BankConnection, model: AppModel, browser: PortalBrowser,
-                                missingTries: Binding<Int>, requireLoginForm: Bool = false) async -> Bool {
+                                missingTries: Binding<Int>, requireLoginForm: Bool = false,
+                                stillWanted: () -> Bool = { true }) async -> Bool {
         // privacy mode or a running bug-report capture: nothing is read or typed now;
         // the poll goes on and fills once the redaction ends (a transient state must
         // not end the autofill for the session). The environment value in this
@@ -2820,7 +2843,7 @@ struct PortalWebSheet: View {
         }
         // privacy turned on while the read was pending: nothing is processed
         // or typed — the next poll decides fresh
-        guard !redactedNow() else { return false }
+        guard !redactedNow(), stillWanted() else { return false }
         // the limit counts consecutive unanswered reads: an answered vault
         // starts fresh, recoveries must not be spent on the earlier gap
         if answered { missingTries.wrappedValue = 0 }
@@ -2839,13 +2862,15 @@ struct PortalWebSheet: View {
             return false
         case let .fill(user, password):
             let onlyHost = requireLoginForm ? connection.connector.portalURL?.host
-                : (connection.connector == .airPlus ? AirPlusWebSheet.signInHost : nil)
+                : (connection.connector == .airPlus ? AirPlusWebSheet.signInHost
+                    : connection.connector == .commerzbankCards ? CommerzbankCardsScripts.loginURL.host : nil)
             let filled = await browser.fillLogin(
                 user: user, password: password,
                 onlyHost: onlyHost,
                 usernameFirst: connection.connector == .amazonVisa,
                 requireLoginForm: requireLoginForm,
-                codeEntryURL: connection.connector == .amazonVisa ? connection.connector.portalURL : nil)
+                codeEntryURL: connection.connector == .amazonVisa ? connection.connector.portalURL : nil,
+                signInPath: connection.connector == .commerzbankCards ? CommerzbankCardsScripts.loginURL.path : nil)
             if filled { AppModel.debugLog("portal: stored login autofill finished (password \(password.isEmpty ? "no" : "yes"))") }
             return filled
         }

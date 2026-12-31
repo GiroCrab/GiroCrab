@@ -457,6 +457,13 @@ interface OwnVault : AutoCloseable {
         throw UnsupportedOperationException("deleteDocument läuft hier nicht über den Kern")
 
     /**
+     * Exportiert gespeicherte Dokumente in einen Ordner (`Vault::export_documents`); eine leere
+     * [docIds]-Liste exportiert alle. Liefert die Zahl der geschriebenen Dateien.
+     */
+    fun exportDocuments(destDir: String, docIds: List<Long>, subfolder: String): Long =
+        throw UnsupportedOperationException("exportDocuments läuft hier nicht über den Kern")
+
+    /**
      * Ordnet eine Datei automatisch einer Buchung zu, wahlweise nur innerhalb eines Kontos
      * (`Vault::auto_match_document_for_account`). Liefert die kernbeschriebene Zusammenfassung
      * oder `null`, wenn kein Umsatz passt — die Datei bleibt dann in „Belege & Postbox“.
@@ -538,6 +545,18 @@ interface OwnVault : AutoCloseable {
      */
     fun connectionStatus(connectionId: Long): ConnectionStatus =
         throw UnsupportedOperationException("connectionStatus läuft hier nicht über den Kern")
+
+    /** Whether this connection supports automatic document/statement fetching. */
+    fun documentsFetchSupported(connectionId: Long): Boolean =
+        throw UnsupportedOperationException("documentsFetchSupported läuft hier nicht über den Kern")
+
+    /** Whether document fetching is enabled for this connection (default true). */
+    fun documentsFetchEnabled(connectionId: Long): Boolean =
+        throw UnsupportedOperationException("documentsFetchEnabled läuft hier nicht über den Kern")
+
+    /** Enables/disables document fetching for this connection (`set_documents_fetch`). */
+    fun setDocumentsFetch(connectionId: Long, enabled: Boolean): Unit =
+        throw UnsupportedOperationException("setDocumentsFetch läuft hier nicht über den Kern")
 
     /**
      * Die TAN-Verfahren, die die Bank dem FinTS-Zugang beim letzten Abruf erlaubt hat (#2047,
@@ -874,11 +893,12 @@ interface OwnVault : AutoCloseable {
         throw UnsupportedOperationException("setCreditorId läuft hier nicht über den Kern")
 
     /**
-     * Marks mandates as collected outside the app's submission path
-     * (`Vault::mark_collected`), so their next collection is a follow-up (`RCUR`).
+     * After [files] were handed to the bank outside the app's submission path (`Vault::mark_files_collected`):
+     * the next collection of their mandates is a follow-up (`RCUR`), after the last one (`FNAL`) the core
+     * switches the mandate off. It stores all of it or nothing.
      */
-    fun markCollected(mandateIds: List<Long>, dueDate: String): Unit =
-        throw UnsupportedOperationException("markCollected läuft hier nicht über den Kern")
+    fun markFilesCollected(files: List<DebitFile>, dueDate: String): Unit =
+        throw UnsupportedOperationException("markFilesCollected läuft hier nicht über den Kern")
 
     /**
      * Starts the bank fetch for one connection (`Vault::begin_sync`); [SyncRun] is the state machine
@@ -1760,6 +1780,16 @@ class NativeVaultOpener {
             )
         }
 
+        override fun documentsFetchSupported(connectionId: Long): Boolean =
+            callWith("documentsFetchSupported", connectionId) as? Boolean ?: false
+
+        override fun documentsFetchEnabled(connectionId: Long): Boolean =
+            callWith("documentsFetchEnabled", connectionId) as? Boolean ?: true
+
+        override fun setDocumentsFetch(connectionId: Long, enabled: Boolean) {
+            callWith("setDocumentsFetch", connectionId, enabled)
+        }
+
         override fun fintsTanFunctions(connectionId: Long): List<TanMethod> {
             val list = callWith("fintsTanFunctions", connectionId) as? List<*>
                 ?: throw IllegalStateException("fintsTanFunctions did not return a list")
@@ -2173,6 +2203,12 @@ class NativeVaultOpener {
             callWith("deleteDocument", docId)
         }
 
+        override fun exportDocuments(destDir: String, docIds: List<Long>, subfolder: String): Long {
+            val raw = callWith("exportDocuments", destDir, docIds, subfolder)
+            return (raw as? Number)?.toLong()
+                ?: throw IllegalStateException("exportDocuments did not return a count")
+        }
+
         override fun autoMatchDocumentForAccount(
             fileName: String,
             bytes: ByteArray,
@@ -2468,8 +2504,23 @@ class NativeVaultOpener {
             callWith("setCreditorId", accountId, creditorId)
         }
 
-        override fun markCollected(mandateIds: List<Long>, dueDate: String) {
-            callWith("markCollected", mandateIds, dueDate)
+        override fun markFilesCollected(files: List<DebitFile>, dueDate: String) {
+            val coreFiles = files.map {
+                CoreDebitFile(
+                    fileName = it.fileName,
+                    scheme = when (it.scheme) {
+                        MandateScheme.Core -> CoreMandateScheme.CORE
+                        MandateScheme.Cor1 -> CoreMandateScheme.COR1
+                        MandateScheme.B2b -> CoreMandateScheme.B2B
+                    },
+                    sequence = it.sequence,
+                    count = it.count.toUInt(),
+                    totalCents = it.totalCents,
+                    xml = it.xml,
+                    mandateIds = it.mandateIds,
+                )
+            }
+            callWith("markFilesCollected", coreFiles, dueDate)
         }
 
         override fun beginSync(connectionId: Long, secret: String, demo: Boolean): SyncRun {

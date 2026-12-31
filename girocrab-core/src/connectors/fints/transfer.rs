@@ -77,10 +77,9 @@ fn is_generic_error(code: &str) -> bool {
 
 /// Order-specific rejections after the approval that unambiguously mean "not executed" (invalid
 /// order, limit exceeded, account is blocked). Not 9210: it also means "reference unknown", which is
-/// what a bank answers once it has carried an instant payment out (#1121). A direct-debit group stays
-/// a refusal, which keeps the files of its run.
-fn is_clear_rejection(code: &str, debit: bool) -> bool {
-    matches!(code, "9380" | "9391") || (code == "9210" && debit)
+/// what a bank answers once it has carried an instant payment out (#1121).
+fn is_clear_rejection(code: &str) -> bool {
+    matches!(code, "9380" | "9391")
 }
 
 /// Codes that leave an order open, or say that it came to nothing: 0031 withdrawn; 3042 recipient's
@@ -199,21 +198,9 @@ fn reason_text_with(reply: &BankReply, explain: impl Fn(&BankCode) -> String) ->
 /// before the user approved anything. Errors here mean the bank refused the
 /// order before executing it, unless the reply also confirms the order
 /// segment (contradictory: unknown).
-#[cfg(test)]
 pub(super) fn classify_submit_reply(
     reply: &BankReply,
     instant: bool,
-    order_seg: u32,
-) -> OrderReply {
-    classify_submit_reply_for(reply, instant, false, order_seg)
-}
-
-/// `classify_submit_reply` with the kind of order: `debit` for a group of a
-/// direct-debit collection run.
-pub(super) fn classify_submit_reply_for(
-    reply: &BankReply,
-    instant: bool,
-    debit: bool,
     order_seg: u32,
 ) -> OrderReply {
     let errs = reply.errors();
@@ -232,22 +219,16 @@ pub(super) fn classify_submit_reply_for(
         || order_executed(reply, instant)
         || (message_is_the_order(reply) && says_executed(reply, instant))
         || reply.has(STATUS_INDIFFERENT)
+        || reply.has(DUPLICATE)
     {
-        return OrderReply::Unknown(reason_text(reply));
-    }
-    // A direct-debit group stays a refusal, with a warning, for the reason given below.
-    if !debit && reply.has(DUPLICATE) {
         return OrderReply::Unknown(reason_text(reply));
     }
     if errs.iter().any(|e| is_auth_error(&e.0)) {
         return OrderReply::Rejected;
     }
     // An approval already under way (3955/3956) next to a message-level error:
-    // the bank may have taken the order, so its state is unknown. Not for a
-    // direct-debit group: a refusal stops the collection run, which keeps its
-    // files so the user can reconcile this group and resume the unsent ones;
-    // "unknown" would make the clients discard the whole run.
-    if !debit && (reply.has("3955") || reply.has("3956")) {
+    // the bank may have taken the order, so its state is unknown.
+    if reply.has("3955") || reply.has("3956") {
         return OrderReply::Unknown(reason_text(reply));
     }
     if !instant {
@@ -270,18 +251,7 @@ pub(super) fn classify_submit_reply_for(
 /// auth errors and clear order rejections count as "not executed"; generic
 /// codes, 9800 (dialog aborted) and anything else mean the instant payment
 /// may already have been executed.
-#[cfg(test)]
 pub(super) fn classify_approval_reply(reply: &BankReply, instant: bool) -> OrderReply {
-    classify_approval_reply_for(reply, instant, false)
-}
-
-/// `classify_approval_reply` with the kind of order: `debit` for a group of a
-/// direct-debit collection run.
-pub(super) fn classify_approval_reply_for(
-    reply: &BankReply,
-    instant: bool,
-    debit: bool,
-) -> OrderReply {
     let errs = reply.errors();
     if errs.is_empty() {
         return accepted_or_unknown(reply, instant);
@@ -311,7 +281,7 @@ pub(super) fn classify_approval_reply_for(
     let specific: Vec<_> = errs.iter().filter(|e| !is_generic_error(&e.0)).collect();
     let clear = !reply.has("9800")
         && !specific.is_empty()
-        && specific.iter().all(|e| is_clear_rejection(&e.0, debit));
+        && specific.iter().all(|e| is_clear_rejection(&e.0));
     match (clear, instant) {
         (true, true) => OrderReply::InstantDeclined(reason),
         (true, false) => OrderReply::Rejected,
@@ -881,8 +851,7 @@ impl FinTsConnector {
         let instant = self.order.as_ref().is_some_and(|o| o.instant);
         !self.st.vop_format.is_empty()
             && !demands_sca(reply)
-            && classify_submit_reply_for(reply, instant, false, self.order_seg_no)
-                == OrderReply::Rejected
+            && classify_submit_reply(reply, instant, self.order_seg_no) == OrderReply::Rejected
             && reply.codes.iter().any(|(code, seg, text, params)| {
                 // a colon in the bank's text splits it into the text and "parameters"
                 let text = format!("{text} {}", params.join(" ")).to_lowercase();
@@ -1292,18 +1261,9 @@ impl FinTsConnector {
     /// are returned as errors.
     pub(super) fn reject_or_stop(&mut self, reply: &BankReply) -> CoreResult<Option<Phase>> {
         let instant = self.order.as_ref().is_some_and(|o| o.instant);
-        let debit = self
-            .order
-            .as_ref()
-            .is_some_and(|o| o.debit_layout.is_some());
-        match classify_submit_reply_for(reply, instant, debit, self.order_seg_no) {
+        match classify_submit_reply(reply, instant, self.order_seg_no) {
             OrderReply::Accepted | OrderReply::AwaitingApproval => Ok(None),
             OrderReply::Rejected => {
-                self.refused_debit_may_be_open = debit
-                    && matches!(
-                        classify_submit_reply_for(reply, instant, false, self.order_seg_no),
-                        OrderReply::Unknown(_)
-                    );
                 self.rejected(reply)?;
                 unreachable!("Rejected implies errors")
             }
@@ -1372,22 +1332,12 @@ impl FinTsConnector {
             return Ok(Phase::Ready);
         }
         let instant = self.order.as_ref().is_some_and(|o| o.instant);
-        let debit = self
-            .order
-            .as_ref()
-            .is_some_and(|o| o.debit_layout.is_some());
-        match classify_approval_reply_for(&reply, instant, debit) {
+        match classify_approval_reply(&reply, instant) {
             OrderReply::Accepted => {
                 self.note_new_order_id(&reply);
                 self.result = TransferResult::Executed { instant };
             }
             OrderReply::Rejected => {
-                // as in `reject_or_stop`: the mandates remember that the bank may have the order
-                self.refused_debit_may_be_open = debit
-                    && matches!(
-                        classify_approval_reply_for(&reply, instant, false),
-                        OrderReply::Unknown(_)
-                    );
                 self.rejected(&reply)?;
                 unreachable!("Rejected implies errors")
             }

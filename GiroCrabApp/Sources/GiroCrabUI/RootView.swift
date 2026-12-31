@@ -278,6 +278,9 @@ public struct GiroCrabRootView: View {
             splashHold = false
         }
         .onChange(of: scenePhase) { _, phase in CloudSyncManager.shared.sceneChanged(phase) }
+        .onChange(of: CloudSyncManager.shared.clockNote) { old, note in
+            if old == nil, let note { model.showToast(note, notice: true) }
+        }
     }
 }
 
@@ -287,7 +290,13 @@ struct AutoLockOnBackground: ViewModifier {
     let model: AppModel
     @Environment(\.scenePhase) private var phase
     @State private var backgroundedAt: Date?
-    private let timeout: TimeInterval = 60
+    static let timeout: TimeInterval = 60
+
+    /// Someone comes back to the app. They are about to unlock again, so the file is not made
+    /// smaller now (#4113): on iPhone and iPad only locking by hand does that.
+    static func cameBack(to model: AppModel, backgroundedAt: Date?, now: Date = Date()) {
+        if let backgroundedAt, now.timeIntervalSince(backgroundedAt) >= timeout { model.lock() }
+    }
 
     func body(content: Content) -> some View {
         #if os(iOS)
@@ -296,7 +305,7 @@ struct AutoLockOnBackground: ViewModifier {
             case .background:
                 backgroundedAt = Date()
             case .active:
-                if let t = backgroundedAt, Date().timeIntervalSince(t) >= timeout { model.lock() }
+                Self.cameBack(to: model, backgroundedAt: backgroundedAt)
                 backgroundedAt = nil
             default: break
             }
@@ -654,6 +663,7 @@ struct MainSplitView: View {
                             ideal: showInspector && model.showsBookingInspector ? 700 + InspectorWidth.standard * textScale : 700)
         }
         .navigationSplitViewStyle(.balanced)
+        .modifier(BookingListCommands())
         .containerBackground(Theme.surfaces(surfaceStyle).row.color, for: .window)
         .background(Theme.row)
         .toolbarBackground(Theme.surfaces(surfaceStyle).row.color, for: .windowToolbar)
@@ -842,6 +852,8 @@ struct MainSplitView: View {
         .onChange(of: model.showAddBank) { _, shown in if shown { showsAccounts = false } }
         .onChange(of: model.offlineStore.showNewAccount) { _, shown in if shown { showsAccounts = false } }
         .onChange(of: model.cryptoStore.showNewAccount) { _, shown in if shown { showsAccounts = false } }
+        // the sheet would cover why no own account can be added
+        .onChange(of: model.ownVaultRefusals) { showsAccounts = false }
     }
 
     private var mobileTabs: some View {

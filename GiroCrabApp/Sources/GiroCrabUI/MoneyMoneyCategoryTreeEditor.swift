@@ -69,6 +69,7 @@ struct MoneyMoneyCategoryTreeEditor: View {
         }
         .padding(20)
         .frame(width: 720 * textScale, height: 580)
+        .focusesAlertField(isPresented: newGroupFor != nil)
         .alert("Neue Gruppe", isPresented: Binding(get: { newGroupFor != nil }, set: { if !$0 { newGroupFor = nil } })) {
             TextField("Name der Gruppe", text: $newGroupName)
             Button("Abbrechen", role: .cancel) { newGroupFor = nil }

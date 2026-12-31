@@ -700,12 +700,12 @@ struct SecuritySettings: View {
             } header: { Text("Datenschutz").appSectionHeader() }
             if model.hasOwnVault && !model.isDemo {
                 Section {
-                    Button("Jetzt sperren", systemImage: "lock.fill") { model.lock() }
+                    Button("Jetzt sperren", systemImage: "lock.fill") { model.lock(freeingSpace: true) }
                 }
             }
             Section {
                 Button("App zurücksetzen …", systemImage: "trash", role: .destructive) { confirmReset = true }
-                    .disabled(model.isResettingApp)
+                    .disabled(!model.canResetApp)
                 Text("Löscht Tresor, Schlüssel, Einstellungen und Zwischenspeicher auf diesem Gerät und beginnt neu. Das lässt sich nicht rückgängig machen.")
                     .appFont(.callout).foregroundStyle(.secondary)
             } header: { Text("Zurücksetzen").appSectionHeader() }
@@ -985,6 +985,7 @@ struct SyncFolderSection: View {
                 }
                 if let s = sync.lastStats { Text(s).appFont(.caption).foregroundStyle(.secondary) }
                 if let e = sync.lastError { Text(e).appFont(.caption).foregroundStyle(Theme.negative) }
+                if let note = sync.clockNote { Text(note).appFont(.caption).foregroundStyle(Theme.warning) }
                 #if os(macOS)
                 // „Ordner wählen …“ above grants access as well, without the system settings.
                 if sync.folderAccessDenied {

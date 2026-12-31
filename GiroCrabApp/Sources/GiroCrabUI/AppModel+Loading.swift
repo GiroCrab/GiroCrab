@@ -1610,7 +1610,7 @@ extension AppModel {
         }
     }
 
-    /// Split and Custom Dates can defer adoption of the synced vault until the sheet closes.
+    /// Split, Custom Dates, a mandate and a collection can defer adoption of the synced vault until the sheet closes.
     func bookingWindowDismissed() {
         adoptPopulatedOwnVaultIfDeferred()
     }

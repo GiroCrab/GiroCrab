@@ -34,6 +34,7 @@ pub mod bunq;
 pub mod bwbank;
 pub mod comdirect;
 pub(crate) mod comdirect_postbox;
+pub mod commerzbank_cards;
 pub(crate) mod consorsbank_archive;
 pub mod dab;
 pub mod demo;
@@ -298,6 +299,7 @@ pub(crate) async fn read_body_checked(
     mut resp: reqwest::Response,
     limit: usize,
 ) -> Result<Vec<u8>, BodyError> {
+    crate::clock::observe(&resp);
     if resp.content_length().is_some_and(|n| n > limit as u64) {
         return Err(BodyError::TooLarge(too_large(limit)));
     }

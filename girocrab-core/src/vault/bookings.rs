@@ -927,16 +927,23 @@ impl Vault {
         // to the categories of its parts (never to its own category).
         let cat_match: Option<String> = if filter.uncategorized_only {
             Some("IS NULL".into())
-        } else if let Some(cat) = filter.category_id {
-            args.push(Box::new(cat));
-            let n = args.len();
+        } else if narrows_by_category(filter) {
+            let picked: Vec<i64> = filter
+                .category_ids
+                .iter()
+                .copied()
+                .chain(filter.category_id)
+                .collect();
             if filter.include_subcategories {
+                // UNION, not UNION ALL: a category picked next to its parent is there once
+                let picked: Vec<String> = picked.iter().map(|id| format!("({id})")).collect();
                 cte = format!(
-                    "WITH RECURSIVE sub(id) AS (SELECT ?{n} UNION ALL SELECT c.id FROM categories c JOIN sub ON c.parent_id = sub.id WHERE c.deleted_ms IS NULL) "
+                    "WITH RECURSIVE sub(id) AS (VALUES {} UNION SELECT c.id FROM categories c JOIN sub ON c.parent_id = sub.id WHERE c.deleted_ms IS NULL) ",
+                    picked.join(",")
                 );
                 Some("IN (SELECT id FROM sub)".into())
             } else {
-                Some(format!("= ?{n}"))
+                Some(format!("IN ({})", sql_int_list(&picked)))
             }
         } else {
             None
@@ -1587,10 +1594,15 @@ fn narrows_by_tags(filter: &BookingFilter) -> bool {
     !filter.tag_ids.is_empty() || filter.untagged_only
 }
 
+/// Whether `filter` names one or several categories.
+fn narrows_by_category(filter: &BookingFilter) -> bool {
+    filter.category_id.is_some() || !filter.category_ids.is_empty()
+}
+
 /// Whether `filter` names a condition a part of a split booking must meet by itself
 /// (category or tags), so a loan link on another part of it does not count (#2345, #2773).
 fn narrows_parts(filter: &BookingFilter) -> bool {
-    filter.category_id.is_some() || narrows_by_tags(filter)
+    narrows_by_category(filter) || narrows_by_tags(filter)
 }
 
 /// Whether `ids` contains at least one live loan account (#2345).
@@ -1867,19 +1879,30 @@ impl Vault {
         })
     }
 
-    /// The KPI tiles of the currencies other than EUR (#1049) for the same filter: what the page
-    /// sums leave out. Empty for a single account; no scan when no booking has another currency.
+    /// The KPI tiles of the other currencies (#1049) for the same filter: what the page sums
+    /// leave out. Those are in EUR, for a single account in its own currency (`account_currency`).
+    /// Empty for a single loan; no scan when there is no booking in another currency.
     /// In a totals context (#337) only the effective total set contributes.
     pub fn flow_other_currencies(
         &self,
         filter: BookingFilter,
     ) -> Result<Vec<CurrencyFlow>, CoreError> {
-        if filter.account_ids.len() == 1 {
-            return Ok(Vec::new());
-        }
         // one guard for both reads, so eligibility and bookings stay consistent
         let db = self.db()?;
-        if !crate::planning::has_other_currencies(&db)? {
+        let any = match (
+            account_currency(&db, &filter)?,
+            filter.account_ids.as_slice(),
+        ) {
+            (Some(own), [id, ..]) => db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM transactions WHERE account_id = ?1
+                     AND deleted_ms IS NULL AND upper(currency) NOT IN ('', upper(?2)))",
+                params![id, own],
+                |r| r.get(0),
+            )?,
+            (None, [_]) => false,
+            _ => crate::planning::has_other_currencies(&db)?,
+        };
+        if !any {
             return Ok(Vec::new());
         }
         // the same effective set as the EUR page sums (#337); what they leave out is added here
@@ -1906,19 +1929,25 @@ impl Vault {
     }
 }
 
+pub(crate) struct KeptEntry {
+    pub id: i64,
+    pub part: String,
+    pub share: i64,
+    pub other_currency: Option<String>,
+}
+
 impl Vault {
-    /// `(booking id, part uuid, KPI share)` of every entry `filter` keeps, for aggregates over
+    /// Booking ID, part UUID, share and any separate currency of every entry `filter` keeps, for aggregates over
     /// a filter (tag totals, #228): an unsplit booking once with part `""`, a split booking
     /// with each part the filter's category and tags match (#1662, #2773). Where the filter
     /// `filters_by_class` or names a loan, the parts SQL can't apply (`keeps`) come from
     /// `booking_classes` per entry. Entries of one booking follow each other. Bookings in
-    /// other currencies stay kept (for counts) with share `0` when `counts_in_sums` excludes
-    /// them (#569, #2335).
+    /// other currencies keep their share separately from the main sum (#2346).
     pub(crate) fn kept_entries(
         &self,
         db: &rusqlite::Connection,
         filter: &BookingFilter,
-    ) -> Result<Vec<(i64, String, i64)>, CoreError> {
+    ) -> Result<Vec<KeptEntry>, CoreError> {
         let classes = if filters_by_class(filter) || has_loan_account(db, &filter.account_ids)? {
             Some(self.booking_classes(db)?)
         } else {
@@ -1967,16 +1996,27 @@ impl Vault {
         };
         for row in rows {
             let (id, share, currency) = row?;
-            let counts = scope.counts_currency(&currency);
+            let other_currency =
+                (!scope.counts_currency(&currency)).then(|| currency.to_uppercase());
             if !split_ids.contains(&id) {
                 if kept(id, None) {
-                    out.push((id, String::new(), if counts { share } else { 0 }));
+                    out.push(KeptEntry {
+                        id,
+                        part: String::new(),
+                        share,
+                        other_currency,
+                    });
                 }
                 continue;
             }
             for p in split.get(&id).map(Vec::as_slice).unwrap_or_default() {
                 if kept(id, Some(&p.uuid)) {
-                    out.push((id, p.uuid.clone(), if counts { p.share } else { 0 }));
+                    out.push(KeptEntry {
+                        id,
+                        part: p.uuid.clone(),
+                        share: p.share,
+                        other_currency: other_currency.clone(),
+                    });
                 }
             }
         }
@@ -1998,6 +2038,8 @@ pub(crate) struct SumsScope {
     /// `None`: every account.
     pub(crate) accounts: Option<HashSet<i64>>,
     account_count: usize,
+    /// The only currency added up (`account_currency`); `None`: as `planning::counts_in_sums`.
+    currency: Option<String>,
 }
 
 impl SumsScope {
@@ -2006,6 +2048,7 @@ impl SumsScope {
         Self {
             accounts: None,
             account_count,
+            currency: None,
         }
     }
 
@@ -2016,7 +2059,10 @@ impl SumsScope {
 
     /// Whether amounts in `currency` are added over the selection (#1049, #569).
     pub(crate) fn counts_currency(&self, currency: &str) -> bool {
-        crate::planning::counts_in_sums(self.account_count, currency)
+        match &self.currency {
+            Some(only) => currency.is_empty() || currency.eq_ignore_ascii_case(only),
+            None => crate::planning::counts_in_sums(self.account_count, currency),
+        }
     }
 
     /// Whether an account of any currency is in the scope.
@@ -2171,6 +2217,13 @@ struct PageSums {
     expense: i64,
     consumption: i64,
     investment: i64,
+    /// The currency of `net` (`net_currency`).
+    net_currency: String,
+    /// Currency per account, for bookings without one.
+    account_currencies: HashMap<i64, String>,
+    net: i64,
+    /// Net sum per other currency (#569).
+    net_others: std::collections::BTreeMap<String, i64>,
     flow: SelectionFlow,
 }
 
@@ -2191,6 +2244,22 @@ impl PageSums {
         self.flow.add(flow, share);
     }
 
+    /// The net sums keep every currency apart, also within one account: the sums of `add`
+    /// take whatever is booked on a single account (`planning::counts_in_sums`). A booking
+    /// without a currency is in its account's, also over several accounts.
+    fn add_net(&mut self, account_id: i64, currency: &str, share: i64) {
+        let currency = match (currency, self.account_currencies.get(&account_id)) {
+            ("", Some(own)) if !own.is_empty() => own,
+            ("", _) => "EUR",
+            _ => currency,
+        };
+        if currency.eq_ignore_ascii_case(&self.net_currency) {
+            self.net += share;
+        } else {
+            *self.net_others.entry(currency.to_uppercase()).or_default() += share;
+        }
+    }
+
     fn page(self, transactions: Vec<Booking>, total_count: u32) -> BookingPage {
         BookingPage {
             transactions,
@@ -2199,6 +2268,13 @@ impl PageSums {
             expense_cents: self.expense,
             consumption_cents: self.consumption,
             investment_cents: self.investment,
+            net_cents: self.net,
+            net_other_currencies: self
+                .net_others
+                .into_iter()
+                .filter(|(_, cents)| *cents != 0)
+                .map(|(currency, cents)| CurrencyAmount { currency, cents })
+                .collect(),
             flow: self.flow,
             running_balances: Vec::new(),
             day_balances: Vec::new(),
@@ -2613,7 +2689,11 @@ impl Vault {
         } else {
             Self::split_parts(db, &f)?
         };
-        let mut sums = PageSums::default();
+        let mut sums = PageSums {
+            net_currency: net_currency(db, filter)?,
+            account_currencies: account_currencies(db)?,
+            ..Default::default()
+        };
         let mut kept: Vec<(i64, String)> = Vec::new();
         // split bookings of which only some parts pass (`Booking::shown_cents`)
         let mut shown: HashMap<i64, i64> = HashMap::new();
@@ -2624,7 +2704,7 @@ impl Vault {
             let Some(class) = classes.get(&id) else {
                 return Ok(None);
             };
-            // Sums skip other currencies unless one account is selected (#1049),
+            // Sums skip other currencies (`SumsScope::counts_currency`, #1049),
             // and only accounts of the totals set (#337) contribute to the sums;
             let counts = scope.counts(account_id, &currency);
             let ours =
@@ -2637,6 +2717,9 @@ impl Vault {
                     kept_cents += share;
                     if counts {
                         sums.add(flow, share);
+                    }
+                    if scope.has(account_id) {
+                        sums.add_net(account_id, &currency, share);
                     }
                 }
             }) {
@@ -2717,7 +2800,11 @@ impl Vault {
             0 => usize::MAX,
             limit => start.saturating_add(limit as usize),
         };
-        let mut sums = PageSums::default();
+        let mut sums = PageSums {
+            net_currency: net_currency(db, filter)?,
+            account_currencies: account_currencies(db)?,
+            ..Default::default()
+        };
         let mut txs: Vec<Booking> = Vec::new();
         let mut total = 0usize;
         let scope = totals_set(db, filter)?;
@@ -2729,6 +2816,11 @@ impl Vault {
             if scope.counts(t.account_id, &t.currency) {
                 for e in parts {
                     sums.add(e.flow, e.share);
+                }
+            }
+            if scope.has(t.account_id) {
+                for e in parts {
+                    sums.add_net(t.account_id, &t.currency, e.share);
                 }
             }
             // Only the page is kept. `whole_days` adds the rest of its last day:
@@ -2752,13 +2844,66 @@ impl Vault {
     }
 }
 
-/// The accounts whose bookings enter the sums (#337). Behind `BookingFilter.respect_in_total`:
-/// every account for a proof context (the default). An explicit `account_ids`
-/// selection narrows the set — an empty result means "none" (zero sums),
-/// never "all accounts".
+/// The currency of the account if `filter` chooses exactly one: its sums hold nothing else (#569).
+/// `None` for several, and for a loan: it counts the instalments booked on other accounts,
+/// whatever their currency.
+fn account_currency(
+    db: &rusqlite::Connection,
+    filter: &BookingFilter,
+) -> Result<Option<String>, CoreError> {
+    use rusqlite::OptionalExtension;
+    let Some((id, rest)) = filter.account_ids.split_first() else {
+        return Ok(None);
+    };
+    // the same id twice is one account (`sum_account_count`)
+    if rest.iter().any(|other| other != id) {
+        return Ok(None);
+    }
+    Ok(db
+        .query_row(
+            "SELECT COALESCE(NULLIF(currency, ''), 'EUR') FROM accounts
+             WHERE id = ?1 AND kind <> 'loan'",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// The currency `BookingPage::net_cents` is in: the one of the account if exactly one is
+/// chosen, else EUR.
+fn net_currency(db: &rusqlite::Connection, filter: &BookingFilter) -> Result<String, CoreError> {
+    use rusqlite::OptionalExtension;
+    let currency: Option<String> = match filter.account_ids.split_first() {
+        // the same id twice is one account (`sum_account_count`)
+        Some((id, rest)) if rest.iter().all(|other| other == id) => db
+            .query_row("SELECT currency FROM accounts WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .optional()?,
+        _ => None,
+    };
+    Ok(currency
+        .filter(|c| !c.is_empty())
+        .unwrap_or_else(|| "EUR".into()))
+}
+
+fn account_currencies(db: &rusqlite::Connection) -> Result<HashMap<i64, String>, CoreError> {
+    let mut stmt = db.prepare_cached("SELECT id, currency FROM accounts")?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// The accounts whose bookings enter the sums (#337), and the currency of a single one.
+/// Behind `BookingFilter.respect_in_total`: every account for a proof context (the default).
+/// An explicit `account_ids` selection narrows the set — an empty result means "none" (zero
+/// sums), never "all accounts".
 fn totals_set(db: &rusqlite::Connection, filter: &BookingFilter) -> Result<SumsScope, CoreError> {
+    let currency = account_currency(db, filter)?;
     if !filter.respect_in_total {
-        return Ok(SumsScope::every_booking(filter.account_ids.len()));
+        return Ok(SumsScope {
+            currency,
+            ..SumsScope::every_booking(filter.account_ids.len())
+        });
     }
     let allowed = crate::user_groups::total_account_ids(db)?;
     let accounts = if filter.account_ids.is_empty() {
@@ -2770,6 +2915,7 @@ fn totals_set(db: &rusqlite::Connection, filter: &BookingFilter) -> Result<SumsS
     Ok(SumsScope {
         accounts: Some(accounts),
         account_count: filter.account_ids.len(),
+        currency,
     })
 }
 
@@ -2782,6 +2928,7 @@ pub(crate) fn sums_over_totals(
     Ok(SumsScope {
         accounts: Some(crate::user_groups::total_account_ids(db)?),
         account_count,
+        currency: None,
     })
 }
 
@@ -2896,7 +3043,7 @@ impl Vault {
         request: crate::export::BookingCsvRequest,
     ) -> Result<crate::export::BookingCsvFile, CoreError> {
         let db = self.db()?;
-        let parts_filtered = request.filter.category_id.is_some()
+        let parts_filtered = narrows_by_category(&request.filter)
             || request.filter.uncategorized_only
             || request.filter.scope != BookingScope::All
             || narrows_by_tags(&request.filter);
@@ -3003,6 +3150,7 @@ impl Vault {
         let narrowed = BookingFilter {
             account_ids: filter.account_ids,
             category_id: filter.category_id,
+            category_ids: filter.category_ids,
             include_subcategories: filter.include_subcategories,
             uncategorized_only: filter.uncategorized_only,
             scope: filter.scope,
@@ -4562,6 +4710,16 @@ mod own_transfer_tests {
             (filtered_b[0].income_cents, filtered_b[0].expense_cents),
             (0, -100_00)
         );
+        for (picked, expense) in [(vec![cat_b], -100_00), (vec![cat_a, cat_b], -150_00)] {
+            let several = BookingFilter {
+                category_ids: picked,
+                ..Default::default()
+            };
+            let shares = v
+                .booking_kpi_shares_for_filter(vec![ids[0]], several)
+                .unwrap();
+            assert_eq!(shares[0].expense_cents, expense);
+        }
 
         // Loan view (#2345): linking part A to a manual loan narrows the loan account's
         // KPI share to part A only (-50_00, not whole -150_00 including part B).
@@ -5310,6 +5468,12 @@ mod list_cache_tests {
             "{filter:?}"
         );
         assert_eq!(light.investment_cents, full.investment_cents, "{filter:?}");
+        let net = |p: &BookingPage| {
+            let others = p.net_other_currencies.iter();
+            let others: Vec<_> = others.map(|c| (c.currency.clone(), c.cents)).collect();
+            (p.net_cents, others)
+        };
+        assert_eq!(net(&light), net(&full), "{filter:?}");
         let flows = |p: &BookingPage| p.transactions.iter().map(|b| b.flow).collect::<Vec<_>>();
         assert_eq!(flows(&light), flows(&full), "{filter:?}");
         let shown = |p: &BookingPage| {
@@ -6198,6 +6362,19 @@ mod list_cache_tests {
         assert_eq!(v.count_transactions(mismatch_filter.clone()).unwrap(), 0);
         assert!(
             v.set_checked_for_filter(mismatch_filter.clone(), !b.checked)
+                .unwrap()
+                .is_empty()
+        );
+        // the same with `category_ids`
+        let several = BookingFilter {
+            category_id: None,
+            category_ids: vec![neutral],
+            ..mismatch_filter.clone()
+        };
+        same(&v, several.clone());
+        assert_eq!(v.count_transactions(several.clone()).unwrap(), 0);
+        assert!(
+            v.set_checked_for_filter(several, !b.checked)
                 .unwrap()
                 .is_empty()
         );

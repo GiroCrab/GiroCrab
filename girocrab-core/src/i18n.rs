@@ -197,7 +197,7 @@ fn default_name_en(de: &str) -> Option<&'static str> {
         "Einnahmen" => "Income",
         "Gehalt" => "Salary",
         "Zinsen & Dividenden" => "Interest & dividends",
-        "Erstattungen" => "Refunds",
+        "Erstattungen" => "Refunds", // vaults from before #3735
         "Sonstige Einnahmen" => "Other income",
         "Wohnen & Energie" => "Housing & utilities",
         "Miete" => "Rent",
@@ -256,6 +256,17 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Sicherheitskopie des Tresors nicht angelegt ({0})" => {
             "Safety copy of the vault not made ({0})"
+        }
+        "Tresor-Abgleich mit falscher Uhr: {0} vor" => "Vault sync with a wrong clock: {0} fast",
+        "Tresor-Abgleich mit falscher Uhr: {0} nach" => "Vault sync with a wrong clock: {0} slow",
+        "{0} Minuten" => "{0} minutes",
+        "{0} Stunden" => "{0} hours",
+        "{0} Tage" => "{0} days",
+        "Die Uhr dieses Geräts geht {0} vor. Beim Abgleich mit Ihren anderen Geräten können dadurch Änderungen verloren gehen. Stellen Sie Datum und Uhrzeit auf automatisch." => {
+            "This device's clock is {0} fast. Changes can get lost when syncing with your other devices. Set the date and time to automatic."
+        }
+        "Die Uhr dieses Geräts geht {0} nach. Beim Abgleich mit Ihren anderen Geräten können dadurch Änderungen verloren gehen. Stellen Sie Datum und Uhrzeit auf automatisch." => {
+            "This device's clock is {0} slow. Changes can get lost when syncing with your other devices. Set the date and time to automatic."
         }
         "Verbindung zum Tresor nach einem Absturz im Core wiederhergestellt" => {
             "Connection to the vault restored after a crash in the core"
@@ -699,6 +710,35 @@ fn english(de: &str) -> Option<&'static str> {
         "AirPlus Corporate Card: gebuchte Umsätze und verbrauchtes Limit. Anmeldung im Browserfenster mit SMS-TAN. Inoffizielle Portal-Schnittstelle; Änderungen und Einschränkungen durch Nutzungsbedingungen sind möglich. Vorgemerkte Umsätze und Abrechnungs-PDFs werden noch nicht übernommen." => {
             "AirPlus Corporate Card: booked transactions and used limit. Sign in in the browser window with an SMS TAN. Unofficial portal interface; subject to change and restrictions under the terms of use. Pending transactions and statement PDFs are not imported yet."
         }
+        "Commerzbank Firmenkartenportal: Unvollständige oder ungültige Portalantwort. Es wurden keine Daten übernommen." => {
+            "Commerzbank card portal: Incomplete or invalid portal response. No data was imported."
+        }
+        "Commerzbank Firmenkartenportal: Keine Karte mit Umsatzliste gefunden. Bitte im Portal anmelden und die Startseite mit der Karte öffnen." => {
+            "Commerzbank card portal: No card with a transaction list found. Please sign in to the portal and open the home page showing the card."
+        }
+        "Commerzbank Firmenkartenportal: Die Umsätze der Karte {0} konnten nicht gelesen werden, sie wurde übersprungen." => {
+            "Commerzbank card portal: The transactions of card {0} could not be read; the card was skipped."
+        }
+        "Commerzbank Firmenkartenportal: Das Portal hat für die Karte {0} nur einen kürzeren Zeitraum geliefert. Ältere Umsätze können fehlen." => {
+            "Commerzbank card portal: The portal returned only a shorter period for card {0}. Older transactions may be missing."
+        }
+        "Commerzbank Firmenkartenportal: Umsätze der Karte {0} wurden zurückgestellt, weil eine andere Karte nicht gelesen werden konnte." => {
+            "Commerzbank card portal: Transactions of card {0} were held back because another card could not be read."
+        }
+        "Commerzbank Firmenkartenportal: Umsätze mit Buchungsdatum, aber unbekanntem Status wurden nicht übernommen. Bitte im Portal prüfen." => {
+            "Commerzbank card portal: Transactions with a booking date but an unknown status were not imported. Please check them in the portal."
+        }
+        "Commerzbank Firmenkarte" => "Commerzbank corporate card",
+        "Auslandseinsatzentgelt zu {0}" => "Foreign transaction fee for {0}",
+        "Bitte im Commerzbank-Firmenkartenportal im Browserfenster anmelden und die Umsätze abrufen." => {
+            "Please sign in to the Commerzbank card portal in the browser window and fetch your transactions."
+        }
+        "Bitte im Commerzbank-Firmenkartenportal im Browserfenster abrufen." => {
+            "Please fetch your data in the Commerzbank card portal browser window."
+        }
+        "Commerzbank Business Card und Corporate Card: gebuchte Umsätze, Auslandseinsatzentgelte und verbrauchtes Limit aus dem Firmenkartenportal. Anmeldung im Browserfenster. Inoffizielle Portal-Schnittstelle; Änderungen und Einschränkungen durch Nutzungsbedingungen sind möglich. Vorgemerkte Umsätze und Abrechnungs-PDFs werden noch nicht übernommen." => {
+            "Commerzbank Business Card and Corporate Card: booked transactions, foreign transaction fees and used limit from the card portal (Firmenkartenportal). Sign in in the browser window. Unofficial portal interface; subject to change and restrictions under the terms of use. Pending transactions and statement PDFs are not imported yet."
+        }
         "Schwäbisch Hall: Unvollständige oder ungültige Portalantwort. Es wurden keine Daten übernommen." => {
             "Schwäbisch Hall: Incomplete or invalid portal response. No data was imported."
         }
@@ -710,6 +750,45 @@ fn english(de: &str) -> Option<&'static str> {
         "Login-Formular der Bank nicht gefunden" => "Bank login form not found",
         "PIN-Schritt des Logins nicht gefunden" => "PIN step of the login not found",
         "Legitimations-Formular nicht gefunden" => "Credentials form not found",
+        "Die TAN wurde nicht akzeptiert. Bitte den Abruf erneut starten." => {
+            "The TAN was not accepted. Please fetch again."
+        }
+        "Dieses TAN-Verfahren wird nicht unterstützt. Bitte im Online-Banking der Sparkasse chipTAN QR wählen." => {
+            "This TAN method is not supported. Please select chipTAN QR in the Sparkasse online banking."
+        }
+        "Geben Sie die vom TAN-Generator angezeigte TAN ein." => {
+            "Enter the TAN shown by the TAN generator."
+        }
+        "Scannen Sie den QR-Code mit dem TAN-Generator und geben Sie die angezeigte TAN ein." => {
+            "Scan the QR code with the TAN generator and enter the TAN shown."
+        }
+        "Scannen Sie den QR-Code mit dem TAN-Generator, bestätigen Sie den Startcode {0} mit OK und geben Sie die TAN ein." => {
+            "Scan the QR code with the TAN generator, confirm start code {0} with OK and enter the TAN."
+        }
+        "Geben Sie den Startcode {0} in den TAN-Generator ein, bestätigen Sie mit OK und tragen Sie die angezeigte TAN ein." => {
+            "Enter start code {0} into the TAN generator, confirm with OK and type in the TAN shown."
+        }
+        "Karte: ******{0}" => "Card: ******{0}",
+        "Freigabe erhalten. Das Postfach wird geladen …" => {
+            "Approval received. Loading the mailbox …"
+        }
+        "Das Postfach wird geladen …" => "Loading the mailbox …",
+        "1 Dokument geladen, es war schon vorhanden." => {
+            "1 document downloaded, it was already stored."
+        }
+        "{0} Dokumente geladen, alle waren schon vorhanden." => {
+            "{0} documents downloaded, all of them were already stored."
+        }
+        "1 Dokument aus dem Postfach geladen." => "1 document downloaded from the mailbox.",
+        "{0} Dokumente aus dem Postfach konnten nicht gespeichert werden." => {
+            "{0} documents from the mailbox could not be saved."
+        }
+        "{0} Dokumente aus dem Postfach geladen." => "{0} documents downloaded from the mailbox.",
+        "Keine neuen Dokumente im Sparkassen-Postfach." => {
+            "No new documents in the Sparkasse mailbox."
+        }
+        "Sparkassen-Postfach wird geladen" => "Loading the Sparkasse mailbox",
+        "Die Postfach-Dokumente wurden ausgelassen." => "The mailbox documents were skipped.",
         "Die pushTAN-Freigabe ist abgelaufen." => "The pushTAN confirmation has expired.",
         "Die pushTAN-Freigabe wurde abgelehnt oder abgebrochen ({0})." => {
             "The pushTAN confirmation was rejected or cancelled ({0})."
@@ -750,8 +829,8 @@ fn english(de: &str) -> Option<&'static str> {
         "Die Freigabe für das Sparkassen-Postfach wurde übersprungen." => {
             "Confirmation for the Sparkasse mailbox was skipped."
         }
-        "Für das Sparkassen-Postfach ist eine pushTAN-Freigabe erforderlich – bitte Kontoauszüge manuell abrufen." => {
-            "A pushTAN confirmation is required for the Sparkasse mailbox – please fetch statements manually."
+        "Für das Sparkassen-Postfach ist eine TAN-Freigabe erforderlich – bitte Kontoauszüge manuell abrufen." => {
+            "A TAN approval is required for the Sparkasse mailbox – please fetch statements manually."
         }
         "Unerwartete Antwort der Sparkasse (HTTP {0})." => {
             "Unexpected response from Sparkasse (HTTP {0})."
@@ -3289,11 +3368,14 @@ fn english(de: &str) -> Option<&'static str> {
         "Der Status eines Mandats hat sich geändert. Bitte die Auswahl prüfen." => {
             "The status of a mandate has changed. Please check your selection."
         }
-        "Die Bank kann den Einzug trotzdem angenommen haben. Bitte dort prüfen, bevor Sie ihn erneut einreichen." => {
-            "The bank may have accepted the collection anyway. Please check there before you submit it again."
-        }
         "GiroCrab konnte sich diesen Einzug nicht merken: „Einzug vorbereiten“ warnt vor diesen Mandaten nicht." => {
             "GiroCrab could not remember this collection: preparing the next one will not warn about these mandates."
+        }
+        "Der Einzug wurde nicht an die Bank gesendet: GiroCrab konnte ihn nicht vormerken." => {
+            "The collection was not sent to the bank: GiroCrab could not note it."
+        }
+        "Die TAN wurde nicht an die Bank gesendet, ohne sie führt die Bank den Einzug nicht aus. GiroCrab konnte ihn nicht vormerken." => {
+            "The TAN was not sent to the bank, and without it the bank does not execute the collection. GiroCrab could not note it."
         }
         "Die Bank hat den Einzug bereits angenommen." => {
             "The bank has already accepted the collection."

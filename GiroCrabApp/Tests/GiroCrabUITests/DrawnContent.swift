@@ -95,8 +95,8 @@ struct PlainDisclosureGroupStyle: DisclosureGroupStyle {
 /// A colour that stands for content in a test. The smudge of `.sensitive()` has none.
 enum MarkerColor {
     static let red = Color(red: 1, green: 0, blue: 0)
-    /// Chromatic pixels, the marker red, or ink denser than the mask.
-    case any, markerRed, opaqueInk
+    /// Chromatic pixels, the marker red, ink denser than the mask, or a chart's colour on a tinted background.
+    case any, markerRed, opaqueInk, vivid
 
     func matches(_ r: Int, _ g: Int, _ b: Int, _ alpha: Int) -> Bool {
         switch self {
@@ -104,6 +104,7 @@ enum MarkerColor {
         // The redaction gradient peaks at 60% opacity on a transparent surface.
         case .opaqueInk: alpha > 170
         case .markerRed: r - max(g, b) > 200
+        case .vivid: max(r, g, b) - min(r, g, b) > 90
         }
     }
 }

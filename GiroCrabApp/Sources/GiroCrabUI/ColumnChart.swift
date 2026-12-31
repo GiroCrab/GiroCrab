@@ -15,8 +15,14 @@ enum ColumnChart {
     /// Room above the highest column for its amount.
     static let sumRoom: CGFloat = 18
 
-    /// The least height with room for two lines below the columns; less leaves out „bis heute“.
+    /// The least height with room for two lines below the columns; less leaves out „laufend“.
     static func leastHeight(_ textScale: CGFloat) -> CGFloat { 56 + 28 * textScale }
+
+    /// The height on the iPhone and iPad. `least` is meant for the standard text size: larger names (two lines and the gap above
+    /// them) come on top, so that the columns keep their height.
+    static func height(area: CGFloat, least: CGFloat, textScale: CGFloat) -> CGFloat {
+        max(area, leastHeight(textScale), least > 0 ? least + 35 * max(0, textScale - 1) : 0)
+    }
 
     /// Whether amounts above the columns, and with `sides` 2 also below them, leave the columns enough height beside two lines of names.
     static func hasRoomForSums(height: CGFloat, sides: CGFloat, textScale: CGFloat) -> Bool {
@@ -102,7 +108,7 @@ struct ColumnSum: View {
     }
 }
 
-/// The period under a column; the running one says that it is not over.
+/// The period under a column; the running one says that it is not over. Not „bis heute“: bookings dated later in it count too.
 struct ColumnLabel: View {
     let title: String
     var isRunning = false
@@ -110,7 +116,7 @@ struct ColumnLabel: View {
     var body: some View {
         VStack(spacing: 0) {
             Text(verbatim: title).foregroundStyle(Theme.secondary)
-            if isRunning { Text("bis heute").foregroundStyle(Theme.tertiary) }
+            if isRunning { Text("laufend").foregroundStyle(Theme.tertiary) }
         }
         .appFont(.caption2)
         .fixedSize()
@@ -135,20 +141,22 @@ struct ColumnLegendItem<Name: View>: View {
 /// The height of a column chart without its legend. On the iPhone and iPad it grows with the text, so that the names below do
 /// not take the place of the columns; on the Mac the window decides (`ChartArea`).
 private struct ColumnChartHeight: ViewModifier {
+    let least: CGFloat
     @Environment(\.chartAreaHeight) private var chartAreaHeight
     @ScaledMetric(relativeTo: .caption2) private var textScale = 1.0
 
     func body(content: Content) -> some View {
         #if os(iOS)
-        content.frame(height: max(chartAreaHeight, ColumnChart.leastHeight(textScale)))
+        content.frame(height: ColumnChart.height(area: chartAreaHeight, least: least, textScale: textScale))
         #else
-        content.frame(height: chartAreaHeight)
+        content.frame(height: max(chartAreaHeight, least))
         #endif
     }
 }
 
 extension View {
-    func columnChartHeight() -> some View { modifier(ColumnChartHeight()) }
+    /// `least`: for a chart that scrolls with the list and does not have to leave it room.
+    func columnChartHeight(least: CGFloat = 0) -> some View { modifier(ColumnChartHeight(least: least)) }
 
     /// The look of a card at the pointer.
     func hoverCard() -> some View {

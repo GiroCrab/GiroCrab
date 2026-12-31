@@ -265,20 +265,24 @@ abgeleitet von den [Ausschüttungen](docs/AUSSCHUETTUNGEN_UI.md):
 - **Form:** 66 % der Breite eines Zeitraums, unten gerade, am freien Ende 3 pt gerundet. In einer gestapelten Säule ist nur
   das oberste Stück gerundet.
 - **Skala:** rechts, mit Währung und gestrichelten Hilfslinien (`DistributionChart.axis`). Reicht die Höhe
-  dafür nicht (große Schrift, Beträge an niedrigen Säulen), nennt sie nur 0 und einen runden Betrag. Keine senkrechten Linien außer am Jahresanfang.
+  dafür nicht (große Schrift, Beträge an niedrigen Säulen), nennt sie nur 0 und einen runden Betrag. Senkrechte Linien nur am
+  Jahreswechsel, wenn die Zeiträume kürzer als ein Jahr sind.
 - **Beträge** über den Säulen, wenn alle Platz haben, sonst keiner.
-- **Zeitraum** darunter, der laufende mit „bis heute“. Reicht die Breite nicht, steht nur jeder zweite, dritte … Name. Beginnen
+- **Zeitraum** darunter, der laufende mit „laufend“. Reicht die Breite nicht, steht nur jeder zweite, dritte … Name. Beginnen
   dabei mindestens zwei Jahre, stehen stattdessen die Jahre rechts einer gestrichelten Linie am Jahresanfang. Reicht die Höhe
-  nicht, entfallen „bis heute“ und die Beträge.
-- **Höhe:** `.columnChartHeight()`, ohne die Legende. Auf iPhone und iPad wächst sie mit der Schriftgröße.
-- **Legende** darüber, ab zwei Farben.
+  nicht, entfallen „laufend“ und die Beträge.
+- **Höhe:** `.columnChartHeight()`, ohne die Legende, mit `least:` nie niedriger (Cashflow, der mit der Liste scrollt). Auf iPhone und iPad wächst sie mit der Schriftgröße.
+- **Legende** darüber, ab zwei Farben. Bei den Sparplänen nennt die Karte am Zeiger die Pläne, die Farben erklärt die Karte
+  „Anteil an der Sparrate“ darunter.
 - **Hervorheben:** Die übrigen Zeiträume verblassen auf 40 %, eine Karte am Zeiger nennt die Beträge (`.columnCard`), auf iPhone
-  und iPad nach einem Tipp. Ein Zeitraum ohne Säule hat keine Karte.
+  und iPad nach einem Tipp. Ein Zeitraum ohne Säule hat keine Karte. Öffnet ein Klick oder Tipp etwas (`tap`), verblasst auch die
+  andere Säule des Zeitraums, auf iPhone und iPad kommt nach einem Tipp keine Karte, und VoiceOver bietet jede Säule als Aktion an.
 - **VoiceOver** liest jeden Zeitraum mit den Namen und Beträgen seiner Stücke.
 
 Swift Charts liefert nur Skala und Namen, die Säulen malt ein `Canvas` in einem Zug. Der Mauszeiger ändert nur Hervorhebung und
-Karte (`ColumnPointer`), nie das Diagramm. Bisher nutzt es „Konsum vs. Investition“. Cashflow, Sparpläne, Kategorie-Summen,
-Kontostand und Ausschüttungen zeichnen ihre Säulen noch selbst.
+Karte (`ColumnPointer`), nie das Diagramm. Bisher nutzen es „Konsum vs. Investition“, die Sparpläne eines Depots und der
+Cashflow. Beim Cashflow hebt der Zeiger nur die nächste Säule hervor, ein Klick oder Tipp öffnet ihre Buchungen.
+Kategorie-Summen, Kontostand und Ausschüttungen zeichnen ihre Säulen noch selbst.
 
 ### Kreisdiagramme
 

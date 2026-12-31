@@ -175,7 +175,8 @@ impl Vault {
     }
 
     /// Right before `d` leaves for the bank: refuses if a mandate is gone or has a collection, certain
-    /// or unclear, that was not known when the order was started.
+    /// or unclear, that was not known when the order was started, or if it would no longer give the
+    /// collection that is about to leave (another debtor, IBAN or creditor ID, not active any more).
     pub(crate) fn ensure_collections_unchanged(&self, d: &DebitSubmission) -> CoreResult<()> {
         let now = self.collection_status(d.mandate_ids.iter().copied())?;
         let same = d.mandate_ids.iter().all(|id| {
@@ -187,23 +188,43 @@ impl Vault {
                     .iter()
                     .all(|due| known.open.contains_key(due))
         });
-        if same {
-            return Ok(());
-        }
         // not `invalid`: nothing was entered wrongly
-        Err(CoreError::BankingBlocked {
-            message: tr("Der Status eines Mandats hat sich geändert. Bitte die Auswahl prüfen.")
-                .into(),
-        })
+        let changed = |message: &str| {
+            Err(CoreError::BankingBlocked {
+                message: message.into(),
+            })
+        };
+        if !same {
+            return changed(tr(
+                "Der Status eines Mandats hat sich geändert. Bitte die Auswahl prüfen.",
+            ));
+        }
+        let mut still_right = d.mandate_ids.len() == d.job.collections.len();
+        for (id, collection) in d.mandate_ids.iter().zip(&d.job.collections) {
+            still_right &= match self.mandate(*id)? {
+                Some(m) => {
+                    m.still_gives(collection, &d.job)
+                        && self.creditor_id(m.account_id)? == d.job.creditor_id
+                }
+                None => false,
+            };
+        }
+        if !still_right {
+            return changed(tr(
+                "Die Mandate haben sich seit dem Erzeugen der Dateien geändert. Bitte die Dateien neu erzeugen.",
+            ));
+        }
+        Ok(())
     }
 
-    /// Before `d`, or its TAN, leaves for the bank.
+    /// Before `d`, or its TAN, leaves for the bank, and at each question about its approval: writes only what is missing.
     pub(crate) fn record_sending_debit(&self, d: &DebitSubmission) -> CoreResult<()> {
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
         for id in &d.mandate_ids {
             tx.execute(
-                "INSERT OR REPLACE INTO main.settings(key, value) VALUES ('mandate.sending.' || ?1, ?2)",
+                "INSERT INTO main.settings(key, value) VALUES ('mandate.sending.' || ?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE value <> excluded.value",
                 params![id, d.job.collection_date],
             )?;
         }

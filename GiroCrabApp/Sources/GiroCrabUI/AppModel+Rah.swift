@@ -31,6 +31,7 @@ extension AppModel {
     }
 
     func addRah10Connection(bytes: Data, password: String, name: String, bankKeys: [Rah10BankKeyCandidate], expected: [String], completion: @escaping (Bool) -> Void) {
+        if let refusal = Self.ownVaultRefusal { showOwnVaultRefusal(refusal); completion(false); return }
         // taken now: adding may wait for the policy, after the assistant closed
         let history = newLoginHistory
         withFreshBankingPolicy { [self] in

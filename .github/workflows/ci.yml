@@ -298,6 +298,8 @@ jobs:
         run: scripts/lint-fonts.sh
       - name: No macOS-only APIs outside #if os(macOS) (iOS build)
         run: scripts/lint-ios-compat.sh
+      - name: Privacy manifest declares the Apple API categories the app uses
+        run: scripts/lint-privacy-manifest.sh
       - name: No third-party software brands in user-visible texts
         run: scripts/lint-brand-names.sh
       - name: Linux version (Cargo.toml, Cargo.lock, metainfo) follows the workspace version
@@ -560,11 +562,12 @@ jobs:
       - name: Build SwiftUI app and tests
         if: needs.changes.outputs.swift == 'true'
         run: cd GiroCrabApp && swift build --build-tests
-      # Usually about 7 min. Over the limit a change made the tests slower (#3773 doubled the
-      # time unnoticed) or a test hangs: find the cause before raising it.
+      # 31 Dec 2026: 13 to 15 min on GitHub's Macs, 11 to 12 on the Mac mini; 7 min of it is the serial
+      # phase, most of that `BookingListScrollTests`. Over the limit a change made the tests slower
+      # (#3773 doubled the time unnoticed) or a test hangs: find the cause before raising it.
       - name: Run Swift tests (parallel + serial-defaults)
         if: needs.changes.outputs.swift == 'true'
-        timeout-minutes: 15
+        timeout-minutes: 20
         run: scripts/swift-test-split.sh
 
   # ---------------------------------------------------------------------------------------

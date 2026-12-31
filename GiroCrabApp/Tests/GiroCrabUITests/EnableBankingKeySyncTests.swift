@@ -75,6 +75,34 @@ final class EnableBankingKeySyncTests: XCTestCase {
         XCTAssertTrue(store.saved.isEmpty)
     }
 
+    /// Neither does the empty vault of a `--fresh-vault` run, which is no demo.
+    @MainActor
+    func testFreshVaultRunNeverUploads() async {
+        // both stores: nothing here may reach the real iCloud Keychain
+        final class Recorder: EnableBankingKeyStore, EnableBankingLoginStore {
+            var used = false
+            func load() -> EnableBankingApp? { used = true; return nil }
+            func save(_ app: EnableBankingApp) throws { used = true }
+            func loadApp(id: String) -> EnableBankingApp? { used = true; return nil }
+            func saveApp(_ app: EnableBankingApp) throws { used = true }
+            func loadLogins() -> [String: String]? { used = true; return [:] }
+            func saveLogin(syncKey: String, applicationID: String) throws { used = true }
+        }
+        let options = LaunchOptions(arguments: ["--fresh-vault"], environment: [:])
+        let model = AppModel(options: options), store = Recorder()
+        XCTAssertFalse(model.isDemo)
+        (model.enableBankingKeyStore, model.enableBankingLoginStore) = (store, store)
+        let wasOn = VaultKeyManager.shared.syncViaICloudKeychain
+        VaultKeyManager.shared.syncViaICloudKeychain = true // only now: opening the vault looks into the store as well
+        VaultKeyManager.launchOptions = options
+        defer { VaultKeyManager.shared.syncViaICloudKeychain = wasOn; VaultKeyManager.launchOptions = .current }
+        model.saveSetting("enablebanking.application_id", "app-1")
+        model.saveSetting("enablebanking.private_key_pem", "KEY-A")
+        model.syncEnableBankingLogins(.open)
+        await model.enableBankingLoginTask?.value
+        XCTAssertFalse(store.used)
+    }
+
     func testWhitespaceDoesNotTriggerAdopt() {
         let padded = EnableBankingApp(applicationID: " app-1 ", pem: "KEY-A\n")
         XCTAssertEqual(EnableBankingKeySync.reconcile(vault: a, store: padded), .none)

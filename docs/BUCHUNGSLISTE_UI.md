@@ -48,6 +48,13 @@ Wechsel des Zeitraums stehen, damit man weiterblättern kann.
 
 Voreinstellung ist Schiefer · Akzent; Auswahl und Migration alter Installationen: `docs/KOPFBAND_UI.md`.
 
+## Tastatur (macOS)
+
+⌘A wählt alle Buchungen der Liste, ⌘C kopiert die gewählte Buchung (`BookingListCommands`). Beide Befehle hängen an der
+geteilten Ansicht des Fensters, nicht an der Liste: Eine Liste, die wieder erscheint (nach „Vermögen“ oder einem Depot),
+bekommt den Tastaturfokus an anderer Stelle, und ein Befehl an der Liste selbst wäre dann nicht mehr erreichbar.
+Ohne kopierbare Buchung bleibt die Zwischenablage unverändert.
+
 ## Tagesüberschrift (`DayHeader`)
 
 | Element | Inhalt |

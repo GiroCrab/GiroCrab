@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Card
@@ -19,6 +21,8 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -62,6 +66,8 @@ fun DocumentsScreen(
     modifier: Modifier = Modifier,
     onBack: (() -> Unit)? = null,
     onImport: () -> Unit = {},
+    /** 4.1: export visible/all documents into a SAF folder, optionally under an account subfolder. */
+    onExport: (List<Long>, String) -> Unit = { _, _ -> },
     onLinkDocuments: (List<Long>, Long) -> Unit = { _, _ -> },
     onUnlinkDocuments: (List<Long>) -> Unit = {},
     onSetAccount: (List<Long>, Long?) -> Unit = { _, _ -> },
@@ -145,6 +151,12 @@ fun DocumentsScreen(
     val connectionLabel = connections.firstOrNull { it.id == connectionId }
         ?.let { connectionLabel(it, masked) }
         ?: "Alle Verbindungen"
+    val exportFiltered = scope != DocumentScope.All || search.isNotBlank() ||
+        accountId != null || connectionId != null || unlinkedOnly || unseenOnly
+    val exportIds = if (exportFiltered) visible.map { it.id } else emptyList()
+    val exportSubfolder = if (masked) "" else {
+        accounts.firstOrNull { it.id.toLongOrNull() == accountId }?.name.orEmpty()
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize().testTag("documents-list"),
@@ -165,6 +177,11 @@ fun DocumentsScreen(
                     onClick = onMarkAllSeen,
                     enabled = state.unseenDocuments > 0,
                 ) { Text("Alle als gelesen") }
+                IconButton(
+                    onClick = { onExport(exportIds, exportSubfolder) },
+                    enabled = !masked && visible.isNotEmpty(),
+                    modifier = Modifier.testTag("document-export"),
+                ) { Icon(Icons.Default.FileDownload, contentDescription = "Belege exportieren") }
             }
         }
 

@@ -213,6 +213,42 @@ final class PortalFillLoginTests: XCTestCase {
         XCTAssertEqual(pw, "fiktiv-pw")
     }
 
+    // Commerzbank cards: the code of the second factor is asked for on the sign-in address
+    func testSignInPathNeverFillsCodeFields() async throws {
+        let form = "<form><input id='user' name='username'><input id='pw' type='password'></form>"
+        let code = "<form><input name='username'>" + String(repeating: "<input type='password' maxlength='1'>", count: 6) + "</form>"
+        for (html, path, expected) in [(form, "/login-business", true), (form, "/other", false), (code, "/login-business", false),
+                                       ("<form><input name='username'><input type='password' maxlength='1'></form>", "/login-business", false),
+                                       ("<form><input name='username'><input type='password' maxlength='6'></form>", "/login-business", false),
+                                       ("<form><input name='username'><input type='password' autocomplete='one-time-code'></form>", "/login-business", false),
+                                       ("<form><input type='password'></form>", "/login-business", false)] {
+            try await withBrowser(html: html, path: path) { browser in
+                let filled = await browser.fillLogin(user: "fiktiv", password: "fiktiv-pw", signInPath: "/login-business")
+                XCTAssertEqual(filled, expected, html)
+                let typed = try await browser.webView.evaluateJavaScript(
+                    "Array.from(document.querySelectorAll('input')).some(i => i.value !== '')") as? Bool
+                XCTAssertEqual(typed, expected, html)
+                let password = try await browser.webView.evaluateJavaScript(
+                    "Array.from(document.querySelectorAll('input[type=password]')).map(i => i.value).join('')") as? String
+                XCTAssertEqual(password, expected ? "fiktiv-pw" : "", html)
+            }
+        }
+    }
+
+    func testSignInFormIsCheckedAgainAfterTheUsernameEvents() async throws {
+        // the field becomes a code field, or a text field next to a new password field
+        for change in ["pw.maxLength = 1", "pw.type = 'text'; pw.insertAdjacentHTML('afterend', '<input type=password>')"] {
+            try await withBrowser(html: """
+            <form><input name="username" oninput="const pw = document.getElementById('pw'); \(change)"><input id="pw" type="password"></form>
+            """, path: "/login-business") { browser in
+                let filled = await browser.fillLogin(user: "fiktiv", password: "fiktiv-pw", signInPath: "/login-business")
+                XCTAssertFalse(filled, change)
+                let password = try await browser.webView.evaluateJavaScript("document.getElementById('pw').value") as? String
+                XCTAssertEqual(password, "", change)
+            }
+        }
+    }
+
     func testTypedPasswordIsNotOverwritten() async throws {
         presetPassword = "selbst-getippt"
         let (ok, user, pw) = try await fill(existingUser: "")
