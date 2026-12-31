@@ -711,6 +711,12 @@ extension AppModel {
         let over = run.isFinished
         let idle = over && syncingConnectionID == nil
         guard run.retry(id) else { return }
+        // Like "Alle abrufen", a run does not start over a request for statements, the Postbox or one account that
+        // waits: it would fetch that login whole. This one comes after it, outside the run.
+        if over, syncQueue.contains(where: { queuedSyncTargets[$0.id]?.contains { $0 != SyncTargets() } == true }) {
+            requestFullSync(c)
+            return
+        }
         // logins asked for outside the run (waitsForBankDialog) come with it
         if over { syncQueue.removeAll { $0.id == id || !run.add($0.id, name: $0.displayName) } }
         syncRun = run
@@ -951,10 +957,11 @@ extension AppModel {
         quietSyncConnectionID == connection.id ? nil : account(accountID, of: connection)
     }
 
-    func startSync(_ connection: BankConnection, secret: String) {
+    func startSync(_ connection: BankConnection, secret: String, targets: SyncTargets? = nil) {
         // while a fetch runs those in the model are that one's
-        guard let vault, !refusesFetch(connection),
-              !waitsForBankDialog(connection, syncingConnectionID == nil ? syncTargets : SyncTargets()) else { return }
+        let asked = targets ?? (syncingConnectionID == nil ? syncTargets : SyncTargets())
+        guard let vault, !refusesFetch(connection), !waitsForBankDialog(connection, asked) else { return }
+        syncTargets = asked
         if connection.connector == .advanzia, !isDemo, !Self.isMagicDemoLogin(connection.loginName) {
             startAdvanzia(connection); return
         }
@@ -1479,9 +1486,10 @@ extension AppModel {
             resumeAfterScheduledSync()
             return
         }
+        let asked = syncTargets  // what a retry and the prompts below keep to
         statementsAccountID = nil
         postboxConnectionID = nil
-        // syncAccountID stays: the retry and the prompts below keep to the account
+        defer { if promptedLogin != nil { syncTargets = asked } }
         syncingConnectionIDBeforeError = syncingConnectionID
         endFetchPrompt()
         activeSession = nil
@@ -1517,7 +1525,7 @@ extension AppModel {
            let conn = connections.first(where: { $0.id == syncingConnectionIDBeforeError }) {
             syncRun?.fail(conn.id, message: describe(error))
             // without the PIN: the window may keep these until "Fertig"; a retry asks for it the normal way
-            let alternatives = productIDAlternatives(for: conn, error: error, secret: nil)
+            let alternatives = productIDAlternatives(for: conn, error: error, secret: nil, targets: SyncTargets())
             syncRunActions[conn.id] = alternatives.isEmpty ? nil : alternatives
             syncNextInQueue()
             return
@@ -1539,7 +1547,7 @@ extension AppModel {
             // Never a setup form for the optional FinTS registration: it would be an empty,
             // seemingly mandatory field. Fall back to GiroCrab's registration (once), else offer the own ID.
             if let vault, recoverFromMissingProductID(vault) {
-                requestSync(conn)
+                requestSync(conn, targets: asked)
                 return
             }
             if syncRunActive {
@@ -1567,13 +1575,12 @@ extension AppModel {
             return
         }
         if let conn = connections.first(where: { $0.id == syncingConnectionIDBeforeError }) {
-            let asked = syncTargets  // another fetch may run by then
             showSingleSyncError(String(localized: "Abruf von „\(conn.displayName)“ fehlgeschlagen"), describe(error)) { [weak self] in
                 guard let self else { return }
                 guard let c = self.connections.first(where: { $0.id == conn.id }) else { return self.resumeAfterScheduledSync() }
                 self.requestSync(c, targets: asked)
             }
-            errorAlternatives = productIDAlternatives(for: conn, error: error, secret: retrySecret)
+            errorAlternatives = productIDAlternatives(for: conn, error: error, secret: retrySecret, targets: asked)
         } else {
             showSingleSyncError(String(localized: "Abruf fehlgeschlagen"), describe(error))
         }

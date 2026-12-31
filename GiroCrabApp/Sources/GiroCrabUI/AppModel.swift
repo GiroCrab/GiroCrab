@@ -1160,8 +1160,8 @@ public final class AppModel {
     @ObservationIgnored var errorAlternatives: [(title: String, action: @MainActor () -> Void)] = []
 
     // MARK: FinTS product registration (GiroCrab's own vs. the user's)
-    /// This build carries GiroCrab's own registration (release builds only).
-    let fintsBuiltinAvailable = fintsBuiltinProductIdAvailable()
+    /// This build carries GiroCrab's own registration (release builds only). Changed by tests only.
+    var fintsBuiltinAvailable = fintsBuiltinProductIdAvailable()
     /// Stored choice: "builtin", "own" or "" (not decided yet).
     var fintsProductIDMode = ""
     /// Registration that would be sent now: "builtin", "own" or "" (none).

@@ -462,18 +462,80 @@ final class RequestsAwaitingPolicyTests: XCTestCase {
         XCTAssertTrue(model.syncingConnectionID == nil && model.syncQueue.isEmpty)
     }
 
-    /// "Erneut versuchen" of one account while another login is fetched: it waits, and stays this account.
-    func testARetryThatWaitsKeepsItsAccount() async throws {
-        model.requestSyncAccount(account)
-        XCTAssertEqual(runningFetch, clicks[2].fetch)
-        model.finishSync(error: CoreError.Network(message: "test"))
-        let retry = try XCTUnwrap(model.errorRetry)
-        model.errorMessage = nil
-        model.requestFullSync(postboxLogin)
-        retry()
-        XCTAssertEqual(model.syncQueue.map(\.id), [login.id])
+    /// "Erneut versuchen" fetches the same again, at once and behind another login. So does the answer to what the bank
+    /// asked for instead of the fetch.
+    func testARetryFetchesTheSameAgain() async throws {
+        for (what, click, fetch) in clicks {
+            for waits in [false, true] {
+                click()
+                XCTAssertEqual(runningFetch, fetch, what)
+                model.finishSync(error: CoreError.Network(message: "test"))
+                XCTAssertNil(model.statementsAccountID, "its button is on again (\(what))")
+                let retry = try XCTUnwrap(model.errorRetry)
+                model.errorMessage = nil
+                if waits { model.requestFullSync(scheduled) }
+                retry()
+                if waits {
+                    XCTAssertEqual(model.syncQueue.map(\.id), [fetch.login], what)
+                    end()
+                }
+                XCTAssertEqual(runningFetch, fetch, "\(what), waits: \(waits)")
+                end()
+            }
+
+            click()
+            model.finishSync(error: CoreError.MissingSetting(key: "test"))
+            model.completeSetup(try XCTUnwrap(model.setupRequest), values: [:])
+            XCTAssertEqual(runningFetch, fetch, "\(what), setup")
+            end()
+        }
+    }
+
+    /// The same for "Mit GiroCrab-Registrierung erneut versuchen", with and without the PIN of the failed attempt.
+    func testARetryWithTheOtherRegistrationFetchesTheSameAgain() throws {
+        model.fintsBuiltinAvailable = true
+        for secret in [nil, "12345"] {
+            model.fintsProductIDSource = "own"
+            clicks[1].click()
+            model.failedSyncSecret = secret
+            model.finishSync(error: CoreError.Bank(code: "9078", message: "test"))
+            let retry = try XCTUnwrap(model.errorAlternatives.last)
+            XCTAssertEqual(retry.title, String(localized: "Mit GiroCrab-Registrierung erneut versuchen"))
+            model.errorMessage = nil
+            retry.action()
+            XCTAssertEqual(runningFetch, clicks[1].fetch, "PIN: \(secret != nil)")
+            end()
+        }
+        // without an own ID the app takes GiroCrab's by itself
+        model.fintsProductIDMode = "own"
+        clicks[1].click()
+        model.finishSync(error: CoreError.MissingSetting(key: "fints.product_id"))
+        XCTAssertEqual(runningFetch, clicks[1].fetch, "by itself")
         end()
-        XCTAssertEqual(runningFetch, clicks[2].fetch)
+    }
+
+    /// "Erneut versuchen" in the window of a finished run while a request for less than a login waits: the run does not
+    /// take that one along as a whole login. The retried login comes after it, and a notice says so.
+    func testARetryInTheWindowLeavesARequestThatWaitsAsItIs() async throws {
+        for (what, click, fetch) in clicks {
+            var run = SyncRun(logins: [(scheduled.id, ""), (fetch.login, "")])
+            for c in run.entries { run.fail(c.connectionID, message: "") }
+            model.syncRun = run
+            model.toast = nil
+            model.fetchesEnding = 1
+            click()
+            for _ in 0..<2 { model.retryInSyncRun(scheduled.id) }
+            XCTAssertEqual(model.syncRun, run, what)
+            XCTAssertEqual(model.syncQueue.map(\.id), [fetch.login, scheduled.id], what)
+            XCTAssertEqual(model.toast?.contains(scheduled.displayName), true, what)
+            model.fetchesEnding = 0
+            model.loginPromptDismissed()
+            for next in [fetch, Fetch(login: scheduled.id, account: nil)] {
+                XCTAssertEqual(runningFetch, next, what)
+                end()
+            }
+            XCTAssertTrue(model.syncingConnectionID == nil && model.syncQueue.isEmpty, what)
+        }
     }
 
     #if os(macOS)
