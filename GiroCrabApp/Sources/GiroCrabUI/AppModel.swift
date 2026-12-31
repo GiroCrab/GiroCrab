@@ -1299,8 +1299,8 @@ public final class AppModel {
     }
     var orderUsesBankDialog: Bool { activeTransfer != nil || waitingOrderStart != nil || orderEnding }
     var syncQueue: [BankConnection] = []
-    /// What the login waiting in `syncQueue` outside a run was asked for (`waitsForBankDialog`).
-    @ObservationIgnored var queuedSyncTargets = SyncTargets()
+    /// What the logins waiting in `syncQueue` outside a run were asked for (`waitsForBankDialog`).
+    @ObservationIgnored var queuedSyncTargets: [Int64: SyncTargets] = [:]
     /// "Alle abrufen" over several logins: every login with its status. Non-nil keeps the
     /// sync window (`SyncRunSheet`) open, also after the run until the user closes it.
     var syncRun: SyncRun?
@@ -1312,6 +1312,8 @@ public final class AppModel {
     /// Bumped by every sync start, cancel, skip and lock: a deferred step of
     /// an older one (e.g. the end of "Überspringen") checks it before acting.
     @ObservationIgnored var syncGeneration = 0
+    /// `syncGeneration` of the last fetch that started: another value means that it was given up.
+    @ObservationIgnored var fetchGeneration = 0
     /// How often a fetch of each login told the state of its history (`rememberHistory`).
     @ObservationIgnored var historyReports: [Int64: Int] = [:]
     /// Security lock for bank connections; tests swap in their own instance.

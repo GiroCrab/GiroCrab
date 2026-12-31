@@ -774,6 +774,8 @@ struct ActiveChallenge: Identifiable {
     var orderApproval = false
     /// Asked by the running order, not by a fetch: an answer, a cancel or the end of the other one leaves it alone.
     var forOrder = false
+    /// The fetch that asked, nil for an order: a code, a poll and a cancel go only there (#4388).
+    var session: (any SyncSessionDriving)?
 }
 
 /// Missing FinTS product ID / API keys for a bank: shown as a setup form.
@@ -1418,7 +1420,7 @@ struct BandFigure: Equatable {
 
 /// What a sync was asked for besides (or instead of) the login's bookings. Every request carries
 /// its own: the one in the model belongs to the sync that runs, or to its prompt or retry.
-struct SyncTargets {
+struct SyncTargets: Equatable {
     var statementsAccountID: Int64?
     var statementsCountBefore = 0
     var postboxConnectionID: Int64?
