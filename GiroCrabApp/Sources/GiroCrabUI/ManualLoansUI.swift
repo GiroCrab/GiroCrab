@@ -204,7 +204,7 @@ extension AppModel {
                     um.setActionName(String(localized: "Darlehen ändern"))
                 }
             } else {
-                showError(String(localized: "Änderung nicht zurückgenommen"),
+                showError(String(localized: "Änderung nicht übernommen"),
                           String(localized: "Das Darlehen wurde seitdem noch einmal geändert, hier oder auf einem anderen Gerät. Damit nichts verloren geht, bleibt es, wie es ist."))
             }
         } catch {

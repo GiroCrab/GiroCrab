@@ -49847,13 +49847,13 @@
         }
       }
     },
-    "Änderung nicht zurückgenommen" : {
+    "Änderung nicht übernommen" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Change not undone"
+            "value" : "Change not applied"
           }
         }
       }

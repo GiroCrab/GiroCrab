@@ -1363,7 +1363,7 @@ fn undoing_a_loan_change_keeps_what_a_sync_brought() {
     }
 }
 
-/// Without a change in between undo and redo restore every value, also a cleared amount.
+/// Without a change in between undo and redo restore every value, also a cleared amount. A newer Stand blocks both.
 #[test]
 fn undo_and_redo_of_a_loan_change_restore_every_value() {
     let (v, _dir) = temp_vault();
@@ -1384,4 +1384,11 @@ fn undo_and_redo_of_a_loan_change_restore_every_value() {
     assert!(!undo(&first, &other), "already taken back");
     assert!(undo(&other, &first));
     assert_eq!(v.loan_state(id).unwrap(), state);
+
+    // a new Stand set since stays, and with it everything else
+    v.set_loan_anchor(id, "2026-10-01".into(), 7_000_00)
+        .unwrap();
+    let newer = v.list_manual_loans().unwrap().remove(0).setup;
+    assert!(!undo(&first, &other));
+    assert_eq!(v.list_manual_loans().unwrap()[0].setup, newer);
 }
