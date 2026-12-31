@@ -47,6 +47,7 @@ pub(crate) struct C24Postbox {
     owners: HashMap<String, (String, String)>,
     incomplete: bool,
     partial_selection: bool,
+    client: std::sync::OnceLock<reqwest::Client>,
 }
 
 impl C24Postbox {
@@ -59,13 +60,20 @@ impl C24Postbox {
             owners: HashMap::new(),
             incomplete: false,
             partial_selection: false,
+            client: std::sync::OnceLock::new(),
         }
     }
 
     async fn call(&self, method: Method, path: &str, body: Option<Value>) -> CoreResult<Vec<u8>> {
-        let client = client_builder(Duration::from_secs(30))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
+        let client = match self.client.get() {
+            Some(client) => client,
+            None => {
+                let built = client_builder(Duration::from_secs(30))
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()?;
+                self.client.get_or_init(|| built)
+            }
+        };
         let mut req = client
             .request(method, format!("{BASE}{path}"))
             .header("Origin", "https://banking.c24.de");

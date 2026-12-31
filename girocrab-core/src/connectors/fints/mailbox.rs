@@ -92,13 +92,14 @@ pub(super) fn parse_entry(s: &Segment) -> Option<Entry> {
     })
 }
 
+fn bare(s: &str) -> &str {
+    s.trim_start_matches('0')
+}
+
 /// Whether `entry` names this account: by the IBAN if it has one, else by number, bank code
 /// and sub-account (depots have no IBAN). A missing part is no wildcard; leading zeros do not
 /// count, so sub-account "00" is none.
 fn names(entry: &Entry, acc: &SepaAccount) -> bool {
-    fn bare(s: &str) -> &str {
-        s.trim_start_matches('0')
-    }
     if !entry.iban.is_empty() {
         return entry.iban == acc.iban;
     }
@@ -120,6 +121,20 @@ pub(super) fn owner(
     let same_key = accounts.iter().filter(|(a, _)| account_label(a) == label);
     (found.next().is_none() && same_key.count() == 1).then_some(label)
 }
+
+/// Why an entry has no account, in the order of the log line.
+const REASONS: [&str; 10] = [
+    "iban_unknown",
+    "number_missing",
+    "number_unknown",
+    "blz_missing",
+    "blz_other",
+    "sub_only_entry",
+    "sub_only_account",
+    "sub_other",
+    "several",
+    "shared_key",
+];
 
 /// Title from the bank's subject, without the account it was sent for.
 pub(super) fn title(subject: &str, acc: &SepaAccount) -> String {
@@ -258,6 +273,70 @@ impl FinTsConnector {
             self.st.tan_required.get("HKKAA"),
         ));
         uses
+    }
+
+    /// The account a document belongs to, else the reason for the log (one of [`REASONS`]):
+    /// [`owner`], or the depot whose sub-account the entry leaves out. The DKB does so, though
+    /// its user parameters give one.
+    fn document_owner(
+        &self,
+        entry: &Entry,
+        accounts: &[(SepaAccount, Option<UpdAccount>)],
+    ) -> Result<String, &'static str> {
+        let same_number = |number: &str| bare(number) == bare(&entry.number);
+        let same_sub = |sub: &str| bare(sub) == bare(&entry.sub);
+        let same_blz = |u: &UpdAccount| {
+            let blz = if u.blz.is_empty() { &self.blz } else { &u.blz };
+            *blz == entry.blz
+        };
+        let same = |u: &&UpdAccount| same_number(&u.account_number) && same_blz(u);
+        let mut replaced = self.upd_replaced.iter().filter(same);
+        let by_number = entry.iban.is_empty();
+        match owner(entry, accounts) {
+            Some(_) if by_number && replaced.any(|u| same_sub(&u.sub_account)) => {
+                return Err("several");
+            }
+            Some(label) => return Ok(label),
+            None => {}
+        }
+        match accounts.iter().filter(|(a, _)| names(entry, a)).count() {
+            0 if !by_number => return Err("iban_unknown"),
+            0 if bare(&entry.number).is_empty() => return Err("number_missing"),
+            0 => {}
+            1 => return Err("shared_key"),
+            _ => return Err("several"),
+        }
+        let mut fits: Vec<_> = accounts.iter().collect();
+        fits.retain(|(a, _)| same_number(&a.account_number));
+        if fits.is_empty() {
+            return Err("number_unknown");
+        } else if entry.blz.is_empty() {
+            return Err("blz_missing");
+        }
+        fits.retain(|(a, _)| a.blz == entry.blz);
+        let Some((acc, upd)) = fits.first() else {
+            return Err("blz_other");
+        };
+        if !bare(&entry.sub).is_empty() {
+            let none = fits.iter().all(|(a, _)| bare(&a.sub_account).is_empty());
+            return Err(if none { "sub_only_entry" } else { "sub_other" });
+        }
+        // also accounts that are not fetched, which only the user parameters list
+        let listed = self.upd.iter().chain(&self.upd_replaced).filter(same);
+        if fits.len() > 1 || listed.count() > 1 {
+            return Err("several");
+        }
+        let depot = acc.iban.is_empty() && upd.as_ref().is_some_and(UpdAccount::is_depot);
+        if !depot || entry.blz != DKB_BLZ {
+            return Err("sub_only_account");
+        }
+        let label = account_label(acc);
+        let same_key = accounts.iter().filter(|(a, _)| account_label(a) == label);
+        if same_key.count() == 1 {
+            Ok(label)
+        } else {
+            Err("shared_key")
+        }
     }
 
     /// Whether the bank wanted a TAN or an approval for a mailbox order the last time.
@@ -458,12 +537,16 @@ impl FinTsConnector {
             }
         };
         let (mut own, mut others, mut unassigned, mut near) = (Vec::new(), 0, 0, 0);
+        let mut reasons = [0; REASONS.len()];
         for e in &listing.entries {
-            match owner(e, accounts) {
-                Some(l) if l == wanted => own.push(e),
-                Some(_) => others += 1,
-                None => {
+            match self.document_owner(e, accounts) {
+                Ok(l) if l == wanted => own.push(e),
+                Ok(_) => others += 1,
+                Err(reason) => {
                     unassigned += 1;
+                    for (name, count) in REASONS.iter().zip(&mut reasons) {
+                        *count += usize::from(*name == reason);
+                    }
                     near += usize::from(!e.number.is_empty() && e.number == acc.account_number);
                 }
             }
@@ -494,6 +577,16 @@ impl FinTsConnector {
             "mailbox: auto={auto} depot={} own={total} known={known} not_pdf={not_pdf} new={} limit={limit} other_accounts={others} unassigned={unassigned} same_number_unassigned={near}",
             acc.iban.is_empty(),
             own.len(),
+        ));
+        // counts and yes/no only: never a number, IBAN, subject or document id
+        let reasons = REASONS.iter().zip(reasons);
+        log(&format!(
+            "mailbox: unassigned:{} account: has_iban={} has_sub={}",
+            reasons
+                .map(|(r, n)| format!(" {r}={n}"))
+                .collect::<String>(),
+            !acc.iban.is_empty(),
+            !bare(&acc.sub_account).is_empty(),
         ));
 
         let (mut failed, mut in_a_row) = (0, 0);

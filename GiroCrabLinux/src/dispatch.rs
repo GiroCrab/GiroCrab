@@ -23,6 +23,7 @@ unsafe extern "C" {
     ) -> bool;
     fn girocrab_copy_secret(text: *const std::os::raw::c_char);
     fn girocrab_clipboard_concealed() -> bool;
+    fn girocrab_screen_locked() -> bool;
     fn girocrab_compose_report(
         base: *const std::os::raw::c_char,
         masks: *const f64,
@@ -160,7 +161,11 @@ pub fn app_was_reset() -> bool {
 }
 
 /// Removes the settings file (and the lock file QSettings may leave next to it).
+/// A demo run never deletes the installed app's settings.
 pub fn remove_settings_file() -> Result<(), String> {
+    if crate::vault_key::demo_seed_requested() {
+        return Ok(());
+    }
     let conf = settings_file();
     remove_if_present(&conf)?;
     remove_if_present(&std::path::PathBuf::from(format!(
@@ -183,7 +188,7 @@ fn reset_app() -> R {
         crate::vault_key::keychain_bypassed()
             && std::env::var_os("XDG_DATA_HOME").is_some()
             && std::env::var_os("XDG_CONFIG_HOME").is_some(),
-        "reset_app in tests only with GIROCRAB_NO_KEYCHAIN and temporary XDG dirs"
+        "reset_app in tests only when the keyring is bypassed (GIROCRAB_NO_KEYCHAIN or demo args) and XDG dirs are temporary"
     );
     crate::sessions::cancel_all();
     crate::local_api::stop();
@@ -885,6 +890,11 @@ fn call(method: &str, a: &Value) -> R {
         "clipboard_concealed" => {
             // SAFETY: Core.call runs on the GUI thread (QClipboard); no pointers are passed.
             ok(unsafe { girocrab_clipboard_concealed() })
+        }
+        // AutoSync.qml (#3641): asks the desktop over D-Bus, so only off the GUI thread
+        "screen_locked" => {
+            // SAFETY: no pointers are passed; QtDBus connections may be used from any thread.
+            ok(unsafe { girocrab_screen_locked() })
         }
         "read_text_file" => read_text_file(a),
         "write_text_file" => write_text_file(a),
@@ -2225,7 +2235,7 @@ fn split_editor_data(v: &Vault, a: &Value) -> R {
     let state = v
         .split_editor_state(arg(a, "transaction_id")?)
         .map_err(|e| e.to_string())?;
-    let (booking_cents, parts) = (state.amount_cents, state.parts);
+    let (booking_cents, parts, split_state) = (state.amount_cents, state.parts, state.split_state);
     let stored_parts_differ = !parts.is_empty()
         && !girocrab_core::planning::split_amounts_match(
             booking_cents,
@@ -2244,17 +2254,30 @@ fn split_editor_data(v: &Vault, a: &Value) -> R {
         "booking_cents": booking_cents.to_string(),
         "parts": parts,
         "stored_parts_differ": stored_parts_differ,
+        "split_state": split_state,
     }))
 }
 
+/// `split_state`: from the `split_editor_data` the edit is based on; the core refuses to replace
+/// a split that changed since (#4049).
 fn set_transaction_splits(v: &Vault, a: &Value) -> R {
-    let mut splits: Vec<Value> = arg(a, "splits")?;
-    for part in &mut splits {
-        part["amount_cents"] = json!(split_cents(part, "amount_cents")?);
-    }
-    let splits = serde_json::from_value(Value::Array(splits)).map_err(|e| e.to_string())?;
-    v.set_transaction_splits(arg(a, "transaction_id")?, splits)
-        .map_err(|e| e.to_string())?;
+    let splits: Vec<Value> = arg(a, "splits")?;
+    let rows = splits
+        .into_iter()
+        .map(|mut part| {
+            part["amount_cents"] = json!(split_cents(&part, "amount_cents")?);
+            Ok(girocrab_core::models::TaggedSplitInput {
+                part: serde_json::from_value(part).map_err(|e| e.to_string())?,
+                tag_ids: None, // not edited in this sheet
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    v.save_tagged_splits(arg(a, "transaction_id")?, rows, arg(a, "split_state")?)
+        .map_err(|e| match e {
+            // the sheet shows it: a split changed meanwhile is no invalid input
+            girocrab_core::CoreError::InvalidInput { message } => message,
+            e => e.to_string(),
+        })?;
     ok(())
 }
 
@@ -2536,7 +2559,7 @@ vault_methods! {
     export_mandates_csv(account_id)
     creditor_id(account_id) set_creditor_id(account_id, creditor_id) suggested_creditor_id()
     build_collection_files(account_id, items, collection_date)
-    mark_collected(mandate_ids, due_date)
+    mark_files_collected(files, due_date)
     mandate_bookings(mandate_id) open_mandate_returns(account_id)
     acknowledge_mandate_returns(mandate_id)
     // --- Tags (AppModel+Tags, TagsUI) ---
@@ -2816,7 +2839,7 @@ mod tests {
         let refund = booking(6000, "2026-11-02");
         call(
             "set_transaction_splits",
-            json!({"transaction_id":refund, "splits":[{"uuid":null, "category_id":cat, "amount_cents":2000, "note":"First"}, {"uuid":null, "category_id":cat, "amount_cents":4000, "note":"Second"}]}),
+            json!({"transaction_id":refund, "split_state":"", "splits":[{"uuid":null, "category_id":cat, "amount_cents":2000, "note":"First"}, {"uuid":null, "category_id":cat, "amount_cents":4000, "note":"Second"}]}),
         );
         let parts = call("list_transaction_splits", json!({"transaction_id":refund}));
         let pair = json!({"refund_id":refund, "refund_part":parts[1]["uuid"], "original_id":original, "original_part":""});
@@ -3936,6 +3959,131 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Issue #4371: „App zurücksetzen“ in a demo run – whether started by CLI flag (`--demo-seed`,
+    /// `--demo-sync`, `--screenshot`, `--demo-sheet`, `--demo-settings`) or by `GIROCRAB_DEMO_SEED`
+    /// – must never touch the user's real vault, keyring entry or `GiroCrab.conf`.
+    #[test]
+    fn app_reset_in_demo_run_preserves_real_vault_and_settings() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        struct Guard(Vec<(&'static str, Option<std::ffi::OsString>)>);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                crate::vault_key::set_test_args(None);
+                for (k, v) in &self.0 {
+                    set_env(k, v.as_ref());
+                }
+            }
+        }
+        let keys = [
+            "XDG_DATA_HOME",
+            "XDG_CONFIG_HOME",
+            "GIROCRAB_NO_KEYCHAIN",
+            "GIROCRAB_DEMO_SEED",
+        ];
+        let _guard = Guard(keys.iter().map(|k| (*k, std::env::var_os(k))).collect());
+
+        let dir = std::env::temp_dir().join(format!("girocrab-demo-reset-{}", std::process::id()));
+        let (data, config) = (dir.join("data"), dir.join("config"));
+        std::fs::create_dir_all(data.join("GiroCrab")).unwrap();
+        std::fs::create_dir_all(config.join("GiroCrab")).unwrap();
+        set_env("XDG_DATA_HOME", Some(&data));
+        set_env("XDG_CONFIG_HOME", Some(&config));
+        set_env("GIROCRAB_NO_KEYCHAIN", Option::<&str>::None);
+        set_env("GIROCRAB_DEMO_SEED", Option::<&str>::None);
+
+        // Baseline: without demo flags or env vars, the real vault path is selected.
+        crate::vault_key::set_test_args(Some(&[]));
+        assert!(!crate::vault_key::demo_seed_requested());
+        assert!(!crate::vault_key::keychain_bypassed());
+        assert_eq!(
+            vault_path().file_name().and_then(|n| n.to_str()),
+            Some("tresor.girocrab")
+        );
+
+        let real_vault = data.join("GiroCrab/tresor.girocrab");
+        let real_sides: Vec<_> = ["", "-wal", "-shm", "-journal"]
+            .iter()
+            .map(|s| std::path::PathBuf::from(format!("{}{s}", real_vault.display())))
+            .collect();
+        let conf = settings_file();
+        let conf_lock = std::path::PathBuf::from(format!("{}.lock", conf.display()));
+
+        let modes: &[(&[&str], Option<&str>)] = &[
+            (&["--demo-seed"], None),
+            (&["--demo-sync"], None),
+            (&["--screenshot", "/tmp/girocrab-shot.png"], None),
+            (&["--demo-sheet", "transfer"], None),
+            (&["--demo-settings", "security"], None),
+            (&[], Some("1")),
+        ];
+
+        for &(args, env_demo) in modes {
+            crate::vault_key::set_test_args(Some(args));
+            set_env("GIROCRAB_NO_KEYCHAIN", Option::<&str>::None);
+            set_env("GIROCRAB_DEMO_SEED", env_demo);
+
+            for p in &real_sides {
+                std::fs::write(p, "real-vault").unwrap();
+            }
+            std::fs::write(&conf, "[General]\nhasRealData=true\n").unwrap();
+            std::fs::write(&conf_lock, "lock").unwrap();
+
+            assert!(crate::vault_key::demo_seed_requested(), "{args:?}");
+            assert!(crate::vault_key::keychain_bypassed(), "{args:?}");
+            let info = call_ok("vault_info", json!({}));
+            assert_eq!(info["demo_seed"], json!(true), "{args:?}");
+            assert_eq!(info["keychain_bypassed"], json!(true), "{args:?}");
+            let dev_vault = vault_path();
+            assert_eq!(
+                dev_vault.file_name().and_then(|n| n.to_str()),
+                Some("tresor-dev.girocrab"),
+                "{args:?}"
+            );
+
+            // Create a throw-away dev vault and side file to verify only those are removed.
+            call_ok("unlock_own", json!({ "allow_create": true }));
+            call_ok("use_own", json!({}));
+            // Keyring operations stay on the throw-away key and never touch the Secret Service.
+            let exported = call_ok("export_key", json!({}));
+            assert_eq!(
+                crate::vault_key::parse_key(exported.as_str().unwrap())
+                    .unwrap()
+                    .as_slice(),
+                &[0x42; 32],
+                "export_key uses throw-away key for {args:?}"
+            );
+            crate::vault_key::store(&[0x11; 32]).unwrap();
+            let dev_journal = std::path::PathBuf::from(format!("{}-journal", dev_vault.display()));
+            std::fs::write(&dev_journal, "dev-journal").unwrap();
+            assert!(dev_vault.exists());
+
+            call_ok("reset_app", json!({}));
+            // Also mirror `main`'s post-engine cleanup after `app_was_reset()`.
+            remove_settings_file().unwrap();
+
+            assert!(
+                !dev_vault.exists() && !dev_journal.exists(),
+                "throw-away vault deleted for {args:?}"
+            );
+            for p in &real_sides {
+                assert_eq!(
+                    std::fs::read_to_string(p).ok().as_deref(),
+                    Some("real-vault"),
+                    "real vault file {} preserved for {args:?}",
+                    p.display()
+                );
+            }
+            assert_eq!(
+                std::fs::read_to_string(&conf).ok().as_deref(),
+                Some("[General]\nhasRealData=true\n"),
+                "settings preserved for {args:?}"
+            );
+            assert!(conf_lock.exists(), "settings lock preserved for {args:?}");
+        }
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Einstellungen › Sicherheit › „Tresor sichern …“ / „Tresor wiederherstellen …“ on the
     /// own vault (keychain bypass, temporary XDG dir), plus the suggested password.
     #[test]
@@ -4085,7 +4233,7 @@ mod tests {
         assert!(amounts[0].is_string());
         call(
             "set_transaction_splits",
-            json!({ "transaction_id": b["id"], "splits": [
+            json!({ "transaction_id": b["id"], "split_state": editor["split_state"], "splits": [
             { "category_id": cat["id"], "amount_cents": amounts[0], "note": "" },
             { "category_id": null, "amount_cents": amounts[1], "note": "x" }] }),
         );
@@ -4103,6 +4251,25 @@ mod tests {
         assert_eq!(saved["parts"][0]["amount_cents"], amounts[0]);
         assert_eq!(saved["parts"][1]["amount_cents"], amounts[1]);
         assert_eq!(saved["stored_parts_differ"], false);
+        // the sheet was opened before this split was stored: it must not replace it (#4049)
+        for splits in [
+            json!([]),
+            json!([
+            { "category_id": null, "amount_cents": amounts[0], "note": "" },
+            { "category_id": null, "amount_cents": amounts[1], "note": "" }]),
+        ] {
+            let outdated = json!({ "transaction_id": b["id"], "splits": splits,
+                                   "split_state": editor["split_state"] });
+            let refused = dispatch_vault(&v, "set_transaction_splits", &outdated)
+                .unwrap()
+                .unwrap_err();
+            // shown in the sheet as it is, without "Ungültige Eingabe"
+            assert!(refused.starts_with("Die Aufteilung"), "{refused}");
+        }
+        assert_eq!(
+            call("split_editor_data", json!({ "transaction_id": b["id"] })),
+            saved
+        );
         // a split booking gets a category only by giving up its split (#1662)
         assert!(
             dispatch_vault(
@@ -4837,6 +5004,7 @@ mod tests {
             "set_transaction_splits",
             json!({
                 "transaction_id": tx_id,
+                "split_state": "",
                 "splits": [
                     { "uuid": null, "category_id": null, "amount_cents": half, "note": "Darlehensteil" },
                     { "uuid": null, "category_id": null, "amount_cents": amount - half, "note": "Rest" },
@@ -4875,7 +5043,8 @@ mod tests {
         );
         call(
             "set_transaction_splits",
-            json!({ "transaction_id": tx_id, "splits": [] }),
+            json!({ "transaction_id": tx_id, "splits": [],
+                    "split_state": call("split_editor_data", json!({ "transaction_id": tx_id }))["split_state"] }),
         );
 
         let accounts = call("list_accounts", json!({}));

@@ -237,7 +237,7 @@ fun groupBalanceCents(accounts: List<Account>): Long =
 /** Currency of a group header total, or null when active accounts mix currencies (no fake EUR sum). */
 fun groupBalanceCurrency(accounts: List<Account>): String? {
     val currencies = accounts.filterNot { it.archived }
-        .map { it.currency.trim().uppercase().ifBlank { "EUR" } }
+        .map { it.currency.trim().uppercase(Locale.ROOT).ifBlank { "EUR" } }
     val currency = currencies.firstOrNull() ?: return null
     return if (currencies.all { it == currency }) currency else null
 }
@@ -609,7 +609,7 @@ fun WealthOverview(w: WealthBreakdown, masked: Boolean, modifier: Modifier = Mod
         ), w.currency)
         CompositionBar("Zusammensetzung Verbindlichkeiten", w.liabilities, masked, listOf(
             Triple("Kredite", w.loans, GiroColors.Liabilities),
-            Triple("Kreditkarten", w.creditCards, Color(0xFFEF6C00)),
+            Triple("Kreditkarten", w.creditCards, GiroColors.WealthCreditCard),
         ), w.currency)
         // Silently dropping money in another currency would look like a complete total.
         if (w.foreignCurrencies.isNotEmpty() && !masked) {

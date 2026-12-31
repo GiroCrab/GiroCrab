@@ -111,6 +111,8 @@ struct Fetching {
     only_account: Option<String>,
     /// See [`FetchResult::tan_medium_entered`].
     tan_medium_entered: bool,
+    /// See [`FetchResult::statements_account`].
+    statements_account: Option<String>,
 }
 
 enum State {
@@ -144,6 +146,8 @@ pub struct SyncSession {
     /// The pending full fetch (#1043) this sync reaches back for: done once
     /// its result is stored.
     history: Option<String>,
+    /// Set once the fetch is stored, see [`SyncSession::stored`].
+    stored: std::sync::OnceLock<SyncSummary>,
 }
 
 impl SyncSession {
@@ -162,6 +166,7 @@ impl SyncSession {
             fetching: AtomicBool::new(false),
             state: AsyncMutex::new(Some(State::Login(Box::new(Active { connector, ctx })))),
             history,
+            stored: std::sync::OnceLock::new(),
         }
     }
 
@@ -265,6 +270,10 @@ impl SyncSession {
         let tan_medium_entered = ctx
             .settings
             .contains_key(&fints::tan_medium_key(connection_id));
+        let statements_account = match &ctx.documents {
+            super::Documents::StatementsOnly(account) => Some(account.clone()),
+            _ => None,
+        };
         let kind = self.kind;
         let run: FetchRun = Box::pin(async move {
             crate::depot_debug::log(&format!("sync advance: Ready, calling fetch for {kind:?}"));
@@ -284,6 +293,7 @@ impl SyncSession {
             connection_id,
             only_account,
             tan_medium_entered,
+            statements_account,
         }
     }
 
@@ -354,7 +364,10 @@ impl SyncSession {
                     }
                     data.tan_medium_entered = f.tan_medium_entered;
                     let documents_only = data.documents_only;
+                    data.statements_account = f.statements_account;
+                    data.quiet = !self.interactive.load(Ordering::SeqCst);
                     let summary = store_fetch(&self.vault, self.kind, f.connection_id, data)?;
+                    let _ = self.stored.set(summary.clone());
                     // Done once stored, also with warnings (an account that failed, a list cut
                     // at its page limit): kept, every sync would ask for the whole period again,
                     // and for a TAN, without ever finishing. The warnings say what is missing;
@@ -475,6 +488,13 @@ impl SyncSession {
             }
             None => {}
         }
+    }
+
+    /// What this sync stored, `None` while it stored nothing. Ask after `cancel()`: a fetch
+    /// that was just being stored ran to its end, so the sync log must not call it cancelled
+    /// (#4114).
+    pub fn stored(&self) -> Option<SyncSummary> {
+        self.stored.get().cloned()
     }
 
     pub fn bank_name(&self) -> String {

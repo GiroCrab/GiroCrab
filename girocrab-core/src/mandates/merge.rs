@@ -5,9 +5,11 @@
 //! collection is the later of both sides, so a collection made on one device
 //! is never taken back (a collection does not touch `updated_ms`, so it never
 //! overrides someone else's edit). A deleted mandate leaves a mark in `mandate_deletions`
-//! and stays deleted unless it was edited again after that. Creditor IDs: the
-//! newest value wins (a removed ID is an empty value with a stamp). Unclear
-//! collections: see `unclear`.
+//! and stays deleted unless it was edited again after that; it then comes back with the
+//! collection the mark remembers, so a used one-off mandate stays used. One entered again after
+//! the deletion (`created_ms`) starts without it. Creditor IDs: the newest value wins (a removed ID is an empty value with a stamp). Two edits after the same
+//! stamp get the same one (`next_version_stamp`): then the larger content wins, and a
+//! deletion or removal wins over an edit: a mandate that comes back could be collected again. Unclear collections: see `unclear`.
 
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashMap;
@@ -15,19 +17,57 @@ use std::collections::HashMap;
 use crate::error::CoreResult;
 use crate::schema::has_table;
 
-/// Remembers that the mandate was deleted (the later stamp stays).
+/// Account, reference, edit stamp and last collection of a mandate.
+pub(super) type Key = (i64, String, i64, Option<String>);
+
+pub(super) fn key_of(db: &Connection, id: i64) -> CoreResult<Option<Key>> {
+    Ok(db
+        .query_row(
+            "SELECT account_id, reference, updated_ms, last_collected FROM mandates WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?)
+}
+
+/// Last collection of a deleted mandate and the stamp of that deletion: a mandate created later
+/// under the same reference is another one, the collection is not its own.
+pub(super) type Collected = (String, i64);
+
+/// Remembers that the mandate was deleted and its last collection (the later values stay).
 pub(super) fn mark_deleted(
     db: &Connection,
     account_id: i64,
     reference: &str,
     now_ms: i64,
+    collected: Option<Collected>,
 ) -> CoreResult<()> {
+    let (last_collected, collected_ms) = collected.unzip();
     db.execute(
-        "INSERT INTO mandate_deletions(account_id, reference, deleted_ms) VALUES (?1, ?2, ?3)
-         ON CONFLICT(account_id, reference) DO UPDATE SET deleted_ms = max(deleted_ms, ?3)",
-        params![account_id, reference, now_ms],
+        "INSERT INTO mandate_deletions(account_id, reference, deleted_ms, last_collected, collected_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(account_id, reference) DO UPDATE SET deleted_ms = max(deleted_ms, ?3),
+            last_collected = max(coalesce(last_collected, ?4), coalesce(?4, last_collected)),
+            collected_ms = max(coalesce(collected_ms, ?5), coalesce(?5, collected_ms))",
+        params![account_id, reference, now_ms, last_collected, collected_ms],
     )?;
     Ok(())
+}
+
+/// Stamp and last collection of the mandate deleted under this key.
+pub(super) fn deletion(
+    db: &Connection,
+    account_id: i64,
+    reference: &str,
+) -> CoreResult<Option<(i64, Option<Collected>)>> {
+    Ok(db
+        .query_row(
+            "SELECT deleted_ms, last_collected, collected_ms FROM mandate_deletions
+             WHERE account_id = ?1 AND reference = ?2",
+            params![account_id, reference],
+            |r| Ok((r.get(0)?, Option::zip(r.get(1)?, r.get(2)?))),
+        )
+        .optional()?)
 }
 
 /// A mandate saved again under this key is no longer a deleted one.
@@ -55,7 +95,13 @@ struct Row {
     last_collected: Option<String>,
     created_ms: i64,
     updated_ms: i64,
+    content: String,
 }
+
+/// What an edit of a mandate sets, as one comparable value.
+const CONTENT: &str =
+    "json_array(debtor_name, debtor_iban, debtor_bic, signed_date, scheme, one_off,
+    default_amount_cents, default_purpose, note, active)";
 
 /// The later of two optional ISO dates.
 fn later(a: Option<String>, b: Option<String>) -> Option<String> {
@@ -72,12 +118,12 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
         return Ok(());
     }
     let rows: Vec<Row> = {
-        let mut q = conn.prepare(
+        let mut q = conn.prepare(&format!(
             "SELECT account_id, debtor_name, debtor_iban, debtor_bic, reference, signed_date,
                     scheme, one_off, default_amount_cents, default_purpose, note, active,
-                    last_collected, created_ms, updated_ms
-             FROM other.mandates",
-        )?;
+                    last_collected, created_ms, updated_ms, {CONTENT}
+             FROM other.mandates"
+        ))?;
         let it = q.query_map([], |r| {
             Ok(Row {
                 account_id: r.get(0)?,
@@ -95,61 +141,84 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
                 last_collected: r.get(12)?,
                 created_ms: r.get(13)?,
                 updated_ms: r.get(14)?,
+                content: r.get(15)?,
             })
         })?;
         it.collect::<Result<_, _>>()?
     };
     // deletion marks first: they remove local mandates the other side deleted later
-    let marks: Vec<(i64, String, i64)> = {
-        let mut q =
-            conn.prepare("SELECT account_id, reference, deleted_ms FROM other.mandate_deletions")?;
-        let it = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    let marks: Vec<(i64, String, i64, Option<Collected>)> = {
+        let mut q = conn.prepare(
+            "SELECT account_id, reference, deleted_ms, last_collected, collected_ms
+             FROM other.mandate_deletions",
+        )?;
+        let it = q.query_map([], |r| {
+            let collected = Option::zip(r.get(3)?, r.get(4)?);
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, collected))
+        })?;
         it.collect::<Result<_, _>>()?
     };
-    for (acc, reference, ms) in marks {
+    for (acc, reference, ms, collected) in marks {
         let Some(&local) = acc_map.get(&acc) else {
             continue;
         };
-        let updated: Option<i64> = conn
+        let mine: Option<(i64, i64, Option<String>)> = conn
             .query_row(
-                "SELECT updated_ms FROM mandates WHERE account_id = ?1 AND reference = ?2",
+                "SELECT updated_ms, created_ms, last_collected FROM mandates
+                 WHERE account_id = ?1 AND reference = ?2",
                 params![local, reference],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
-        match updated {
-            // edited after the other side deleted it: the edit wins
-            Some(u) if u >= ms => {}
-            Some(_) => {
+        match mine {
+            // edited after the other side deleted it: the edit wins, its collection stays known
+            Some((updated, created, last)) if updated > ms => {
+                if let Some((date, until)) = collected
+                    && created < until
+                {
+                    conn.execute(
+                        "UPDATE mandates SET last_collected = ?3
+                         WHERE account_id = ?1 AND reference = ?2",
+                        params![local, reference, later(last, Some(date))],
+                    )?;
+                }
+            }
+            Some((_, _, last)) => {
                 conn.execute(
                     "DELETE FROM mandates WHERE account_id = ?1 AND reference = ?2",
                     params![local, reference],
                 )?;
-                mark_deleted(conn, local, &reference, ms)?;
+                mark_deleted(conn, local, &reference, ms, collected)?;
+                mark_deleted(conn, local, &reference, ms, last.map(|date| (date, ms)))?;
             }
-            None => mark_deleted(conn, local, &reference, ms)?,
+            None => mark_deleted(conn, local, &reference, ms, collected)?,
         }
     }
-    for r in rows {
+    for mut r in rows {
         let Some(&local) = acc_map.get(&r.account_id) else {
             continue;
         };
-        let deleted_ms: Option<i64> = conn
-            .query_row(
-                "SELECT deleted_ms FROM mandate_deletions WHERE account_id = ?1 AND reference = ?2",
-                params![local, r.reference],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if deleted_ms.is_some_and(|d| d >= r.updated_ms) {
-            continue; // deleted here after the other side's last edit
+        if let Some((deleted, collected)) = deletion(conn, local, &r.reference)? {
+            if deleted >= r.updated_ms {
+                // deleted here, not before the other side's last edit
+                let last = r.last_collected.map(|date| (date, deleted));
+                mark_deleted(conn, local, &r.reference, deleted, last)?;
+                continue;
+            }
+            if let Some((date, until)) = collected
+                && r.created_ms < until
+            {
+                r.last_collected = later(r.last_collected, Some(date));
+            }
         }
-        let mine: Option<(i64, i64, Option<String>)> = conn
+        let mine: Option<(i64, (i64, String), Option<String>)> = conn
             .query_row(
-                "SELECT id, updated_ms, last_collected FROM mandates
-                 WHERE account_id = ?1 AND reference = ?2",
+                &format!(
+                    "SELECT id, updated_ms, last_collected, {CONTENT} FROM mandates
+                     WHERE account_id = ?1 AND reference = ?2"
+                ),
                 params![local, r.reference],
-                |q| Ok((q.get(0)?, q.get(1)?, q.get(2)?)),
+                |q| Ok((q.get(0)?, (q.get(1)?, q.get(3)?), q.get(2)?)),
             )
             .optional()?;
         match mine {
@@ -179,14 +248,14 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
                 )?;
                 unmark_deleted(conn, local, &r.reference)?;
             }
-            Some((id, updated, last)) => {
+            Some((id, mine, last)) => {
                 let last = later(last, r.last_collected.clone());
-                if r.updated_ms > updated {
+                if (r.updated_ms, r.content) > mine {
                     conn.execute(
                         "UPDATE mandates SET debtor_name=?2, debtor_iban=?3, debtor_bic=?4,
                             signed_date=?5, scheme=?6, one_off=?7, default_amount_cents=?8,
                             default_purpose=?9, note=?10, active=?11, last_collected=?12,
-                            updated_ms=?13 WHERE id = ?1",
+                            updated_ms=?13, created_ms=?14 WHERE id = ?1",
                         params![
                             id,
                             r.debtor_name,
@@ -200,7 +269,8 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
                             r.note,
                             r.active,
                             last,
-                            r.updated_ms
+                            r.updated_ms,
+                            r.created_ms
                         ],
                     )?;
                 } else {
@@ -227,7 +297,8 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
             conn.execute(
                 "INSERT INTO creditor_ids(account_id, creditor_id, updated_ms) VALUES (?1, ?2, ?3)
                  ON CONFLICT(account_id) DO UPDATE SET creditor_id = ?2, updated_ms = ?3
-                 WHERE ?3 > creditor_ids.updated_ms",
+                 WHERE (?3, ?2 = '', ?2)
+                     > (creditor_ids.updated_ms, creditor_ids.creditor_id = '', creditor_ids.creditor_id)",
                 params![local, id, ms],
             )?;
         }

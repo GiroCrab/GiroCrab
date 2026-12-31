@@ -94,14 +94,14 @@ pub(super) fn check_debit_lead_time(
 }
 
 impl FinTsConnector {
-    /// Sends a direct debit collection (HKDME/HKDSE and the COR1/B2B
-    /// variants) + HKTAN process 4. The bank checks mandate and
+    /// Builds a direct debit collection (HKDME/HKDSE and the COR1/B2B
+    /// variants) for `send_built_debit`. The bank checks mandate and
     /// creditor ID itself; here only the due date and size limits are checked.
-    pub(super) async fn start_direct_debit(
+    pub(super) async fn build_direct_debit(
         &mut self,
         ctx: &ConnectContext,
         job: &DebitJob,
-    ) -> CoreResult<Phase> {
+    ) -> CoreResult<()> {
         use pain008::DebitScheme::*;
         let (batch_id, single_id): (&'static str, &'static str) = match job.scheme {
             Core => ("HKDME", "HKDSE"),
@@ -192,6 +192,12 @@ impl FinTsConnector {
             debit_layout: Some((p.sum_required, p.single_booking_allowed)),
             standing: None,
         });
+        Ok(())
+    }
+
+    /// Sends the collection of `build_direct_debit` + HKTAN process 4. Asks the bank nothing before.
+    pub(super) async fn send_built_debit(&mut self, ctx: &ConnectContext) -> CoreResult<Phase> {
+        let seg_id = self.order.as_ref().ok_or(CoreError::SessionClosed)?.seg_id;
         let reply = self.send_order(ctx, Vop::None).await?;
         // The bank lists HKCCM among the orders that need a name check (VoP): batches are
         // sent without one, so a refusal most likely means exactly that. Say so instead

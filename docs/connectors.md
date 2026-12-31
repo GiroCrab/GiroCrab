@@ -55,6 +55,7 @@ Die Tabellen unten werden aus dem Konnektor-Katalog erzeugt (`scripts/sync_docs.
 | C24 | PSD2 (Enable Banking) | ✓ | ✓ | – | – | – | – | – | ✅ Verifiziert |
 | C24 (Web-Banking, inoffiziell) | Direkt-API (inoffiziell) | – | – | – | – | – | – | ✓ | 🧪 Test gesucht |
 | comdirect | Offizielle API | ✓ | ✓ | ✓ | ✓ | – | – | ✓ | ✅ Verifiziert |
+| [Commerzbank Firmenkartenportal (Business/Corporate Card)](commerzbank-firmenkarten-connector.md) | Browser-Portal (inoffiziell) | ✓ | ✓ | – | – | – | – | – | 🧪 Test gesucht |
 | [Consorsbank](consorsbank-connector.md) | FinTS 3.0 | ✓ | ✓ | ✓ | – | – | – | – | ✅ Verifiziert |
 | [Consorsbank (Online-Archiv, inoffiziell)](consorsbank-connector.md) | Direkt-API (inoffiziell) | – | – | – | – | – | – | ✓ | ✅ Verifiziert |
 | [DAB BNP Paribas](dab-connector.md) | Browser-Portal (inoffiziell) | ✓ | ✓ | ✓ | – | – | – | – | 🧪 Test gesucht |
@@ -128,6 +129,7 @@ Weitere deutsche Banken mit FinTS 3.0 (PIN/TAN) lassen sich über BLZ und FinTS-
 | C24 | PSD2 (Enable Banking) | ✓ | ✓ | – | – | – | – | – | ✅ Verified |
 | C24 (Web-Banking, unofficial) | Direct API (unofficial) | – | – | – | – | – | – | ✓ | 🧪 Testing wanted |
 | comdirect | Official API | ✓ | ✓ | ✓ | ✓ | – | – | ✓ | ✅ Verified |
+| [Commerzbank Firmenkartenportal (Business/Corporate Card)](commerzbank-firmenkarten-connector.md) | Browser portal (unofficial) | ✓ | ✓ | – | – | – | – | – | 🧪 Testing wanted |
 | [Consorsbank](consorsbank-connector.md) | FinTS 3.0 | ✓ | ✓ | ✓ | – | – | – | – | ✅ Verified |
 | [Consorsbank (Online-Archiv, unofficial)](consorsbank-connector.md) | Direct API (unofficial) | – | – | – | – | – | – | ✓ | ✅ Verified |
 | [DAB BNP Paribas](dab-connector.md) | Browser portal (unofficial) | ✓ | ✓ | ✓ | – | – | – | – | 🧪 Testing wanted |

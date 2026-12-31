@@ -3,12 +3,17 @@ import Foundation
 /// „App zurücksetzen“ (GitHub #241): deletes the vault, its key, settings and
 /// caches and starts over at the welcome screen (the demo vault).
 extension AppModel {
+    /// Neither a reset is running nor something that opens the vault.
+    var canResetApp: Bool { !isResettingApp && vaultState != .unlocking && !isOpeningOwnVault }
+
     /// Asks the device owner, then deletes everything `VaultResources` lists.
     /// Failures are reported as a toast; a cancelled prompt does nothing.
     func resetApp(resources: VaultResources? = nil, authenticate: Bool = true) async {
-        guard !isResettingApp else { return }
+        // while the vault is being opened it would be there again after the reset
+        guard canResetApp else { return }
         isResettingApp = true
         defer { isResettingApp = false }
+        cancelKeyAdoption()  // it would open the vault and store its key again
         if authenticate {
             do {
                 try await VaultKeyManager.shared.authenticateOwner(
@@ -21,6 +26,13 @@ extension AppModel {
             }
         }
         releaseVaultState()
+        // the file of a vault locked just before may still be written
+        await waitForBackupWork(patience: .zero)
+        // a dropped key paste may still create the file or store its key
+        while keyAdoptionsRunning > 0 { try? await Task.sleep(for: .milliseconds(10)) }
+        pendingOwnVaultAction = nil  // asked for during the wait
+        dropForms()
+        keySharingNotice = nil
         allAccountsCollapsed = false
         expandedCategories = []
         let logProblem: String?
@@ -32,8 +44,9 @@ extension AppModel {
             if vaultState == .starting { restartAfterReset() }
             return
         }
+        vaultKeyChanged()
         #if os(macOS)
-        ViewSets().startSimple()
+        if !VaultKeyManager.isThrowAwayRun { ViewSets().startSimple() }
         prepareViewSets()
         #endif
         demoDismissedLock = false

@@ -27,6 +27,7 @@ extension AppModel {
 
     /// Turns the document folder on (all documents are copied once) or off.
     func setDocumentMirror(_ url: URL?) {
+        if VaultKeyManager.isThrowAwayRun { return } // the folder is the installed app's choice
         if let url {
             documentMirrorPath = url.path
             AppDefaults.store.set(url.path, forKey: Self.mirrorDirKey)
@@ -118,8 +119,7 @@ extension AppModel {
     /// "Postbox jetzt abrufen": syncs the login with the Postbox, however recent the last fetch.
     func fetchComdirectPostbox(_ connection: BankConnection) {
         guard syncingConnectionID == nil else { return }
-        postboxConnectionID = connection.id
-        requestSync(connection)
+        requestSync(connection, targets: SyncTargets(postboxConnectionID: connection.id))
     }
 
     // MARK: - Belege & Postbox
@@ -248,9 +248,9 @@ extension AppModel {
             }
             return
         }
-        statementsAccountID = account.id
-        statementsCountBefore = accountDocuments(account.id).count
-        requestSync(connection)
+        statementsAccountID = account.id  // its button is off from now on
+        requestSync(connection, targets: SyncTargets(statementsAccountID: account.id,
+                                                     statementsCountBefore: accountDocuments(account.id).count))
     }
 
     /// Private folder (0700) for the decrypted QuickLook copies.

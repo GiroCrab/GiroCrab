@@ -162,6 +162,7 @@ CONNECTOR_DOCS = {
     "bitcoin-core": ("Bitcoin Core", "Bitcoin Core"),
     "bitpanda": ("Bitpanda", "Bitpanda"),
     "bwbank": ("BW-Bank Kreditkarte (Kartenservice online)", "BW-Bank"),
+    "commerzbank-firmenkarten": ("Commerzbank Firmenkartenportal (Business/Corporate Card)", "Commerzbank"),
     "consorsbank": ("Consorsbank", "Consorsbank"),
     "dab": ("DAB BNP Paribas", "DAB BNP Paribas"),
     "easybank": ("easybank (ehem. Barclays)", "easybank"),

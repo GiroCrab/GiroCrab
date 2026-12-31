@@ -132,6 +132,9 @@ enum Theme {
     static let personFill = Color(light: "#E2E8F0", dark: "#334155")
     static let personText = Color(light: "#475569", dark: "#CBD5E1")
     static let neutralTile = Color(light: "#F1F3F5", dark: "#273449")
+    /// Neutral grey tint of the workbench (rgba 128, 136, 150 at 15 %), the same in both schemes.
+    static let neutralTintHex = "#808896", neutralTintShare = 0.15
+    static let neutralTint = Color(hex: neutralTintHex).opacity(neutralTintShare)
     /// Main column surfaces of the colour style in the environment (`AppSurfaceStyle`):
     /// alternating booking rows, the day header band, sidebar and inspector.
     static let row = SurfaceToken(\.row)
@@ -172,8 +175,6 @@ enum Theme {
         return palette
         #endif
     }
-    /// Wide diagonal stripes behind a booking that is not booked yet.
-    static let pendingStripe = Color(light: "#E4E7EB", dark: "#2E3B52")
 }
 
 /// Opaque surfaces of one `AppSurfaceStyle`.
@@ -567,6 +568,13 @@ enum ReadableColor {
         return hexString(veil(r), veil(g), veil(b))
     }
 
+    /// `a` with `share` of `b` over it.
+    static func mix(_ a: String, _ b: String, _ share: Double) -> String {
+        let (r, g, blue) = rgb(a)
+        let (x, y, z) = rgb(b)
+        return hexString(r + share * (x - r), g + share * (y - g), blue + share * (z - blue))
+    }
+
     // MARK: - conversions (components 0…1)
 
     static func rgb(_ hex: String) -> (Double, Double, Double) {
@@ -674,6 +682,7 @@ extension ConnectorKind {
         case .goAndGrow: return "Go & Grow"
         case .ayvensBank: return "Ayvens Bank"
         case .airPlus: return "AirPlus"
+        case .commerzbankCards: return "Commerzbank Firmenkartenportal"
         case .bwBankCard: return "BW-Bank Kreditkarte"
         case .lbsSued: return "LBS Süd"
         case .bitpanda: return "Bitpanda"
@@ -727,6 +736,7 @@ extension ConnectorKind {
         case .goAndGrow: return "#2E7D32"
         case .ayvensBank: return "#0F3549"
         case .airPlus: return "#003A70"
+        case .commerzbankCards: return "#002E3C"
         case .bwBankCard: return "#E30613"
         case .lbsSued: return "#E2001A"
         case .bitpanda: return "#26B074"
@@ -787,6 +797,7 @@ extension ConnectorKind {
         case .goAndGrow: return "GG"
         case .ayvensBank: return "AY"
         case .airPlus: return "AP"
+        case .commerzbankCards: return "CB"
         case .bwBankCard: return "BW"
         case .lbsSued: return "LBS"
         case .bitpanda: return "BP"
