@@ -14,12 +14,14 @@ struct DepotFolderOverview: View {
     @State private var width: CGFloat = 800
 
     /// The live securities depots of the shown selection when it is a group of only those; nil otherwise.
-    @MainActor static func depots(_ model: AppModel) -> [Account]? {
-        switch model.shownSelection {
+    @MainActor static func depots(_ model: AppModel) -> [Account]? { depots(model, of: model.shownSelection) }
+
+    @MainActor static func depots(_ model: AppModel, of selection: SidebarItem?) -> [Account]? {
+        switch selection {
         case .group, .bank, .userGroup: break
         default: return nil
         }
-        let accounts = model.headerChartAccountIDs.compactMap { model.account(for: $0) }
+        let accounts = model.chartAccountIDs(selection).compactMap { model.account(for: $0) }
         guard !accounts.isEmpty, accounts.allSatisfy({ model.depotKind(of: $0.id) == .securities }) else { return nil }
         return accounts
     }

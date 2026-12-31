@@ -306,11 +306,21 @@ final class BookingGroupingModelTests: XCTestCase {
         model.groupBookings(by: .account)
         await open(group, in: page, model)
         XCTAssertEqual(model.currentFilter.openedAccount, opened)
-        model.moveAccount(opened, to: nil)
-        await settle(model)
-        XCTAssertFalse(model.canGroupBookings)
-        XCTAssertNil(model.currentFilter.openedAccount)
-        XCTAssertTrue(model.grouping.path.isEmpty)
+        let account = try XCTUnwrap(model.account(for: opened))
+        for (change, undo) in [
+            ({ model.moveAccount(opened, to: nil) }, { model.moveAccount(opened, to: folder) }),
+            ({ model.setAccountArchived(account, true) }, { model.setAccountArchived(account, false) }),
+        ] {
+            change()
+            await settle(model)
+            XCTAssertFalse(model.canGroupBookings)
+            XCTAssertNil(model.currentFilter.openedAccount)
+            XCTAssertFalse(model.kpiFollowsList)
+            XCTAssertFalse(model.bookings.contains { $0.accountId == opened })
+            undo()
+            await settle(model)
+            XCTAssertEqual(model.currentFilter.openedAccount, opened, "groups again, and the path shows")
+        }
     }
 
     /// The tiles count the list of the opened group, so a search narrows them, too.
