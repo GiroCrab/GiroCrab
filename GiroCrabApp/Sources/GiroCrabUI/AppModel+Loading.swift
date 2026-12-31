@@ -496,7 +496,9 @@ extension AppModel {
         }
     }
 
-    /// The accounts the filter chooses from: those of the selected group, otherwise all.
+    /// The accounts the filter chooses from: those of the selected group, otherwise all. While the sidebar
+    /// hides archived accounts, "all" offers them only when chosen (#4427). A group keeps its archived
+    /// accounts: its sums are built from this list (`liveSumFilter`).
     var accountFilterCandidates: [Account] {
         let ids: [Int64]?
         switch sidebarSelection {
@@ -506,7 +508,9 @@ extension AppModel {
         case .accounts(let picked): ids = picked
         default: ids = nil
         }
-        guard let ids else { return allAccounts }
+        guard let ids else {
+            return allAccounts.filter { showArchivedAccounts || !$0.isArchived || categoryAccountFilter.contains($0.id) }
+        }
         return allAccounts.filter { ids.contains($0.id) }
     }
 
@@ -521,7 +525,15 @@ extension AppModel {
     func toggleCategoryAccount(_ id: Int64) {
         var next = Set(categoryAccountIDs)
         if !next.insert(id).inserted { next.remove(id) }
-        categoryAccountFilter = next.count == accountFilterCandidates.count ? [] : next
+        categoryAccountFilter = normalizedAccountFilter(next)
+    }
+
+    /// Choosing every account means no filter. Hidden archived accounts do not count as "every": they are
+    /// offered only while chosen, and dropping the filter would drop their bookings (#4427).
+    private func normalizedAccountFilter(_ chosen: Set<Int64>) -> Set<Int64> {
+        let hidesArchived = !showArchivedAccounts && !accountFilterIsRestrictedBySidebar
+        let every = accountFilterCandidates.filter { !hidesArchived || !$0.isArchived }.map(\.id)
+        return chosen == Set(every) ? [] : chosen
     }
 
     /// The account filter's choices grouped like the sidebar's account section (#357):
@@ -584,7 +596,7 @@ extension AppModel {
         // only accounts the filter still offers: a menu built before a reload may hold stale ids
         let ids = Set(group.accountIDs).intersection(accountFilterCandidates.map(\.id))
         if !next.isEmpty && ids.isSubset(of: next) { next.subtract(ids) } else { next.formUnion(ids) }
-        categoryAccountFilter = next.count == accountFilterCandidates.count ? [] : next
+        categoryAccountFilter = normalizedAccountFilter(next)
     }
 
     static let categorySumsFollowAccountFilterKey = "sidebar.categorySumsFollowAccountFilter"

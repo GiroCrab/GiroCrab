@@ -30,6 +30,40 @@ final class ListFilterTests: XCTestCase {
         XCTAssertFalse(model.showsAccountFilter)
     }
 
+    /// #4427: the menu follows the sidebar's switch for archived accounts, but keeps a chosen one.
+    func testAccountFilterHidesArchivedAccountsUnlessShownOrChosen() throws {
+        let shownBefore = model.showArchivedAccounts
+        defer { model.showArchivedAccounts = shownBefore }
+        let archived = try XCTUnwrap(model.allAccounts.first?.id)
+        try XCTUnwrap(model.vault).setAccountArchived(accountId: archived, archived: true)
+        model.reloadAccounts()
+        let active = model.allAccounts.filter { !$0.isArchived }.map(\.id)
+        model.sidebarSelection = .allAccounts
+
+        model.showArchivedAccounts = true
+        XCTAssertEqual(model.accountFilterCandidates.map(\.id), model.allAccounts.map(\.id))
+
+        model.showArchivedAccounts = false
+        XCTAssertEqual(model.accountFilterCandidates.map(\.id), active)
+        XCTAssertFalse(model.accountFilterGroups.flatMap(\.accountIDs).contains(archived))
+
+        // every offered account chosen = no filter
+        for id in active { model.toggleCategoryAccount(id) }
+        XCTAssertTrue(model.categoryAccountFilter.isEmpty)
+
+        // a chosen archived account stays offered and is not lost when all others are chosen too
+        model.categoryAccountFilter = [archived]
+        XCTAssertTrue(model.accountFilterCandidates.contains { $0.id == archived })
+        XCTAssertEqual(model.categoryAccountIDs, [archived])
+        for id in active { model.toggleCategoryAccount(id) }
+        XCTAssertEqual(Set(model.categoryAccountIDs), Set(active + [archived]))
+
+        // without it, only the regular accounts are left: no filter again
+        model.toggleCategoryAccount(archived)
+        XCTAssertTrue(model.categoryAccountFilter.isEmpty)
+        XCTAssertEqual(model.accountFilterCandidates.map(\.id), active)
+    }
+
     func testAllAccountsListFollowsTheChosenAccounts() throws {
         model.sidebarSelection = .allAccounts
         let all = model.bookings.count
