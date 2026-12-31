@@ -516,7 +516,7 @@ pub(super) fn totals(v: &Vault, filter: BookingFilter) -> Vec<(Option<i64>, u32,
 /// In the list of a tag, every other tag shows what ticking it leaves there; a split booking counts by its parts.
 #[test]
 fn totals_within_a_tag_are_those_of_both() {
-    use crate::planning::TransactionSplitInput;
+    use crate::models::TransactionSplitInput;
 
     let dir = TempDir::new("tags-totals-within");
     let v = open(&dir, "a.db");
