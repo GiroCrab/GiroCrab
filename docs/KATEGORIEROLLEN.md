@@ -47,31 +47,17 @@ Wähle die Kategorie und prüfe **Rolle in Auswertungen**.
   Fehlt sie im ganzen Zweig, gilt „Standard (Konsum)“. Verschiebst du etwa
   „Vermietung“ von „Einnahmen“ nach „Wohnen“, kann die geerbte Rolle von
   Einkommen zu Konsum wechseln.
-- **Beim Update eines älteren Tresors.** GiroCrab übernimmt die bisherige
-  Einordnung der eingebauten Kategorien und berücksichtigt dabei frühere
-  Verschiebungen. „Umbuchungen“ erhält auch als Unterkategorie die Rolle Neutral.
-- **Beim Import.** Übernommene Umbuchungskategorien erhalten die Rolle Neutral.
-  Beim Datenbankimport gilt das auch für Kategorien, die in der Quelle von
-  Diagrammen ausgeschlossen waren.
+- **Beim Import vergeben.** Hast du für eine Kategorie nichts gewählt, kann ein
+  Import ihr eine Rolle geben, siehe unten.
 
-Beim Update und bei neu importierten Kategorien prüft GiroCrab außerdem, ob
-eine Kategorie mit dem Standard Konsum bisher mehr eingenommen als ausgegeben
-hat. Dann kann sie automatisch **Einkommen** erhalten. Der Überschuss muss in
-jeder verwendeten Währung vorliegen. Das muss auch für jede Unterkategorie
-gelten, die die Rolle erbt und eigene Buchungen hat. Unterkategorien mit
-eigener Rolle bleiben außen vor.
-Eine selbst gewählte Rolle wird dabei nicht überschrieben.
+| Rolle beim Import | Für welche Kategorien? |
+| --- | --- |
+| Neutral | Umbuchungen. Beim Datenbankimport auch Kategorien, die in der Quelle von Diagrammen ausgeschlossen sind. |
+| Investment | Neue Kategorien, in denen alle Buchungen Geldanlagen sind, etwa „Geldanlage“ mit lauter Sparplänen. Außerdem „Wertpapierverkäufe“ sowie „Wertpapieranlage“ und „ETF-Sparpläne“ unter „Sparen & Anlegen“ oder „Sparen & Investieren“. |
+| Einkommen | Neue Kategorien, in denen mehr Geld ankommt als abgeht, und zwar in jeder Währung und auch in jeder Unterkategorie, die die Rolle erbt. |
 
-Eine Kategorie mit dem Standard Konsum erhält dabei automatisch **Investment**, wenn
-bisher alle ihre Buchungen als Geldanlage zählten, etwa „Geldanlage“ mit lauter
-Sparplänen. „Wertpapierverkäufe“ sowie „Wertpapieranlage“ und „ETF-Sparpläne“ unter
-„Sparen & Anlegen“ oder „Sparen & Investieren“ erkennt GiroCrab am Namen. Hast du selbst
-eine Rolle oder „Wie übergeordnete Kategorie“ gewählt, bleibt es dabei.
-
-Enthält eine Kategorie auch andere Buchungen, zum Beispiel Gebühren, behält sie ihre
-bisherige Rolle. Ist das Konsum, zählen auch die Sparpläne darin als Konsum, ebenso in
-vergangenen Monaten. Gib ihr die Rolle Investment, wenn du das nicht möchtest. Hast du für eine
-Unterkategorie „Wie übergeordnete Kategorie“ gewählt, übernimmt sie auch die neue Rolle.
+Alle anderen Kategorien erben ihre Rolle oder zählen als Konsum. Das gilt auch, wenn
+eine Kategorie neben Sparplänen andere Buchungen enthält, zum Beispiel Gebühren.
 
 ## Wie entscheidet GiroCrab?
 
