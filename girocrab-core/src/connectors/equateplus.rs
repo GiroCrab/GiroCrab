@@ -408,6 +408,7 @@ fn collect(
 
 fn net_holdings(lots: Vec<Lot>, account_ref: &str) -> CoreResult<Vec<RemoteHolding>> {
     struct Net {
+        lots: usize,
         quantity: f64,
         cost: Option<f64>,
     }
@@ -416,9 +417,11 @@ fn net_holdings(lots: Vec<Lot>, account_ref: &str) -> CoreResult<Vec<RemoteHoldi
         let net = nets
             .entry((lot.name, lot.state, lot.price.to_bits()))
             .or_insert(Net {
+                lots: 0,
                 quantity: 0.0,
                 cost: Some(0.0),
             });
+        net.lots += 1;
         net.quantity += lot.quantity;
         // A historical disposal price is not the cost of the remaining shares.
         net.cost = if lot.quantity < 0.0 {
@@ -438,11 +441,18 @@ fn net_holdings(lots: Vec<Lot>, account_ref: &str) -> CoreResult<Vec<RemoteHoldi
             return Err(Rejection::NegativeHolding.into());
         }
         let price = f64::from_bits(bits);
+        // 100.1 - 99.9 is not exactly 0.2. Much finer than the 1e-7 `reconcile` accepts for the sum.
+        // A single lot was not calculated and stays as the portal sent it.
+        let quantity = if net.lots > 1 {
+            (net.quantity * 1e10).round() / 1e10
+        } else {
+            net.quantity
+        };
         result.push(RemoteHolding {
             account_ref: account_ref.into(),
             holding: Holding {
                 name: format!("{name} · {state}"),
-                quantity: net.quantity,
+                quantity,
                 current_price_cents: cents(price, "marketPrice")?,
                 purchase_price_cents: net
                     .cost
@@ -1512,6 +1522,50 @@ mod tests {
         assert_eq!(r.accounts[0].balance_cents, 84872);
         assert!(r.transactions.is_empty());
     }
+    #[test]
+    fn sold_shares_leave_no_rounding_rest() {
+        let lot = |quantity| Lot {
+            name: "Own SAP".into(),
+            state: "Verfügbar",
+            quantity,
+            price: 100.0,
+            purchase: None,
+        };
+        let held = net_holdings(vec![lot(100.1), lot(-99.9)], "x").unwrap();
+        assert_eq!(held[0].holding.quantity, 0.2);
+    }
+
+    #[test]
+    fn a_single_quantity_stays_as_the_portal_sent_it() {
+        let lot = Lot {
+            name: "Own SAP".into(),
+            state: "Verfügbar",
+            quantity: 0.000000123456789,
+            price: 100.0,
+            purchase: None,
+        };
+        let held = net_holdings(vec![lot], "x").unwrap();
+        assert_eq!(held[0].holding.quantity, 0.000000123456789);
+    }
+
+    #[test]
+    fn many_holdings_with_nine_decimals_still_match_the_total() {
+        // two lots each: only a calculated quantity is rounded
+        let lots = (0..52)
+            .map(|i| Lot {
+                name: format!("Plan {}", i / 2),
+                state: "Verfügbar",
+                quantity: 0.500000002,
+                price: 100.0,
+                purchase: None,
+            })
+            .collect();
+        let held = net_holdings(lots, "x").unwrap();
+        assert_eq!(held.len(), 26);
+        let total: f64 = held.iter().map(|h| h.holding.quantity).sum();
+        assert!((total - 26.000000104).abs() < 1e-9, "{total}");
+    }
+
     #[test]
     fn live_schema_nets_disposals_and_skips_empty_and_contribution_rows() {
         let mut data = fixture();
