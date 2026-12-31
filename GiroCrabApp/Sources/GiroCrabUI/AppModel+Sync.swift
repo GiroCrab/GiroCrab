@@ -217,8 +217,7 @@ extension AppModel {
         }
         // Trade Republic: AWS WAF blocks raw logins – without a stored
         // session the in-app browser login is the default flow.
-        let magicDemo = Self.isMagicDemoLogin(connection.loginName)
-        if !isDemo, !magicDemo, connection.connector == .tradeRepublic, !(connectionStatus(connection.id)?.hasSession ?? false) {
+        if needsTradeRepublicBrowserLogin(connection) {
             guard strictAccountSyncConnectionID != connection.id else {
                 refuseScopedSync()
                 return
@@ -368,7 +367,16 @@ extension AppModel {
 
     private func syncConnections(of accounts: [Account]) -> [BankConnection] {
         let ids = Self.fetchableLoginIDs(accounts)
-        return connections.filter { ids.contains($0.id) && !usesPortal($0) && !usesFileImport($0) }
+        return connections.filter {
+            ids.contains($0.id) && !usesPortal($0) && !usesFileImport($0) && !needsTradeRepublicBrowserLogin($0)
+        }
+    }
+
+    /// Trade Republic without a stored session signs in through the in-app browser (AWS WAF
+    /// blocks raw logins). Reads the vault: call it on a click, never while a menu renders.
+    private func needsTradeRepublicBrowserLogin(_ connection: BankConnection) -> Bool {
+        !isDemo && !Self.isMagicDemoLogin(connection.loginName) && connection.connector == .tradeRepublic
+            && !(connectionStatus(connection.id)?.hasSession ?? false)
     }
 
     /// Logins with their own flow (web portal, file import, Advanzia) fetch
