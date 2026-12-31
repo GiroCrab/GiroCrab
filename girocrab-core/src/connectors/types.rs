@@ -209,7 +209,8 @@ pub struct TransferOutcome {
 /// Result of `TransferSession::cancel()`. Closing the session in GiroCrab is
 /// not the same as the bank confirming that nothing can be paid any more.
 /// Everything except `Cancelled` leaves the order tracked: `cancel()` can be
-/// called again and re-checks the bank's status before anything is resent.
+/// called again. Where the order can be withdrawn (bunq) that re-checks the
+/// bank's status; else it gives the same answer, and nothing is ever resent.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum CancelOutcome {
@@ -219,8 +220,9 @@ pub enum CancelOutcome {
     /// The bank took the cancellation request but still shows the order as
     /// open. Retry to re-check.
     CancellationPending { reason: String },
-    /// The request or the status check got no answer (network, timeout):
-    /// the order may or may not be cancelled. Retry to re-check.
+    /// The request or the status check got no answer (network, timeout), or
+    /// the order may already be approved in the bank's app: it may or may not
+    /// be cancelled.
     CancellationUnknown { reason: String },
     /// The bank refused the cancellation (HTTP error) and the order is
     /// still open, or it was already approved/executed. `reason` says which.

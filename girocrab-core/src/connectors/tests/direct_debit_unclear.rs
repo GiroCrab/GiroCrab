@@ -302,7 +302,7 @@ async fn a_refused_or_cancelled_collection_is_not_unclear() {
     assert_eq!(unclear(&v, "M-2"), Some(day(5)));
 }
 
-fn unclear_cancel(outcome: CancelOutcome) -> String {
+pub(super) fn unclear_cancel(outcome: CancelOutcome) -> String {
     match outcome {
         CancelOutcome::CancellationUnknown { reason } => reason,
         other => panic!("not unclear: {other:?}"),

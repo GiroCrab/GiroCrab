@@ -106,8 +106,8 @@ struct TransferState {
     /// Names the note of a new standing order: the bank has given it no number yet.
     note_id: String,
     stage: Stage,
-    /// A noted order ([`OrderKind::is_noted`]), or its TAN, may be at the bank and no answer told what
-    /// became of it. Also true after a step the caller dropped.
+    /// The order, or its TAN, may be at the bank and no answer told what became of it. Also true
+    /// after a step the caller dropped. The vault holds a note as long ([`OrderKind::is_noted`]).
     in_flight: bool,
     /// The name check the user has not answered yet.
     payee_check: Option<PayeeCheck>,
@@ -226,8 +226,8 @@ impl TransferSession {
         }
     }
 
-    /// Before a noted order, or its TAN, leaves for the bank: stored, because the app may end before the answer.
-    /// An error means that it must not leave. Once the bank may act on its own, a failed write stops nothing:
+    /// Before an order, or its TAN, leaves for the bank. A noted one is stored, because the app may end before
+    /// the answer. An error means that it must not leave. Once the bank may act on its own, a failed write stops nothing:
     /// the next step tries again.
     fn mark_in_flight(&self, st: &mut TransferState) -> CoreResult<()> {
         if st.order.is_noted() {
@@ -236,6 +236,8 @@ impl TransferSession {
                 Err(e) => eprintln!("transfer: order on its way, not recorded: {e}"),
                 Ok(()) => st.in_flight = true,
             }
+        } else {
+            st.in_flight = true;
         }
         Ok(())
     }
@@ -395,10 +397,14 @@ impl TransferSession {
                         st.connector.finish(&st.ctx).await;
                         return Ok(step);
                     }
-                    let accepted = matches!(
-                        st.connector.transfer_result(),
-                        TransferResult::Executed { .. }
-                    );
+                    let accepted = match st.connector.transfer_result() {
+                        TransferResult::Executed { .. } => true,
+                        TransferResult::InstantDeclined { .. } => {
+                            st.withdraw_in_flight(&self.vault);
+                            false
+                        }
+                        TransferResult::Unknown { .. } => false,
+                    };
                     if !accepted {
                         st.connector.finish(&st.ctx).await;
                     }
@@ -563,9 +569,10 @@ impl TransferSession {
     /// out to have accepted counts as executed from then on: every later
     /// call answers `CancellationFailed`. After `OutcomeUnknown`
     /// with no order left to withdraw, it always answers `CancellationUnknown`:
-    /// only the account shows whether the order went through. The same for a
-    /// direct debit or new standing order that waits for its approval in the bank's app: the bank is
-    /// not asked again, since the question itself might complete the order.
+    /// only the account shows whether the order went through. The same for an
+    /// order that waits for its approval in the bank's app and that the bank
+    /// cannot withdraw: it is not asked again, since the question itself might
+    /// complete the order.
     pub async fn cancel(&self) -> CancelOutcome {
         let mut st = self.state.lock().await;
         match st.stage {
