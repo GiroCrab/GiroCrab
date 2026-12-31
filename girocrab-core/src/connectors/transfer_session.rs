@@ -342,6 +342,7 @@ impl TransferSession {
                     return Ok(TransferStep::StillWaiting { challenge: c });
                 }
                 Ok(Phase::ConfirmPayee(check)) => {
+                    // held until the user answers, unless the bank's app asks for the approval already
                     if !st.connector.approval_open_in_app() {
                         st.withdraw_in_flight(&self.vault);
                     }
@@ -588,9 +589,13 @@ impl TransferSession {
             Stage::Closed if !st.connector.has_open_order() => return CancelOutcome::Cancelled,
             _ => {}
         }
-        // The user may already have approved this noted order in the bank's app. Without a TAN that is typed here,
-        // in contrast, the bank executes nothing.
-        if st.stage == Stage::Submitted && st.connector.order_submitted() && st.in_flight {
+        // The user may already have approved this order in the bank's app. Without a TAN that is typed here,
+        // in contrast, the bank executes nothing. An open order (bunq) can be withdrawn below.
+        if st.stage == Stage::Submitted
+            && st.connector.order_submitted()
+            && st.in_flight
+            && !st.connector.has_open_order()
+        {
             // stored before the dialog ends: that waits for the network
             let reason = st.unclear_reason();
             let TransferStep::OutcomeUnknown { reason, .. } = self.outcome_unknown(&mut st, reason)

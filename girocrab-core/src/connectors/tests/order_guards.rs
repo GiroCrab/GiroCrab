@@ -7,9 +7,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 
 use super::direct_debit_unclear::{after_a_kill, day, session_with, unclear, vault};
-use super::standing_order_unclear as standing;
 use super::*;
-use crate::models::StandingOrderAction;
 use crate::vault::Vault;
 
 /// One answer of the bank, in the order the session asks.
@@ -98,14 +96,14 @@ impl BankConnector for Bank {
     async fn send_transfer(&mut self, _: &ConnectContext, _: &TransferJob) -> CoreResult<Phase> {
         self.order().await
     }
-    async fn send_direct_debit(&mut self, _: &ConnectContext, _: &DebitJob) -> CoreResult<Phase> {
-        self.order().await
-    }
     async fn send_standing_order(
         &mut self,
         _: &ConnectContext,
         _: &StandingOrderJob,
     ) -> CoreResult<Phase> {
+        self.order().await
+    }
+    async fn send_direct_debit(&mut self, _: &ConnectContext, _: &DebitJob) -> CoreResult<Phase> {
         self.order().await
     }
     fn order_submitted(&self) -> bool {
@@ -171,7 +169,8 @@ fn asked(asked: &Asked) -> Vec<&'static str> {
 
 fn disk(v: &Vault, full: bool) {
     let sql = if full {
-        "CREATE TRIGGER full BEFORE INSERT ON settings WHEN NEW.key LIKE 'mandate.sending.%'
+        "CREATE TRIGGER full BEFORE INSERT ON settings
+         WHEN NEW.key LIKE 'mandate.sending.%' OR NEW.key LIKE 'standing_order.%'
          BEGIN SELECT RAISE(ABORT, 'disk full'); END;"
     } else {
         "DROP TRIGGER full"
@@ -280,29 +279,91 @@ async fn a_note_that_cannot_be_stored_does_not_stop_the_questions_about_an_appro
     }
 }
 
-/// The same for a new standing order, whose note a restored backup can take away meanwhile.
+/// The states of the notes on new standing orders, here and after the app ended.
+fn standing_notes(v: &Vault) -> [Vec<serde_json::Value>; 2] {
+    [v, &*after_a_kill(v).0].map(|v| {
+        let notes = super::standing_order_unclear::notes(v).into_iter();
+        notes.map(|n| n["state"].clone()).collect()
+    })
+}
+
+fn standing_order(v: &Arc<Vault>, bank: impl BankConnector + 'static) -> TransferSession {
+    super::standing_order_unclear::session(v, crate::models::StandingOrderAction::Create, bank)
+}
+
+/// Neither a new standing order nor its TAN.
+#[tokio::test]
+async fn nothing_of_a_standing_order_is_sent_whose_note_cannot_be_stored() {
+    for (says, sent) in [
+        (vec![Ready], vec!["login", "end"]),
+        (vec![Ready, TAN], vec!["login", "order", "end"]),
+    ] {
+        let (v, _dir) = vault();
+        let before = v.list_standing_orders(vec![]).unwrap().len();
+        let bank = bank(says);
+        let log = bank.asked.clone();
+        let s = standing_order(&v, bank);
+        if sent.len() > 2 {
+            s.start().await.unwrap();
+        }
+        disk(&v, true);
+        let e = match sent.len() {
+            2 => s.start().await,
+            _ => s.submit_code("123456".into()).await,
+        }
+        .unwrap_err();
+        assert!(matches!(e, CoreError::Database { .. }), "{e:?}");
+        let text = e.to_string();
+        assert!(text.contains("nicht angelegt"), "{text}");
+        assert!(text.contains("disk full"), "{text}");
+        assert_eq!(asked(&log), sent);
+        assert!(!s.awaits_order_approval());
+        assert!(matches!(s.poll().await, Err(CoreError::SessionClosed)));
+        assert_eq!(s.cancel().await, CancelOutcome::Cancelled);
+        drop(s);
+        assert_eq!(standing_notes(&v).concat().len(), 0);
+        // and again, once there is room
+        disk(&v, false);
+        let s = standing_order(&v, self::bank([Ready, Ready]));
+        assert!(matches!(s.start().await, Ok(TransferStep::Finished { .. })));
+        let listed = v.list_standing_orders(vec![]).unwrap().len();
+        assert_eq!(listed, before + 1);
+    }
+}
+
+/// As for a collection: the approval may already be given. A restored backup can take the note away.
 #[tokio::test]
 async fn the_lost_note_of_a_standing_order_is_stored_again_while_its_approval_is_open() {
-    let (v, _dir) = vault();
-    let bank = bank([Ready, PUSH, Waits, Waits, Ready]);
-    let s = standing::session(&v, StandingOrderAction::Create, bank);
-    s.start().await.unwrap();
-    let states = || -> Vec<_> {
-        let notes = standing::notes(&v).into_iter();
-        notes.map(|n| n["state"].clone()).collect()
-    };
-    let run = |sql: &str| v.db().unwrap().execute_batch(sql).unwrap();
-    assert_eq!(states(), ["sending"]);
-    run("DELETE FROM settings WHERE key LIKE 'standing_order.%'");
-    standing::fill(&v, "settings");
-    let step = s.poll().await;
-    assert!(matches!(step, Ok(TransferStep::StillWaiting { .. })));
-    assert_eq!(states().len(), 0, "control");
-    run("DROP TRIGGER full");
-    s.poll().await.unwrap();
-    assert_eq!(states(), ["sending"], "stored as soon as it can be");
-    assert!(matches!(s.poll().await, Ok(TransferStep::Finished { .. })));
-    assert_eq!(states(), ["settled"]);
+    for cancelled in [false, true] {
+        let (v, _dir) = vault();
+        let bank = bank([Ready, PUSH, Waits, Waits, Waits, Ready]);
+        let log = bank.asked.clone();
+        let s = standing_order(&v, bank);
+        s.start().await.unwrap();
+        assert_eq!(standing_notes(&v), [["sending"], ["open"]]);
+        let lost = "DELETE FROM settings WHERE key LIKE 'standing_order.%'";
+        v.db().unwrap().execute(lost, []).unwrap();
+        disk(&v, true);
+        for _ in 0..2 {
+            let step = s.poll().await;
+            assert!(matches!(step, Ok(TransferStep::StillWaiting { .. })));
+        }
+        assert_eq!(asked(&log), ["login", "order", "poll", "poll"]);
+        assert_eq!(standing_notes(&v)[0].len(), 0, "control");
+        disk(&v, false);
+        if cancelled {
+            assert!(matches!(
+                s.cancel().await,
+                CancelOutcome::CancellationUnknown { .. }
+            ));
+            assert_eq!(standing_notes(&v), [["open"], ["open"]]);
+            continue;
+        }
+        s.poll().await.unwrap();
+        assert_eq!(standing_notes(&v), [["sending"], ["open"]]);
+        assert!(matches!(s.poll().await, Ok(TransferStep::Finished { .. })));
+        assert_eq!(standing_notes(&v), [["settled"], ["settled"]]);
+    }
 }
 
 /// An order on its way that the connector does not count as sent yet.
@@ -317,6 +378,19 @@ async fn the_note_of_a_collection_stays_until_its_cancel_is_confirmed() {
         assert!(cut(s.start()).await.is_none(), "control: on its way");
         cut(s.cancel()).await;
         assert_eq!(unclear(&after_a_kill(&v).0, "M-1"), left);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_note_of_a_standing_order_stays_until_its_cancel_is_confirmed() {
+    for (hangs, left) in [(false, "settled"), (true, "open")] {
+        let (v, _dir) = vault();
+        let mut bank = bank([Ready, Nothing]);
+        bank.cancel_hangs = hangs;
+        let s = standing_order(&v, NeverSubmitted(bank));
+        assert!(cut(s.start()).await.is_none(), "control: on its way");
+        cut(s.cancel()).await;
+        assert_eq!(standing_notes(&v)[1], [left]);
     }
 }
 
@@ -349,6 +423,13 @@ impl BankConnector for NeverSubmitted {
     }
     async fn cancel_transfer(&mut self, c: &ConnectContext) -> CancelOutcome {
         self.0.cancel_transfer(c).await
+    }
+    async fn send_standing_order(
+        &mut self,
+        c: &ConnectContext,
+        j: &StandingOrderJob,
+    ) -> CoreResult<Phase> {
+        self.0.send_standing_order(c, j).await
     }
     async fn send_direct_debit(&mut self, c: &ConnectContext, j: &DebitJob) -> CoreResult<Phase> {
         self.0.send_direct_debit(c, j).await

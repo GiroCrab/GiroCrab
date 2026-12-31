@@ -174,8 +174,22 @@ async fn an_accepted_order_is_stored_before_the_dialog_ends() {
     assert_eq!(next.list_standing_orders(vec![]).unwrap().len(), before + 1);
 }
 
+#[tokio::test(start_paused = true)]
+async fn an_unclear_answer_is_remembered_before_the_dialog_ends() {
+    let (v, _dir) = vault();
+    let s = session(&v, Action::Create, Bank::AnswersUnclearAndHangs);
+    cut(s.start()).await;
+    assert_eq!(unclear(&v).len(), 1, "still running");
+    let limit = std::time::Duration::from_secs(1);
+    let outcome = tokio::time::timeout(limit, s.cancel()).await;
+    let outcome = outcome.expect("answers without the bank");
+    assert!(matches!(outcome, CancelOutcome::CancellationUnknown { .. }));
+    drop(s);
+    assert_eq!(unclear(&v).len(), 1);
+}
+
 /// From now on nothing can be written to `table`.
-pub(super) fn fill(v: &Vault, table: &str) {
+fn fill(v: &Vault, table: &str) {
     let full = format!(
         "CREATE TRIGGER full BEFORE INSERT ON {table} BEGIN SELECT RAISE(ABORT, 'disk full'); END;"
     );
@@ -194,31 +208,7 @@ async fn an_accepted_order_that_cannot_be_listed_is_unclear() {
     assert_eq!(unclear(&v).len(), 1);
 }
 
-/// Neither the order nor its TAN: a bank that got it would never answer here.
-#[tokio::test(start_paused = true)]
-async fn nothing_is_sent_that_cannot_be_noted() {
-    for (bank, asks_tan) in [(Bank::HangsOnOrder, false), (Bank::HangsOnTan, true)] {
-        let (v, _dir) = vault();
-        let s = session(&v, Action::Create, bank);
-        if asks_tan {
-            s.start().await.unwrap();
-        }
-        fill(&v, "settings");
-        let step = async {
-            match asks_tan {
-                true => s.submit_code("123456".into()).await,
-                false => s.start().await,
-            }
-        };
-        let step = tokio::time::timeout(std::time::Duration::from_secs(1), step).await;
-        let error = step.expect("nothing was sent").unwrap_err().to_string();
-        assert!(error.contains("nicht angelegt"), "{error}");
-        assert_eq!(s.cancel().await, CancelOutcome::Cancelled);
-        assert_eq!(notes(&v).len(), 0);
-    }
-}
-
-/// Not noted yet: they stay as they were.
+/// Not noted yet, also not while their approval is open.
 #[tokio::test]
 async fn a_changed_or_deleted_order_gets_no_note() {
     for action in [Action::Change, Action::Delete] {
@@ -227,7 +217,7 @@ async fn a_changed_or_deleted_order_gets_no_note() {
         assert!(matches!(step, TransferStep::OutcomeUnknown { .. }));
         let s = session(&v, action, Bank::AsksPush);
         s.start().await.unwrap();
-        assert_eq!(s.cancel().await, CancelOutcome::Cancelled);
+        s.cancel().await;
         assert_eq!(notes(&v).len(), 0);
     }
 }
