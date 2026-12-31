@@ -2918,19 +2918,15 @@ fn store_fetch_inner(
                 .ok()
                 .flatten()
             };
-            // no account given: the document stays without one (PostBox, #838)
+            // no account given, or one this login does not have: the document stays
+            // without one, never on another account of the fetch (PostBox #838, #4112)
             let acc_id = if d.account_ref.is_empty() {
                 None
             } else {
-                let Some(id) = account_ids
+                account_ids
                     .get(&d.account_ref)
                     .copied()
                     .or_else(|| by_ref(&tx))
-                    .or_else(|| account_ids.values().next().copied())
-                else {
-                    continue;
-                };
-                Some(id)
             };
             let booking_id: Option<i64> = match (&d.booking_external_id, acc_id) {
                 (Some(ext), Some(acc_id)) => tx

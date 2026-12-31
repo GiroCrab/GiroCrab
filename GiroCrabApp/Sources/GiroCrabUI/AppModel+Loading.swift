@@ -127,6 +127,7 @@ extension AppModel {
     /// A selected category is gone (deleted, with its main category or on another device): title and sum would no longer match.
     func dropVanishedCategories() {
         if let ids = sidebarSelection?.categoryIDs, !ids.allSatisfy({ categoryTree.node($0) != nil }) {
+            showAllAccountsBeforeReload()  // should the reload below fail
             sidebarSelection = .allAccounts
         }
     }

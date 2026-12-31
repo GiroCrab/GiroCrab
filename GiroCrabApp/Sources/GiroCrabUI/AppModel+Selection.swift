@@ -388,11 +388,20 @@ extension AppModel {
         showSelectionWithoutData()
     }
 
+    /// For a caller that reloads next: until its data is in, nothing of the previous selection stays.
+    func showAllAccountsBeforeReload() {
+        resetsSelectionBeforeReloadAll = true
+        sidebarSelection = .allAccounts
+        resetsSelectionBeforeReloadAll = false
+        showSelectionWithoutData()
+    }
+
     /// The column switches to the new selection with nothing of the previous one in it.
     private func showSelectionWithoutData() {
         showSelection()
         page = nil
         orderCurrencySummaries = []
+        otherCurrencyFlows = []
         bookings = []
         listBalances = ListBalances()
         history = []

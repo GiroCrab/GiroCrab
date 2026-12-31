@@ -214,6 +214,53 @@ final class SidebarPickTests: XCTestCase {
         XCTAssertEqual(model.sidebarSelection, .allAccounts)
     }
 
+    /// The deletion worked, reading afterwards does not: neither the category nor its figures stay.
+    func testADeletedCategoryEndsTheSelectionWhenReadingFails() throws {
+        for several in [false, true] {
+            let model = demo()
+            let vault = UnreadableVault(copying: try XCTUnwrap(model.vault))
+            model.useVault(vault, demo: true)
+            model.period = .all
+            let all = try XCTUnwrap(model.selectionFlow)
+            let spent = try XCTUnwrap(model.categories.first { $0.depth == 0 && $0.totalCents < 0 }).id
+            let other = try XCTUnwrap(model.categories.first { $0.depth == 0 && $0.id != spent }).id
+            model.sidebarSelection = several ? picked([spent, other]) : .category(spent)
+            XCTAssertFalse(model.bookings.isEmpty)
+            model.otherCurrencyFlows = [CurrencyFlow(currency: "USD", consumptionCents: 2_000, investedCents: 0, incomeCents: 0)]
+            vault.fails = true
+            model.deleteCategory(spent)
+            XCTAssertTrue(model.otherCurrencyFlows.isEmpty)
+            XCTAssertEqual(model.sidebarSelection, .allAccounts, "several: \(several)")
+            XCTAssertEqual(model.shownSelection, .allAccounts)
+            XCTAssertNil(model.page)
+            XCTAssertTrue(model.bookings.isEmpty)
+            XCTAssertNotNil(model.errorMessage)
+            let shown = try XCTUnwrap(model.selectionFlow)
+            XCTAssertEqual(shown.income, all.income, "the figures of all accounts, not of the category")
+        }
+    }
+
+    /// Deleted on another device: the categories can be read, the list of all accounts cannot.
+    func testACategoryDeletedBySyncLeavesNoListWhenReadingFails() throws {
+        let model = demo()
+        let vault = UnreadableVault(copying: try XCTUnwrap(model.vault))
+        model.useVault(vault, demo: true)
+        let tops = model.categories.filter { $0.depth == 0 && $0.totalCents < 0 }.map(\.id)
+        model.sidebarSelection = picked(Array(tops.prefix(2)))
+        XCTAssertFalse(model.bookings.isEmpty)
+        try vault.deleteCategory(id: tops[0])
+        vault.failsList = true
+        model.reloadCategories()
+        XCTAssertEqual(model.sidebarSelection, .allAccounts)
+        XCTAssertEqual(model.shownSelection, .allAccounts)
+        XCTAssertNil(model.page)
+        XCTAssertTrue(model.bookings.isEmpty)
+        XCTAssertNotNil(model.errorMessage)
+        vault.failsList = false
+        model.reloadAll()
+        XCTAssertFalse(model.bookings.isEmpty)
+    }
+
     /// Its subcategories go with a deleted category, and another device may have deleted one.
     func testACategoryDeletedWithItsParentOrBySyncEndsTheSelection() throws {
         let model = demo()
@@ -276,5 +323,28 @@ final class SidebarPickTests: XCTestCase {
         XCTAssertTrue(tops.allSatisfy { names.contains($0.name) }, names)
         let report = model.exportReport(bookings: [], accountIDs: nil, period: .all, bookingIDs: nil, options: nil)
         XCTAssertTrue(tops.allSatisfy { top in report.filterNotes.contains { $0.contains(top.name) } }, "\(report.filterNotes)")
+    }
+}
+
+/// A second object for the same vault that can be written but not read.
+private final class UnreadableVault: Vault, @unchecked Sendable {
+    struct Failure: Error {}
+    var fails = false, failsList = false
+
+    convenience init(copying vault: Vault) { self.init(unsafeFromHandle: vault.uniffiCloneHandle()) }
+
+    override func listCategoriesFilteredAmount(
+        dateFrom: String?, dateTo: String?, accountIds: [Int64], checked: Bool?, direction: BookingDirection,
+        amountMinCents: Int64?, amountMaxCents: Int64?, tagIds: [Int64], untaggedOnly: Bool
+    ) throws -> [GiroCrabCore.Category] {
+        if fails { throw Failure() }
+        return try super.listCategoriesFilteredAmount(
+            dateFrom: dateFrom, dateTo: dateTo, accountIds: accountIds, checked: checked, direction: direction,
+            amountMinCents: amountMinCents, amountMaxCents: amountMaxCents, tagIds: tagIds, untaggedOnly: untaggedOnly)
+    }
+
+    override func listTransactions(filter: BookingFilter) throws -> BookingPage {
+        if fails || failsList { throw Failure() }
+        return try super.listTransactions(filter: filter)
     }
 }

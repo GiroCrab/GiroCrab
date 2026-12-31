@@ -655,8 +655,14 @@ extension AppModel {
 
     func deleteCategory(_ id: Int64) {
         guard let vault else { return }
-        runCore { try vault.deleteCategory(id: id) }
-        reloadAll() // ends the selection of the category or one of its subcategories, which went with it
+        runCore {
+            try vault.deleteCategory(id: id)
+            // Its subcategories went with it. Not left to the reload: when reading fails, that keeps the old tree,
+            // and the figures of the category would stand under the new title.
+            let left = Set(categoryMoveTargets(for: id).map(\.id))
+            if !left.isSuperset(of: sidebarSelection?.categoryIDs ?? []) { showAllAccountsBeforeReload() }
+        }
+        reloadAll()
     }
 
     func newRuleDraft(from booking: Booking? = nil) -> Rule {

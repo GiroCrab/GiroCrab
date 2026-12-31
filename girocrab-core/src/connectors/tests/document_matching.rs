@@ -468,6 +468,7 @@ fn cd_booking(
 fn cd_pdf(event: &str, amount: &str, date: &str, currency: &str) -> Vec<u8> {
     crate::documents::simple_pdf(&[
         format!("GESCHAEFTSABRECHNUNG {event}"),
+        format!("Depotnummer {CD_DEPOT}"),
         format!("Wertpapier ISIN {CD_ISIN}"),
         format!("Ausmachender Betrag {amount} {currency}"),
         format!("Geschaeftstag {date}"),
