@@ -739,8 +739,7 @@ extension AppModel {
                 finishSync(error: error)
                 return
             }
-            resetSyncBatch()   // like any sync error: ends a single sync's batch state
-            showError(String(localized: "Anmeldung konnte nicht übernommen werden"), describe(error))
+            showSingleSyncError(String(localized: "Anmeldung konnte nicht übernommen werden"), describe(error))
         }
     }
 }

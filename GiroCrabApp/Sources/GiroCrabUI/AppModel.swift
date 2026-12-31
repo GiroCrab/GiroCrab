@@ -1027,7 +1027,12 @@ public final class AppModel {
                 let inBatch = portalBatchConnectionID == c.id
                 if inBatch { portalBatchConnectionID = nil }
                 webLoginConnection = nil
-                if inBatch { skipPortalInSyncBatch(c) } else { showError(gate.title, gate.detail) }
+                if inBatch {
+                    skipPortalInSyncBatch(c)
+                } else {
+                    showError(gate.title, gate.detail)
+                    resumeOnceErrorIsClosed()
+                }
                 return
             }
             if let c = webLoginConnection, orderUsesBankDialog {

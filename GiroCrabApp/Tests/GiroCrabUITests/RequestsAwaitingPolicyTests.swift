@@ -367,6 +367,115 @@ final class RequestsAwaitingPolicyTests: XCTestCase {
         XCTAssertTrue(model.syncingConnectionID == nil && model.syncQueue.isEmpty)
     }
 
+    /// Two things of one login while its own PIN prompt is open: the PIN is for the first one, and the second one asks
+    /// again after it. "Abbrechen" ends only the first one.
+    func testAnotherRequestDuringTheOwnPinPromptComesAfterIt() async throws {
+        XCTAssertTrue(model.setConnectionPin(login.id, nil))
+        let whole: Click = ("whole login", { [self] in model.requestFullSync(login) }, Fetch(login: login.id, account: nil))
+        for (first, second) in [(clicks[0], whole), (whole, clicks[0]), (clicks[2], clicks[0])] {
+            for cancel in [false, true] {
+                let what = "\(first.what), \(second.what)\(cancel ? ", cancelled" : "")"
+                first.click()
+                let prompt = try XCTUnwrap(model.pendingLogin?.id)
+                for _ in 0..<2 { second.click() }
+                XCTAssertEqual(model.pendingLogin?.id, prompt, what)
+                XCTAssertEqual(model.syncQueue.map(\.id), [login.id], what)
+                if cancel {
+                    model.cancelPendingLogin()
+                } else {
+                    model.startSync(login, secret: "12345")
+                    XCTAssertEqual(runningFetch, first.fetch, what)
+                    end()
+                }
+                XCTAssertNotNil(model.pendingLogin, what)
+                XCTAssertNotEqual(model.pendingLogin?.id, prompt, what)
+                model.startSync(login, secret: "12345")
+                XCTAssertEqual(runningFetch, second.fetch, what)
+                end()
+                XCTAssertTrue(model.syncingConnectionID == nil && model.syncQueue.isEmpty && model.pendingLogin == nil, what)
+            }
+        }
+    }
+
+    /// The same prompt in a run: the run fetches the login whole, whatever is asked for meanwhile.
+    func testARunFetchesTheLoginWholeAfterAClickDuringItsPinPrompt() async throws {
+        XCTAssertTrue(model.setConnectionPin(login.id, nil))
+        var run = SyncRun(logins: [(login.id, ""), (postboxLogin.id, "")])
+        run.start(login.id)
+        (model.syncRun, model.syncQueue, model.pendingLogin) = (run, [postboxLogin], PendingLogin(connection: login))
+        model.fetchStatements(for: account)
+        model.startSync(login, secret: "12345")
+        XCTAssertEqual(runningFetch, Fetch(login: login.id, account: nil))
+    }
+
+    /// "Alle abrufen" waited for the policy while a single fetch asked for its PIN: it does not replace that prompt.
+    func testARunDoesNotStartOverAPromptThatCameMeanwhile() async throws {
+        let held = try holdThePolicy()
+        model.requestSyncAll()
+        try await waitUntil("policy download") { held.calls == 1 }
+        let prompt = PendingLogin(connection: login)
+        model.pendingLogin = prompt
+        held.release()
+        try await waitUntil("the end of the check") { model.fetchesStarting == 0 }
+        XCTAssertNil(model.syncRun)
+        XCTAssertNil(model.syncingConnectionID)
+        XCTAssertEqual(model.pendingLogin?.id, prompt.id)
+    }
+
+    /// The lock keeps the browser login of a bank from opening: a login that waits is next once the alert is closed.
+    func testALockedBrowserLoginGoesOnWithTheNext() async throws {
+        let id = try XCTUnwrap(model.vault).addFintsConnection(blz: "50010517", url: "https://bank.invalid/fints", displayName: "",
+                                                              loginName: "test", tanMedium: "")
+        model.reloadAccounts()
+        let locked = try XCTUnwrap(model.connections.first { $0.id == id })
+        let rule = #"[{"distribution":["developer-id"],"minimumVersion":"0.7.2","connectors":["fints"]}]"#
+        try holdThePolicy(rules: rule).release()
+        await model.bankingPolicy.refresh()
+        (model.syncQueue, model.queuedSyncTargets) = ([login], [login.id: [SyncTargets()]])
+        model.webLoginConnection = locked
+        XCTAssertNil(model.webLoginConnection)
+        XCTAssertNotNil(model.errorMessage)
+        XCTAssertNil(model.syncingConnectionID)
+        model.errorMessage = nil
+        try await waitUntil("fetch") { model.syncingConnectionID == login.id }
+    }
+
+    /// The alert of a failed fetch is still open, maybe behind the settings: a login that waits is clicked again and
+    /// starts at once. It is fetched once, and what else waits comes after it.
+    func testAWaitingLoginClickedAgainOverAnAlertIsFetchedOnce() async throws {
+        model.requestFullSync(scheduled)
+        model.requestFullSync(postboxLogin)
+        model.queuedSyncTargets[login.id] = [SyncTargets(statementsAccountID: account.id), SyncTargets()]
+        model.syncQueue += [login, login]
+        model.finishSync(error: CoreError.Network(message: "test"))
+        XCTAssertNotNil(model.errorMessage)
+        XCTAssertNil(model.syncingConnectionID)
+        model.requestFullSync(login)
+        XCTAssertEqual(runningFetch, Fetch(login: login.id, account: nil))
+        XCTAssertEqual(model.syncQueue.map(\.id), [postboxLogin.id, login.id])
+        model.errorMessage = nil
+        end()
+        XCTAssertEqual(runningFetch, Fetch(login: postboxLogin.id, account: nil))
+        end()
+        XCTAssertEqual(runningFetch, Fetch(login: login.id, account: account.id, statements: true))
+        end()
+        XCTAssertTrue(model.syncingConnectionID == nil && model.syncQueue.isEmpty)
+    }
+
+    /// "Erneut versuchen" of one account while another login is fetched: it waits, and stays this account.
+    func testARetryThatWaitsKeepsItsAccount() async throws {
+        model.requestSyncAccount(account)
+        XCTAssertEqual(runningFetch, clicks[2].fetch)
+        model.finishSync(error: CoreError.Network(message: "test"))
+        let retry = try XCTUnwrap(model.errorRetry)
+        model.errorMessage = nil
+        model.requestFullSync(postboxLogin)
+        retry()
+        XCTAssertEqual(model.syncQueue.map(\.id), [login.id])
+        end()
+        XCTAssertEqual(runningFetch, clicks[2].fetch)
+    }
+
     #if os(macOS)
     /// "Ausgewähltes Konto abrufen" while a cancelled bank dialog still closes: afterwards that account, not the login.
     func testTheSelectedAccountIsKeptWhileItWaits() async throws {
@@ -378,6 +487,23 @@ final class RequestsAwaitingPolicyTests: XCTestCase {
         XCTAssertEqual(model.syncQueue.map(\.id), [login.id])
         model.fetchesEnding = 0
         model.loginPromptDismissed()
+        try await waitUntil("fetch") { model.syncingConnectionID != nil }
+        XCTAssertEqual(runningFetch, Fetch(login: login.id, account: account.id))
+        XCTAssertEqual(model.strictAccountSyncConnectionID, login.id)
+    }
+
+    /// The same when another login asked for its PIN while the policy was checked: it waits instead of being dropped.
+    func testTheSelectedAccountWaitsForAPromptThatCameMeanwhile() async throws {
+        model.sidebarSelection = .account(account.id)
+        await model.selectedAccountEligibilityTask?.value
+        let held = try holdThePolicy()
+        model.requestSelectedAccountSync()
+        try await waitUntil("policy download") { held.calls == 1 }
+        model.pendingLogin = PendingLogin(connection: postboxLogin)
+        held.release()
+        try await waitUntil("the end of the check") { model.fetchesStarting == 0 }
+        XCTAssertEqual(model.syncQueue.map(\.id), [login.id])
+        model.cancelPendingLogin()
         try await waitUntil("fetch") { model.syncingConnectionID != nil }
         XCTAssertEqual(runningFetch, Fetch(login: login.id, account: account.id))
         XCTAssertEqual(model.strictAccountSyncConnectionID, login.id)

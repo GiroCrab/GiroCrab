@@ -82,9 +82,11 @@ Weg: Einstellungen, „Speichern & abrufen“, Seitenleiste, neuer Bankzugang, �
 - „Alle abrufen“ beginnt nicht, solange ein einzelner Abruf läuft, nach seiner PIN fragt oder
   ein weiterer wartet.
 - Außerhalb eines Laufs können mehrere warten. Sie folgen in der Reihenfolge der Klicks, auch
-  Umsätze und Kontoauszüge desselben Zugangs. Derselbe Knopf zweimal zählt einmal.
+  Umsätze und Kontoauszüge desselben Zugangs. Derselbe Knopf zweimal zählt einmal. Die PIN im
+  offenen Fenster gilt nur für den Abruf, der nach ihr gefragt hat.
   „Abbrechen“ beendet nur den Abruf, dessen Fenster offen ist. Der nächste kommt, sobald
-  die Sitzung bei der Bank beendet ist.
+  die Sitzung bei der Bank beendet ist, nach einem Fehler, sobald die Meldung geschlossen ist.
+  „Eigene Registrierung eintragen …“ in dieser Meldung beendet auch die wartenden Abrufe.
 - Ein zweiter Klick auf den Zugang, der gerade abgerufen wird, startet keinen zweiten Abruf.
 - Eine TAN, eine Statusabfrage, „TAN auslassen“ und „Abbrechen“ gehen nur an den Abruf, der
   gefragt hat. Jede neue Frage beginnt mit einem leeren Feld.

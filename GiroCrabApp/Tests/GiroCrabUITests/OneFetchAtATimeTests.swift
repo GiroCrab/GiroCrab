@@ -171,6 +171,52 @@ final class OneFetchAtATimeTests: XCTestCase {
         model.showAddBank = false
     }
 
+    /// "Ausgewähltes Konto abrufen" of an Advanzia card that has to wait stays a fetch of this card.
+    func testAnAdvanziaCardIsKeptWhileItWaits() async throws {
+        let a = try XCTUnwrap(easybank)
+        let id = try XCTUnwrap(model.vault).addBankConnection(connector: .advanzia, displayName: "", loginName: "test-user")
+        model.reloadAll()
+        let advanzia = try XCTUnwrap(model.connections.first { $0.id == id })
+        model.showAddBank = true  // the Advanzia window is made then, but contacts nobody
+        model.requestFullSync(a)
+        model.requestSync(advanzia, selectedAccountID: 4711)
+        XCTAssertEqual(model.syncQueue.map(\.id), [id])
+        try await waitForQuestion(of: a)
+        model.submitCode("111111")
+        try await waitForTheEnd()
+        XCTAssertEqual(model.advanziaWorkflow?.connection.id, id)
+        XCTAssertEqual(model.advanziaWorkflow?.refreshAccountID, 4711)
+        model.advanziaWorkflow = nil
+        model.showAddBank = false
+    }
+
+    /// The browser login of the first bank cannot be saved: the second one starts once the alert is closed.
+    func testAFailedBrowserLoginGoesOnWithTheNext() async throws {
+        let (a, b) = (try XCTUnwrap(easybank), try XCTUnwrap(monefit))
+        model.webLoginConnection = a
+        model.requestFullSync(b)
+        model.applyBrowserSession(a, cookies: "")
+        model.loginPromptDismissed()
+        XCTAssertNotNil(model.errorMessage)
+        XCTAssertEqual(model.syncQueue.map(\.id), [b.id])
+        model.errorMessage = nil
+        try await waitForTheEnd()
+        XCTAssertEqual(try log(), ["\(b.id) ok"])
+    }
+
+    /// A login deleted while it waits is not asked for its PIN, and the next one comes.
+    func testADeletedLoginDoesNotHoldUpTheNext() async throws {
+        let (a, b, c) = (try XCTUnwrap(easybank), try XCTUnwrap(bhw), try XCTUnwrap(monefit))
+        for login in [a, b, c] { model.requestFullSync(login) }
+        try await waitForQuestion(of: a)
+        model.removeConnection(b.id)
+        model.submitCode("111111")
+        try await waitForTheEnd()
+        XCTAssertEqual(try log().last, "\(c.id) ok")
+        XCTAssertNil(model.pendingLogin)
+        XCTAssertNil(model.errorMessage)
+    }
+
     /// "Abbrechen" in the window of the first bank ends that one, and the second one is next.
     func testACancelEndsTheFetchOnScreenAndGoesOnWithTheNext() async throws {
         let (a, b) = (try XCTUnwrap(easybank), try XCTUnwrap(bhw))
@@ -324,6 +370,21 @@ final class OneFetchAtATimeTests: XCTestCase {
         try await settle()
         XCTAssertEqual(try log().filter { $0.hasSuffix(" ok") }, ["\(c.id) ok"])
         XCTAssertNil(model.pendingLogin)
+    }
+
+    /// Those that wait keep their order, also when a prompt closes while a cancelled bank dialog still does.
+    func testAPromptClosedWhileACancelledFetchClosesKeepsTheOrder() async throws {
+        let (a, b, c) = (try XCTUnwrap(easybank), try XCTUnwrap(bhw), try XCTUnwrap(monefit))
+        model.fetchesEnding = 1
+        model.pendingLogin = PendingLogin(connection: a)
+        for login in [b, c] { model.requestFullSync(login) }
+        model.cancelPendingLogin()
+        XCTAssertEqual(model.syncQueue.map(\.id), [b.id, c.id])
+        XCTAssertNil(model.syncingConnectionID)
+        model.fetchesEnding = 0
+        model.loginPromptDismissed()
+        try await waitForQuestion(of: b)
+        XCTAssertEqual(model.syncQueue.map(\.id), [c.id])
     }
 
     // MARK: the same bank twice

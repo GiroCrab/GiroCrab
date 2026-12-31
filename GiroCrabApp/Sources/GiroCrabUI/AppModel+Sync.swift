@@ -13,9 +13,9 @@ extension AppModel {
         // and while a fetch runs they are that one's
         var asked = targets ?? (syncingConnectionID == nil ? syncTargets : SyncTargets())
         if let selectedAccountID {
-            // Advanzia's own flow gets the account as an argument
             let ownFlow = connection.connector == .advanzia && !isDemo && !Self.isMagicDemoLogin(connection.loginName)
-            asked = ownFlow ? SyncTargets() : SyncTargets(syncAccountID: selectedAccountID, strictConnectionID: connection.id)
+            asked = ownFlow ? SyncTargets(advanziaAccountID: selectedAccountID)
+                : SyncTargets(syncAccountID: selectedAccountID, strictConnectionID: connection.id)
         }
         let targets = asked
         // iOS: the main view presents what a sync asks or reports (PIN, TAN, setup form,
@@ -54,9 +54,10 @@ extension AppModel {
             return !syncRunActive || inRun || syncRun?.contains(connection.id) == false
         }
         startFetch(connection, if: stillWanted) { [self] in
-            if let selectedAccountID {
+            // behind a fetch or prompt that began meanwhile it waits like any other request
+            if let selectedAccountID, syncRun != nil || (syncingConnectionID == nil && promptedLogin == nil) {
                 guard let selected = selectedAccountForSync, selected.id == selectedAccountID,
-                      selected.connectionId == connection.id else { return }
+                      selected.connectionId == connection.id else { return resumeAfterScheduledSync() }
             }
             if let runGeneration {
                 guard syncGeneration == runGeneration,
@@ -84,9 +85,10 @@ extension AppModel {
                 return
             }
             if syncingConnectionID == nil {  // a running sync still needs its own for its result
-                syncTargets = targets  // startSync drops one that is not of exactly this login
+                // a run fetches every login whole; startSync drops one that is not of exactly this login
+                syncTargets = syncRunActive ? SyncTargets() : targets
             }
-            requestSyncChecked(connection, selectedAccountID: selectedAccountID)
+            requestSyncChecked(connection, advanziaAccountID: targets.advanziaAccountID)
         }
     }
 
@@ -100,7 +102,7 @@ extension AppModel {
         fetchesStarting += 1
         withFreshBankingPolicy { [self] in
             fetchesStarting -= 1
-            if stillWanted(), !refused() { action() }
+            if stillWanted(), !refused() { action() } else if !syncRunActive { resumeAfterScheduledSync() }
         }
     }
 
@@ -147,7 +149,7 @@ extension AppModel {
         }
     }
 
-    private func requestSyncChecked(_ connection: BankConnection, selectedAccountID: Int64? = nil) {
+    private func requestSyncChecked(_ connection: BankConnection, advanziaAccountID: Int64? = nil) {
         syncRun?.start(connection.id)
         // a new attempt: an import an earlier browser window reported does not count for it
         syncRunBrowserImports[connection.id] = nil
@@ -176,7 +178,7 @@ extension AppModel {
                 syncNextInQueue()
                 return
             }
-            startAdvanzia(connection, refreshAccountID: selectedAccountID)
+            startAdvanzia(connection, refreshAccountID: advanziaAccountID)
             resumeAfterScheduledSync()
             return
         }
@@ -536,7 +538,8 @@ extension AppModel {
         }
         refreshAssetPrices()
         startFetch(nil) { [self] in
-            guard syncingConnectionID == nil, syncRun == nil, portalBatchConnectionID == nil, syncQueue.isEmpty else { return }
+            guard syncingConnectionID == nil, syncRun == nil, portalBatchConnectionID == nil,
+                  promptedLogin == nil, syncQueue.isEmpty else { return }
             let batch = logins()
             // Logins the banking policy blocks are skipped; the window names them.
             let blocked = batch.filter { bankingGate(for: $0) != nil }
@@ -671,10 +674,14 @@ extension AppModel {
     }
 
     /// The alert of a fetch outside a run: a request that waited is next once it is closed, or after the retry.
-    private func showSingleSyncError(_ title: String, _ message: String, retry: (@MainActor () -> Void)? = nil) {
+    func showSingleSyncError(_ title: String, _ message: String, retry: (@MainActor () -> Void)? = nil) {
         endSingleSync()
         showError(title, message, retry: retry)
-        if !syncQueue.isEmpty { errorOnClose = { [weak self] in self?.resumeAfterScheduledSync() } }
+        resumeOnceErrorIsClosed()
+    }
+
+    func resumeOnceErrorIsClosed() {
+        if !syncRunActive, !syncQueue.isEmpty { errorOnClose = { [weak self] in self?.resumeAfterScheduledSync() } }
     }
 
     /// Ends a run at once, its window included (lock, off to Settings).
@@ -815,7 +822,10 @@ extension AppModel {
     }
 
     private func syncNextInQueue() {
+        if !syncRunActive { syncQueue.removeAll { waiting in !connections.contains { $0.id == waiting.id } } }  // deleted
         guard syncQueue.isEmpty else {
+            // outside a run an open prompt and a bank dialog that still closes come first: their end goes on here
+            if !syncRunActive, promptedLogin != nil || fetchesEnding > 0 { return }
             let next = syncQueue.removeFirst()
             var targets = SyncTargets()  // in a run every login whole
             if !syncRunActive, queuedSyncTargets[next.id]?.isEmpty == false { targets = queuedSyncTargets[next.id]!.removeFirst() }
@@ -839,8 +849,13 @@ extension AppModel {
         // Outside a run a cancelled fetch still closes its bank dialog. A scheduled one asks nothing and starts beside
         // it, and an answered prompt keeps its PIN.
         let isClosing = fetchesEnding > 0 && quietSyncConnectionID != connection.id && promptedLogin == nil
-        let isNext = syncRunActive ? itsTurn : !isClosing && (promptedLogin ?? connection).id == connection.id
-        if syncingConnectionID == nil, isNext { return false }
+        // an open prompt is for the fetch it was opened for, not for something else of the same login
+        let isPrompted = promptedLogin.map { $0.id == connection.id && targets == syncTargets } ?? true
+        let isNext = syncRunActive ? itsTurn : !isClosing && isPrompted
+        if syncingConnectionID == nil, isNext {
+            if !syncRunActive { dropWaiting(connection, targets) }
+            return false
+        }
         if runningFetchBrings(targets, of: connection) { return true }
         if syncRunActive {
             if itsTurn { syncQueue.insert(connection, at: 0) }
@@ -860,6 +875,15 @@ extension AppModel {
         return true
     }
 
+    /// It starts now: the same button clicked before, which still waits (an alert is open), is not another fetch.
+    private func dropWaiting(_ connection: BankConnection, _ targets: SyncTargets) {
+        guard let nth = queuedSyncTargets[connection.id]?.firstIndex(of: targets) else { return }
+        let places = syncQueue.indices.filter { syncQueue[$0].id == connection.id }
+        guard places.indices.contains(nth) else { return }  // of requests that were dropped
+        queuedSyncTargets[connection.id]?.remove(at: nth)
+        syncQueue.remove(at: places[nth])
+    }
+
     /// A second click on the same button: no second login at the bank. A scheduled fetch leaves out what needs an
     /// approval, and one that was given up or began in another vault brings nothing.
     private func runningFetchBrings(_ targets: SyncTargets, of connection: BankConnection) -> Bool {
@@ -868,12 +892,12 @@ extension AppModel {
     }
 
     /// The login asked for its PIN, missing settings or browser login: its fetch comes once that is answered.
-    private var promptedLogin: BankConnection? { pendingLogin?.connection ?? setupRequest?.connection ?? webLoginConnection }
+    var promptedLogin: BankConnection? { pendingLogin?.connection ?? setupRequest?.connection ?? webLoginConnection }
 
     /// The sheet of such a prompt is gone, answered or not (its `onDismiss`): a login that waited is next, unless
-    /// the answered one still waits for the banking policy. Its end goes on with the queue.
+    /// the answered one still waits for the banking policy or failed at once. Its end or its alert goes on with the queue.
     func loginPromptDismissed() {
-        if !syncRunActive, fetchesStarting == 0 { resumeAfterScheduledSync() }
+        if !syncRunActive, fetchesStarting == 0, errorOnClose == nil { resumeAfterScheduledSync() }
     }
 
     /// After a scheduled fetch, or one that failed or was cancelled: a login asked for while it ran
@@ -928,8 +952,9 @@ extension AppModel {
     }
 
     func startSync(_ connection: BankConnection, secret: String) {
-        // those in the model belong to the fetch it would wait for
-        guard let vault, !refusesFetch(connection), !waitsForBankDialog(connection, SyncTargets()) else { return }
+        // while a fetch runs those in the model are that one's
+        guard let vault, !refusesFetch(connection),
+              !waitsForBankDialog(connection, syncingConnectionID == nil ? syncTargets : SyncTargets()) else { return }
         if connection.connector == .advanzia, !isDemo, !Self.isMagicDemoLogin(connection.loginName) {
             startAdvanzia(connection); return
         }
@@ -1542,9 +1567,11 @@ extension AppModel {
             return
         }
         if let conn = connections.first(where: { $0.id == syncingConnectionIDBeforeError }) {
+            let asked = syncTargets  // another fetch may run by then
             showSingleSyncError(String(localized: "Abruf von „\(conn.displayName)“ fehlgeschlagen"), describe(error)) { [weak self] in
-                guard let self, let c = self.connections.first(where: { $0.id == conn.id }) else { return }
-                self.requestSync(c)
+                guard let self else { return }
+                guard let c = self.connections.first(where: { $0.id == conn.id }) else { return self.resumeAfterScheduledSync() }
+                self.requestSync(c, targets: asked)
             }
             errorAlternatives = productIDAlternatives(for: conn, error: error, secret: retrySecret)
         } else {

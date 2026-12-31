@@ -1426,4 +1426,6 @@ struct SyncTargets: Equatable {
     var postboxConnectionID: Int64?
     var syncAccountID: Int64?
     var strictConnectionID: Int64?
+    /// The card for Advanzia's own flow, which takes it as an argument: nothing in the model keeps it.
+    var advanziaAccountID: Int64?
 }
