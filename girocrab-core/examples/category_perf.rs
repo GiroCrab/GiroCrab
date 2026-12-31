@@ -78,6 +78,9 @@
 //! A fetch with ten new bookings (#2957, 2026-12-25, STEP_DAYS=7; COPIES=30 / 160 → 10,726 /
 //!   55,706 bookings): 26 / 84 ms, was 54 / 236 while its rules ran over the whole vault. Only
 //!   the rules that pair transfers still do.
+//! A booking entered by hand (#2957, 2026-12-31, same setup → 10,757 / 55,867 bookings):
+//!   16 / 65 ms, was 49 / 230. The fetch above now takes 104 / 2,245 ms here: the copies multiply
+//!   the three pending bookings of the demo, and `settle_sent_transfers` needs ~5 ms for each.
 //! Rules that add tags (#580, 2026-11-17, 41,469 bookings): apply_rules(open) 127 ms with one
 //! tag rule (124 without; only bookings whose tags nobody touched), apply_rules(all) 230 ms;
 //! rule_tag_counts (rule list, four tag rules, a third of the bookings tagged) 34 ms (off main).
@@ -86,9 +89,10 @@
 //!   `tx_recipients`, 4,207 bookings with an IBAN; the write itself not timed), 0.0 ms while the
 //!   data is unchanged; 10.7 ms after a write when every outgoing booking (36,060) carries an IBAN.
 use girocrab_core::models::{
-    BookingDirection, BookingFilter, BookingScope, CategoryRole, ConnectorKind, MatchKind, Rule,
-    RuleField, TransactionSplitInput,
+    AccountKind, BookingDirection, BookingFilter, BookingScope, CategoryRole, ConnectorKind,
+    MatchKind, Rule, RuleField, TransactionSplitInput,
 };
+use girocrab_core::offline::ManualBookingSetup;
 use girocrab_core::vault::Vault;
 
 fn time<T>(label: &str, mut f: impl FnMut() -> T) -> f32 {
@@ -741,7 +745,7 @@ fn small_results(vault: &Vault, all: &[girocrab_core::models::Booking]) {
 }
 
 /// What a fetch costs beyond the network (#2957): a statement import stores its bookings the
-/// same way. Ten new ones per run.
+/// same way. Ten new ones per run. Then what one booking entered by hand costs.
 fn store_fetch(vault: std::sync::Arc<Vault>) {
     let card = vault
         .add_bank_connection(ConnectorKind::AmericanExpress, String::new(), String::new())
@@ -758,6 +762,20 @@ fn store_fetch(vault: std::sync::Arc<Vault>) {
             .import_statement(card, "a.csv".into(), csv.into_bytes(), String::new())
             .unwrap();
         assert_eq!(summary.transactions_imported, 10);
+    });
+    let cash = vault
+        .create_offline_account("Bargeld".into(), AccountKind::Cash, "EUR".into(), 0)
+        .unwrap();
+    time("save a booking entered by hand", || {
+        let setup = ManualBookingSetup {
+            booking_date: "2026-03-02".into(),
+            amount_cents: -3_50,
+            counterparty: "Musterladen".into(),
+            purpose: String::new(),
+            category_id: None,
+            note: String::new(),
+        };
+        vault.save_manual_booking(cash, None, setup).unwrap()
     });
 }
 

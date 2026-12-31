@@ -707,6 +707,8 @@ pub(crate) struct Stats {
     /// The bookings ([`Existing::id`]) the whole of a `held` split booking took
     /// (`without_held_parts`): no other row gets them.
     pub(crate) held_ids: Vec<i64>,
+    /// The bookings for the rules (#2957): new ones, and stored ones whose text the source changed.
+    pub(crate) for_rules: HashSet<i64>,
 }
 
 pub(crate) struct Existing {
@@ -1975,8 +1977,8 @@ fn run(
             params![st.balance_cents, last, st.account_id],
         )?;
     }
-    // Rows without a MoneyMoney category get the regular rule treatment.
-    Vault::apply_rules_inner(conn, true)?;
+    // New rows without a MoneyMoney category get the regular rule treatment.
+    Vault::apply_rules_to_new(conn, &st.for_rules)?;
     // a category of the export next to an existing split (#1662)
     crate::planning::enforce_split_rules(conn)?;
     Vault::seed_income_roles(conn, Some(last_category))?;
@@ -2305,6 +2307,8 @@ pub(crate) fn merge_rows(
                          WHERE id = ?1",
                         params![e.id, change.purpose, change.booking_text, fp],
                     )?;
+                    st.for_rules
+                        .extend(Vault::without_cleared(conn, &HashSet::from([e.id]))?);
                     changed = true;
                 }
                 remember_source(conn, st.account_id, r, e.id)?;
@@ -2397,6 +2401,7 @@ pub(crate) fn merge_rows(
             r.stored_e2e()
         ])?;
         let id = conn.last_insert_rowid();
+        st.for_rules.insert(id);
         remember_source(conn, st.account_id, r, id)?;
         if let Some(ids) = fold {
             // checked only when every part was, as on the bank's booking

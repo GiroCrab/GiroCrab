@@ -11,7 +11,7 @@
 //! from the account key and the credit date, so two devices that compute the
 //! same credit create the same booking and the vault merge keeps one.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use jiff::civil::Date;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -373,14 +373,14 @@ fn simulate(ledger: &Ledger, setup: &SavingsSetup, account_key: &str, upto: Date
     }
 }
 
-/// Stores one due credit as an ordinary manual booking of the account.
+/// Stores one due credit as an ordinary manual booking of the account; its id.
 fn insert_credit(
     conn: &Connection,
     account_id: i64,
     date: Date,
     amount_cents: i64,
     key: &str,
-) -> CoreResult<()> {
+) -> CoreResult<i64> {
     let setup = crate::offline::ManualBookingSetup {
         booking_date: iso(date),
         amount_cents,
@@ -389,8 +389,7 @@ fn insert_credit(
         category_id: None,
         note: String::new(),
     };
-    crate::offline::insert_booking(conn, account_id, &setup, Some(key))?;
-    Ok(())
+    crate::offline::insert_booking(conn, account_id, &setup, Some(key))
 }
 
 fn status_in(conn: &Connection, account_id: i64) -> CoreResult<SavingsStatus> {
@@ -411,16 +410,18 @@ fn status_in(conn: &Connection, account_id: i64) -> CoreResult<SavingsStatus> {
     })
 }
 
-/// Books all credits whose period has ended. Returns the number of new bookings.
-fn post_due_in(conn: &Connection, account_id: i64) -> CoreResult<u32> {
+/// Books all credits whose period has ended. Returns the ids of the new bookings.
+fn post_due_in(conn: &Connection, account_id: i64) -> CoreResult<Vec<i64>> {
     let setup = require_setup(conn, account_id)?;
     let key = crate::sync_merge::account_key(conn, account_id)?;
     let ledger = load_ledger(conn, account_id)?;
     let sim = simulate(&ledger, &setup, &key, today());
-    for (date, amount) in &sim.due {
-        insert_credit(conn, account_id, *date, *amount, &credit_id(&key, *date))?;
-    }
-    Ok(sim.due.len() as u32)
+    sim.due
+        .iter()
+        .map(|(date, amount)| {
+            insert_credit(conn, account_id, *date, *amount, &credit_id(&key, *date))
+        })
+        .collect()
 }
 
 fn validate(setup: &SavingsSetup) -> CoreResult<SavingsSetup> {
@@ -513,22 +514,22 @@ fn next_revision(conn: &Connection, account_id: i64) -> CoreResult<i64> {
 /// Posts all due credits of these accounts inside the caller's transaction,
 /// recomputes their balances and runs the rules over the new credits.
 fn post_due_many(conn: &Connection, ids: &[i64]) -> CoreResult<u32> {
-    let mut booked = 0u32;
+    let mut booked = HashSet::new();
     for &id in ids {
-        let n = post_due_in(conn, id)?;
-        if n > 0 {
+        let credits = post_due_in(conn, id)?;
+        if !credits.is_empty() {
             // `recompute`: an account whose opening balance was cleared still
             // gets the credits in its balance (sum of all bookings).
             crate::opening_balance::recompute(conn, id)?;
-            booked += n;
+            booked.extend(credits);
         }
     }
-    if booked > 0 {
+    if !booked.is_empty() {
         // rules may categorise the new "Zinsgutschrift" bookings, in the same
         // transaction as the credits
-        Vault::apply_rules_inner(conn, true)?;
+        Vault::apply_rules_to_new(conn, &booked)?;
     }
-    Ok(booked)
+    Ok(booked.len() as u32)
 }
 
 #[uniffi::export]

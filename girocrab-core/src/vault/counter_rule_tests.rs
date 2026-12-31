@@ -321,6 +321,38 @@ fn manual_category_wins_and_releases_the_other_side() {
     assert_eq!(f.cat(out), Some(f.coffee));
 }
 
+/// A category removed by hand stays removed when other bookings arrive (#2957).
+#[test]
+fn a_removed_category_does_not_come_back_with_other_bookings() {
+    let f = fx();
+    let out = f.add(f.giro, 2, -500_00, "Umbuchung", "");
+    let back = f.add(f.savings, 2, 500_00, "", "");
+    f.run();
+    f.v.set_transaction_category(out, None).unwrap();
+    let other = f.add(f.giro, 20, -7_00, "Kiosk", "");
+    Vault::apply_rules_to_new(&f.v.db().unwrap(), &HashSet::from([other])).unwrap();
+    assert_eq!([f.cat(out), f.cat(back)], [None, Some(f.transfers)]);
+}
+
+/// A booking entered by hand without a category still follows its other side: nobody removed one.
+#[test]
+fn a_booking_entered_by_hand_follows_the_other_side() {
+    let f = fx();
+    let setup = crate::offline::ManualBookingSetup {
+        booking_date: "2026-03-02".into(),
+        amount_cents: 50_00,
+        counterparty: "Geldautomat".into(),
+        purpose: String::new(),
+        category_id: None,
+        note: String::new(),
+    };
+    let cash = f.v.save_manual_booking(f.cash, None, setup).unwrap();
+    assert_eq!(f.cat(cash), None);
+    let out = f.add(f.giro, 3, -50_00, "Umbuchung", "");
+    f.run();
+    assert_eq!([f.cat(out), f.cat(cash)], [Some(f.transfers); 2]);
+}
+
 /// An ordinary rule in the list: whichever stands first wins.
 #[test]
 fn list_position_decides() {
