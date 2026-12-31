@@ -9160,3 +9160,49 @@ fn dab_independent_accesses_with_same_label_stay_separate() {
         assert_eq!(count(&b), 2);
     }
 }
+
+#[test]
+fn dab_same_label_after_sync_can_edit_display_name() {
+    let dir = temp_dir("dab-rename-same-label");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    for v in [&a, &b] {
+        let id = v
+            .add_bank_connection(
+                crate::models::ConnectorKind::Dab,
+                "DAB".into(),
+                "demo".into(),
+            )
+            .unwrap();
+        v.update_bank_connection(id, "DAB".into(), "Übung".into())
+            .unwrap();
+    }
+    both_ways(&a, &b);
+    let connections = a.list_bank_connections().unwrap();
+    assert_eq!(connections.len(), 2);
+    let first = connections[0].id;
+    let second = connections[1].id;
+    a.update_bank_connection(first, "Renamed".into(), "Übung".into())
+        .unwrap();
+    a.update_bank_connection(first, "Renamed again".into(), " üBUNG ".into())
+        .unwrap();
+    let connections = a.list_bank_connections().unwrap();
+    assert_eq!(connections.len(), 2);
+    assert_eq!(connections[0].display_name, "Renamed again");
+    assert_eq!(connections[0].login_name, "üBUNG");
+    assert_eq!(connections[1].display_name, "DAB");
+    assert_eq!(connections[1].login_name, "Übung");
+
+    a.update_bank_connection(second, "Other".into(), "Other label".into())
+        .unwrap();
+    assert!(
+        a.update_bank_connection(second, "Rejected".into(), " ÜBUNG ".into())
+            .is_err()
+    );
+    let connections = a.list_bank_connections().unwrap();
+    assert_eq!(connections.len(), 2);
+    assert_eq!(connections[1].display_name, "Other");
+    assert_eq!(connections[1].login_name, "Other label");
+    both_ways(&a, &b);
+    assert_eq!(a.list_bank_connections().unwrap().len(), 2);
+    assert_eq!(b.list_bank_connections().unwrap().len(), 2);
+}
