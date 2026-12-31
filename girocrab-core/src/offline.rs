@@ -513,7 +513,8 @@ impl Vault {
         }
         if date_changed {
             tx.execute(
-                "UPDATE transactions SET date_ms = next_version_stamp(date_ms) WHERE id = ?1",
+                // odd: never the bank's day, which is midnight (`BANK_DAY_SQL`)
+                "UPDATE transactions SET date_ms = next_version_stamp(date_ms) | 1 WHERE id = ?1",
                 [id],
             )?;
         }

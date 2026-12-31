@@ -635,9 +635,11 @@ fn map_transaction(t: &Value, account_ref: &str) -> Option<RemoteTransaction> {
     let date = ["booking_date", "transaction_date", "value_date"]
         .iter()
         .find_map(|k| t[*k].as_str())
-        .map(str::to_string)
-        .unwrap_or_else(super::today);
+        .map(str::to_string);
+    let bank_dated = date.is_some();
+    let date = date.unwrap_or_else(super::today);
     let mut rt = RemoteTransaction {
+        bank_dated,
         account_ref: account_ref.to_string(),
         external_id: t["entry_reference"]
             .as_str()
@@ -743,7 +745,7 @@ fn count(list: &[&RemoteTransaction], t: &RemoteTransaction) -> usize {
 }
 
 /// The stored bookings from before `since` that a `listed` one may be, because more equal ones
-/// are listed on its day than stored.
+/// are listed on its day than stored. One listed without a day opens no question: it takes the row.
 fn open_since<'a>(
     listed: &[&RemoteTransaction],
     stored: &[&'a RemoteTransaction],
@@ -754,6 +756,7 @@ fn open_since<'a>(
         s.booking_date.as_str() < since
             && listed
                 .iter()
+                .filter(|t| t.bank_day().is_some())
                 .any(|t| equal_bookings(s, t) && count(listed, t) > count(stored, t))
     });
     open
@@ -1954,6 +1957,7 @@ impl EnableBankingConnector {
                     continue;
                 };
                 let mut rt = RemoteTransaction {
+                    bank_dated: true,
                     account_ref: external_ref.clone(),
                     external_id: t["entry_reference"]
                         .as_str()
@@ -2721,6 +2725,7 @@ mod tests {
                 external_id: "R".into(),
                 booking_date: ago(days),
                 value_date: ago(days),
+                bank_dated: true,
                 amount_cents: cents,
                 currency: "EUR".into(),
                 ..Default::default()
@@ -2736,6 +2741,76 @@ mod tests {
             let sql = "SELECT count(*) FROM transactions WHERE deleted_ms IS NULL";
             let stored: i64 = v.db().unwrap().query_row(sql, [], |r| r.get(0)).unwrap();
             assert_eq!(stored, expected, "{case:?}");
+        }
+    }
+
+    /// A booking the bank gives no day, or none that is one, is stored under the day of the fetch.
+    /// That says nothing about when it was: listed again two months later, with or without a day,
+    /// it is the same booking. Only two days of the bank tell two equal ones apart.
+    #[tokio::test]
+    async fn the_day_of_the_fetch_is_not_taken_for_one_of_the_bank() {
+        let ago = |n: i64| crate::dates::iso(crate::dates::today() - crate::dates::days(n));
+        for (first, later, stored) in [
+            (None, None, 2),
+            (None, Some(ago(5)), 2),
+            (Some(ago(0)), None, 2),
+            (Some("offen".to_string()), Some("offen".to_string()), 2),
+            (Some(ago(0)), Some(ago(5)), 3),
+        ] {
+            // the undated one is the refund or the purchase
+            for (undated, other) in [("CRDT", "DBIT"), ("DBIT", "CRDT")] {
+                let case = (&first, &later, undated);
+                let entry = |day: &Option<String>, direction: &str| {
+                    json!({
+                        "entry_reference": "R",
+                        "booking_date": day,
+                        "credit_debit_indicator": direction,
+                        "transaction_amount": { "amount": "100", "currency": "EUR" },
+                    })
+                };
+                let dir = crate::test_support::TempDir::new("girocrab-undated");
+                let path = dir.join("v.db").to_string_lossy().to_string();
+                let v = crate::vault::Vault::open(path, vec![6u8; 32]).unwrap();
+                let kind = crate::models::ConnectorKind::EnableBanking;
+                let conn = v
+                    .add_bank_connection(kind, String::new(), "login".into())
+                    .unwrap();
+                let both = vec![entry(&Some(ago(0)), other), entry(&first, undated)];
+                let again = vec![entry(&later, undated)];
+                for listed in [both, again.clone(), again] {
+                    let body = json!({ "transactions": listed }).to_string();
+                    let mut c = local_connector(move |request| {
+                        let booked = request.contains("/transactions") && !request.contains("PDNG");
+                        ("200 OK", if booked { body.clone() } else { "{}".into() })
+                    });
+                    c.st.accounts = vec![EbAccount {
+                        uid: "u".into(),
+                        ext_ref: "konto".into(),
+                        history_done: true,
+                        details_done: true,
+                        cash_account_type: "CACC".into(),
+                        ..Default::default()
+                    }];
+                    let ctx = ConnectContext {
+                        since: ago(30),
+                        ..Default::default()
+                    };
+                    let data = c.fetch(&ctx).await.unwrap();
+                    crate::connectors::store_fetch(&v, kind, conn, data).unwrap();
+                    // the first fetch was two months ago
+                    let age = "UPDATE transactions
+                                  SET booking_date = date(booking_date, '-60 days'),
+                                      value_date = date(value_date, '-60 days'),
+                                      date_ms = CASE date_ms WHEN 0 THEN 0
+                                                     ELSE date_ms - 60 * 86400000 END
+                                WHERE (SELECT count(*) FROM transactions) = 2
+                                  AND booking_date > date('now', '-30 days')";
+                    v.db().unwrap().execute(age, []).unwrap();
+                }
+                let sql = "SELECT count(*) FROM transactions WHERE deleted_ms IS NULL";
+                let rows: i64 = v.db().unwrap().query_row(sql, [], |r| r.get(0)).unwrap();
+                assert_eq!(rows, stored, "{case:?}");
+            }
         }
     }
 
