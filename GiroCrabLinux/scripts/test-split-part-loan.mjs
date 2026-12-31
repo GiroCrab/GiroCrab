@@ -148,11 +148,12 @@ test("nothing is saved before the question about lost links and tags is answered
 /// Answers the open question with the dialog's own handlers, in ConfirmDialog's order: it closes, then confirms.
 function answer(s, confirm) {
     const dialog = sheet.slice(sheet.indexOf("readonly property var request: sheet.confirmRemoval"));
-    const handler = name => dialog.match(new RegExp(`${name}: ([^{\\n]+)\\n`))?.[1] ?? bodyAfter(`${name}: {`, dialog);
+    const handler = (name, line) => dialog.match(line)?.[1] ?? bodyAfter(`${name}: {`, dialog);
     s.sheet = s;
     s.request = s.confirmRemoval;
-    vm.runInContext(`var current = null; ${handler("onAboutToShow")}; ${handler("onClosed")}`, s);
-    if (confirm) vm.runInContext(`(function () {${handler("onConfirmed")}})()`, s);
+    vm.runInContext(`var current = null; ${handler("onAboutToShow", /onAboutToShow: ([^{\n]+)\n/)};
+        ${handler("onClosed", /onClosed: ([^{\n]+)\n/)}`, s);
+    if (confirm) vm.runInContext(`(function () {${handler("onConfirmed", /onConfirmed: ([^{\n]+)\n/)}})()`, s);
 }
 
 test("only „Teile entfernen“ or „Aufteilung aufheben“ saves, once and what was asked about (#4049)", () => {
