@@ -870,6 +870,32 @@ fn a_corrected_text_does_not_hand_its_row_to_a_new_refund() {
     assert_eq!(dated(&v), ["04-05 10000", "04-08 10000"]);
 }
 
+/// A refund whose text the bank changed is listed with an equal one that is new or was moved: the
+/// one of the stored day keeps its row, whichever is older and whichever comes first.
+#[test]
+fn a_corrected_text_keeps_the_note_beside_an_equal_refund_of_another_day() {
+    for other in ["03-10", "03-25"] {
+        for newest_first in [false, true] {
+            let (v, conn, _dir) = setup();
+            fetch_since(&v, conn, "2026-01-01", vec![on("03-20", 10_000)]);
+            note_on(&v, "03-20", "erste");
+            let mut corrected = on("03-20", 10_000);
+            corrected.purpose = "berichtigt".into();
+            let mut listing = vec![on(other, 10_000), corrected];
+            listing.sort_by_key(|b| b.booking_date.clone());
+            if newest_first {
+                listing.reverse();
+            }
+            for _ in 0..2 {
+                fetch_since(&v, conn, "2026-01-01", listing.clone());
+                let mut expected = [format!("{other} 10000"), "03-20 10000 erste".into()];
+                expected.sort();
+                assert_eq!(dated(&v), expected, "{other}, {newest_first}");
+            }
+        }
+    }
+}
+
 /// The limit: a refund whose date moves by a week or more from before the start into the period
 /// cannot be told from another one. One more row, however often it is fetched.
 #[test]
