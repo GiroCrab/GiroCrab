@@ -9131,16 +9131,69 @@ fn a_rename_from_another_device_leaves_the_pin_of_the_former_login_behind() {
                 merge(&b, &a);
                 let case = format!("{both_known} {z_first} {own_pin:?}");
                 assert_eq!(live_login_accounts(&b), ["a/A", "a/Z"], "{case}");
-                let id = n(&b, "SELECT id FROM bank_connections");
-                let pins = "SELECT key || '=' || value FROM settings WHERE key LIKE 'pin.conn.%'";
-                let expected: Vec<_> = own_pin
-                    .map(|p| format!("pin.conn.{id}={p}"))
-                    .into_iter()
-                    .collect();
-                assert_eq!(uuids(&b, pins), expected, "{case}");
+                assert_eq!(pins_of(&b), Vec::from_iter(own_pin), "{case}");
             }
         }
     }
+}
+
+fn pins_of(v: &Vault) -> Vec<String> {
+    uuids(
+        v,
+        "SELECT value FROM settings WHERE key LIKE 'pin.conn.%' ORDER BY value",
+    )
+}
+
+/// The other device folded "z" into "a", but "a" is not here (any more) or the result has
+/// a third name since: nothing tells whose PIN it is, so none is kept.
+#[test]
+fn a_folded_login_without_its_owner_here_keeps_no_pin() {
+    for [owner, former] in [["a", "z"], ["z", "a"]] {
+        for case in ["third name", "owner unknown", "owner deleted"] {
+            let dir = temp_dir("fold-pin-owner");
+            let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+            let renamed = add_login_with_booking(&a, former, "F");
+            if case == "owner unknown" {
+                merge(&b, &a);
+            }
+            let kept = add_login_with_booking(&a, owner, "O");
+            if case != "owner unknown" {
+                merge(&b, &a);
+            }
+            for id in b.list_bank_connections().unwrap().iter().map(|c| c.id) {
+                b.set_connection_pin(id, Some("pin".into())).unwrap();
+            }
+            if case == "owner deleted" {
+                let id = format!("SELECT id FROM bank_connections WHERE login_name = '{owner}'");
+                b.delete_bank_connection(n(&b, &id)).unwrap();
+            }
+            let rename = |id: i64, to: &str| a.update_bank_connection(id, "Bank".into(), to.into());
+            rename(renamed, owner).unwrap();
+            if case == "third name" {
+                rename(renamed.min(kept), "m").unwrap();
+            }
+            merge(&b, &a);
+            assert_eq!(b.list_bank_connections().unwrap().len(), 1, "{case}");
+            assert_eq!(pins_of(&b), Vec::<String>::new(), "{owner} {case}");
+        }
+    }
+}
+
+/// The same login set up on both devices, and one simply renamed: the PIN stays.
+#[test]
+fn ordinary_merges_keep_the_pin() {
+    let dir = temp_dir("merge-pin");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    let id = add_login_with_booking(&a, "a", "A");
+    let here = add_login_with_booking(&b, "a", "A");
+    b.set_connection_pin(here, Some("pin".into())).unwrap();
+    both_ways(&a, &b);
+    assert_eq!(pins_of(&b), ["pin"]);
+    a.update_bank_connection(id, "Bank".into(), "b".into())
+        .unwrap();
+    both_ways(&a, &b);
+    assert_eq!(live_login_accounts(&b), ["b/A"]);
+    assert_eq!(pins_of(&b), ["pin"]);
 }
 
 #[test]

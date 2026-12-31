@@ -109,6 +109,10 @@ pub(crate) fn merge_connections(conn: &Connection) -> CoreResult<HashMap<i64, i6
             } else if merged_login != local_login {
                 crate::vault::connections::clear_session_inner(conn, id)?;
                 renamed.insert(id);
+                // the new login may be the one of that other access, not this one's
+                if planned.folded_elsewhere {
+                    crate::vault::connections::forget_former_login(conn, id, None)?;
+                }
             }
             id
         } else {
