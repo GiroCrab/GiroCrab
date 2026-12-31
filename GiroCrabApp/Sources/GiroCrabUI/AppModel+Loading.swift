@@ -484,6 +484,16 @@ extension AppModel {
     /// groups and „Neue Umsätze“. A single account has nothing to choose from.
     var showsAccountFilter: Bool { Self.offersAccountFilter(shownSelection) }
 
+    /// The account menu needs a choice, or a filter in effect: hiding archived accounts can leave only the
+    /// chosen one, and the menu must still show and clear it. A sole account is a choice too where "no filter"
+    /// lists more than it, e.g. hidden archived accounts in a category (#4427).
+    var offersAccountMenu: Bool {
+        guard showsAccountFilter else { return false }
+        let candidates = accountFilterCandidates
+        if candidates.count > 1 || !categoryAccountIDs.isEmpty { return true }
+        return candidates.contains { !normalizedAccountFilter([$0.id]).isEmpty }
+    }
+
     /// The switch „Filter auch in den Kategorien anwenden“ (#1469) is offered wherever the sums do not follow the
     /// filters by themselves: „Alle Konten“, groups, banks, accounts and „Neue Umsätze“.
     var showsCategorySumsSwitch: Bool {
@@ -515,7 +525,9 @@ extension AppModel {
         }
     }
 
-    /// The accounts the filter chooses from: those of the selected group, otherwise all.
+    /// The accounts the filter chooses from: those of the selected group, otherwise all. While the sidebar
+    /// hides archived accounts, "all" offers them only when chosen (#4427). A group keeps its archived
+    /// accounts: its sums are built from this list (`liveSumFilter`).
     var accountFilterCandidates: [Account] {
         let ids: [Int64]?
         switch sidebarSelection {
@@ -525,7 +537,9 @@ extension AppModel {
         case .accounts(let picked): ids = picked
         default: ids = nil
         }
-        guard let ids else { return allAccounts }
+        guard let ids else {
+            return allAccounts.filter { showArchivedAccounts || !$0.isArchived || categoryAccountFilter.contains($0.id) }
+        }
         return allAccounts.filter { ids.contains($0.id) }
     }
 
@@ -540,7 +554,22 @@ extension AppModel {
     func toggleCategoryAccount(_ id: Int64) {
         var next = Set(categoryAccountIDs)
         if !next.insert(id).inserted { next.remove(id) }
-        categoryAccountFilter = next.count == accountFilterCandidates.count ? [] : next
+        categoryAccountFilter = normalizedAccountFilter(next)
+    }
+
+    /// Choosing every account means no filter, but only where "no filter" covers the same accounts (#4427):
+    /// „Alle Konten“ and „Ohne Kategorie“ leave hidden archived accounts out (`shownAccountScope`), the other
+    /// views without a sidebar restriction, such as categories and „Neue Umsätze“, include them.
+    private func normalizedAccountFilter(_ chosen: Set<Int64>) -> Set<Int64> {
+        let every: [Account]
+        if accountFilterIsRestrictedBySidebar {
+            every = accountFilterCandidates
+        } else if !showArchivedAccounts, sidebarSelection == .allAccounts || sidebarSelection == .uncategorized {
+            every = allAccounts.filter { !$0.isArchived }
+        } else {
+            every = allAccounts
+        }
+        return chosen == Set(every.map(\.id)) ? [] : chosen
     }
 
     /// The account filter's choices grouped like the sidebar's account section (#357):
@@ -603,7 +632,7 @@ extension AppModel {
         // only accounts the filter still offers: a menu built before a reload may hold stale ids
         let ids = Set(group.accountIDs).intersection(accountFilterCandidates.map(\.id))
         if !next.isEmpty && ids.isSubset(of: next) { next.subtract(ids) } else { next.formUnion(ids) }
-        categoryAccountFilter = next.count == accountFilterCandidates.count ? [] : next
+        categoryAccountFilter = normalizedAccountFilter(next)
     }
 
     static let categorySumsFollowAccountFilterKey = "sidebar.categorySumsFollowAccountFilter"
