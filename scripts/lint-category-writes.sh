@@ -7,7 +7,8 @@
 # with column names filled in by the code, outside tests and finished migrations (schema.rs;
 # switch_repair.rs is run by the schema steps 50, 58 and 65 only).
 # vault_check.rs is compiled for tests only and breaks rows on purpose.
-# Not checked: INSERT, which writes a new row as a whole.
+# Not checked: INSERT, which writes a new row as a whole. The check is for slips in ordinary
+# code; it does not parse SQL.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 git ls-files -z --cached --others --exclude-standard 'girocrab-core/src/*.rs' | python3 -I -c '
@@ -15,12 +16,15 @@ import re, sys
 # comments, raw strings and quote characters first, so that a quote in them opens no string
 TOKEN = re.compile(r"//[^\n]*|/\*.*?\*/|\br(#*)\"(?P<raw>.*?)\"\1|\x27(?:\\.|[^\\\x27])\x27|\"(?P<text>(?:[^\"\\]|\\.)*)\"", re.S)
 UPDATE = re.compile(
-    r"(?:\bUPDATE\s+(?:OR\s+\w+\s+)?(?:[\w{}]+\.)?transactions\b(?:\s+(?:AS\s+)?(?!SET\b)\w+)?"
+    r"(?:\bUPDATE\s+(?:OR\s+\w+\s+)?(?:[\w{}]+\.)?transactions\b(?:\s+(?:AS\s+)?(?!SET\b|INDEXED\b|NOT\b)\w+)?"
+    r"(?:\s+INDEXED\s+BY\s+\w+|\s+NOT\s+INDEXED)?"
     r"|\bINSERT\s+(?:OR\s+\w+\s+)?INTO\s+(?:[\w{}]+\.)?transactions\b.*?\bDO\s+UPDATE)\s+SET\b(.*)",
     re.S | re.I,
 )
 # SQL comments and literals (a WHERE or ; in them ends nothing) and the quotes around names
 LITERAL = re.compile(r"--[^\n]*|/\*.*?\*/|\x27(?:[^\x27]|\x27\x27)*\x27", re.S)
+# compares, starts no FROM clause
+DISTINCT = re.compile(r"\bDISTINCT\s+FROM\b", re.I)
 QUOTES = re.compile(r"\\?\"|`|\[(?=\w+\])|(?<=\w)\]")
 NAME = r"(?:\b(?:category_id|category_source|rule_id|category_ms)\b|\{\w*\})"
 # one column, several as `(a, b) = (...)`, or a whole list filled in by the code
@@ -36,7 +40,10 @@ for path in filter(None, sys.stdin.read().split("\0")):
     # test modules in the file, blanked so that line numbers stay
     text = TESTS.sub(lambda m: "\n" * m[0].count("\n"), text)
     for s in TOKEN.finditer(text):
-        sql = QUOTES.sub("", LITERAL.sub(" 0 ", s["raw"] or s["text"] or ""))
+        # a plain string may be wrapped with a backslash at the end of the line
+        sql = s["raw"] or re.sub(r"\\\n\s*", "", s["text"] or "").replace(r"\n", "\n")
+        sql = LITERAL.sub(lambda m: " 0 " if m[0][0] == "\x27" else " ", sql)
+        sql = DISTINCT.sub(" 0 ", QUOTES.sub("", sql))
         for part in sql.split(";"):
             u = UPDATE.search(part)
             # only what is set: up to the WHERE or FROM of the statement itself
