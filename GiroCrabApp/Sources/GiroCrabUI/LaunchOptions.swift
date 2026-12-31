@@ -149,6 +149,8 @@ public struct LaunchOptions: Sendable {
     }
     /// (demo) "income" or "expense": start with that booking list filter
     public var demoFilter: String?
+    /// (demo) `--demo-groups` shows the groups above the booking list, `--demo-groups 0,2` opens the first one and in it the third
+    public var demoGroups: [Int]?
     /// (demo) Settings tab to open on start, e.g. "banks" or "banks:edit"
     public var demoSettings: String?
     /// (demo) title of the menu-bar menu to show in the screenshot
@@ -205,6 +207,9 @@ public struct LaunchOptions: Sendable {
             demoFilter = arguments[i + 1].lowercased()
         } else {
             demoFilter = nil
+        }
+        demoGroups = arguments.firstIndex(of: "--demo-groups").map {
+            $0 + 1 < arguments.count ? arguments[$0 + 1].split(separator: ",").compactMap { Int($0) } : []
         }
         if let i = arguments.firstIndex(of: "--demo-settings"), i + 1 < arguments.count {
             demoSettings = arguments[i + 1].lowercased()

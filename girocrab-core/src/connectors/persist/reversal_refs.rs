@@ -46,9 +46,32 @@ struct StoredRow {
     content: String,
 }
 
-/// Stored rows of the plain reference and both direction series of `base`, in
-/// slot order (plain, `<base><suffix>`, `<base><suffix>1`, …), stopping at the
-/// first free slot of each series. Includes soft-deleted rows: they keep their id.
+/// The place of `id` in the series of `base`: plain, `<base><suffix>`, `<base><suffix>1`, …
+fn slot(base: &str, id: &str) -> Option<(usize, usize)> {
+    let rest = id.strip_prefix(base)?;
+    if rest.is_empty() {
+        return Some((0, 0));
+    }
+    [REVERSAL_IN, REVERSAL_OUT]
+        .iter()
+        .enumerate()
+        .find_map(|(series, suffix)| {
+            let number = rest.strip_prefix(suffix)?;
+            let n: usize = if number.is_empty() {
+                0
+            } else {
+                // only the numbers given out below: `in01` is an id of the bank
+                number
+                    .parse()
+                    .ok()
+                    .filter(|n: &usize| *n > 0 && n.to_string() == number)?
+            };
+            Some((series + 1, n))
+        })
+}
+
+/// Stored rows of the plain reference and both direction series of `base`, in slot order. A merge
+/// can leave free slots in a series. Includes soft-deleted rows: they keep their id.
 fn stored_rows(
     tx: &Connection,
     connection_id: i64,
@@ -57,14 +80,16 @@ fn stored_rows(
 ) -> CoreResult<Vec<StoredRow>> {
     let mut q = tx.prepare_cached(
         "SELECT t.booking_date, t.value_date, t.amount_cents,
-                t.currency, t.counterparty, t.purpose
+                t.currency, t.counterparty, t.purpose, t.external_id
            FROM transactions t JOIN accounts a ON a.id = t.account_id
-          WHERE a.connection_id = ?1 AND a.external_ref = ?2 AND t.external_id = ?3",
+          WHERE a.connection_id = ?1 AND a.external_ref = ?2
+            AND (t.external_id = ?3
+                 OR t.external_id > ?3 || char(31) AND t.external_id < ?3 || char(32))",
     )?;
-    let mut read = |id: &str| -> CoreResult<Option<StoredRow>> {
-        Ok(q.query_row(params![connection_id, account_ref, id], |r| {
+    let rows = q
+        .query_map(params![connection_id, account_ref, base], |r| {
             Ok(StoredRow {
-                id: id.to_string(),
+                id: r.get(6)?,
                 cents: r.get(2)?,
                 currency: r.get(3)?,
                 content: content_of(
@@ -76,29 +101,14 @@ fn stored_rows(
                     &r.get::<_, String>(5)?,
                 ),
             })
-        })
-        .optional()?)
-    };
-    let mut out = Vec::new();
-    if let Some(row) = read(base)? {
-        out.push(row);
-    }
-    for suffix in [REVERSAL_IN, REVERSAL_OUT] {
-        let mut n = 0usize;
-        loop {
-            let id = if n == 0 {
-                format!("{base}{suffix}")
-            } else {
-                format!("{base}{suffix}{n}")
-            };
-            match read(&id)? {
-                Some(row) => out.push(row),
-                None => break,
-            }
-            n += 1;
-        }
-    }
-    Ok(out)
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut rows: Vec<_> = rows
+        .into_iter()
+        .filter_map(|r| Some((slot(base, &r.id)?, r)))
+        .collect();
+    rows.sort_by_key(|(slot, _)| *slot);
+    Ok(rows.into_iter().map(|(_, r)| r).collect())
 }
 
 /// Gives every booking that shares a bank reference its own id. The plain

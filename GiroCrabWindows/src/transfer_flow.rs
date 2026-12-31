@@ -251,7 +251,9 @@ fn abandon<S: TransferStepper>(session: &S, asked: Option<ChallengeKind>) -> Str
         .is_some_and(|k| !matches!(k, ChallengeKind::Code | ChallengeKind::ImageCode))
         && session.awaits_order_approval();
     match session.cancel() {
-        CancelOutcome::Cancelled if approval_open => APPROVAL_OPEN.into(),
+        CancelOutcome::Cancelled | CancelOutcome::CancellationUnknown { .. } if approval_open => {
+            APPROVAL_OPEN.into()
+        }
         CancelOutcome::Cancelled => CANCELLED_TRANSFER.into(),
         CancelOutcome::CancellationPending { reason }
         | CancelOutcome::CancellationUnknown { reason }

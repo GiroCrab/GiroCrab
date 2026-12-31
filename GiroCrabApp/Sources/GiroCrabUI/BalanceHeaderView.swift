@@ -100,7 +100,7 @@ struct CardAvailability: Equatable {
 
 struct StreamHeaderCard: View {
     /// The band, the notes and diagram below it, the filter row and the figures (`BookingBand.swift`).
-    enum Part { case band, diagram, filters, figureRow }
+    enum Part { case band, notes, diagram, filters, figureRow }
     var part: Part
     @Environment(AppModel.self) var model
     @Environment(\.textScale) private var textScale
@@ -263,13 +263,21 @@ struct StreamHeaderCard: View {
     var body: some View {
         switch part {
         case .band: band
+        case .notes:
+            details
+            loanProgress
+            savingsInterest
         case .diagram:
+            #if os(macOS)
+            diagram
+            #else
             VStack(alignment: .leading, spacing: ViewLayout.sectionSpacing) {
                 details
                 diagram
                 loanProgress
                 savingsInterest
             }
+            #endif
         case .filters:
             filterRow.flatSection(vertical: 8)
                 .background(Theme.accent.opacity(0.1))

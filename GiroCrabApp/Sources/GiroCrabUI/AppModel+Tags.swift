@@ -60,7 +60,7 @@ extension AppModel {
         let sums = Dictionary(rows.compactMap { row in row.tagId.map { ($0, row) } }, uniquingKeysWith: { a, _ in a })
         if sums != tagSums { tagSums = sums }
         let currency = sumCurrency(forAccounts: request.filter.accountIds)
-        if currency != tagSumCurrency { tagSumCurrency = currency }
+        if currency != tagSumsCurrency { tagSumsCurrency = currency }
     }
 
     var isTagSelected: Bool { if case .tag = sidebarSelection { true } else { false } }
@@ -129,7 +129,7 @@ extension AppModel {
     /// 31k bookings), so off the main thread; nil when the vault is locked or was swapped.
     func loadTagTotals() async -> [Int64?: TagChoiceTotal]? {
         let filter = currentFilter
-        let listed = sumCurrency(forAccounts: filter.accountIds), lead = flowCurrency(forAccounts: filter.accountIds)
+        let listed = sumCurrency(forAccounts: filter.accountIds), lead = tagSumCurrency(filter)
         let within: Int64? = if case .tag(let id) = sidebarSelection { id } else { nil }
         guard let rows = try? await vaultOffMain({ vault in
             try within.map { try vault.tagTotalsWithin(filter: filter, tagId: $0) } ?? vault.tagTotals(filter: filter)
@@ -147,6 +147,7 @@ extension AppModel {
     func showBookings(ofTag tagID: Int64, account accountID: Int64) {
         // (leaving a merchant list restores its filters, so that goes first)
         if merchantFocus != nil { leaveMerchantFocus() }
+        leaveOpenedGroups(of: .account(accountID))
         let filter = {
             self.tagFilter = BookingTagFilter(tagIDs: [tagID])
             self.statusFilter = .all

@@ -73,6 +73,7 @@ extension AppModel {
         // „Vermögen“ and a depot show no booking list: a booking still loaded behind them would be selected out of sight
         if account == nil, mainColumn == .wealth || presentation != .bookings { sidebarSelection = .allAccounts }
         if let account {
+            leaveOpenedGroups(of: .account(account))
             sidebarSelection = .account(account)
             period = .all
             directionFilter = .all
@@ -81,6 +82,7 @@ extension AppModel {
             amountFilter = AmountFilter()
             searchText = ""
         } else if booking(withID: id) == nil {
+            leaveOpenedGroups(of: .allAccounts)
             sidebarSelection = .allAccounts
             period = .all
             scope = .all

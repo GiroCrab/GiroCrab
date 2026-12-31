@@ -161,7 +161,8 @@ impl Vault {
         // booking counts by the parts the filter keeps (loan views: only the linked ones, #2345;
         // with a category filter only that category's), each under its own tags (#2773).
         let kept = self.kept_entries(&db, &filter)?;
-        let scope = SumsScope::every_booking(sum_account_count(&filter.account_ids));
+        let scope = SumsScope::every_booking(sum_account_count(&filter.account_ids))
+            .of_side(&db, &filter)?;
         totals_of(
             &db,
             kept,

@@ -53,6 +53,7 @@ Die Tabellen unten werden aus dem Konnektor-Katalog erzeugt (`scripts/sync_docs.
 | bunq | Offizielle API | ✓ | ✓ | – | – | ✓ | – | ✓ | ✅ Verifiziert |
 | [BW-Bank Kreditkarte (Kartenservice online)](bwbank-connector.md) | Direkt-API (inoffiziell) | ✓ | ✓ | – | – | – | – | – | 🧪 Test gesucht [#2084](https://github.com/GiroCrab/GiroCrab/issues/2084) |
 | C24 | PSD2 (Enable Banking) | ✓ | ✓ | – | – | – | – | – | ✅ Verifiziert |
+| C24 (Web-Banking, inoffiziell) | Direkt-API (inoffiziell) | – | – | – | – | – | – | ✓ | 🧪 Test gesucht |
 | comdirect | Offizielle API | ✓ | ✓ | ✓ | ✓ | – | – | ✓ | ✅ Verifiziert |
 | [Commerzbank Firmenkartenportal (Business/Corporate Card)](commerzbank-firmenkarten-connector.md) | Browser-Portal (inoffiziell) | ✓ | ✓ | – | – | – | – | – | 🧪 Test gesucht |
 | [Consorsbank](consorsbank-connector.md) | FinTS 3.0 | ✓ | ✓ | ✓ | – | – | – | – | ✅ Verifiziert |
@@ -126,6 +127,7 @@ Weitere deutsche Banken mit FinTS 3.0 (PIN/TAN) lassen sich über BLZ und FinTS-
 | bunq | Official API | ✓ | ✓ | – | – | ✓ | – | ✓ | ✅ Verified |
 | [BW-Bank Kreditkarte (Kartenservice online)](bwbank-connector.md) | Direct API (unofficial) | ✓ | ✓ | – | – | – | – | – | 🧪 Testing wanted [#2084](https://github.com/GiroCrab/GiroCrab/issues/2084) |
 | C24 | PSD2 (Enable Banking) | ✓ | ✓ | – | – | – | – | – | ✅ Verified |
+| C24 (Web-Banking, unofficial) | Direct API (unofficial) | – | – | – | – | – | – | ✓ | 🧪 Testing wanted |
 | comdirect | Official API | ✓ | ✓ | ✓ | ✓ | – | – | ✓ | ✅ Verified |
 | [Commerzbank Firmenkartenportal (Business/Corporate Card)](commerzbank-firmenkarten-connector.md) | Browser portal (unofficial) | ✓ | ✓ | – | – | – | – | – | 🧪 Testing wanted |
 | [Consorsbank](consorsbank-connector.md) | FinTS 3.0 | ✓ | ✓ | ✓ | – | – | – | – | ✅ Verified |

@@ -87,7 +87,7 @@ Stücken gelesen und beim Überschreiten von 25 MB sofort abgebrochen.
 * **Unvollständige Antworten:** Eine Buchung ohne erkennbares Datum oder mit unlesbarem Betrag
   verwirft den ganzen Abruf, statt Teildaten zu speichern.
 * **Dokumente:** Ein PDF wird dem Vertrag zugeordnet, dessen Nummer in der Nachricht steht
-  (genau einer), sonst dem ersten Vertrag der Verbindung. Ist der genannte Vertrag nicht
+  (genau einer). Nennt die Nachricht keinen, bleibt das PDF ohne Konto (#4112). Ist der genannte Vertrag nicht
   übernommen (Kontoauswahl offen, abgewählt, archiviert), wird das PDF nicht geladen und nie
   einem anderen Vertrag zugeordnet. Die Kontoauswahl wird deshalb vor dem Postfach abgefragt.
   Bereits geladene Anhänge werden nicht erneut geladen. Nur PDFs bis 25 MB werden gespeichert.

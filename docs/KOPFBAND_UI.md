@@ -34,7 +34,7 @@ Die Zusatzzeile eines Kontos bleibt auf Mac und iPad (auch in schmalen Fenstern)
 
 ## Darunter
 
-Unter dem Band folgen gegebenenfalls Sicht-Umschalter, zuletzt abgerufene Daten oder ergänzende Angaben, das Diagramm, die Filter und der Inhalt. Auf iPhone und iPad stehen die Sicht-Umschalter der Buchungen und des Depots wie bisher über dem Band. Die Filter bleiben beim Ausblenden des Diagramms verfügbar. Die Kennzahlenreihe der Buchungsliste gehört zum Inhalt und scrollt mit ihm.
+Unter dem Band folgen gegebenenfalls Sicht-Umschalter, zuletzt abgerufene Daten oder ergänzende Angaben, das Diagramm, die Filter und der Inhalt. In der Buchungsliste auf dem Mac stehen die Filter über dem Diagramm ([Gruppieren](GRUPPIEREN_UI.md)). Auf iPhone und iPad stehen die Sicht-Umschalter der Buchungen und des Depots wie bisher über dem Band. Die Filter bleiben beim Ausblenden des Diagramms verfügbar. Die Kennzahlenreihe der Buchungsliste gehört zum Inhalt und scrollt mit ihm.
 
 In Vermögen stehen die Inhaber und die Häkchen für Verbindlichkeiten und Direktbesitz in der Filterzeile. Die Zusammensetzung steht über den Filtern. Hinweise zum Stichtag und zu ausgeblendeten Immobilien folgen darunter.
 

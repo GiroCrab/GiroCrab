@@ -1136,7 +1136,7 @@ private struct SidebarSelectionList<Content: View>: View {
                          sectionWidths.max() ?? 0,
                          model.categoriesCollapsed || !model.showsInSidebar(.categories) ? 0 : categoryWidth(model.categoryTree),
                          model.tagsCollapsed || !model.showsInSidebar(.tags) ? 0
-                             : model.tagSums.values.map { amountWidth($0.netCents, currency: model.tagSumCurrency) }.max() ?? 0)
+                             : model.tagSums.values.map { amountWidth($0.netCents, currency: model.tagSumsCurrency) }.max() ?? 0)
         return SidebarValueColumns(sidebarWidth: sidebarWidth, valueWidth: ceil(widest), textScale: textScale)
     }
     #endif
@@ -2274,7 +2274,7 @@ private struct SidebarTagRow: View {
     }
 
     private func amount(_ cents: Int64) -> some View {
-        Text(Money.format(cents, currency: model.tagSumCurrency))
+        Text(Money.format(cents, currency: model.tagSumsCurrency))
             .sensitive(.amounts)
             .appFont(.caption, monospacedDigit: true)
             .fixedSize()

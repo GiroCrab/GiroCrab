@@ -81,6 +81,7 @@ NAMES = {
         "Amazon Bestellungen": "Amazon orders",
         "Amazon Visa (Web-Portal)": "Amazon Visa (web portal)",
         "American Express (Web-Portal)": "American Express (web portal)",
+        "C24 (Web-Banking, inoffiziell)": "C24 (Web-Banking, unofficial)",
         "Consorsbank (Online-Archiv, inoffiziell)": "Consorsbank (Online-Archiv, unofficial)",
         "norisbank (Postfach, inoffiziell)": "norisbank (post box, unofficial)",
         "ING (Post-Box, inoffiziell)": "ING (Post-Box, unofficial)",

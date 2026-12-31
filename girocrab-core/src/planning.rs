@@ -79,9 +79,17 @@ pub(crate) fn is_split_in(
 /// Whether any live booking is in a currency other than EUR: the cheap check that lets the
 /// "Zusätzlich" queries return at once for the many vaults that have none.
 pub(crate) fn has_other_currencies(conn: &rusqlite::Connection) -> rusqlite::Result<bool> {
+    has_currencies_besides(conn, "EUR")
+}
+
+/// `has_other_currencies` for sums in `currency` instead of EUR.
+pub(crate) fn has_currencies_besides(
+    conn: &rusqlite::Connection,
+    currency: &str,
+) -> rusqlite::Result<bool> {
     conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM transactions WHERE deleted_ms IS NULL AND upper(currency) NOT IN ('', 'EUR'))",
-        [],
+        "SELECT EXISTS(SELECT 1 FROM transactions WHERE deleted_ms IS NULL AND upper(currency) NOT IN ('', upper(?1)))",
+        [currency],
         |r| r.get(0),
     )
 }
@@ -1022,6 +1030,9 @@ pub(crate) fn store_splits(
     if existing.is_empty() && !lines.is_empty() {
         crate::tags::hide_entries(conn, id, &[String::new()])?;
     }
+    if existing.is_empty() != lines.is_empty() {
+        crate::tags::merge::reset_fold(conn, id, lines.is_empty())?;
+    }
     for uuid in &dropped {
         conn.execute("DELETE FROM transaction_splits WHERE uuid=?1", [uuid])?;
         if old_loan_amounts.contains_key(uuid) {
@@ -1075,7 +1086,22 @@ pub(crate) fn store_splits(
             )?;
         }
     }
-    if crate::tags::normalize_part_tags(conn, Some(id))? {
+    let normalized = crate::tags::normalize_part_tags(conn, Some(id))?;
+    if lines.is_empty() && !dropped.is_empty() {
+        // The union (even an empty one) is not an edit of every part (#4343).
+        // The actual edits of the parts and the whole stay in hidden_part_tags.
+        conn.execute("UPDATE transactions SET tags_ms = 0 WHERE id = ?1", [id])?;
+        crate::tags::merge::record_fold(conn, id)?;
+    } else if normalized
+        || (existing.is_empty()
+            && conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM hidden_part_tags
+                            WHERE transaction_id = ?1 AND part_uuid = '' AND tag_uuids != '[]')",
+                [id],
+                |r| r.get::<_, bool>(0),
+            )?)
+    {
+        // Even a new split without tags must supersede the old whole tag set.
         crate::tags::stamp_tags(conn, id)?;
     } else if tags_changed > 0 {
         // the parts that stay kept their tags: only the new ones are an edit

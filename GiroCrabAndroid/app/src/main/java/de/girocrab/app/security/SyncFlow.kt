@@ -26,6 +26,8 @@ data class SyncSummary(
     val transactionsCategorized: Int = 0,
     val transactionsSkippedArchived: Int = 0,
     val documentsImported: Int = 0,
+    /** Dokumente, deren Inhalt schon im Tresor lag: nicht noch einmal gespeichert (#4111). */
+    val documentsDuplicate: Int = 0,
     val securityTransactions: Int = 0,
     val holdings: Int = 0,
     val newAccounts: List<String> = emptyList(),
@@ -61,6 +63,9 @@ data class SyncSummary(
             if (transactionsCategorized > 0) add("$transactionsCategorized kategorisiert")
             if (documentsImported > 0) {
                 add("$documentsImported ${if (documentsImported == 1) "Dokument" else "Dokumente"}")
+            }
+            if (documentsDuplicate > 0) {
+                add("$documentsDuplicate ${if (documentsDuplicate == 1) "Dublette" else "Dubletten"} übersprungen")
             }
             if (securityTransactions > 0) add("$securityTransactions Wertpapier-Umsätze")
             if (holdings > 0) add("$holdings Depotpositionen")

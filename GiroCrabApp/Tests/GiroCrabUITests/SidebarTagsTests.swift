@@ -176,7 +176,7 @@ final class SidebarTagsTests: XCTestCase {
         XCTAssertEqual(row.netOtherCurrencies.map(\.cents), [-500_00])
         XCTAssertEqual(model.headerBalance?.cents, row.netCents)
         XCTAssertEqual(model.page?.netOtherCurrencies.map(\.cents), [-500_00])
-        XCTAssertEqual(model.tagSumCurrency, "CHF")
+        XCTAssertEqual(model.tagSumsCurrency, "CHF")
         XCTAssertEqual(model.balanceCurrency, "CHF")
         XCTAssertEqual(model.bookingBandFigure?.value, Money.format(-300_00, currency: "CHF"))
         // the choice of tags names the euros first, both sums stay the same
@@ -495,15 +495,15 @@ final class SidebarTagsTests: XCTestCase {
         await model.loadTagSums()
         let euros = try XCTUnwrap(model.tagSums[auto]?.netCents)
         XCTAssertNotEqual(euros, -7_00)
-        XCTAssertEqual(model.tagSumCurrency, "EUR")
+        XCTAssertEqual(model.tagSumsCurrency, "EUR")
         model.categoryAccountFilter = [francs]
         await awaitList(model)
         XCTAssertEqual(model.balanceCurrency, "CHF")
         XCTAssertEqual(model.tagSums[auto]?.netCents, euros)
-        XCTAssertEqual(model.tagSumCurrency, "EUR", "still the euros")
+        XCTAssertEqual(model.tagSumsCurrency, "EUR", "still the euros")
         await model.loadTagSums()
         XCTAssertEqual(model.tagSums[auto]?.netCents, -7_00)
-        XCTAssertEqual(model.tagSumCurrency, "CHF")
+        XCTAssertEqual(model.tagSumsCurrency, "CHF")
     }
 
     /// „Sparpläne & Investitionen“ says what all plans cost a month; under the name of a tag stands the tag's sum.
