@@ -111,7 +111,7 @@ function ask(inputs, lost) {
     const saved = [], asked = [];
     const s = {
         booking: booking(), splitState: "read", loadGeneration: 1, confirmRemoval: null, error: "", closed: false,
-        close() { s.closed = true }, inputs,
+        close() { s.closed = true }, inputs, parts: [{ uuid: "a", amount: "8,00", note: "Rest" }],   // the rows of the sheet
         AppModel: {
             splitLosses: (parts, b) => { asked.push([parts, b.id]); return lost },
             saveSplits: (parts, b, state) => { saved.push([parts, b.id, state]); return "" },
@@ -162,10 +162,12 @@ test("only „Teile entfernen“ or „Aufteilung aufheben“ saves, once and wh
         const question = () => ask(inputs, { ...NONE, tags: true });
 
         const cancelled = question();
+        const rows = structuredClone(cancelled.s.parts);
         answer(cancelled.s, false);
         assert.equal(cancelled.saved.length, 0);
         assert.equal(cancelled.s.closed, false);
         assert.equal(cancelled.s.confirmRemoval, null);
+        assert.deepEqual(cancelled.s.parts, rows, "the rows stay as edited");
         assert.deepEqual(inputs, before);
 
         const confirmed = question();
