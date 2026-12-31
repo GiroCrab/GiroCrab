@@ -652,6 +652,241 @@ final class SidebarTagsTests: XCTestCase {
         try await wait(for: count - 1)
     }
 
+    // MARK: - Groups above the list of a tag (docs/GRUPPIEREN_UI.md)
+
+    private func groups(_ model: AppModel) async throws -> GroupedPage {
+        await model.loadGroupedPage()
+        return try XCTUnwrap(model.groupedPage)
+    }
+
+    private func open(_ group: BookingGroup, in page: GroupedPage, _ model: AppModel) async {
+        model.openGroup(group, in: page, uncategorized: model.uncategorizedLabel)
+        await awaitList(model)
+    }
+
+    /// Opens a tag and the largest group in it, the way clicks do.
+    @discardableResult
+    private func openLargest(_ dimension: GroupingDimension, in id: Int64, _ model: AppModel) async throws -> BookingGroup {
+        model.sidebarSelection = .tag(id)
+        model.showGroups(true)
+        model.groupBookings(by: dimension)
+        await awaitList(model)
+        let page = try await groups(model), group = try XCTUnwrap(page.groups.groups.first)
+        await open(group, in: page, model)
+        XCTAssertEqual(model.grouping.path.map(\.key), [group.key])
+        return group
+    }
+
+    private func tiles(_ model: AppModel) -> [Int64] { [model.consumptionThisMonth, model.investedThisMonth, model.incomeThisMonth] }
+
+    /// Like several categories: groups or no chart. A group lists what made its amount, all of it with the tag.
+    func testTheBookingsOfATagAreGrouped() async throws {
+        let model = demo()
+        let auto = try tag("Auto", model)
+        model.tagsCollapsed = false
+        model.sidebarSelection = .tag(auto)
+        await model.loadTagSums()
+        XCTAssertTrue(!model.hasBalanceChart && model.canGroupBookings && model.hasDiagram)
+        let rows = model.bookings.map(\.id), whole = try XCTUnwrap(model.headerBalance?.cents), wholeTiles = tiles(model)
+        model.showGroups(true)
+        XCTAssertEqual(model.bookings.map(\.id), rows, "nothing is opened yet")
+        for dimension in GroupingDimension.allCases {
+            model.groupBookings(by: dimension)
+            let page = try await groups(model)
+            XCTAssertFalse(page.groups.groups.isEmpty, "\(dimension)")
+            XCTAssertEqual(page.groups.totalCents, model.page.map { -$0.expenseCents }, "\(dimension)")
+            for group in page.groups.groups {
+                await open(group, in: page, model)
+                let list = try XCTUnwrap(model.page)
+                XCTAssertEqual(-list.expenseCents, group.sumCents, "\(dimension) \(group.name)")
+                XCTAssertFalse(model.bookings.isEmpty)
+                XCTAssertTrue(model.bookings.allSatisfy { $0.tags.contains { $0.id == auto } })
+                XCTAssertEqual(tiles(model), [list.flow.consumptionCents, list.flow.investedCents, list.flow.incomeCents])
+                XCTAssertNil(model.headerBalance, "the sum of one group is not that of the tag in the title")
+                XCTAssertNil(model.bookingBandFigure)
+                XCTAssertEqual(model.tagSums[auto]?.netCents, whole)
+                XCTAssertEqual(model.tagSumsRequest?.filter, model.tagSumsLoaded?.filter, "the sums in the sidebar do not follow a group")
+                model.goUpInGroups(to: 0)
+                await awaitList(model)
+                XCTAssertEqual(model.bookings.map(\.id), rows)
+                XCTAssertEqual(model.headerBalance?.cents, whole)
+                XCTAssertEqual(tiles(model), wholeTiles)
+            }
+        }
+    }
+
+    /// #569: a group never mixes currencies; one account in dollars is grouped in dollars.
+    func testGroupsOfATagKeepCurrenciesApart() async throws {
+        let model = demo()
+        let vault = try XCTUnwrap(model.vault), cash = try XCTUnwrap(model.allAccounts.first { $0.name == "Bargeld" })
+        let dollars = try vault.createOfflineAccount(name: "Dollar", kind: .cash, currency: "USD", openingCents: 0)
+        let trip = try vault.createTag(name: "Reise", colorHex: "").id
+        for (account, cents) in [(cash.id, -30_00), (dollars, -12_34)] as [(Int64, Int64)] {
+            try vault.setBookingTags(bookingId: try vault.saveManualBooking(accountId: account, bookingId: nil, setup: setup(cents)), tagIds: [trip])
+        }
+        model.offlineStore.accountIDs.insert(dollars)
+        model.reloadAccounts()
+        model.reloadTags()
+        let shop = try await openLargest(.counterparty, in: trip, model)
+        XCTAssertEqual(shop.sumCents, 30_00, "both were paid to the same recipient")
+        XCTAssertEqual(model.groupedPage?.groups.otherCurrencyCount, 1)
+        XCTAssertEqual(model.bookings.count, 2, "the list shows the dollars, too")
+        XCTAssertEqual(model.page?.netCents, -30_00)
+        XCTAssertEqual(model.page?.netOtherCurrencies, [CurrencyAmount(currency: "USD", cents: -12_34)])
+        for _ in 0..<300 where model.otherCurrencyFlows.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(model.otherCurrencyFlows.map(\.currency), ["USD"], "named beside the tiles")
+        let choice = await model.loadTagTotals()
+        XCTAssertEqual(choice?[trip]?.amounts, [CurrencyAmount(currency: "EUR", cents: -30_00), CurrencyAmount(currency: "USD", cents: -12_34)])
+
+        model.goUpInGroups(to: 0)
+        model.categoryAccountFilter = [dollars]
+        await awaitList(model)
+        let page = try await groups(model)
+        XCTAssertEqual(page.request.currency, "USD")
+        XCTAssertEqual(page.groups.totalCents, 12_34)
+        XCTAssertEqual(page.groups.otherCurrencyCount, 0)
+        await open(try XCTUnwrap(page.groups.groups.first), in: page, model)
+        XCTAssertEqual(model.shownCurrency, "USD")
+        XCTAssertEqual(model.page?.netCents, -12_34)
+        let inDollars = await model.loadTagTotals()
+        XCTAssertEqual(inDollars?[trip]?.amounts, [CurrencyAmount(currency: "USD", cents: -12_34)])
+    }
+
+    /// A loan in francs: its whole list names the rates in euros first, a group of it is in francs like its sum.
+    func testTheTagChoiceInAGroupOfALoanStartsWithTheCurrencyOfTheGroup() async throws {
+        let model = demo()
+        let vault = try XCTUnwrap(model.vault), cash = try XCTUnwrap(model.allAccounts.first { $0.name == "Bargeld" })
+        let loan = try vault.createOfflineLoan(name: "Kredit", currency: "CHF", originalCents: 1_000_00, remainingCents: 900_00)
+        let iban = "DE02120300000000202051"
+        try vault.setAccountIban(accountId: loan, iban: iban)
+        let francs = try vault.createOfflineAccount(name: "Franken", kind: .cash, currency: "CHF", openingCents: 0)
+        let trip = try vault.createTag(name: "Reise", colorHex: "").id
+        for (account, cents) in [(cash.id, -500_00), (francs, -300_00)] as [(Int64, Int64)] {
+            let rate = try vault.saveManualBooking(accountId: account, bookingId: nil, setup: setup(cents, purpose: "Rate \(iban)"))
+            try vault.setBookingTags(bookingId: rate, tagIds: [trip])
+        }
+        model.offlineStore.accountIDs.formUnion([loan, francs])
+        model.reloadAccounts()
+        model.reloadTags()
+        model.sidebarSelection = .tag(trip)
+        model.categoryAccountFilter = [loan]
+        await awaitList(model)
+        let (euros, inFrancs) = (CurrencyAmount(currency: "EUR", cents: -500_00), CurrencyAmount(currency: "CHF", cents: -300_00))
+        let whole = await model.loadTagTotals()
+        XCTAssertEqual(whole?[trip]?.amounts, [euros, inFrancs], "control")
+        let group = try await openLargest(.counterparty, in: trip, model)
+        XCTAssertEqual(group.sumCents, 300_00)
+        XCTAssertEqual(model.groupedPage?.request.currency, "CHF")
+        let opened = await model.loadTagTotals()
+        XCTAssertEqual(opened?[trip]?.amounts, [inFrancs, euros])
+    }
+
+    func testBackAndForwardWalkTheGroupsOfATag() async throws {
+        let model = demo()
+        let auto = try tag("Auto", model), urlaub = try tag("Urlaub", model)
+        let group = try await openLargest(.counterparty, in: auto, model)
+        let rows = model.bookings.map(\.id)
+        model.sidebarSelection = .tag(urlaub)
+        await awaitList(model)
+        XCTAssertTrue(model.grouping.path.isEmpty, "another tag starts at its top")
+        XCTAssertTrue(model.showsGroups)
+        model.goBack()
+        await awaitList(model)
+        XCTAssertEqual(model.sidebarSelection, .tag(auto))
+        XCTAssertEqual(model.grouping.path.map(\.key), [group.key])
+        XCTAssertEqual(model.bookings.map(\.id), rows)
+        model.goBack()
+        await awaitList(model)
+        XCTAssertEqual(model.sidebarSelection, .tag(auto))
+        XCTAssertTrue(model.grouping.path.isEmpty)
+        XCTAssertGreaterThan(model.bookings.count, rows.count)
+        model.goForward()
+        model.goForward()
+        await awaitList(model)
+        XCTAssertEqual(model.sidebarSelection, .tag(urlaub))
+        XCTAssertTrue(model.grouping.path.isEmpty)
+    }
+
+    /// Neither the tag nor the group in it stays, whether the groups show or another chart.
+    func testDeletingATagClosesTheGroupInIt() async throws {
+        for groupsShow in [true, false] {
+            let model = demo()
+            await awaitList(model)
+            let whole = model.bookings.map(\.id), auto = try tag("Auto", model)
+            let group = try await openLargest(.counterparty, in: auto, model)
+            XCTAssertLessThan(model.bookings.count, whole.count, "control")
+            if !groupsShow {
+                model.showGroups(false)
+                await awaitList(model)
+            }
+            model.deleteTags([auto])
+            await awaitList(model)
+            XCTAssertEqual(model.sidebarSelection, .allAccounts)
+            XCTAssertEqual(model.bookings.map(\.id), whole)
+            model.showGroups(true)
+            await awaitList(model)
+            XCTAssertEqual(model.grouping.path, [], "groups show: \(groupsShow)")
+            XCTAssertEqual(model.bookings.map(\.id), whole)
+            while model.canGoBack {
+                model.goBack()
+                await awaitList(model)
+                XCTAssertNotEqual(model.sidebarSelection, .tag(auto))
+                XCTAssertFalse(model.grouping.path.contains { $0.key == group.key })
+            }
+        }
+    }
+
+    func testAMergedTagOpensTheWholeListOfTheOneItWentInto() async throws {
+        let model = demo()
+        let auto = try tag("Auto", model), family = try tag("Familie", model)
+        try await openLargest(.counterparty, in: auto, model)
+        model.mergeTags([auto], into: family)
+        await awaitList(model)
+        XCTAssertEqual(model.sidebarSelection, .tag(family))
+        XCTAssertEqual(model.grouping.path, [])
+        XCTAssertNil(model.currentFilter.side)
+        XCTAssertEqual(model.headerBalance?.cents, listed(model))
+    }
+
+    /// The group, its sum and the figures lose the booking with the tag.
+    func testABookingLeavesTheOpenedGroupWithItsTag() async throws {
+        let model = demo()
+        let vault = try XCTUnwrap(model.vault), cash = try XCTUnwrap(model.allAccounts.first { $0.name == "Bargeld" })
+        let trip = try vault.createTag(name: "Reise", colorHex: "").id
+        let made = try [-10_00, -4_00].map { try vault.saveManualBooking(accountId: cash.id, bookingId: nil, setup: setup($0)) }
+        for id in made { try vault.setBookingTags(bookingId: id, tagIds: [trip]) }
+        model.reloadTags()
+        let group = try await openLargest(.counterparty, in: trip, model)
+        XCTAssertEqual(group.sumCents, 14_00)
+        model.selectedBookingID = made[0]
+        model.removeTag(trip, from: [made[0]])
+        await awaitList(model)
+        XCTAssertEqual(model.bookings.map(\.id), [made[1]])
+        XCTAssertEqual(model.selectedBooking?.id, made[0], "still in the inspector for the next tag")
+        XCTAssertEqual(tiles(model), [4_00, 0, 0])
+        let page = try await groups(model)
+        XCTAssertEqual(page.sum(of: model.grouping.pickedKey), 4_00)
+    }
+
+    /// „Tags verwalten“ › bookings of one account, while a group is open in just that account.
+    func testTheBookingsOfATagInAnAccountAreNotThoseOfAGroup() async throws {
+        let model = demo()
+        let auto = try tag("Auto", model)
+        let account = try XCTUnwrap(model.bookings.first { $0.tags.contains { $0.id == auto } }).accountId
+        model.sidebarSelection = .account(account)
+        model.showGroups(true)
+        model.groupBookings(by: .counterparty)
+        await awaitList(model)
+        let page = try await groups(model)
+        await open(try XCTUnwrap(page.groups.groups.first), in: page, model)
+        model.showBookings(ofTag: auto, account: account)
+        await awaitList(model)
+        XCTAssertEqual(model.grouping.path, [])
+        XCTAssertNil(model.currentFilter.side)
+        XCTAssertEqual(model.currentFilter.tagIds, [auto])
+        XCTAssertFalse(model.bookings.isEmpty)
+    }
+
     func testClickingATagReplacesTheSelection() {
         let tag = SidebarItem.tag(1)
         XCTAssertEqual(SidebarItem.combining([.account(1), tag], previous: .account(1)), tag)
