@@ -3617,8 +3617,11 @@ pub(crate) fn adopt_deleted_scalable(
         params![format!("{external_ref}#deleted-{deleted}"), deleted],
     )?;
     conn.execute(
-        "UPDATE accounts SET connection_id = ?1, external_ref = ?2, created_ms = ?3 WHERE id = ?4",
-        params![connection_id, external_ref, crate::dates::now_ms(), id],
+        // later than the deletion under this key, also one made by a clock ahead
+        "UPDATE accounts SET connection_id = ?1, external_ref = ?2, created_ms =
+                (SELECT next_version_stamp(IFNULL(d.deleted_ms, 0)) FROM accounts d WHERE d.id = ?3)
+          WHERE id = ?4",
+        params![connection_id, external_ref, deleted, id],
     )?;
     Ok(Some(*id))
 }

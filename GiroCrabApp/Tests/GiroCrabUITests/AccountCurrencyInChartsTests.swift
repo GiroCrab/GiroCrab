@@ -200,6 +200,20 @@ final class AccountCurrencyInChartsTests: XCTestCase {
         XCTAssertEqual(model.categoryHistoryCurrency, "USD")
     }
 
+    /// An edit in the list loads the sums again: their currency comes with them.
+    func testCategorySumsAfterAnEditKeepTheirCurrency() async throws {
+        try book(-20_02, "Airline", on: usd)
+        model.sidebarSelection = .category(category)
+        model.categoryAccountFilter = [usd]
+        model.reloadBookings()
+        let booking = try XCTUnwrap(model.bookings.first { $0.amountCents == -20_02 })
+        model.categoryHistoryCurrency = "?"
+        model.setCategory(try XCTUnwrap(model.categories.first { $0.depth > 0 }).id, for: booking)
+        await model.categoryRefreshTask?.value
+        XCTAssertEqual(model.categoryHistory.map(\.cents).filter { $0 != 0 }, [-123_45])
+        XCTAssertEqual(model.categoryHistoryCurrency, "USD")
+    }
+
     private func waitUntil(_ condition: () throws -> Bool) async throws {
         for _ in 0..<500 {
             if try condition() { return }
