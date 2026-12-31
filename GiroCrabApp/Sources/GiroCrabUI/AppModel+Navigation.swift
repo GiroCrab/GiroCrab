@@ -69,7 +69,7 @@ extension AppModel {
         }
         let before = grouping.place
         grouping.restore(target.grouping)
-        if !includeSubcategories, target.item?.categoryIDs.isEmpty == false {
+        if !includeSubcategories, !target.item.categoryIDs.isEmpty {
             // „Unterkategorien“ was switched off since
             grouping.leaveCategories(in: groupingScope(of: target.item))
             navigationHistory.note(grouping.place)
