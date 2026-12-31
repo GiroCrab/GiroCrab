@@ -41756,6 +41756,7 @@
       }
     },
     "Tags ausklappen" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -41788,6 +41789,7 @@
       }
     },
     "Tags einklappen" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
