@@ -891,9 +891,10 @@ final class FetchOrOrderTests: XCTestCase {
             if stored { fetches[before + 1].kept = summary }
             try await refuseAndPause()
             closeForm()
-            for (i, account) in (stored ? [asked] : [asked, other]).enumerated() {
+            let repeats: [Account] = stored ? [asked] : [asked, other]
+            for i in repeats.indices {
                 try await waitUntil("repeat \(i) (stored: \(stored))") { fetches.count == before + 3 + i }
-                XCTAssertEqual(fetches[before + 2 + i].account, account.id, "stored: \(stored)")
+                XCTAssertEqual(fetches[before + 2 + i].account, repeats[i].id, "stored: \(stored)")
                 try await end(fetches[before + 2 + i], .finished)
                 model.toast = nil
             }
