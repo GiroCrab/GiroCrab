@@ -1377,9 +1377,9 @@ fn refresh_existing(
 /// connectors already do for an empty one); a value date that is no day is left empty.
 fn store_dates(t: &mut RemoteTransaction) {
     let value = crate::dates::parse_iso(&t.value_date);
-    let booking = crate::dates::parse_iso(&t.booking_date)
-        .or(value)
-        .unwrap_or_else(crate::dates::today);
+    let booking = crate::dates::parse_iso(&t.booking_date).or(value);
+    t.bank_dated &= booking.is_some();
+    let booking = booking.unwrap_or_else(crate::dates::today);
     t.booking_date = crate::dates::iso(booking);
     t.value_date = value.map(crate::dates::iso).unwrap_or_default();
 }
@@ -1690,7 +1690,13 @@ fn store_fetch_inner(
                 | ConnectorKind::AmericanExpress
                 | ConnectorKind::AmazonVisa
         ) {
-            reversal_refs::separate_reversals(&tx, kind, connection_id, &mut data.transactions)?;
+            reversal_refs::separate_reversals(
+                &tx,
+                kind,
+                connection_id,
+                &data.bookings_since,
+                &mut data.transactions,
+            )?;
         }
         for (r, old_name, new_name) in &data.name_updates {
             if new_name.trim().is_empty() || old_name == new_name {
@@ -2864,6 +2870,7 @@ fn store_fetch_inner(
                 }
             }
         }
+        reversal_refs::remember_bank_dates(&tx, kind, connection_id, &data.transactions)?;
         if visa {
             crate::importers::portal_import::settle_amazon_visa_holds(&tx, &account_ids, &data)?;
             for id in visa_derived {

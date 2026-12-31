@@ -57,6 +57,11 @@ pub trait Ui {
     /// Shows the push approval prompt and waits `interval`; `false` = cancelled.
     fn wait_push(&self, challenge: &Challenge, interval: Duration, retrying: bool) -> bool;
     fn open_url(&self, url: &str) -> Result<(), String>;
+    /// The user cancelled or locked the vault while a bank step ran: nothing more is asked or
+    /// sent. Only the sync sets this (`stop::Stop`), payments never do.
+    fn stopped(&self) -> bool {
+        false
+    }
     /// The three PayPal API signature fields, entered masked. Only the PayPal sync asks; the
     /// default (= cancelled) serves front ends that never do, e.g. the transfer flow.
     fn ask_api_signature(&self, _bank: &str) -> Option<ApiSignature> {
@@ -217,6 +222,11 @@ pub fn ensure_api_signature<U: Ui, T: SignatureStore + ?Sized>(
         .ask_api_signature(bank)
         .ok_or_else(|| CANCELLED.to_string())?;
     sig.validate()?;
+    // locked after the last field: store nothing. Once the first field is written the other two
+    // follow, a mix of old and new values would pass as complete and never be asked for again
+    if ui.stopped() {
+        return Err(CANCELLED.to_string());
+    }
     for (key, value) in API_SIGNATURE_KEYS.into_iter().zip(sig.values()) {
         store.store(&own_key(key, connection_id), value.trim())?;
     }
@@ -306,7 +316,15 @@ pub fn sync_connection<S: Stepper, U: Ui>(
     attempt.info("step=sync-start");
     let session = open_session(kind, bank, ui, begin);
     let (result, cause) = match session {
-        Ok(ref session) => (run_steps(session, ui, &attempt, Instant::now), None),
+        Ok(ref session) => {
+            let mut result = run_steps(session, ui, &attempt, Instant::now);
+            // the dropped step ends with a core error: end the dialog, say what happened
+            if result.is_err() && ui.stopped() {
+                session.cancel();
+                result = Err(CANCELLED.into());
+            }
+            (result, None)
+        }
         // Setup errors can include the bank name; keep their full text for the caller.
         Err(e) => (Err(e), Some("setup")),
     };
@@ -341,6 +359,9 @@ fn open_session<S, U: Ui>(
     };
     // Move the PIN out: the core wipes its copy when the session ends, ours is left empty.
     let mut secret = secret;
+    if ui.stopped() {
+        return Err(CANCELLED.into());
+    }
     begin(std::mem::take(&mut *secret))
 }
 
@@ -380,6 +401,10 @@ fn run_steps<S: Stepper, U: Ui>(
             attempt.warn("step=deadline");
             session.cancel();
             return Err(TIMEOUT.into());
+        }
+        // stopped while the step ran: no further question (a finished fetch is stored)
+        if ui.stopped() && !matches!(step, SyncStep::Finished { .. }) {
+            return Err(CANCELLED.into());
         }
         step = match step {
             SyncStep::Finished { summary } => return Ok(summary),
@@ -648,8 +673,13 @@ mod tests {
         asked_pin: RefCell<u32>,
         signature: Option<[&'static str; 3]>,
         asked_signature: RefCell<u32>,
+        /// The vault is locked by now.
+        stopped: bool,
     }
     impl Ui for FakeUi {
+        fn stopped(&self) -> bool {
+            self.stopped
+        }
         fn ask_secret(&self, _bank: &str) -> Option<Zeroizing<String>> {
             *self.asked_pin.borrow_mut() += 1;
             self.pin.map(|p| Zeroizing::new(p.to_string()))
@@ -1059,6 +1089,21 @@ mod tests {
         let err = ensure_api_signature("PayPal", 7, false, &ui, &store).unwrap_err();
         assert!(err.contains("API-Passwort"), "{err}");
         assert!(!err.contains("nutzer-123") && !err.contains("sig-geheim-456"));
+        assert!(store.values.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_lock_after_the_last_api_field_stores_nothing() {
+        let ui = FakeUi {
+            signature: Some(["nutzer-123", "pass", "sig"]),
+            stopped: true,
+            ..Default::default()
+        };
+        let store = FakeStore::default();
+        assert_eq!(
+            ensure_api_signature("PayPal", 7, false, &ui, &store).unwrap_err(),
+            CANCELLED
+        );
         assert!(store.values.borrow().is_empty());
     }
 

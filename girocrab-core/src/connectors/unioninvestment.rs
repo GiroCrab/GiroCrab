@@ -286,7 +286,8 @@ impl Vault {
         Ok(pending)
     }
 
-    /// Stores one mailbox PDF at the securities account of its depot.
+    /// Stores one mailbox PDF at the securities account of its depot; a letter
+    /// to the depot owner without an account (#4112).
     pub fn import_unioninvestment_document(
         self: Arc<Self>,
         connection_id: i64,
@@ -308,26 +309,23 @@ impl Vault {
             .unwrap_or("Postbox-Nachricht");
         let db = self.db()?;
         // A document of a depot goes to that depot. A letter to the depot owner belongs to no
-        // depot: it is attached to the connection's first securities account.
-        let account_id: i64 = if doc.get("depotNumber").is_some() {
-            db.query_row(
-                "SELECT id FROM accounts WHERE connection_id=?1 AND deleted_ms IS NULL AND external_ref=?2",
-                params![connection_id, format!("depot:{}", text(&doc, "depotNumber")?)],
-                |r| r.get(0),
-            )
+        // depot: it stays without an account, not on the first one (#4112).
+        let account_id: Option<i64> = if doc.get("depotNumber").is_some() {
+            let id = db
+                .query_row(
+                    "SELECT id FROM accounts WHERE connection_id=?1 AND deleted_ms IS NULL AND external_ref=?2",
+                    params![connection_id, format!("depot:{}", text(&doc, "depotNumber")?)],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Some(id.ok_or_else(invalid)?)
         } else {
-            db.query_row(
-                "SELECT id FROM accounts WHERE connection_id=?1 AND deleted_ms IS NULL AND external_ref LIKE 'depot:%' ORDER BY id LIMIT 1",
-                params![connection_id],
-                |r| r.get(0),
-            )
-        }
-        .optional()?
-        .ok_or_else(invalid)?;
+            None
+        };
         Ok(crate::documents::insert_doc(
             &db,
             None,
-            Some(account_id),
+            account_id,
             title,
             "postbox",
             "application/pdf",
@@ -604,10 +602,12 @@ mod tests {
             .unwrap();
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[0].title, "Postbox-Nachricht");
+        // a document of the depot goes to that depot
+        assert!(stored[0].account_id.is_some());
     }
 
     #[test]
-    fn letters_to_the_depot_owner_attach_to_the_depot_and_are_deduplicated() {
+    fn letters_to_the_depot_owner_stay_without_an_account_and_are_deduplicated() {
         let (_dir, vault, connection) = vault_with_depot("unioninvestment-docs-owner");
         let letter = json!({"ownerIndex":"1","id":"2000000001","attachmentId":"1",
             "sentDate":"2026-01-05T00:00:00","subject":"Mitteilung"})
@@ -630,6 +630,11 @@ mod tests {
                 .unwrap()
         );
         assert!(pending(&letter).is_empty());
+        // the connection has one depot, but the letter names none (#4112)
+        let stored = vault
+            .list_all_documents(crate::documents::DocumentFilter::default())
+            .unwrap();
+        assert_eq!(stored[0].account_id, None);
         // a depot document with the same message number is a different document
         let mut same_id = mailbox_doc("2000000001");
         same_id["attachmentId"] = json!("1");

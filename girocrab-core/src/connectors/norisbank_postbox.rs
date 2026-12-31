@@ -9,8 +9,8 @@
 //!
 //! The bank names a statement `Kontoauszug_<account>EUR_<YYYY-MM-DD>_KK_<…>.pdf`. The account
 //! part (IBAN or account number) picks the account of the login; without one there, the IBAN
-//! in the PDF text does; failing both, the login's only Girokonto. Otherwise the document is
-//! stored without an account rather than on an arbitrary one. Downloading the same file again
+//! in the PDF text does, if it is the only one there. Otherwise the document is stored without
+//! an account rather than on an arbitrary one, not even the login's only Girokonto (#4112). Downloading the same file again
 //! stores nothing: the key is a hash of the bank's file name and the login.
 
 use std::sync::Arc;
@@ -68,12 +68,11 @@ struct LoginAccount {
     id: i64,
     iban: String,
     number: String,
-    checking: bool,
 }
 
 fn login_accounts(db: &Connection, connection_id: i64) -> CoreResult<Vec<LoginAccount>> {
     let mut q = db.prepare(
-        "SELECT id, iban, account_number, kind FROM accounts
+        "SELECT id, iban, account_number FROM accounts
          WHERE connection_id = ?1 AND deleted_ms IS NULL ORDER BY id",
     )?;
     let rows = q.query_map([connection_id], |r| {
@@ -85,7 +84,6 @@ fn login_accounts(db: &Connection, connection_id: i64) -> CoreResult<Vec<LoginAc
                 .trim()
                 .trim_start_matches('0')
                 .to_string(),
-            checking: r.get::<_, String>(3)? == "checking",
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -127,7 +125,6 @@ fn document_account(accounts: &[LoginAccount], file: &FileName, pdf_text: &str) 
     let text = compact(pdf_text);
     by_name
         .or_else(|| decide(accounts, |a| a.iban.len() >= 15 && text.contains(&a.iban)))
-        .or_else(|| decide(accounts, |a| a.checking))
         .flatten()
 }
 

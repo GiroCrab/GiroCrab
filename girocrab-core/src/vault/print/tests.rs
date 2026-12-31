@@ -327,15 +327,14 @@ fn a_statement_titles_its_account_and_the_bookings_period() {
         Some(vec![f.salary, f.groceries]),
     );
     req.options.statement_style = true;
-    req.filter_notes = vec!["Konto Giro".into(), "Nur Ausgaben".into()];
+    req.filter_notes = vec!["Giro Nord GmbH".into(), "Nur Ausgaben".into()];
     let report = f.vault.print_booking_report(req.clone()).unwrap();
     assert_eq!(report.title, "Giro");
     assert_eq!(report.period_label, "01.03.2025 – 02.03.2025");
     let h = &report.html;
     assert!(h.contains("<h1>Giro</h1>"));
     assert!(h.contains("<p class=\"owner\">Erika Muster</p>"));
-    assert!(h.contains("01.03.2025 – 02.03.2025 · Nur Ausgaben · 2 Umsätze"));
-    assert!(!h.contains("Konto Giro"));
+    assert!(h.contains("01.03.2025 – 02.03.2025 · Giro Nord GmbH · Nur Ausgaben · 2 Umsätze"));
     // opening and closing balance come from the daily balances
     assert!(h.contains("<div class=\"bal-amount\">0,00\u{a0}€</div>"));
     assert!(h.contains("<div class=\"bal-amount\">2.454,01\u{a0}€</div>"));
@@ -353,7 +352,7 @@ fn a_statement_titles_its_account_and_the_bookings_period() {
     });
     assert_eq!(english.title, "Transactions");
     assert_eq!(several.period_label, "03.03.2025 – 04.03.2025");
-    assert!(several.html.contains("Konto Giro"));
+    assert!(several.html.contains("Giro Nord GmbH"));
 }
 
 #[test]
