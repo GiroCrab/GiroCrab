@@ -445,6 +445,15 @@ pub(crate) fn forget_former_login(
     )?;
     super::paypal_logins::forget(conn, renamed)?;
     let Some(owner) = owner else { return Ok(()) };
+    // The fold leaves the TAN choice of a row behind that was renamed at any time (#3811),
+    // but `owner`'s is the right one: `renamed` gets it here in case it is the row kept.
+    for prefix in ["fints.tan_medium.", "fints.tan_function."] {
+        conn.execute(
+            "INSERT INTO settings(key, value, is_secret)
+             SELECT ?1, value, is_secret FROM settings WHERE key = ?2",
+            params![format!("{prefix}{renamed}"), format!("{prefix}{owner}")],
+        )?;
+    }
     // the fold moves the key file with its counter and bank keys
     for prefix in ["fints.customer_id.", "fints.rah10.private."] {
         conn.execute(
@@ -2752,6 +2761,33 @@ mod tests {
             v.update_bank_connection(older, "VB".into(), "max".into())
                 .unwrap();
             assert_only_secrets_of(&v, maxs);
+        }
+    }
+
+    /// The TAN choice of the other login stays too, even if that one was itself renamed once.
+    #[test]
+    fn renaming_keeps_the_tan_choice_of_a_login_renamed_before() {
+        for renamed_is_older in [false, true] {
+            let (v, mut ids) = two_logins("renamed-tan.db", [None, None]);
+            if renamed_is_older {
+                ids.reverse();
+            }
+            let [owner, renamed] = ids;
+            let rename = |id: i64, to: &str| v.update_bank_connection(id, "VB".into(), to.into());
+            rename(renamed, "vorher").unwrap();
+            rename(owner, "max2").unwrap();
+            for key in ["fints.tan_medium", "fints.tan_function"] {
+                for (id, value) in [(owner, "richtig"), (renamed, "alt")] {
+                    v.set_setting(format!("{key}.{id}"), value.into()).unwrap();
+                }
+            }
+            rename(renamed, "max2").unwrap();
+            let kept = owner.min(renamed);
+            for key in ["fints.tan_medium", "fints.tan_function"] {
+                let get = |id: i64| v.get_setting(format!("{key}.{id}")).unwrap();
+                assert_eq!(get(kept).as_deref(), Some("richtig"), "{renamed_is_older}");
+                assert_eq!(get(owner.max(renamed)), None);
+            }
         }
     }
 
