@@ -510,3 +510,101 @@ fn balance_history_derived_credit_card_uses_additive_balance_before_future_rever
         "derived credit card must start from stored additive 0 before subtracting tomorrow's net +5000"
     );
 }
+
+/// The end-of-day balances of one account, by the list and by the chart, for the days up to today.
+fn list_and_chart(v: &Vault, account: i64) -> (Vec<(String, i64)>, HashMap<String, i64>) {
+    let list = days(&page(
+        v,
+        BookingFilter {
+            account_ids: vec![account],
+            ..Default::default()
+        },
+    ));
+    let chart = v.balance_history(vec![account], 30).unwrap();
+    (
+        list,
+        chart
+            .into_iter()
+            .map(|p| (p.date, p.balance_cents))
+            .collect(),
+    )
+}
+
+fn as_card(v: &Vault, account: i64) {
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE accounts SET kind = 'credit_card' WHERE id = ?1",
+            [account],
+        )
+        .unwrap();
+}
+
+/// Enable Banking stores a card balance with the open holds in it (#4439): walking back takes
+/// them out again, also when the bank dated the balance before the hold.
+#[test]
+fn holds_inside_a_card_balance_leave_it_on_their_day() {
+    let day = |back: i64| crate::dates::iso(crate::dates::today() - crate::dates::days(back));
+    for (balance_date, balance, today) in [(day(0), -10_000, -10_000), (day(2), -2_000, -10_000)] {
+        let v = vault("rb-card-holds");
+        let a = account(&v, "Karte", Some((balance, &balance_date)));
+        as_card(&v, a);
+        add(&v, a, "old", &day(3), -500);
+        add(&v, a, "b1", &day(1), -3_000);
+        add(&v, a, "b2", &day(0), -5_000);
+        add(&v, a, "pending-hold-eb-h1", &day(0), -1_500);
+        add(&v, a, "pending-hold-eb-h2", &day(1), -500);
+
+        let (list, chart) = list_and_chart(&v, a);
+        let expected = [
+            (day(0), today),
+            (day(1), today + 6_500),
+            (day(3), today + 10_000),
+        ];
+        assert_eq!(list, expected, "balance of {balance_date}");
+        for (date, cents) in expected {
+            assert_eq!(chart[&date], cents, "chart on {date}");
+        }
+        assert_eq!(chart[&day(2)], today + 10_000);
+    }
+}
+
+/// A hold dated after today is no part of today's balance, as with bookings.
+#[test]
+fn a_later_hold_inside_a_card_balance_counts_from_its_day() {
+    let day = |ahead: i64| crate::dates::iso(crate::dates::today() + crate::dates::days(ahead));
+    let v = vault("rb-card-later-hold");
+    let a = account(&v, "Karte", Some((-10_000, &day(0))));
+    as_card(&v, a);
+    add(&v, a, "b1", &day(0), -8_000);
+    add(&v, a, "pending-hold-eb-h1", &day(2), -2_000);
+
+    let (list, chart) = list_and_chart(&v, a);
+    assert_eq!(list, [(day(2), -10_000), (day(0), -8_000)]);
+    assert_eq!(chart[&day(0)], -8_000);
+    assert_eq!(chart[&day(-1)], 0);
+}
+
+/// Every other balance from a bank leaves the holds out, and so does a card's reported zero.
+#[test]
+fn holds_outside_a_balance_never_move_it() {
+    let day = |back: i64| crate::dates::iso(crate::dates::today() - crate::dates::days(back));
+    for (hold, card) in [
+        ("pending-hold-eb-h1", false),
+        ("pending-hold-fints-h1", true),
+        ("pending-hold-portal-h1", true),
+    ] {
+        let v = vault("rb-other-holds");
+        let a = account(&v, "Konto", Some((-8_000, &day(0))));
+        if card {
+            as_card(&v, a);
+        }
+        add(&v, a, "old", &day(1), -500);
+        add(&v, a, "b1", &day(0), -7_000);
+        add(&v, a, hold, &day(0), -2_000);
+
+        let (list, chart) = list_and_chart(&v, a);
+        assert_eq!(list, [(day(0), -8_000), (day(1), -1_000)], "{hold}");
+        assert_eq!(chart[&day(1)], -1_000, "{hold}");
+    }
+}
