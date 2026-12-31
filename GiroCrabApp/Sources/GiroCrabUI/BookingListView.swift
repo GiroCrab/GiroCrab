@@ -770,8 +770,9 @@ struct DayCardRow: View {
     let isLast: Bool
     /// Balance after this booking (#577); nil = none shown.
     var balance: RunningBalance?
-    /// Every second row of the list gets the darker of the two row tints; nil: a list without row tints.
-    var striped: Bool?
+    /// Every second row of the list gets the darker of the two row tints; nil: a list without row tints, its rows are
+    /// parted by lines. No default: without tints and lines the rows would run together.
+    let striped: Bool?
     var hasDatedDayHeader = false
     var hasRunningBalanceColumn = false
     @Environment(\.colorSchemeContrast) private var contrast

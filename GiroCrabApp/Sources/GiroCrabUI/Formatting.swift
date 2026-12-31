@@ -136,7 +136,7 @@ enum Theme {
     static let neutralTintHex = "#808896", neutralTintShare = 0.15
     static let neutralTint = Color(hex: neutralTintHex).opacity(neutralTintShare)
     /// Main column surfaces of the colour style in the environment (`AppSurfaceStyle`):
-    /// alternating booking rows, the day header band, sidebar and inspector.
+    /// table rows, the day header band, sidebar and inspector (booking rows: `SurfacePalette.bookingAlternate`).
     static let row = SurfaceToken(\.row)
     static let rowAlternate = SurfaceToken(\.rowAlternate)
     static let dayBand = SurfaceToken(\.dayBand)
@@ -184,7 +184,7 @@ enum Theme {
 struct SurfacePalette {
     let row, rowAlternate: ThemeShade
     /// Every second booking row: stronger than `rowAlternate`, no lines part these rows. In dark mode not lighter
-    /// than `ReadableColor.darkSurface`, or category names fall below 4.5:1.
+    /// than `ReadableColor.darkSurface`, or category names in plain text fall below 4.5:1.
     let bookingAlternate: ThemeShade
     let dayBand, sidebar, inspectorBackground: ThemeShade
     /// Accent swatch in the mobile colour preview. Mac selections use `ListSelectionPalette`.

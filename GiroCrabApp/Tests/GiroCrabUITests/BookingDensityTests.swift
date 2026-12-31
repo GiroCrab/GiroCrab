@@ -579,5 +579,48 @@ final class BookingDensityTests: XCTestCase {
         XCTAssertEqual(height(striped: true), height(striped: nil))
         XCTAssertGreaterThan(height(striped: true), height(striped: true, isLast: true), "control: the line has its own height")
     }
+
+    /// What the rows draw at their right edge, where no text stands.
+    func testTheListDrawsTintsInsteadOfLines() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let bookings = Array(model.bookings.filter { !$0.isPending && $0.id != model.selectedBookingID }.prefix(3))
+        XCTAssertEqual(bookings.count, 3)
+        for style in AppSurfaceStyle.allCases {
+            let surfaces = Theme.surfaces(style)
+            func edge(tinted: Bool, contrast: ColorSchemeContrast) throws -> (tint: Bool, line: Bool) {
+                let view = NSHostingView(rootView: VStack(spacing: 0) {
+                    ForEach(0..<3, id: \.self) { i in
+                        DayCardRow(booking: bookings[i], isLast: i == 2, striped: tinted ? i == 1 : nil)
+                    }
+                }
+                .background(surfaces.row.color).environment(model).environment(\.surfaceStyle, style)
+                .environment(\.bookingDensity, .standard).environment(\._colorSchemeContrast, contrast).frame(width: 900))
+                view.appearance = NSAppearance(named: .aqua)
+                view.frame.size = view.fittingSize
+                view.layoutSubtreeIfNeeded()
+                let rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+                view.cacheDisplay(in: view.bounds, to: rep)
+                func isNear(_ color: NSColor, _ hex: String) throws -> Bool {
+                    let wanted = try XCTUnwrap(NSColor(Color(hex: hex)).usingColorSpace(.sRGB))
+                    return abs(color.redComponent - wanted.redComponent) < 0.008 && abs(color.greenComponent - wanted.greenComponent) < 0.008
+                        && abs(color.blueComponent - wanted.blueComponent) < 0.008
+                }
+                var seen = (tint: false, line: false)
+                for y in 0..<rep.pixelsHigh {
+                    let color = try XCTUnwrap(rep.colorAt(x: rep.pixelsWide - 4, y: y)?.usingColorSpace(.sRGB))
+                    if try isNear(color, surfaces.bookingAlternate.light) { seen.tint = true }
+                    else if try !isNear(color, surfaces.row.light) { seen.line = true }
+                }
+                return seen
+            }
+            let list = try edge(tinted: true, contrast: .standard)
+            XCTAssertTrue(list.tint, "\(style)")
+            XCTAssertFalse(list.line, "\(style)")
+            XCTAssertTrue(try edge(tinted: true, contrast: .increased).line, "\(style), Kontrast erhöhen")
+            let untinted = try edge(tinted: false, contrast: .standard)
+            XCTAssertFalse(untinted.tint, "\(style)")
+            XCTAssertTrue(untinted.line, "\(style)")
+        }
+    }
     #endif
 }
