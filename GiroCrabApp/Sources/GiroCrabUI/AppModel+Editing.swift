@@ -184,9 +184,9 @@ extension AppModel {
     ///   (`listGeneration`; that load already reads the new category),
     /// - KPIs, published unless another load brought newer ones meanwhile (`selectionFlowVersion`: a switch
     ///   to another category) or the accounts / period changed (that load brings them),
-    /// - category totals, published if what they count is unchanged,
+    /// - category totals, published unless newer ones arrived meanwhile (`categorySumsVersion`) or what they count changed,
     /// - the category chart, published unless newer ones or another view's arrived meanwhile (`categoryChartVersion`),
-    /// - the account counters ("ohne Kategorie"), published always.
+    /// - balances and account counters ("ohne Kategorie"), read again if others arrived meanwhile (`accountGroupsVersion`).
     /// Quick successive assignments only publish the last result.
     private func refreshAfterEdit() {
         // The refresh of an earlier edit may have read the sums before this one.
@@ -199,6 +199,7 @@ extension AppModel {
         guard let vault else { return }
         let generation = listGeneration
         let flowVersion = selectionFlowVersion
+        let (sumsVersion, groupsVersion) = (categorySumsVersion, accountGroupsVersion)
         let (chart, chartVersion) = (categoryHistoryRequest, categoryChartVersion)
         let filter = listFilter
         let held = heldReadRequest
@@ -259,24 +260,32 @@ extension AppModel {
                 }
                 // a view opened meanwhile has published its own chart or emptied the old one: the version tells
                 // (with nothing to empty it stays the same; then this chart is stored, but only category views show one)
-                if chart != nil, self.categoryChartVersion == chartVersion {
+                if let chart, self.categoryChartVersion == chartVersion {
                     self.categoryHistory = r.history
+                    self.categoryHistoryCurrency = self.sumCurrency(forAccounts: chart.accounts)
                     self.categoryOtherCurrencies = r.otherCurrencies
                 }
                 // the sums follow their own request: a changed one (the switch, a pin) loads them again by itself (#1469)
                 if nowFrom == from, nowTo == to, nowSums == sums {
-                    self.publish(r.categories)
-                    let currentCountFilter = self.uncategorizedCountFilter(nowSums)
-                    if currentCountFilter.accountIds == uncategorizedQuery.accountIds,
-                       currentCountFilter.excludeArchivedAccounts == uncategorizedQuery.excludeArchivedAccounts {
-                        self.uncategorizedFilteredCount = r.uncategorized
+                    // a booking added or deleted meanwhile has loaded all of these itself
+                    if self.categorySumsVersion == sumsVersion {
+                        self.publish(r.categories)
+                        let currentCountFilter = self.uncategorizedCountFilter(nowSums)
+                        if currentCountFilter.accountIds == uncategorizedQuery.accountIds,
+                           currentCountFilter.excludeArchivedAccounts == uncategorizedQuery.excludeArchivedAccounts {
+                            self.uncategorizedFilteredCount = r.uncategorized
+                        }
+                        if self.uncategorizedPillFilter == pillQuery { self.uncategorizedPillCounted = r.pill }
+                        self.categoryTree = Self.buildTree(r.categories.rows)
                     }
-                    if self.uncategorizedPillFilter == pillQuery { self.uncategorizedPillCounted = r.pill }
-                    self.categoryTree = Self.buildTree(r.categories.rows)
                     // the edit may have put a booking of the filter into another category
                     self.loadScopeCategories()
                 }
-                self.applyAccountGroups(r.groups, r.userGroups)
+                if self.accountGroupsVersion == groupsVersion {
+                    self.applyAccountGroups(r.groups, r.userGroups)
+                } else {
+                    self.reloadAccounts() // whoever loaded them may have read before this edit
+                }
                 self.dropVanishedCategories()
             } catch {
                 guard !Task.isCancelled, !(error is CancellationError), let self else { return }

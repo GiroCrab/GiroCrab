@@ -105,9 +105,12 @@ public final class AppModel {
         // Dock badge: unchecked bookings of the own vault; locking (ownVault
         // is gone before the lists are emptied) keeps the last known count.
         didSet {
+            accountGroupsVersion &+= 1
             if dockBadge.record(newCount, ownVaultOpen: holdsRealData) { dockBadge.show() }
         }
     }
+    /// Counts every write of `groups`, like `selectionFlowVersion`.
+    @ObservationIgnored private(set) var accountGroupsVersion = 0
     @ObservationIgnored private let dockBadge = DockBadge()
     /// "Nach Gruppe" sidebar view (user groups, then "Ohne Gruppe").
     var userGroups: [UserGroup] = []
@@ -122,11 +125,14 @@ public final class AppModel {
     var uncategorizedName = ""
     private(set) var categories: [GiroCrabCore.Category] = [] {
         didSet {
+            categorySumsVersion &+= 1
             categoriesRequest = categorySumsRequest
             categoriesAwaitRefresh = false
             refreshOtherCurrencies()
         }
     }
+    /// Counts every write of `categories`, like `selectionFlowVersion`.
+    @ObservationIgnored private(set) var categorySumsVersion = 0
     /// Every category by the filters of the shown view, a pinned one (#1469) too: parts of one whole, all in `currency`.
     /// Nil until the shown view has its own.
     private(set) var categoryShares: (rows: [GiroCrabCore.Category], currency: String)?
