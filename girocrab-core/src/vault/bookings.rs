@@ -1306,7 +1306,7 @@ impl Vault {
         self.visit_bookings_matching(db, filter, &f, None, visit)
     }
 
-    /// `visit_bookings`, optionally recording the exact parts that pass for CSV export.
+    /// `visit_bookings`, optionally recording the exact parts that pass (CSV export, printout).
     fn visit_bookings_matching(
         &self,
         db: &rusqlite::Connection,
@@ -2795,6 +2795,27 @@ impl Vault {
         db: &rusqlite::Connection,
         filter: &BookingFilter,
     ) -> Result<BookingPage, CoreError> {
+        self.list_page_with_parts(db, filter, None)
+    }
+
+    /// `list_page_full` for a printout: a split booking carries (`parts`, category names)
+    /// only the parts `filter` keeps, as the CSV writes them. `shown_cents` can't tell that
+    /// parts were left out: those left can add up to the whole amount.
+    pub(super) fn list_page_matching_parts(
+        &self,
+        db: &rusqlite::Connection,
+        filter: &BookingFilter,
+    ) -> Result<BookingPage, CoreError> {
+        self.list_page_with_parts(db, filter, Some(HashSet::new()))
+    }
+
+    /// `matching`: collects the parts that pass, to attach only those; `None` attaches all.
+    fn list_page_with_parts(
+        &self,
+        db: &rusqlite::Connection,
+        filter: &BookingFilter,
+        mut matching: Option<HashSet<String>>,
+    ) -> Result<BookingPage, CoreError> {
         let start = filter.offset as usize;
         let end = match filter.limit {
             0 => usize::MAX,
@@ -2808,7 +2829,8 @@ impl Vault {
         let mut txs: Vec<Booking> = Vec::new();
         let mut total = 0usize;
         let scope = totals_set(db, filter)?;
-        self.visit_bookings(db, filter, |parts, mut t| {
+        let f = self.filter_sql(db, filter)?;
+        self.visit_bookings_matching(db, filter, &f, matching.as_mut(), |parts, mut t| {
             // `parts`: the booking's entries with their flow and share (the full amount, or
             // with a category filter only the split parts of that category; #1662). Whether
             // they enter the sums is `scope`'s (#337, #1049) — the booking itself always
@@ -2839,7 +2861,7 @@ impl Vault {
         })?;
         // only the returned page carries its tags
         attach_tags(db, &mut txs)?;
-        attach_split_categories(db, &mut txs, None)?;
+        attach_matching_split_parts(db, &mut txs, None, matching.as_ref())?;
         Ok(sums.page(txs, total as u32))
     }
 }
