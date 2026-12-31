@@ -113,13 +113,16 @@ fn card_pairs_sql(any_category: bool) -> String {
     )
 }
 
-/// Which pairs count: open ones for the detection on reading, for the rule those of any category
-/// in the same currency.
+/// Which pairs count, always in the same currency: open ones for the detection on reading
+/// (#4493; a booking without a currency has that of its account), for the rule those of any
+/// category.
 fn open_sql(any_category: bool) -> &'static str {
     if any_category {
         "AND b.currency = p.currency"
     } else {
-        "AND p.category_id IS NULL AND b.category_id IS NULL"
+        "AND upper(COALESCE(NULLIF(b.currency, ''), ba.currency)) \
+             = upper(COALESCE(NULLIF(p.currency, ''), pa.currency)) \
+         AND p.category_id IS NULL AND b.category_id IS NULL"
     }
 }
 
@@ -561,6 +564,38 @@ mod tests {
             assert!(!open_ids(&f).contains(&id));
         }
         assert_eq!(flow(&f, buy), FlowKind::Consumption);
+    }
+
+    /// #4493: 100 USD and 100 EUR are not the same money.
+    #[test]
+    fn pairs_need_the_same_currency() {
+        let f = fx();
+        let payout = add(&f, f.pp, "p1", "2026-05-04", -10_000, "", "Auszahlung");
+        let sale = add(&f, f.giro, "b1", "2026-05-05", 10_000, "Käufer", "Fahrrad");
+        let settled = add(&f, f.card, "c1", "2026-06-08", 4_400, "", "AUSGLEICH");
+        let repair = add(&f, f.giro, "b2", "2026-06-10", -4_400, "Werkstatt", "Rad");
+        let set_currency = |currency: &str| {
+            f.v.db()
+                .unwrap()
+                .execute(
+                    "UPDATE transactions SET currency = ?1 WHERE id IN (?2, ?3)",
+                    params![currency, payout, settled],
+                )
+                .unwrap();
+        };
+        set_currency("USD");
+        assert_eq!(flow(&f, sale), FlowKind::Income);
+        assert_eq!(flow(&f, repair), FlowKind::Consumption);
+        for id in [payout, sale, settled, repair] {
+            assert_eq!(reason(&f, id), None);
+        }
+        // the same bookings in one currency are transfers; an empty one is that of the account
+        for currency in ["EUR", ""] {
+            set_currency(currency);
+            for id in [payout, sale, settled, repair] {
+                assert_eq!(flow(&f, id), FlowKind::Transfer, "{currency:?}");
+            }
+        }
     }
 
     /// A refund on the card is no settlement, though a debit of its amount is near.

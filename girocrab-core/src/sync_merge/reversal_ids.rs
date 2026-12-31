@@ -91,6 +91,15 @@ struct FamilyRow {
     content: Content,
 }
 
+/// Whether two rows with one id are certainly not the same booking: a purchase and a refund, or two
+/// partial refunds. A bank can correct the amount or the date of one booking, so both must differ;
+/// for a debit (tips, exchange rates) and a pending booking even that is no proof.
+fn two_bookings(a: &FamilyRow, b: &FamilyRow) -> bool {
+    let (x, y) = (&a.content, &b.content);
+    a.debit != b.debit
+        || (!a.debit && x.2 != y.2 && x.0 != y.0 && x.1 != y.1 && !a.id.starts_with("pending-"))
+}
+
 /// The plain bank reference of an id, and whether the id is a generated one.
 /// Escaped bank references hold `\u{1f}` in even runs; generated ids end in an
 /// odd one followed by `in`/`out` and an optional number.
@@ -184,11 +193,11 @@ fn align_account(conn: &Connection, ours: i64, theirs: i64) -> CoreResult<()> {
             .chain(yours.iter())
             .any(|r| split_generated(&r.id).1);
         // Two devices can also disagree on a plain reference alone, before
-        // either has fetched the reversal. Only an opposite direction is a
-        // conflict here: a text edit on one side merges by the same key.
+        // either has fetched the rest of its bookings. A text edit on one side
+        // is no conflict, it merges by the same key.
         let conflict = mine
             .iter()
-            .any(|a| yours.iter().any(|b| a.id == b.id && a.debit != b.debit));
+            .any(|a| yours.iter().any(|b| a.id == b.id && two_bookings(a, b)));
         if generated || conflict {
             align_family(conn, ours, &base, mine, yours)?;
         }

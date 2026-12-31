@@ -196,7 +196,8 @@ pub struct PrintReportRow {
     pub expense_cents: i64,
     /// Filtered share of a split booking when a filter narrows it (#1662).
     pub shown_cents: Option<i64>,
-    /// Split parts in their stored order (#1662); empty for ordinary bookings.
+    /// Split parts in their stored order (#1662), only those the filter keeps; empty for
+    /// ordinary bookings.
     pub parts: Vec<BookingPart>,
 }
 

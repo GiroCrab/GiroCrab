@@ -90,7 +90,9 @@ final class AppResetTests: XCTestCase {
         let options = LaunchOptions(arguments: ["--demo-seed"], environment: [:])
         VaultKeyManager.launchOptions = options
         defer { VaultKeyManager.launchOptions = .current; cloud.isEnabled = wasOn }
+        #if os(macOS)
         AppDefaults.store.removeObject(forKey: ViewSets.activeKey)
+        #endif
         let users = [touch("tresor.girocrab"), touch("tresor.girocrab-wal"), touch("tresor.key")]
         var resources = VaultResources.current() // its files, but in `dir`
         resources.vaultURL = touch(resources.vaultURL.lastPathComponent)
@@ -100,7 +102,9 @@ final class AppResetTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: resources.vaultURL.path))
         for url in users { XCTAssertTrue(FileManager.default.fileExists(atPath: url.path), url.lastPathComponent) }
         XCTAssertTrue(AppDefaults.store.bool(forKey: "girocrab.sync.enabled"))
+        #if os(macOS)
         XCTAssertNil(AppDefaults.store.object(forKey: ViewSets.activeKey), "no view chosen for the installed app")
+        #endif
     }
 
     func testResetAppRestartsAtDemo() async throws {

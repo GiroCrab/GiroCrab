@@ -73,6 +73,12 @@ pub struct SyncSummary {
     #[uniffi(default = 0)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub documents_imported: u32,
+    /// Documents whose content the vault already had under another name of the bank or from
+    /// another way in (#4111): not stored again. One delivered again under its own name is not
+    /// counted.
+    #[uniffi(default = 0)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub documents_duplicate: u32,
     /// Securities transactions (depot activities) the bank delivered.
     #[uniffi(default = 0)]
     #[cfg_attr(feature = "serde", serde(default))]
@@ -209,7 +215,8 @@ pub struct TransferOutcome {
 /// Result of `TransferSession::cancel()`. Closing the session in GiroCrab is
 /// not the same as the bank confirming that nothing can be paid any more.
 /// Everything except `Cancelled` leaves the order tracked: `cancel()` can be
-/// called again and re-checks the bank's status before anything is resent.
+/// called again. Where the order can be withdrawn (bunq) that re-checks the
+/// bank's status; else it gives the same answer, and nothing is ever resent.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum CancelOutcome {
@@ -219,8 +226,9 @@ pub enum CancelOutcome {
     /// The bank took the cancellation request but still shows the order as
     /// open. Retry to re-check.
     CancellationPending { reason: String },
-    /// The request or the status check got no answer (network, timeout):
-    /// the order may or may not be cancelled. Retry to re-check.
+    /// The request or the status check got no answer (network, timeout), or
+    /// the order may already be approved in the bank's app: it may or may not
+    /// be cancelled.
     CancellationUnknown { reason: String },
     /// The bank refused the cancellation (HTTP error) and the order is
     /// still open, or it was already approved/executed. `reason` says which.
@@ -625,6 +633,9 @@ pub struct RemoteSecurityTransaction {
 
 #[derive(Debug, Default, Clone)]
 pub struct FetchResult {
+    /// The bookings could not be fetched, only `documents` came: storing them must not
+    /// count as a sync of the login (no sync time, no pending history done).
+    pub documents_only: bool,
     /// More history is left for the next sync (securities activities and their documents).
     pub history_incomplete: bool,
     pub history_remaining: u32,
@@ -689,6 +700,9 @@ pub struct FetchResult {
     /// The comdirect PostBox next to a FinTS login was fetched (#838): its
     /// last fetch date moves on.
     pub postbox_fetched: bool,
+    /// How often the C24 statement window had been reset when this sync began:
+    /// after another reset the window does not move.
+    pub c24_window_generation: Option<String>,
     /// `source_url` of PostBox documents that were listed but could not be downloaded
     /// (`postbox_fetched` is false then): their tries are counted per login.
     pub postbox_failed: Vec<String>,
@@ -925,6 +939,11 @@ pub trait BankConnector: Send {
     /// true once the order itself was handed to the bank. A connection error
     /// after that point means the result is unknown, not "not executed".
     fn order_submitted(&self) -> bool {
+        false
+    }
+    /// true while the name check is on screen, but the bank already waits for the approval of the
+    /// order in its app: the user may give it there.
+    fn approval_open_in_app(&self) -> bool {
         false
     }
     /// true while the bank may still hold an order that could be paid

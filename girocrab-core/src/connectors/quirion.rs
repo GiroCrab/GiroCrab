@@ -5,7 +5,7 @@ pub(super) mod activities;
 use std::{collections::HashSet, sync::Arc};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 use serde_json::Value;
 
 use super::{FetchResult, RemoteAccount, RemoteHolding, RemoteTransaction, SyncSummary};
@@ -354,26 +354,26 @@ impl Vault {
         let created = date(&doc, "createdAt")?;
         let title = text(&doc, "displayName")?;
         let db = self.db()?;
-        // Metadata identifies a business partner, not a particular portfolio.
-        // Attach to its clearing account, falling back to one of its depots.
-        let account_id: i64 = db
-            .query_row(
-                "SELECT id FROM accounts WHERE connection_id=?1 AND deleted_ms IS NULL
-             AND (external_ref=?2 OR external_ref LIKE ?3)
-             ORDER BY (external_ref=?2) DESC, id LIMIT 1",
-                params![
-                    connection_id,
-                    format!("clearing:{bp}"),
-                    format!("depot:{bp}:%")
-                ],
-                |r| r.get(0),
-            )
-            .optional()?
-            .ok_or_else(|| invalid("account of the document"))?;
+        // Metadata identifies a business partner of this login, not an account:
+        // the document stays without one, not on its clearing account or a
+        // depot (#4112).
+        let partner_known: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM accounts WHERE connection_id=?1 AND deleted_ms IS NULL
+             AND (external_ref=?2 OR external_ref LIKE ?3))",
+            params![
+                connection_id,
+                format!("clearing:{bp}"),
+                format!("depot:{bp}:%")
+            ],
+            |r| r.get(0),
+        )?;
+        if !partner_known {
+            return Err(invalid("account of the document"));
+        }
         Ok(crate::documents::insert_doc(
             &db,
             None,
-            Some(account_id),
+            None,
             title,
             crate::documents::account_document_type(title),
             "application/pdf",
@@ -653,6 +653,17 @@ mod tests {
                 .pending_quirion_documents(connection, list)
                 .unwrap()
                 .is_empty()
+        );
+        // it names a customer, not an account: neither clearing account nor depot (#4112)
+        let docs = vault.list_all_documents(Default::default()).unwrap();
+        assert_eq!(docs[0].account_id, None);
+        // a customer this login does not have is refused
+        let other = json!({"id":"other-doc","businessPartnerId":9,"createdAt":"2026-11-01","displayName":"X"});
+        assert!(
+            vault
+                .clone()
+                .import_quirion_document(connection, other.to_string(), b"%PDF-1.7 x".to_vec())
+                .is_err()
         );
         let wrong = vault
             .add_bank_connection(ConnectorKind::PayPal, "Other".into(), "test".into())

@@ -202,6 +202,7 @@ fn a_split_booking_under_a_category_filter_prints_its_share() {
     assert_eq!(report.booking_count, 2, "groceries and the refund");
     // the narrowed share stands for the booking, without its part lines
     assert!(!h.contains("<tr class=\"split-booking\">"));
+    assert!(!h.contains("Haushalt"), "category outside the filter");
     assert!(h.contains("\u{2212}15,99\u{a0}€"));
     assert!(h.contains("<div class=\"split-of\">von \u{2212}45,99\u{a0}€</div>"));
     // −15,99 € share + 10,00 € refund
@@ -215,6 +216,67 @@ fn a_split_booking_under_a_category_filter_prints_its_share() {
     assert!(whole.html.contains("<tr class=\"split-booking\">"));
     assert!(whole.html.contains("<td class=\"category\">Haushalt</td>"));
     assert!(!whole.html.contains("<div class=\"split-of\">"));
+}
+
+/// Parts of both signs: the one the filter keeps adds up to the whole amount, so
+/// `shown_cents` stays `None`. The parts left out still must not print.
+#[test]
+fn a_filter_prints_only_its_parts_when_they_add_up_to_the_whole_booking() {
+    let f = fixture();
+    let category = |name: &str| {
+        f.vault
+            .create_category(name.into(), None, String::new(), String::new())
+            .unwrap()
+    };
+    let (home, deposit) = (category("Haushalt"), category("Pfand"));
+    let split = |category_id, amount_cents, note: &str| TransactionSplitInput {
+        uuid: None,
+        category_id: Some(category_id),
+        amount_cents,
+        note: note.into(),
+    };
+    f.vault
+        .set_transaction_splits(
+            f.groceries,
+            vec![
+                split(f.food, -4_599, "Obst"),
+                split(home, 2_000, "Gutschein"),
+                split(deposit, -2_000, "Kiste"),
+            ],
+        )
+        .unwrap();
+    let food = BookingFilter {
+        category_id: Some(f.food),
+        ..Default::default()
+    };
+    // the list reads as before: the whole amount, no "von …"
+    let listed = f.vault.list_transactions(food.clone()).unwrap();
+    let row = listed
+        .transactions
+        .iter()
+        .find(|b| b.id == f.groceries)
+        .unwrap();
+    assert_eq!((row.amount_cents, row.shown_cents), (-4_599, None));
+
+    let print = |filter| {
+        let request = request(filter, Some(vec![f.groceries]));
+        f.vault.print_booking_report(request).unwrap().html
+    };
+    let left_out = ["Haushalt", "Gutschein", "Pfand", "Kiste", "20,00"];
+    let h = print(food);
+    for text in left_out {
+        assert!(!h.contains(text), "{text} is outside the filter");
+    }
+    assert!(h.contains("<td class=\"category\">Lebensmittel</td>"));
+    assert!(h.contains("Obst"));
+    assert!(h.contains(&amount("\u{2212}45,99")));
+    assert!(!h.contains("<div class=\"split-of\">"));
+
+    // without the filter every part prints
+    let whole = print(BookingFilter::default());
+    for text in left_out {
+        assert!(whole.contains(text), "{text} belongs to the whole booking");
+    }
 }
 
 #[test]
