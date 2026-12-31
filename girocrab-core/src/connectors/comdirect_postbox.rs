@@ -589,11 +589,27 @@ pub(crate) fn named_accounts<'a>(
         .filter(|c| !c.is_whitespace())
         .collect::<String>()
         .to_uppercase();
-    let numbers: Vec<&str> = text
+    let mut numbers: Vec<String> = text
         .split(|c: char| !c.is_ascii_digit())
         .map(|n| n.trim_start_matches('0'))
         .filter(|n| !n.is_empty())
+        .map(str::to_string)
         .collect();
+    // a number split by one space, as in „Depotnr.: 1234567 00“, counts as one
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for (i, _) in text.match_indices(|c: char| c.is_ascii_digit()) {
+        match runs.last_mut() {
+            Some((_, end)) if *end == i => *end = i + 1,
+            _ => runs.push((i, i + 1)),
+        }
+    }
+    for pair in runs.windows(2) {
+        let [(a, a_end), (b, b_end)] = [pair[0], pair[1]];
+        if b == a_end + 1 && text.as_bytes()[a_end] == b' ' {
+            let joined = format!("{}{}", &text[a..a_end], &text[b..b_end]);
+            numbers.push(joined.trim_start_matches('0').to_string());
+        }
+    }
     let by_iban = |a: &RemoteAccount| {
         let iban: String = a.iban.chars().filter(|c| !c.is_whitespace()).collect();
         iban.len() >= 15 && compact.contains(&iban.to_uppercase())
@@ -605,7 +621,7 @@ pub(crate) fn named_accounts<'a>(
             .filter(char::is_ascii_digit)
             .collect();
         let digits = digits.trim_start_matches('0');
-        digits.len() >= 6 && numbers.contains(&digits)
+        digits.len() >= 6 && numbers.iter().any(|n| n == digits)
     };
     accounts
         .iter()
@@ -701,6 +717,26 @@ mod tests {
         }
         // a Jahressteuerbescheinigung is not about the depot alone
         assert_eq!(assign("Jahressteuerbescheinigung 2025", ""), None);
+    }
+
+    #[test]
+    fn a_depot_number_split_by_a_space_is_one_number() {
+        // „Depotnr.: 1234567 00“ names the depot 123456700 (#4112)
+        let text = "Depotnr.: 1234567 00 Verwahrart Girosammel";
+        assert_eq!(
+            assign("Wertpapierabrechnung Kauf", text).as_deref(),
+            Some("123456700")
+        );
+        // two groups that together are no account of the login: none
+        assert_eq!(
+            assign("Wertpapierabrechnung Kauf", "Depotnr.: 1234567 99"),
+            None
+        );
+        // more than one space between them: two numbers, not one
+        assert_eq!(
+            assign("Wertpapierabrechnung Kauf", "Depotnr.: 1234567  00"),
+            None
+        );
     }
 
     #[test]
