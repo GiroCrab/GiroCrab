@@ -762,6 +762,9 @@ class AppViewModel(
     /** A restore that waits for the answer to [BackupUiState.restoreQuestion]. */
     private var pendingRestore: PendingRestore? = null
 
+    /** Counts background locks: one during the check drops the question, also once unlocked again. */
+    private var backgroundLockCount = 0
+
     private class PendingRestore(val file: File, val password: String, val state: String?)
 
     /** Zwischenkopie der ausgewählten Tresordatei; der Kern migriert sie beim Öffnen in place. */
@@ -1627,6 +1630,7 @@ class AppViewModel(
         }
         // The question would stay usable above the lock screen (#4478 review).
         if (pendingRestore != null) cancelBackupRestore()
+        ++backgroundLockCount
         _state.update { it.copy(backgroundLocked = true) }
     }
 
@@ -2355,6 +2359,7 @@ class AppViewModel(
 
     private fun runRestore(request: PendingRestore): Job = runBackup("Sicherung ließ sich nicht einspielen") {
         val vault = ownVault
+        val locksBefore = backgroundLockCount
         try {
             if (vault == null) return@runBackup "Kein Tresor geöffnet — Wiederherstellen nicht möglich."
             var question: RestoreQuestion? = null
@@ -2371,8 +2376,10 @@ class AppViewModel(
                 // meldet (#2706). Den betroffenen Tresor schließen und beim Entsperren neu lesen.
                 if (question == null && ownVault === vault) lock()
             }
-            // Locked meanwhile, also in the background: the figures stay hidden.
-            if (question != null && ownVault === vault && !_state.value.backgroundLocked) {
+            // Locked meanwhile, also in the background: the restore has to be started again.
+            if (question != null && ownVault === vault && !_state.value.backgroundLocked &&
+                backgroundLockCount == locksBefore
+            ) {
                 pendingRestore = PendingRestore(request.file, request.password, question.preview.state)
                 _backup.update { it.copy(restoreQuestion = question) }
             }

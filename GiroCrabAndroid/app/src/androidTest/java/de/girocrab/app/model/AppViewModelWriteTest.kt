@@ -1646,12 +1646,20 @@ class AppViewModelWriteTest {
         vault.preview = RestorePreview(needsConfirmation = true, rules = 1, state = "a")
         val vm = AppViewModel()
         withContext(Dispatchers.Main) { vm.adoptOwnVault(VaultSnapshot(), vault) }
-        vault.onPreview = { vm.lockForBackground() }
-        stageAndRestore(vm)
-        assertTrue(vm.state.value.backgroundLocked)
-        assertNull(vm.backup.value.restoreQuestion)
-        withContext(Dispatchers.Main) { assertNull(vm.confirmRestore()) }
-        assertNull(vault.restorePath)
+        for (unlockedAgain in listOf(false, true)) {
+            vault.onPreview = {
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    vm.lockForBackground()
+                    if (unlockedAgain) vm.clearBackgroundLock()
+                }
+            }
+            stageAndRestore(vm)
+            assertEquals(!unlockedAgain, vm.state.value.backgroundLocked)
+            assertNull(vm.backup.value.restoreQuestion)
+            assertFalse(vm.backup.value.busy)
+            withContext(Dispatchers.Main) { assertNull(vm.confirmRestore()) }
+            assertNull(vault.restorePath)
+        }
     }
 
     private suspend fun stageAndRestore(vm: AppViewModel, asks: Boolean = false) {
