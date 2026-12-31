@@ -30,6 +30,7 @@ pub fn descriptor(kind: ConnectorKind) -> BankDescriptor {
             note: tr("Edenred-Benefitkarten (z. B. Essenszuschuss, Sachbezug): Guthaben und Kartenumsätze aus nutzer.edenred.de. Anmeldung im eingebetteten Browser-Fenster wie gewohnt. Inoffiziell: liest die Daten, die das Portal selbst lädt, Änderungen sind möglich.").into(),
         },
         ConnectorKind::AirPlus => airplus::bank_descriptor(kind),
+        ConnectorKind::CommerzbankCards => commerzbank_cards::bank_descriptor(kind),
         ConnectorKind::VolksbankKasselGoettingen => BankDescriptor {
             kind,
             name: "Volksbank Kassel Göttingen".into(),
@@ -1310,6 +1311,15 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
         status: Status::TestingWanted,
         issues: &[],
     },
+    MatrixEntry {
+        name: "Commerzbank Firmenkartenportal (Business/Corporate Card)",
+        kind: Some(ConnectorKind::CommerzbankCards),
+        interface: Interface::WebPortal,
+        official: Some(false),
+        capabilities: &[Capability::Transactions, Capability::Balances],
+        status: Status::TestingWanted,
+        issues: &[],
+    },
 ];
 
 pub fn make_connector(kind: ConnectorKind, demo: bool) -> Box<dyn BankConnector> {
@@ -1346,6 +1356,7 @@ pub fn make_connector_for(kind: ConnectorKind, key: &str, demo: bool) -> Box<dyn
         ConnectorKind::Advanzia => Box::new(advanzia::WebOnlyConnector),
         ConnectorKind::Edenred => Box::new(crate::importers::portal_import::PortalOnlyConnector),
         ConnectorKind::AirPlus => Box::new(airplus::WebOnlyConnector),
+        ConnectorKind::CommerzbankCards => Box::new(commerzbank_cards::WebOnlyConnector),
         ConnectorKind::Ibkr => Box::new(ibkr::IbkrConnector::new()),
         ConnectorKind::Dab => Box::new(dab::WebOnlyConnector),
         ConnectorKind::Quirion => Box::new(quirion::WebOnlyConnector),
