@@ -164,6 +164,8 @@ extension AppModel {
         }
         if ignoreListFilters {
             filter.categoryId = nil
+            filter.categoryIds = []
+            filter.openedIn = nil
             filter.includeSubcategories = true
             filter.uncategorizedOnly = false
             filter.search = nil

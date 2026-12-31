@@ -550,6 +550,31 @@ fn a_category_opened_among_several_stays_within_them() {
     assert_groups_open_as_shown(&s.v, &both);
 }
 
+/// `opened_in` narrows by itself, and naming no category in it lists nothing.
+#[test]
+fn the_categories_a_group_was_opened_in_narrow_on_their_own() {
+    let s = small();
+    let expenses = |category_id, category_ids: &[i64], include_subcategories| {
+        let filter = BookingFilter {
+            category_id,
+            opened_in: Some(CategorySelection {
+                category_ids: category_ids.to_vec(),
+                include_subcategories,
+            }),
+            ..Default::default()
+        };
+        let sum = listed(&s.v, filter.clone(), FlowSide::Expenses);
+        let page = s.v.list_transactions(filter).unwrap();
+        (sum, page.transactions.is_empty())
+    };
+    assert_eq!(expenses(None, &[s.fuel], false), (82_00, false));
+    for subcategories in [true, false] {
+        for category in [None, Some(s.fuel)] {
+            assert_eq!(expenses(category, &[], subcategories), (0, true));
+        }
+    }
+}
+
 #[test]
 fn an_opened_account_outside_the_chosen_ones_is_empty() {
     let s = small();
