@@ -289,6 +289,16 @@ fn remap_login_key(key: &str, from: &[(i64, String)], to: &[(i64, String)]) -> O
     }
 }
 
+/// Whether the live login `id` has its own PayPal credential set on this device.
+fn paypal_own_set(device: &[(String, String, i64)], id: i64) -> bool {
+    device.iter().any(|(k, v, _)| {
+        !v.is_empty()
+            && crate::vault::paypal_logins::KEYS
+                .iter()
+                .any(|field| k == &crate::vault::paypal_logins::own_key(field, id))
+    })
+}
+
 pub(super) fn remove_with_sidecars(path: &str) {
     for suffix in ["", SIDECARS[0], SIDECARS[1], SIDECARS[2]] {
         let _ = std::fs::remove_file(format!("{path}{suffix}"));
@@ -347,7 +357,7 @@ fn legacy_rah10_adoption(
         .filter(|(k, v, _)| !v.is_empty() && rah10_key(k).is_some())
         .filter_map(|(k, _, _)| {
             let (id, _) = rah10_key(k)?;
-            login_key_of(id, here).map(str::to_string)
+            login_key_of(id, here).map(|key| key.to_ascii_lowercase())
         })
         .collect();
     let own_rah10: HashSet<i64> = device
@@ -360,13 +370,13 @@ fn legacy_rah10_adoption(
         .collect();
     let mut adoptable = HashSet::new();
     if confirm {
-        let mut there_counts: HashMap<&str, usize> = HashMap::new();
+        let mut there_counts: HashMap<String, usize> = HashMap::new();
         for (_, key) in there {
-            *there_counts.entry(key).or_default() += 1;
+            *there_counts.entry(key.to_ascii_lowercase()).or_default() += 1;
         }
-        let mut here_counts: HashMap<&str, usize> = HashMap::new();
+        let mut here_counts: HashMap<String, usize> = HashMap::new();
         for (_, key) in here {
-            *here_counts.entry(key).or_default() += 1;
+            *here_counts.entry(key.to_ascii_lowercase()).or_default() += 1;
         }
         let legacy_private: HashSet<i64> = legacy_rah10
             .iter()
@@ -374,10 +384,11 @@ fn legacy_rah10_adoption(
             .filter_map(|(k, _, _)| rah10_id(k))
             .collect();
         for (id, identity) in there {
-            if there_counts.get(identity.as_str()).copied().unwrap_or(0) != 1
-                || here_counts.get(identity.as_str()).copied().unwrap_or(0) > 1
+            let identity = identity.to_ascii_lowercase();
+            if there_counts.get(&identity).copied().unwrap_or(0) != 1
+                || here_counts.get(&identity).copied().unwrap_or(0) > 1
                 || own_rah10.contains(id)
-                || own_rah10_keys.contains(identity)
+                || own_rah10_keys.contains(&identity)
                 || !legacy_private.contains(id)
                 || login_id_there(*id, there, there) != Some(*id)
             {
@@ -412,7 +423,7 @@ fn legacy_rah10_skipped_without_local_key(
         .filter(|(k, v, _)| !v.is_empty() && rah10_id(k).is_some())
         .filter_map(|(k, _, _)| {
             let id = rah10_id(k)?;
-            login_key_of(id, here).map(str::to_string)
+            login_key_of(id, here).map(|key| key.to_ascii_lowercase())
         })
         .collect();
     legacy_rah10.iter().any(|(k, v, _)| {
@@ -421,7 +432,8 @@ fn legacy_rah10_skipped_without_local_key(
         };
         !v.is_empty()
             && !adoptable.contains(&id)
-            && login_key_of(id, there).is_some_and(|key| !own_rah10_keys.contains(key))
+            && login_key_of(id, there)
+                .is_some_and(|key| !own_rah10_keys.contains(&key.to_ascii_lowercase()))
     })
 }
 
@@ -884,7 +896,33 @@ impl Vault {
             }
         }
         let mut inserted_keys: HashSet<String> = HashSet::new();
+        // Global PayPal credentials belong to this device's PayPal login(s) that
+        // have no own set; restore scopes them to those matching logins instead of
+        // leaving a global default that a different restored login could use.
+        let paypal_globals: Vec<(String, String, i64)> = device
+            .iter()
+            .filter(|(k, v, _)| {
+                !v.is_empty() && crate::vault::paypal_logins::KEYS.contains(&k.as_str())
+            })
+            .map(|(k, v, secret)| (k.clone(), v.clone(), *secret))
+            .collect();
+        let mut paypal_targets: Vec<i64> = Vec::new();
+        for (id, identity) in &here {
+            if !identity.starts_with("paypal|") || paypal_own_set(&device, *id) {
+                continue;
+            }
+            if let Some(target) = login_id_there(*id, &here, &there)
+                && !paypal_targets.contains(&target)
+            {
+                paypal_targets.push(target);
+            }
+        }
         for (k, v, secret) in &device {
+            // Global PayPal credentials are written below only for the matching
+            // local PayPal logins, not as a default for every restored login.
+            if crate::vault::paypal_logins::KEYS.contains(&k.as_str()) {
+                continue;
+            }
             // Empty RAH-10 rows must not block a legacy bundle's private key via
             // ON CONFLICT DO NOTHING, and empty login-keyed rows cannot collide
             // with a folded look-alike login on restore.
@@ -896,7 +934,7 @@ impl Vault {
                 // duplicate logins under the same identity key.
                 let (id, prefix) = rah10_key(k)?;
                 let key = login_key_of(id, &here)?;
-                if !own_rah10_keys.contains(key) {
+                if !own_rah10_keys.contains(&key.to_ascii_lowercase()) {
                     return None;
                 }
                 let target = rah10_login_id_there(id, &here, &there)?;
@@ -929,6 +967,18 @@ impl Vault {
                 tmp.execute(
                     "INSERT INTO main.settings(key, value, is_secret) VALUES (?1, ?2, 0)",
                     params![key, counter],
+                )?;
+            }
+        }
+        for (field, value, secret) in &paypal_globals {
+            for target in &paypal_targets {
+                let key = crate::vault::paypal_logins::own_key(field, *target);
+                if !inserted_keys.insert(key.clone()) {
+                    continue;
+                }
+                tmp.execute(
+                    "INSERT INTO main.settings(key, value, is_secret) VALUES (?1, ?2, ?3)",
+                    params![key, value, secret],
                 )?;
             }
         }

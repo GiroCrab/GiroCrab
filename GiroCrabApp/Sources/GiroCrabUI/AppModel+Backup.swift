@@ -145,7 +145,10 @@ extension AppModel {
         AppDefaults.store.removeObject(forKey: ViewLayout.usedCreditAccountsKey)
         AppDefaults.store.removeObject(forKey: ViewLayout.legacyAmazonVisaUsedCreditKey)
         // locked meanwhile: the next unlock shows the restored state
-        guard ownVault === v else { return .restored }
+        guard ownVault === v else {
+            if !notice.isEmpty { pendingRestoreNotice = notice }
+            return .restored
+        }
         // also from the demo an empty vault shows on a new device
         useVault(v, demo: false)
         // The restored state wins in the merge (#1090) and goes to the other
@@ -161,5 +164,15 @@ extension AppModel {
             }
         }
         return .restored
+    }
+
+    /// Shows a restore notice that was produced while its own vault was locked.
+    func showPendingRestoreNotice() {
+        guard let notice = pendingRestoreNotice, !notice.isEmpty else {
+            pendingRestoreNotice = nil
+            return
+        }
+        pendingRestoreNotice = nil
+        showToast(notice)
     }
 }

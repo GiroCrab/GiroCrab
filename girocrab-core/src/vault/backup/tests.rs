@@ -403,6 +403,17 @@ fn add_login(v: &Vault, blz: &str, login: &str) -> i64 {
     db.last_insert_rowid()
 }
 
+fn add_paypal_login(v: &Vault, login: &str) -> i64 {
+    let db = v.db().unwrap();
+    db.execute(
+        "INSERT INTO bank_connections(connector, display_name, login_name, bank_code)
+         VALUES ('paypal', 'PayPal', ?1, '')",
+        [login],
+    )
+    .unwrap();
+    db.last_insert_rowid()
+}
+
 /// All per-login device settings, as the app writes them (including the ones
 /// that must never travel in a portable backup).
 fn set_login_secrets(v: &Vault, id: i64, tag: &str) {
@@ -1979,6 +1990,53 @@ fn paypal_credentials_are_device_local_and_never_copied_by_a_backup() {
 }
 
 #[test]
+fn restored_paypal_login_does_not_inherit_the_devices_global_credentials() {
+    let (src, _) = filled(1);
+    add_paypal_login(&src, "local@example.com");
+    add_paypal_login(&src, "other@example.com");
+    let backup = temp_path("bak-paypal-scope");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+
+    let (dst, _) = filled(2);
+    add_paypal_login(&dst, "local@example.com");
+    for field in crate::vault::paypal_logins::KEYS {
+        dst.set_setting(field.into(), format!("device-{field}"))
+            .unwrap();
+    }
+    dst.restore_backup(path(&backup), PASSWORD.into()).unwrap();
+    let (local, other): (i64, i64) = {
+        let db = dst.db().unwrap();
+        let id = |login: &str| -> i64 {
+            db.query_row(
+                "SELECT id FROM bank_connections
+                 WHERE connector = 'paypal' AND login_name = ?1 AND deleted_ms IS NULL",
+                [login],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        (id("local@example.com"), id("other@example.com"))
+    };
+    assert_eq!(dst.get_setting("paypal.client_id".into()).unwrap(), None);
+    for field in crate::vault::paypal_logins::KEYS {
+        let expected = format!("device-{field}");
+        assert_eq!(
+            dst.get_setting(crate::vault::paypal_logins::own_key(field, local))
+                .unwrap()
+                .as_deref(),
+            Some(expected.as_str()),
+            "{field} for the local login"
+        );
+        assert_eq!(
+            dst.get_setting(crate::vault::paypal_logins::own_key(field, other))
+                .unwrap(),
+            None,
+            "{field} for the other restored login"
+        );
+    }
+}
+
+#[test]
 fn restore_allows_empty_folded_login_keys() {
     let (src, _) = filled(1);
     src.set_setting("fints.product_id".into(), "TEST".into())
@@ -2214,6 +2272,28 @@ fn ambiguous_backup_logins_never_adopt_legacy_rah10_keys() {
 }
 
 /// GCI-FD-2: ambiguous destination logins also block adoption of a legacy key.
+#[test]
+fn case_only_duplicate_logins_block_legacy_rah10_adoption() {
+    let identity = |login: &str| format!("fints:28040000:rah10|{login}|28040000");
+    let here = vec![(1, identity("Max"))];
+    let there = vec![(1, identity("max")), (2, identity("Max"))];
+    let device = vec![(
+        "fints.rah10.private.1".to_string(),
+        "SYNTHETIC-LOCAL".to_string(),
+        1,
+    )];
+    let legacy = vec![(
+        "fints.rah10.private.1".to_string(),
+        "SYNTHETIC-LEGACY".to_string(),
+        1,
+    )];
+    let (adoptable, _) = super::legacy_rah10_adoption(&device, &here, &there, &legacy, true);
+    assert!(
+        !adoptable.contains(&1),
+        "case-folded duplicate logins must not adopt a legacy bundle: {adoptable:?}"
+    );
+}
+
 #[test]
 fn ambiguous_destination_logins_never_adopt_legacy_rah10_keys() {
     let (backup, there, dst, _) =
