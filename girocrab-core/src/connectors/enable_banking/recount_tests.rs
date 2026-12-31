@@ -501,8 +501,6 @@ async fn a_failed_second_listing_changes_nothing() {
         Second::CutOff,
         Second::Shorter,
         Second::From(6),
-        // the day of the stored refund is listed, but nothing shows that all of it is
-        Second::From(5),
         Second::Lacking,
         Second::NoList,
     ] {
@@ -539,6 +537,7 @@ async fn a_listing_cut_off_unsaid_loses_no_refund() {
     for (second, corrected) in [
         (Second::Newest(3), false),
         (Second::Newest(4), false),
+        (Second::From(5), false),
         (Second::Newest(5), false),
         (Second::Newest(4), true),
     ] {
@@ -557,24 +556,34 @@ async fn a_listing_cut_off_unsaid_loses_no_refund() {
     }
 }
 
-/// The limit: the account begins on the day of the stored refund, so no listing reaches further
-/// back and the days decide. Another refund is kept from a week later on if the purchase is stored
-/// too; else it counts as the stored one with a corrected date.
+/// The account begins on the day of the stored refund, so no listing reaches further back. That
+/// refund is still listed, so an equal one is another. If it is gone, the days decide.
 #[tokio::test]
-async fn at_the_first_day_of_an_account_the_days_decide() {
-    for (purchase, days, refunds) in [(true, 10, 2), (true, 3, 1), (false, 10, 1)] {
-        let mut d = Device::new();
-        if purchase {
-            d.book(5, "R", PURCHASE);
-        }
-        d.book(5, "R", REFUND);
-        d.next_start(5 + days).await;
-        d.book(5 + days, "R", REFUND);
-        for requests in [2, 1, 1] {
-            assert_eq!(d.sync().await, requests, "{purchase}, {days}");
-            let stored = amounts(&d.stored());
-            let kept = stored.iter().filter(|&&cents| cents == REFUND).count();
-            assert_eq!(kept, refunds, "{purchase}, {days}");
+async fn at_the_first_day_of_an_account_a_listed_refund_counts() {
+    for (purchase, days) in [(true, 10), (true, 3), (false, 10), (false, 3)] {
+        for corrected in [false, true] {
+            // the limit: corrected by a week or more adds a row
+            if corrected && purchase && days >= 7 {
+                continue;
+            }
+            let mut d = Device::new();
+            if purchase {
+                d.book(5, "R", PURCHASE);
+            }
+            d.book(5, "R", REFUND);
+            d.next_start(5 + days).await;
+            if corrected {
+                d.redate(5, 5 + days);
+                // the purchase shares the day and is found first
+                let mut bank = d.bank.lock().unwrap();
+                if purchase {
+                    bank.bookings[0].1 = 5;
+                    bank.bookings[1].1 = 5 + days;
+                }
+            } else {
+                d.book(5 + days, "R", REFUND);
+            }
+            d.settles(&format!("{purchase}, {days}, {corrected}")).await;
         }
     }
 }

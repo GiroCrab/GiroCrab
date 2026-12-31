@@ -1215,9 +1215,9 @@ impl EnableBankingConnector {
             let first = booked_of(&out.transactions, &acc.ext_ref);
             let stored = booked_of(&ctx.stored_bookings, &acc.ext_ref);
             let open = open_since(&first, &stored, since);
-            let Some(oldest) = open.first() else {
+            if open.is_empty() {
                 continue;
-            };
+            }
             let quiet = crate::dates::days(super::history::QUIET_MAX_DAYS);
             let from = crate::dates::iso(crate::dates::today() - quiet);
             let query = format!("date_from={from}");
@@ -1233,11 +1233,13 @@ impl EnableBankingConnector {
             let refused = again.as_ref().is_err_and(is_rate_limit);
             let mut again = split_transactions(&again.unwrap_or_default(), &acc.ext_ref);
             // A bank may show less than it was asked for without saying so. The listing counts
-            // only if it reaches further back than the stored booking and lacks nothing of the
-            // first one: when it ends on the stored booking's day, that one may be cut off.
+            // only if it lacks nothing of the first one, and a stored booking it lacks counts as
+            // gone only if it reaches further back: when it ends on that day, it may be cut off.
             let booked = booked_of(&again, &acc.ext_ref);
-            let usable = booked.iter().any(|t| t.booking_date < oldest.booking_date)
-                && first.iter().all(|t| count(&booked, t) >= count(&first, t));
+            let usable = open.iter().all(|s| {
+                count(&booked, s) >= count(&stored, s)
+                    || booked.iter().any(|t| t.booking_date < s.booking_date)
+            }) && first.iter().all(|t| count(&booked, t) >= count(&first, t));
             crate::depot_debug::log(&format!(
                 "enable_banking: listed again to count equal bookings, used={usable}"
             ));
