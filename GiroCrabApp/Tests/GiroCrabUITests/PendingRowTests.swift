@@ -37,19 +37,26 @@ final class PendingRowTests: XCTestCase {
 
     private let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
 
+    /// Drawn straight into the bitmap: after several hundred `cgImage`s in one process the CI Macs return empty ones or nil.
     private func draw(_ view: some View, _ scheme: ColorScheme, _ surface: AppSurfaceStyle = .neutral) throws -> Pixels {
-        let renderer = ImageRenderer(content: view.environment(model).environment(\.surfaceStyle, surface)
-            .environment(\.headerStyle, .subdued)            .environment(\.colorScheme, scheme))
-        renderer.scale = 2
-        let image = try XCTUnwrap(renderer.cgImage)
-        var data = [UInt8](repeating: 0, count: image.width * image.height * 4)
-        let context = try XCTUnwrap(CGContext(data: &data, width: image.width, height: image.height, bitsPerComponent: 8,
-                                              bytesPerRow: image.width * 4, space: XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)),
-                                              bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
-        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
-        return Pixels(width: image.width, all: stride(from: 0, to: data.count, by: 4).map {
-            Int(data[$0]) << 16 | Int(data[$0 + 1]) << 8 | Int(data[$0 + 2])
-        })
+        let scale: CGFloat = 2
+        var drawn: Pixels?
+        ImageRenderer(content: view.environment(model).environment(\.surfaceStyle, surface)
+            .environment(\.headerStyle, .subdued).environment(\.colorScheme, scheme)).render(rasterizationScale: scale) { size, render in
+            let width = Int((size.width * scale).rounded(.up)), height = Int((size.height * scale).rounded(.up))
+            guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+                  let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                                          space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
+                  let data = context.data?.assumingMemoryBound(to: UInt8.self) else { return }
+            context.scaleBy(x: scale, y: scale)
+            render(context)
+            drawn = withExtendedLifetime(context) { // `data` belongs to it
+                Pixels(width: width, all: stride(from: 0, to: width * height * 4, by: 4).map {
+                    Int(data[$0]) << 16 | Int(data[$0 + 1]) << 8 | Int(data[$0 + 2])
+                })
+            }
+        }
+        return try XCTUnwrap(drawn)
     }
 
     private func pendingBooking() throws -> Booking {
