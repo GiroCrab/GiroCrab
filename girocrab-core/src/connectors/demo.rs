@@ -37,7 +37,7 @@ impl DemoConnector {
             kind,
             polls: 0,
             challenge: None,
-            result: super::TransferResult::default(),
+            result: super::TransferResult::unconfirmed(),
             after_approval: DemoApproval::Executed,
             order_submitted: false,
             orders_sent: 0,

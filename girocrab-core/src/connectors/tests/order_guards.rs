@@ -118,6 +118,9 @@ impl BankConnector for Bank {
     fn order_submitted(&self) -> bool {
         self.submitted
     }
+    fn transfer_result(&self) -> TransferResult {
+        TransferResult::Executed { instant: false }
+    }
 }
 
 type Asked = Arc<Mutex<Vec<&'static str>>>;
@@ -346,6 +349,9 @@ impl BankConnector for NeverSubmitted {
     }
     async fn send_transfer(&mut self, c: &ConnectContext, j: &TransferJob) -> CoreResult<Phase> {
         self.0.send_transfer(c, j).await
+    }
+    fn transfer_result(&self) -> TransferResult {
+        self.0.transfer_result()
     }
 }
 

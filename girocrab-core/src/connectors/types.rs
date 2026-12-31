@@ -251,9 +251,13 @@ pub enum TransferResult {
     },
 }
 
-impl Default for TransferResult {
-    fn default() -> Self {
-        TransferResult::Executed { instant: false }
+// No `Default`: "executed" is only what the bank said, never what nobody set.
+impl TransferResult {
+    /// The state until the bank's answer says more.
+    pub fn unconfirmed() -> Self {
+        TransferResult::Unknown {
+            reason: tr("Die Bank hat den Auftrag nicht eindeutig bestätigt.").into(),
+        }
     }
 }
 
@@ -928,9 +932,9 @@ pub trait BankConnector: Send {
     }
     /// After `send_transfer` reached `Ready`: executed (instant or regular),
     /// instant declined before any approval, or result unknown.
-    /// Default: executed as a regular transfer.
+    /// Default: unknown. A connector that sends orders says itself when one was executed.
     fn transfer_result(&self) -> TransferResult {
-        TransferResult::default()
+        TransferResult::unconfirmed()
     }
     /// The order number the bank gave a changed scheduled transfer, when it said so.
     fn new_order_id(&self) -> Option<String> {

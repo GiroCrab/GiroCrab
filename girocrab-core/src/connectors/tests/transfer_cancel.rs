@@ -56,7 +56,7 @@ impl BankConnector for Scripted {
     fn transfer_result(&self) -> TransferResult {
         match self.bank {
             Bank::Unclear => TransferResult::Unknown { reason: "r".into() },
-            _ => TransferResult::default(),
+            _ => TransferResult::Executed { instant: false },
         }
     }
 }

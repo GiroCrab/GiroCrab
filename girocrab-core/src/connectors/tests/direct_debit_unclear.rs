@@ -114,7 +114,7 @@ impl BankConnector for Bank {
             Bank::AnswersUnclear | Bank::AnswersUnclearAndHangs => {
                 TransferResult::Unknown { reason: "x".into() }
             }
-            _ => TransferResult::default(),
+            _ => TransferResult::Executed { instant: false },
         }
     }
     fn order_submitted(&self) -> bool {

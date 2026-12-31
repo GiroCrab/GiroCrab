@@ -30,6 +30,9 @@ impl BankConnector for Accepting {
         assert!(!job.order_id.is_empty());
         Ok(Phase::Ready)
     }
+    fn transfer_result(&self) -> TransferResult {
+        TransferResult::Executed { instant: false }
+    }
 }
 
 /// An account with two numbered scheduled transfers, as a fetch leaves them.

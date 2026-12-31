@@ -645,7 +645,7 @@ impl FinTsConnector {
             dialog_hktan_version: None,
             stored: FinTsState::default(),
             order_submitted: false,
-            result: TransferResult::default(),
+            result: TransferResult::unconfirmed(),
             new_order_id: None,
             old_order_id: String::new(),
             order: None,
