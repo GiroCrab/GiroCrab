@@ -876,6 +876,7 @@ struct UnconfirmedTransferCancel: Identifiable {
     /// To ask again, only for an order at bunq. Nil after a lock: it keeps the vault file open, and unlocking would fail.
     var session: TransferSession?
     /// Whose notice it is, for a reference that comes late; also where `session` is nil.
+    /// Never that of a newer order: none starts while the notice is there (`startOrder` takes it first).
     var order: ObjectIdentifier?
     var outcome: CancelOutcome
     var busy = false
