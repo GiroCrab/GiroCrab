@@ -885,6 +885,19 @@ final class SidebarTagsTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(loaded).bookings.map(\.id), model.bookings.map(\.id))
     }
 
+    /// Also when account and tag have the same name: the title alone would look like the whole account.
+    func testAnExportOfAnAccountNamedLikeTheTagStillNamesTheTag() throws {
+        let model = demo()
+        let cash = try XCTUnwrap(model.allAccounts.first { $0.name == "Bargeld" })
+        let tag = try XCTUnwrap(model.vault).createTag(name: cash.name, colorHex: "").id
+        model.reloadTags()
+        model.sidebarSelection = .tag(tag)
+        XCTAssertEqual(model.title, cash.name)
+        let report = model.exportReport(bookings: [], accountIDs: [cash.id], period: .current, bookingIDs: nil, options: nil)
+        XCTAssertEqual(report.title, cash.name)
+        XCTAssertEqual(report.filterNotes, ["Tags: Bargeld"])
+    }
+
     /// „Tags verwalten“ › bookings of one account, while a group is open in just that account.
     func testTheBookingsOfATagInAnAccountAreNotThoseOfAGroup() async throws {
         let model = demo()

@@ -123,7 +123,7 @@ extension AppModel {
         let filter = exportFilter(accountIDs: accountIDs, period: period, options: options)
         return PrintReportBuilder.request(
             filter: filter, bookingIDs: bookingIDs.map { Array($0).sorted() }, options: options.asPrintOptions,
-            paper: .a4, format: PrintReportBuilder.format(), title: exportTitle(accountIDs: accountIDs),
+            paper: .a4, format: PrintReportBuilder.format(), title: exportedAccountName(accountIDs) ?? title,
             periodLabel: exportPeriodLabel(period, bookingIDs: bookingIDs, options: options),
             filterNotes: listFilterNotes(account: false, accountIDs: accountIDs), logoURL: nil, generatedAt: generatedAt)
     }
@@ -231,17 +231,15 @@ extension AppModel {
     /// `kpi`: the KPI share of each booking; without it the totals are zero.
     func exportReport(bookings: [Booking], accountIDs: [Int64]?, period: ExportPeriodPreset,
                       bookingIDs: Set<Int64>?, options: ExportOptions?, kpi: [Int64: BookingKpiShare] = [:]) -> PrintReport {
-        PrintReport(title: exportTitle(accountIDs: accountIDs),
+        PrintReport(title: exportedAccountName(accountIDs) ?? title,
                     periodLabel: exportPeriodLabel(period, bookingIDs: bookingIDs, options: options),
                     rows: bookings.map { PrintRow($0, kpi: kpi[$0.id]) }, filterNotes: listFilterNotes(account: accountIDs == nil, accountIDs: accountIDs))
     }
 
-    /// The one exported account's name, else the sidebar selection's title.
-    private func exportTitle(accountIDs: [Int64]?) -> String {
-        if let accountIDs, accountIDs.count == 1, let a = allAccounts.first(where: { $0.id == accountIDs[0] }) {
-            return a.name
-        }
-        return title
+    /// The one exported account's name: the report's title in place of the sidebar selection's.
+    private func exportedAccountName(_ accountIDs: [Int64]?) -> String? {
+        guard let accountIDs, accountIDs.count == 1 else { return nil }
+        return allAccounts.first { $0.id == accountIDs[0] }?.name
     }
 
     /// The list's own income/expense filter, the opened groups and the tag filter (#228), named in the report header.
@@ -265,7 +263,7 @@ extension AppModel {
             notes += grouping.path.filter { account || $0.dimension != .account }.map(title)
         }
         // a single account in the title took the place of the tag
-        if case .tag = shownSelection, exportTitle(accountIDs: accountIDs) != title { notes.append(String(localized: "Tags: \(title)")) }
+        if case .tag = shownSelection, exportedAccountName(accountIDs) != nil { notes.append(String(localized: "Tags: \(title)")) }
         if let note = tagFilterNote { notes.append(note) }
         return notes
     }
