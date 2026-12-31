@@ -203,34 +203,35 @@ pub(super) fn separate_reversals(
             && days_apart(r.bank_date.as_deref(), &t.booking_date).is_some_and(|days| days >= 7)
     };
     // Then the slots of the same amount and currency, before a booking without a currency
-    // may take one of them; the oldest booking takes the oldest row, so that a changed text or
-    // date does not hand the row of one refund to another.
+    // may take one of them. First every row whose bank day is listed goes to a booking of that day,
+    // then the oldest booking takes the oldest row, so that a changed text or date does not hand
+    // the row of one refund to another.
     let mut by_date: Vec<usize> = (0..transactions.len()).collect();
     by_date.sort_by(|&a, &b| {
         transactions[a]
             .booking_date
             .cmp(&transactions[b].booking_date)
     });
-    for i in by_date {
+    let rounds = [true, false]
+        .into_iter()
+        .flat_map(|same_day| by_date.iter().map(move |&i| (same_day, i)));
+    for (same_day, i) in rounds {
         let t = &mut transactions[i];
         if matched[i] || !by_amount(t) {
             continue;
         }
         let key = (t.account_ref.clone(), t.external_id.clone());
-        // a row that needs no corrected date goes first (after a second listing `since` lies before
-        // rows it did not ask about), then the oldest
+        // a row that needs no corrected date goes first, then the oldest
         let row = by_base[&key]
             .iter()
             .filter(|r| {
                 r.cents == t.amount_cents
                     && same_currency(&r.currency, &t.currency)
+                    && (!same_day || r.bank_date.as_ref() == Some(&t.booking_date))
                     && !another(r, t)
                     && !taken.contains(&(t.account_ref.clone(), r.id.clone()))
             })
-            .min_by_key(|r| {
-                let another_day = r.bank_date.as_ref() != Some(&t.booking_date);
-                (before_start(r, t), another_day)
-            });
+            .min_by_key(|r| before_start(r, t));
         if let Some(row) = row {
             t.external_id = row.id.clone();
             taken.insert((t.account_ref.clone(), row.id.clone()));

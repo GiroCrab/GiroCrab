@@ -858,6 +858,32 @@ fn an_equal_refund_of_a_later_window_is_another_booking() {
     );
 }
 
+/// A refund whose text the bank changed is listed with an equal one that is new or was moved: the
+/// one of the stored day keeps its row, whichever is older and whichever comes first.
+#[test]
+fn a_corrected_text_keeps_the_note_beside_an_equal_refund_of_another_day() {
+    for other in ["03-10", "03-25"] {
+        for newest_first in [false, true] {
+            let (v, conn, _dir) = setup();
+            fetch_since(&v, conn, "2026-01-01", vec![on("03-20", 10_000)]);
+            note_on(&v, "03-20", "erste");
+            let mut corrected = on("03-20", 10_000);
+            corrected.purpose = "berichtigt".into();
+            let mut listing = vec![on(other, 10_000), corrected];
+            listing.sort_by_key(|b| b.booking_date.clone());
+            if newest_first {
+                listing.reverse();
+            }
+            for _ in 0..2 {
+                fetch_since(&v, conn, "2026-01-01", listing.clone());
+                let mut expected = [format!("{other} 10000"), "03-20 10000 erste".into()];
+                expected.sort();
+                assert_eq!(dated(&v), expected, "{other}, {newest_first}");
+            }
+        }
+    }
+}
+
 /// The limit when the bank did not list both days together: a refund whose date moves by a week
 /// or more from before the start into the period cannot be told from another one. One more row,
 /// however often it is fetched.
@@ -1159,6 +1185,30 @@ fn random_corrections_store_every_refund_once() {
             let mut expected: Vec<i64> = bank.iter().map(|b| b.amount_cents).collect();
             expected.sort();
             assert_eq!(amounts(&v), expected, "seed {seed}, day {today}");
+        }
+    }
+}
+
+/// The bank moves a refund by a week, only one device fetches that, and the other one takes the
+/// new date over from it: its next fetch, from after the old date, adds no second row.
+#[test]
+fn a_date_corrected_by_a_week_on_one_device_adds_no_booking_on_the_other() {
+    for a_first in [false, true] {
+        let (a, conn_a, _da) = setup();
+        let (b, conn_b, _db) = setup();
+        let mut bank = vec![on("01-01", -60_000), on("01-06", 10_000)];
+        fetch_since(&a, conn_a, &day(0), bank.clone());
+        fetch_since(&b, conn_b, &day(0), bank.clone());
+        redate(&mut bank[1], 12);
+        fetch_since(&a, conn_a, &day(4), listed(&bank, &day(4)));
+        if a_first {
+            merge_copy(&a, &b);
+        }
+        merge_copy(&b, &a);
+        fetch_since(&b, conn_b, &day(8), listed(&bank, &day(8)));
+        merge_copy(&a, &b);
+        for v in [&a, &b] {
+            assert_eq!(amounts(v), [-60_000, 10_000], "{a_first}");
         }
     }
 }
