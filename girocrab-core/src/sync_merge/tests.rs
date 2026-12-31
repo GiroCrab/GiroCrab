@@ -5715,6 +5715,38 @@ fn note_on_an_already_folded_twin_reaches_the_bank_account() {
     );
 }
 
+/// #4314: an unclear standing order sent from the twin goes to the bank account with it, on the
+/// device that folds it and from one that hadn't folded it yet.
+#[test]
+fn an_unclear_standing_order_of_a_twin_goes_to_the_bank_account() {
+    let dir = temp_dir("twin-standing-order");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    let (ca, cb) = (comdirect(&a), comdirect(&b));
+    let twin_a = giro(&a, ca, MM_GIRO, &["mm-1", "mm-2"]);
+    let bank = giro(&a, ca, "API1", &["mm-1", "mm-2", "b1"]);
+    let twin_b = giro(&b, cb, MM_GIRO, &["mm-1", "mm-2"]);
+    for (v, twin, id) in [(&a, twin_a, "a"), (&b, twin_b, "b")] {
+        exec(v, "UPDATE bank_connections SET created_ms = 1");
+        exec(v, "UPDATE accounts SET created_ms = 1");
+        let note = r#"{"state":"open","order":{"sent_ms":1,"recipient_name":"Muster","recipient_iban":"DE89370400440532013000","amount_cents":100,"purpose":"Miete","first_date":"2099-01-01","last_date":null,"time_unit":"M","interval":1,"exec_day":1}}"#;
+        v.set_setting(format!("standing_order.unclear.{twin}.{id}"), note.into())
+            .unwrap();
+    }
+    drop(a);
+    let a = open(&dir, "a.db");
+    let unclear = |v: &Vault| -> Vec<(i64, String)> {
+        let open = v.list_unclear_standing_orders(vec![]).unwrap();
+        open.into_iter().map(|o| (o.account_id, o.id)).collect()
+    };
+    assert_eq!(unclear(&a), [(bank, "a".into())], "folded here");
+    merge(&a, &b);
+    let both = |account: i64| [(account, "a".to_string()), (account, "b".to_string())];
+    assert_eq!(unclear(&a), both(bank));
+    merge(&b, &a);
+    let live = n(&b, "SELECT id FROM accounts WHERE deleted_ms IS NULL");
+    assert_eq!(unclear(&b), both(live));
+}
+
 /// #1467 review: like the note, a bank label set on the twin by a device that
 /// hadn't folded it yet reaches the bank account the twin was folded into.
 #[test]
