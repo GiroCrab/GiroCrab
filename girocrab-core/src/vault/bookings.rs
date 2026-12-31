@@ -1280,6 +1280,20 @@ impl Vault {
         self.finished_bookings(db, &sql, params, None)
     }
 
+    /// The enriched bookings of one account from `first` to `last`, newest first, deleted ones
+    /// included.
+    pub(crate) fn account_bookings_with_deleted(
+        &self,
+        db: &rusqlite::Connection,
+        account_id: i64,
+        first: &str,
+        last: &str,
+    ) -> Result<Vec<Booking>, CoreError> {
+        let of_account = "t.account_id = ?1 AND t.booking_date BETWEEN ?2 AND ?3";
+        let sql = booking_select("", of_account, "t.amount_cents");
+        self.finished_bookings(db, &sql, rusqlite::params![account_id, first, last], None)
+    }
+
     /// `bookings_where` for explicit ids, newest first.
     pub(crate) fn bookings_by_ids(
         &self,

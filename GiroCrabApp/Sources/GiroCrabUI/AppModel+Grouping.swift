@@ -30,7 +30,7 @@ extension AppModel {
         case .account: isSingleAccount = true
         default: break
         }
-        let tree = categoryTree, below = category == nil || includeSubcategories
+        let tree = categoryTree, below = (item?.categoryIDs ?? []).isEmpty || includeSubcategories
         return GroupingScope(categoryID: category, hasNoCategories: item == .uncategorized, isSingleAccount: isSingleAccount) { id in
             guard let id else { return !tree.isEmpty }
             return below && !(tree.node(id)?.children ?? []).isEmpty

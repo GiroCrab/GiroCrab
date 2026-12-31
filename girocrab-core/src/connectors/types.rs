@@ -701,6 +701,9 @@ pub struct FetchResult {
     /// Accounts (external refs) whose hold list is not complete this time although
     /// `hold_prefix` is set for the login: their stored holds stay (#2155).
     pub holds_incomplete: Vec<String>,
+    /// Cards (external refs) whose reported balance has the holds of this fetch in it, all of
+    /// them listed (#4439).
+    pub holds_in_balance: Vec<String>,
     /// Accounts (external refs) whose bookings came via MT940 this time (FinTS
     /// fallback when camt fails): they may be stored already under a camt id (#2549).
     pub mt940_accounts: Vec<String>,
@@ -780,6 +783,7 @@ impl FetchResult {
         self.withdrawn.retain(|(r, _)| keep(r));
         self.name_updates.retain(|(r, ..)| keep(r));
         self.holds_incomplete.retain(|r| keep(r));
+        self.holds_in_balance.retain(|r| keep(r));
         self.holds_since.retain(|r, _| keep(r));
         self.mt940_accounts.retain(|r| keep(r));
     }

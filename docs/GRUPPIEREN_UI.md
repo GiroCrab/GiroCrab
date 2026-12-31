@@ -5,7 +5,7 @@
 ## Aufbau
 
 - **Reihenfolge:** Kopfband, Angaben zur Auswahl, Filter, Diagramm, Liste. Zeitraum und Filter ändern das Diagramm, deshalb stehen sie darüber.
-- **Diagrammwahl (`BookingChartRow`):** „Kontostand“ (bei Kategorien „Verlauf“), „Gruppen“ und „Aus“. Listen ohne eigenen Saldo (Suche, „Ohne Kategorie“) haben nur „Gruppen“ und „Aus“. „Aus“ ist dieselbe Einstellung wie „Diagramm“ in der Symbolleiste. Was zum gewählten Diagramm gehört, steht in derselben Zeile: links, wonach es teilt (Gruppierung, Balkenbreite), rechts die Darstellung.
+- **Diagrammwahl (`BookingChartRow`):** „Kontostand“ (bei Kategorien „Verlauf“), „Gruppen“ und „Aus“. Listen ohne eigenen Saldo (Suche, „Ohne Kategorie“, mehrere Kategorien) haben nur „Gruppen“ und „Aus“. „Aus“ ist dieselbe Einstellung wie „Diagramm“ in der Symbolleiste. Was zum gewählten Diagramm gehört, steht in derselben Zeile: links, wonach es teilt (Gruppierung, Balkenbreite), rechts die Darstellung.
 - **Gruppieren nach:** Kategorie, Empfänger (bei Einnahmen Auftraggeber) oder Konto. Das Menü bietet nur an, was die Buchungen noch teilt.
 - **Darstellung:** Kacheln, Balken oder Kreis, gezeichnet wie die Zusammensetzung eines Depots (`CompositionDrawing`). Die Balken zeigen alle Gruppen, Kacheln und Kreis fassen die kleinsten zusammen.
 - **Zeile über der Grafik:** Summe der Ausgaben oder Einnahmen (das Wort wechselt die Richtung), der Pfad zur geöffneten Gruppe und ein ⓘ, wenn etwas nicht mitzählt.
@@ -13,6 +13,7 @@
 ## Regeln
 
 - Die Summe einer Gruppe ist die der Buchungen, die sich beim Klick zeigen. Beides rechnet der Kern mit derselben Regel (`grouping.rs`, `kpi_side`). Wie jede Liste zeigt auch die einer Gruppe Buchungen, die in keiner Summe zählen: solche in einer anderen Währung und, wo nur die Konten der Gesamtsumme zählen, die der übrigen Konten. Erstattungen mindern die Ausgaben ihres Empfängers. Werden verknüpfte Erstattungen verrechnet, mindern sie auch dann die Summe, wenn sie auf einem anderen Konto als dem geöffneten eingingen und deshalb nicht in der Liste stehen.
+- Sind in der Seitenleiste mehrere Kategorien gewählt, sind die Gruppen deren Hauptkategorien. Ohne „Unterkategorien“ bleibt eine davon offen, wird aber nicht weiter nach Kategorien geteilt. In einer geöffneten Gruppe steht im Kopfband keine Summe, denn der Titel nennt weiter alle.
 - Kategorien führen zu ihren Unterkategorien, danach zu den Empfängern. Dort bleibt das Diagramm stehen und hebt die gewählte Gruppe hervor. Ein zweiter Klick lässt sie los, ein Klick daneben wechselt.
 - Eine andere Gruppierung gilt für alle Gruppen derselben Art: in jeder Kategorie mit Unterkategorien, in jeder ohne, unter jedem Empfänger.
 - Hat eine Auswahl nur Einnahmen, zeigt sie diese. Die nächste Auswahl zeigt wieder die gewünschte Richtung.

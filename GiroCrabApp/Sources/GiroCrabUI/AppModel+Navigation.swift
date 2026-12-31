@@ -36,6 +36,7 @@ extension AppModel {
         case .account(let id): account(for: id) != nil
         case .accounts(let ids): ids.allSatisfy { account(for: $0) != nil }
         case .category(let id): categoryTree.node(id) != nil
+        case .categories(let ids): ids.allSatisfy { categoryTree.node($0) != nil }
         case .group(let id): !(groups.first { $0.id == id }?.accounts.isEmpty ?? true)
         case .bank(let key): bankGroup(for: key) != nil
         case .userGroup(let uuid): userGroups.contains { $0.uuid == uuid }
@@ -68,7 +69,7 @@ extension AppModel {
         }
         let before = grouping.place
         grouping.restore(target.grouping)
-        if !includeSubcategories, case .category = target.item {
+        if !includeSubcategories, target.item?.categoryIDs.isEmpty == false {
             // „Unterkategorien“ was switched off since
             grouping.leaveCategories(in: groupingScope(of: target.item))
             navigationHistory.note(grouping.place)
@@ -105,7 +106,9 @@ extension AppModel {
 
     /// The history above the booking list belongs to what the list shows.
     var hasBalanceChart: Bool {
-        (demoActive || !allAccounts.isEmpty) && shownSelection != .newBookings
-            && shownSelection != .uncategorized && !isOrderSelection && searchText.isEmpty
+        switch shownSelection {
+        case .newBookings, .uncategorized, .categories: false // the balance chart would not be theirs
+        default: (demoActive || !allAccounts.isEmpty) && !isOrderSelection && searchText.isEmpty
+        }
     }
 }

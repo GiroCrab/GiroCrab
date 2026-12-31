@@ -545,6 +545,67 @@ final class BookingGroupingModelTests: XCTestCase {
         XCTAssertEqual(model.grouping.path.map(\.key), [group.key])
     }
 
+    /// Several categories picked in the sidebar: each is a group, and the header never names all with the sum of one.
+    func testSeveralCategoriesCanBeGrouped() async throws {
+        let model = demo()
+        let tops = model.categoryTree.filter { $0.category.totalCents < 0 }.prefix(3)
+        XCTAssertEqual(tops.count, 3)
+        model.sidebarSelection = .categories(tops.map(\.id).sorted())
+        await settle(model)
+        XCTAssertTrue(!model.hasBalanceChart && model.canGroupBookings && model.hasDiagram)
+        let rows = model.bookings.map(\.id), whole = try XCTUnwrap(model.headerBalance?.cents)
+        let notes = { model.exportPDFRequest(accountIDs: [], period: .current, bookingIDs: nil, options: ExportOptions()).filterNotes }
+        let picked = notes()
+        XCTAssertEqual(picked.count, 1)
+        model.showGroups(true)
+        model.groupBookings(by: .category)
+        let page = try await page(model)
+        XCTAssertEqual(Set(page.groups.groups.map(\.key)), Set(tops.map { .category(categoryId: $0.id, direct: false) }))
+        for group in page.groups.groups {
+            await open(group, in: page, model)
+            XCTAssertEqual(model.page.map { -$0.expenseCents }, group.sumCents, group.name)
+            XCTAssertLessThan(model.bookings.count, rows.count)
+            XCTAssertNil(model.headerBalance, "the sum of one group is not that of the title")
+            XCTAssertEqual(notes(), [PrintDirection.expenses.title] + picked + [group.name])
+            XCTAssertEqual(model.exportFilter(accountIDs: nil, period: .all, options: nil, ignoreListFilters: true).categoryIds, [])
+            model.goUpInGroups(to: 0)
+            let draws = expectation(description: "the header draws again with the whole list")
+            withObservationTracking { XCTAssertNil(model.headerBalance, "the list of the group is still on screen") } onChange: { draws.fulfill() }
+            await settle(model)
+            await fulfillment(of: [draws], timeout: 5)
+            XCTAssertEqual(model.headerBalance?.cents, whole)
+            XCTAssertEqual(model.bookings.map(\.id), rows)
+        }
+    }
+
+    /// Without subcategories an opened one is left; one of several picked categories stays open, also on the way back.
+    func testSeveralCategoriesLeaveASubcategoryThatIsSwitchedOff() async throws {
+        let model = demo()
+        let parent = try XCTUnwrap(model.categoryTree.first { $0.children?.isEmpty == false && $0.category.totalCents < 0 })
+        let other = try XCTUnwrap(model.categoryTree.first { $0.id != parent.id && $0.category.totalCents < 0 })
+        model.sidebarSelection = .categories([parent.id, other.id].sorted())
+        await settle(model)
+        model.showGroups(true)
+        model.groupBookings(by: .category)
+        let all = try await page(model)
+        await open(try XCTUnwrap(all.groups.groups.first { $0.key == .category(categoryId: parent.id, direct: false) }), in: all, model)
+        let inside = try await page(model)
+        await open(try XCTUnwrap(inside.groups.groups.first), in: inside, model)
+        XCTAssertEqual(model.grouping.path.count, 2)
+        model.includeSubcategories = false
+        await settle(model)
+        let picked = [BookingGroupKey.category(categoryId: parent.id, direct: false)]
+        XCTAssertEqual(model.grouping.path.map(\.key), picked)
+        XCTAssertNotEqual(model.grouping.place.by, .category, "nothing to divide it by")
+        XCTAssertTrue(model.bookings.allSatisfy { $0.splitCount > 0 || $0.categoryId == parent.id }, "only bookings directly in it")
+        model.goUpInGroups(to: 0)
+        await settle(model)
+        XCTAssertEqual(model.currentFilter.categoryIds, [parent.id, other.id].sorted())
+        model.goBack()
+        await settle(model)
+        XCTAssertEqual(model.grouping.path.map(\.key), picked)
+    }
+
     func testBackDoesNotReopenASubcategoryThatIsSwitchedOff() async throws {
         let model = demo()
         let parent = try XCTUnwrap(model.categoryTree.first { $0.children?.isEmpty == false && $0.category.totalCents < 0 })

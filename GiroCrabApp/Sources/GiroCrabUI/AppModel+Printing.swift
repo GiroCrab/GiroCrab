@@ -84,16 +84,26 @@ extension AppModel {
     /// come from one vault. The report keeps the filter, so printing reads the same bookings.
     /// `nil` when the vault was locked or swapped meanwhile or on an error, which is shown.
     func loadPrintSource() async -> PrintReport? {
+        // Title and notes name the shown selection, `currentFilter` reads the chosen one: the same once its load is
+        // through. A load that is still set after its end is not waited for again.
+        var awaited: Task<Void, Never>?
+        while let load = selectionLoadTask, load != awaited {
+            await load.value
+            awaited = load
+        }
+        guard !Task.isCancelled else { return nil } // the sheet was closed meanwhile
         do {
             let filter = currentFilter
+            var report = exportReport(bookings: [], accountIDs: nil, period: .current, bookingIDs: nil, options: nil)
             guard let loaded = try await vaultOffMain({ try Self.printRows($0, filter: filter) }) else {
                 return nil
             }
             let (rows, kpi) = loaded
-            var report = exportReport(bookings: rows, accountIDs: nil, period: .current, bookingIDs: nil, options: nil,
-                                      kpi: kpi)
+            report.rows = rows.map { PrintRow($0, kpi: kpi[$0.id]) }
             report.filter = filter
             return report
+        } catch is CancellationError {
+            return nil
         } catch {
             showError(String(localized: "Drucken nicht möglich"), error.localizedDescription)
             return nil
@@ -243,9 +253,15 @@ extension AppModel {
         case .income: notes = [PrintDirection.income.title]
         case .expense: notes = [PrintDirection.expenses.title]
         }
-        if listsOpenedGroup {
+        if listsOpenedGroup { // before the names, as the core prints it
             let side = (grouping.place.side == .income ? PrintDirection.income : .expenses).title
             if !notes.contains(side) { notes.append(side) }
+        }
+        // the title may name only how many
+        if let names = pickedCategoryNames, let count = shownSelection?.categoryIDs.count {
+            notes.append(String(localized: "\(count) Kategorien: \(names)"))
+        }
+        if listsOpenedGroup {
             notes += grouping.path.filter { account || $0.dimension != .account }.map(title)
         }
         if let note = tagFilterNote { notes.append(note) }

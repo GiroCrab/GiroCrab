@@ -1010,6 +1010,7 @@ fn derives_open_card_balance(a: &Account) -> bool {
 /// The balance of an account with a balance from the bank at the end of `today`: where
 /// `balance_history` (and historical wealth snapshots) start their walk back.
 /// - A bank balance is as of its date: the booked bookings after it, up to today, move it.
+///   Holds it has in it already (#4439) leave it again if they are dated after today.
 /// - A card with an unconfirmed zero shows its open amount (`list_accounts`), which is the sum of
 ///   its bookings: none is added again, and those dated after today are left out.
 pub(crate) fn bank_balance_today(
@@ -1029,7 +1030,10 @@ pub(crate) fn bank_balance_today(
             );
         }
     }
-    Ok(a.balance_cents + super::balances::booked_between(db, a.id, &a.balance_date, Some(today))?)
+    Ok(
+        a.balance_cents + super::balances::booked_between(db, a.id, &a.balance_date, Some(today))?
+            - super::balances::holds_in_balance_after(db, a.id, today)?,
+    )
 }
 
 #[uniffi::export]

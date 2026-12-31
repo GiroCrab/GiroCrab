@@ -88,7 +88,7 @@ mod html;
 pub(crate) mod http;
 mod paging;
 mod persist;
-pub(crate) use persist::{REVERSAL_IN, REVERSAL_OUT};
+pub(crate) use persist::{REVERSAL_IN, REVERSAL_OUT, take_purchase_prices};
 mod sync_session;
 mod transfer_session;
 mod types;

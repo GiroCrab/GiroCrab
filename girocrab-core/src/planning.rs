@@ -13,6 +13,7 @@ use crate::vault::Vault;
 use crate::vault::bookings::{SumsScope, sums_over_totals};
 
 pub(crate) mod entry_sql;
+mod losses;
 pub(crate) mod parts;
 mod replace;
 mod split_ids;
@@ -908,23 +909,23 @@ fn has_parts(
             }))
 }
 
-/// Replaces the splits of booking `id`, retaining the identities of kept parts,
-/// and stamps `splits_ms`. The parts the booking already has are no edit. The amounts are the
-/// caller's to check.
-pub(crate) fn store_splits(
+/// Which stored parts stay when `lines` replace the split of a booking (ADR 0004).
+struct PartIdentities {
+    /// One per line, in their order.
+    uuids: Vec<String>,
+    existing: std::collections::HashSet<String>,
+    /// The stored parts that go, with their links and tags.
+    dropped: Vec<String>,
+    /// The stored parts that belong to a loan, with their amounts.
+    old_loan_amounts: HashMap<String, i64>,
+}
+
+/// Reads only: `store_splits` saves by it, `split_losses` asks by it.
+fn part_identities(
     conn: &rusqlite::Connection,
     id: i64,
     lines: &[TransactionSplitInput],
-) -> Result<(), CoreError> {
-    for category in lines.iter().filter_map(|l| l.category_id) {
-        ensure_live_category(conn, category)?;
-    }
-    if has_parts(conn, id, lines)? {
-        return Ok(());
-    }
-    // a part the edit adds gets the tags every entry had so far: splitting a tagged booking
-    // changes no tag's sum (#2773)
-    let common_tags = crate::tags::common_tags(conn, id)?;
+) -> Result<PartIdentities, CoreError> {
     let existing = conn
         .prepare_cached("SELECT uuid FROM transaction_splits WHERE transaction_id=?1")?
         .query_map([id], |r| r.get::<_, String>(0))?
@@ -992,8 +993,38 @@ pub(crate) fn store_splits(
             kept.insert(uuid.clone());
         }
     }
+    Ok(PartIdentities {
+        uuids,
+        dropped: existing.difference(&kept).cloned().collect(),
+        existing,
+        old_loan_amounts,
+    })
+}
+
+/// Replaces the splits of booking `id`, retaining the identities of kept parts,
+/// and stamps `splits_ms`. The parts the booking already has are no edit. The amounts are the
+/// caller's to check.
+pub(crate) fn store_splits(
+    conn: &rusqlite::Connection,
+    id: i64,
+    lines: &[TransactionSplitInput],
+) -> Result<(), CoreError> {
+    for category in lines.iter().filter_map(|l| l.category_id) {
+        ensure_live_category(conn, category)?;
+    }
+    if has_parts(conn, id, lines)? {
+        return Ok(());
+    }
+    // a part the edit adds gets the tags every entry had so far: splitting a tagged booking
+    // changes no tag's sum (#2773)
+    let common_tags = crate::tags::common_tags(conn, id)?;
+    let PartIdentities {
+        uuids,
+        existing,
+        dropped,
+        old_loan_amounts,
+    } = part_identities(conn, id, lines)?;
     let mut loans_changed = false;
-    let dropped: Vec<String> = existing.difference(&kept).cloned().collect();
     // another device may still show what this edit removes (#3974)
     crate::tags::hide_entries(conn, id, &dropped)?;
     if existing.is_empty() && !lines.is_empty() {

@@ -89,7 +89,7 @@ fn keep_purchase_price(old: &[KeptPurchase], h: &mut crate::models::Holding) {
 }
 
 /// The stored positions of `to` take the purchase prices `from` has for them (#2997).
-pub(super) fn take_purchase_prices(
+pub(crate) fn take_purchase_prices(
     conn: &rusqlite::Connection,
     from: i64,
     to: i64,
@@ -2038,6 +2038,8 @@ fn store_fetch_inner(
             {
                 crate::bank_balance::record(&tx, id)?;
             }
+            let holds_in = data.holds_in_balance.contains(&acc.external_ref);
+            crate::bank_balance::note_holds(&tx, id, holds_in)?;
             let credit_limit = data
                 .credit_limits
                 .iter()
