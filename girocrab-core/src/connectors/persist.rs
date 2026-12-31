@@ -1377,9 +1377,9 @@ fn refresh_existing(
 /// connectors already do for an empty one); a value date that is no day is left empty.
 fn store_dates(t: &mut RemoteTransaction) {
     let value = crate::dates::parse_iso(&t.value_date);
-    let booking = crate::dates::parse_iso(&t.booking_date)
-        .or(value)
-        .unwrap_or_else(crate::dates::today);
+    let booking = crate::dates::parse_iso(&t.booking_date).or(value);
+    t.bank_dated &= booking.is_some();
+    let booking = booking.unwrap_or_else(crate::dates::today);
     t.booking_date = crate::dates::iso(booking);
     t.value_date = value.map(crate::dates::iso).unwrap_or_default();
 }

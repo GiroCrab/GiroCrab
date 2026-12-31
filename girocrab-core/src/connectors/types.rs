@@ -522,9 +522,17 @@ pub struct RemoteTransaction {
     pub item_refs: String,
     /// Stored as already checked ("geprüft"): bookings of an imported history are not "new".
     pub checked: bool,
+    /// The bank gave `booking_date`. Not set: the day of the fetch may stand in for it, see
+    /// [`bank_day`](Self::bank_day).
+    pub bank_dated: bool,
 }
 
 impl RemoteTransaction {
+    /// The booking day if it is known to be the bank's.
+    pub(crate) fn bank_day(&self) -> Option<&str> {
+        self.bank_dated.then_some(self.booking_date.as_str())
+    }
+
     /// Booking content without the occurrence counter (dates, amount,
     /// counterparty, purpose), fields separated by U+001F.
     pub fn content_key(&self) -> String {

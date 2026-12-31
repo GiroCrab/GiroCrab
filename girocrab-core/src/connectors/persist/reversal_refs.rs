@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::*;
-use crate::dates::{days_between, parse_iso};
+use crate::dates::{BANK_DAY_SQL, days_between, parse_iso};
 
 /// Appended to the reference of the second direction. The control character
 /// keeps the id apart from any reference a bank sends.
@@ -43,7 +43,8 @@ fn same_currency(a: &str, b: &str) -> bool {
 struct StoredRow {
     id: String,
     /// The day the bank gave this booking when it last listed it ([`remember_bank_dates`]).
-    /// None: not listed since the app keeps it; the stored date may be another (import).
+    /// None: not listed since the app keeps it, or the bank gave none; the stored date may be
+    /// another (import, day of the fetch).
     bank_date: Option<String>,
     cents: i64,
     currency: String,
@@ -59,13 +60,12 @@ fn stored_rows(
     account_ref: &str,
     base: &str,
 ) -> CoreResult<Vec<StoredRow>> {
-    let mut q = tx.prepare_cached(
+    let mut q = tx.prepare_cached(&format!(
         "SELECT t.booking_date, t.value_date, t.amount_cents,
-                t.currency, t.counterparty, t.purpose,
-                CASE WHEN t.date_ms > 0 THEN date(t.date_ms / 1000, 'unixepoch') END
+                t.currency, t.counterparty, t.purpose, {BANK_DAY_SQL}
            FROM transactions t JOIN accounts a ON a.id = t.account_id
-          WHERE a.connection_id = ?1 AND a.external_ref = ?2 AND t.external_id = ?3",
-    )?;
+          WHERE a.connection_id = ?1 AND a.external_ref = ?2 AND t.external_id = ?3"
+    ))?;
     let mut read = |id: &str| -> CoreResult<Option<StoredRow>> {
         Ok(q.query_row(params![connection_id, account_ref, id], |r| {
             Ok(StoredRow {
@@ -183,11 +183,13 @@ pub(super) fn separate_reversals(
     }
     let by_amount = |t: &RemoteTransaction| keeps_bank_date(kind, t);
     // Whether the bank last dated the row before the first day asked for: the booking listed now is
-    // that one with a corrected date, or another one of the same amount (#4051).
+    // that one with a corrected date, or another one of the same amount (#4051). Only two days of
+    // the bank say so.
     let before_start = |r: &StoredRow, t: &RemoteTransaction| {
+        let days = r.bank_date.as_deref().zip(t.bank_day());
         since
             .get(&t.account_ref)
-            .is_some_and(|s| r.bank_date.as_ref().is_some_and(|d| d < s) && t.booking_date >= *s)
+            .is_some_and(|s| days.is_some_and(|(old, new)| old < s.as_str() && new >= s.as_str()))
     };
     // From a week apart it counts as another one. Only for a reference known to name several
     // bookings: a single one keeps its row, whatever date the bank moves it to.
@@ -204,7 +206,7 @@ pub(super) fn separate_reversals(
     // Then the slots of the same amount and currency, before a booking without a currency
     // may take one of them. First every row whose bank day is listed goes to a booking of that day,
     // then the oldest booking takes the oldest row, so that a changed text or date does not hand
-    // the row of one refund to another.
+    // the row of one refund to another. A booking the bank gave no day goes to a row without one.
     let mut by_date: Vec<usize> = (0..transactions.len()).collect();
     by_date.sort_by(|&a, &b| {
         transactions[a]
@@ -226,7 +228,7 @@ pub(super) fn separate_reversals(
             .filter(|r| {
                 r.cents == t.amount_cents
                     && same_currency(&r.currency, &t.currency)
-                    && (!same_day || r.bank_date.as_ref() == Some(&t.booking_date))
+                    && (!same_day || r.bank_date.as_deref() == t.bank_day())
                     && !another(r, t)
                     && !taken.contains(&(t.account_ref.clone(), r.id.clone()))
             })
@@ -295,7 +297,7 @@ fn days_apart(from: Option<&str>, to: &str) -> Option<i64> {
     Some(days_between(from, to))
 }
 
-/// The bookings matched by amount: each has its own row and keeps the bank's date.
+/// The bookings matched by amount: each has its own row and keeps the bank's date, if it gave one.
 fn keeps_bank_date(kind: ConnectorKind, t: &RemoteTransaction) -> bool {
     kind == ConnectorKind::EnableBanking && !t.external_id.starts_with("pending-")
 }
@@ -316,12 +318,9 @@ pub(super) fn remember_bank_dates(
             AND external_id = ?3 AND date_ms <> strftime('%s', ?4) * 1000",
     )?;
     for t in transactions.iter().filter(|t| keeps_bank_date(kind, t)) {
-        remember.execute(params![
-            connection_id,
-            t.account_ref,
-            t.external_id,
-            t.booking_date
-        ])?;
+        if let Some(day) = t.bank_day() {
+            remember.execute(params![connection_id, t.account_ref, t.external_id, day])?;
+        }
     }
     Ok(())
 }

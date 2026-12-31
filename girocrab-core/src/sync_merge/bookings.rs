@@ -728,14 +728,18 @@ pub(crate) fn merge_bookings(
                 m.merge(&o.fields);
                 // a date edit belongs to a manual booking: dates merge by revision only when both
                 // sides are manual; a statement booking on either side keeps the stored dates
-                // (CodeRabbit #1852: also when the incoming row is the statement). Between two
-                // statement bookings `date_ms` is the bank's day (#4051), and the later day wins,
-                // not the one given last: if the bank moves a booking back, a device that has not
-                // fetched since brings the later day again. That can hide an equal refund, but
-                // adds no booking.
-                if old.manual_dates.is_none() != o.fields.manual_dates.is_none() {
+                // (CodeRabbit #1852: also when the incoming row is the statement). Of two
+                // statement bookings the later of the bank's days wins (#4051), not the one given
+                // last: if the bank moves a booking back, a device that has not fetched since
+                // brings the later day again. That can hide an equal refund, but adds no booking.
+                // The stamp of a date edited while the account was offline is no such day.
+                if old.manual_dates.is_none() || o.fields.manual_dates.is_none() {
                     m.manual_dates = old.manual_dates.clone();
                     m.dates_ms = old.dates_ms;
+                }
+                if old.manual_dates.is_none() && o.fields.manual_dates.is_none() {
+                    let day = |f: &BookingFields| crate::dates::bank_day_ms(f.dates_ms);
+                    m.dates_ms = day(&old).max(day(&o.fields)).unwrap_or(old.dates_ms);
                 }
                 // Two bookings whose amount is not a synced unit (manual bookings rank
                 // their parts above). An allocation must sum to the amount STORED on its
