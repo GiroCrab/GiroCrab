@@ -86,6 +86,7 @@ extension AppModel {
     func showBookings(ofTag tagID: Int64, account accountID: Int64) {
         // (leaving a merchant list restores its filters, so that goes first)
         if merchantFocus != nil { leaveMerchantFocus() }
+        leaveOpenedGroups(of: .account(accountID))
         // filters before the selection: their reloads still run on the old one
         tagFilter = BookingTagFilter(tagIDs: [tagID])
         statusFilter = .all

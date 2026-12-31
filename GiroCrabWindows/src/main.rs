@@ -42,8 +42,10 @@ mod print_ui;
 mod recurring_ui;
 mod recurring_view;
 mod refunds_ui;
+mod restore;
 mod settings_import;
 mod settings_import_ui;
+mod stop;
 mod sync_flow;
 mod tags_ui;
 mod transfer_flow;
@@ -53,7 +55,7 @@ mod views_ui;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::thread::ThreadId;
@@ -152,10 +154,9 @@ fn open_vault(demo: bool) -> Result<Arc<Vault>, String> {
     Ok(vault)
 }
 
-/// German amount with a currency symbol: `-1.234,50 €`.
-fn money(cents: i64, currency: &str) -> String {
-    let abs = cents.unsigned_abs();
-    let whole = (abs / 100).to_string();
+/// `12.345`
+fn grouped(whole: u64) -> String {
+    let whole = whole.to_string();
     let mut grouped = String::new();
     for (i, c) in whole.chars().enumerate() {
         if i > 0 && (whole.len() - i).is_multiple_of(3) {
@@ -163,6 +164,13 @@ fn money(cents: i64, currency: &str) -> String {
         }
         grouped.push(c);
     }
+    grouped
+}
+
+/// German amount with a currency symbol: `-1.234,50 €`.
+fn money(cents: i64, currency: &str) -> String {
+    let abs = cents.unsigned_abs();
+    let grouped = grouped(abs / 100);
     let symbol = match currency {
         "EUR" | "" => "€",
         "USD" => "$",
@@ -1298,7 +1306,7 @@ fn reload_with(win: &MainWindow, vault: Arc<Vault>, amount: amount_filter::Amoun
     });
 }
 
-/// How often a waiting dialog looks at its order's lock.
+/// How often a waiting dialog looks at its stop signal or its order's lock.
 const REPLY_STEP: Duration = Duration::from_millis(50);
 
 #[cfg(test)]
@@ -1320,10 +1328,31 @@ fn may_close(on_screen: &OnScreen, me: ThreadId) -> bool {
 struct DialogBridge {
     win: slint::Weak<MainWindow>,
     replies: Arc<Mutex<Receiver<Option<String>>>>,
+    /// The manual sync's stop signal; `None` for payments and imports.
+    stop: Option<stop::Stop>,
     /// The payment order these dialogs belong to; `None` for syncs and imports.
     order: Option<order_guard::Locked>,
+    /// The dialog on screen is a sync's, shared by all bridges (`cancel_prompt`). Set on the
+    /// UI thread, together with what it shows.
+    sync_prompt: Arc<AtomicBool>,
     /// Shared by all bridges, for `hide`.
     on_screen: OnScreen,
+}
+
+/// "Abbrechen" on the PIN/TAN window, on the UI thread: it never waits for the answer queue,
+/// which the waiting prompt holds. A sync's prompt ends by its stop signal and no answer is
+/// queued, so none can reach the next connection. Payments and imports have no stop signal and
+/// get the answer. `true` = syncs were stopped.
+fn cancel_prompt(
+    sync_prompt: &AtomicBool,
+    runs: &Mutex<stop::Runs>,
+    replies: &Sender<Option<String>>,
+) -> bool {
+    if sync_prompt.load(Ordering::SeqCst) && runs.lock().unwrap().cancel() {
+        return true;
+    }
+    let _ = replies.send(None);
+    false
 }
 
 impl DialogBridge {
@@ -1333,29 +1362,33 @@ impl DialogBridge {
             win: self.win.clone(),
             replies: self.replies.clone(),
             on_screen: self.on_screen.clone(),
+            sync_prompt: self.sync_prompt.clone(),
+            stop: None,
             order: Some(locked.clone()),
         }
     }
 
-    /// Updates the window, unless the order was locked by the time the event runs: no prompt
-    /// may open over the locked screen, and an old order must not close a newer dialog.
+    /// Has the sync of these dialogs been stopped, or their order been locked?
+    fn stopped(&self) -> bool {
+        self.stop.as_ref().is_some_and(stop::Stop::stopped)
+            || self.order.as_ref().is_some_and(order_guard::Locked::is_set)
+    }
+
+    /// Updates the window, unless the sync was stopped or the order locked by the time the event
+    /// runs: after a lock no PIN or TAN window may appear, and an old run or order must not
+    /// close a newer one.
     fn post(&self, update: impl FnOnce(MainWindow) + Send + 'static) {
-        let order = self.order.clone();
+        let (stop, order) = (self.stop.clone(), self.order.clone());
         let _ = self.win.upgrade_in_event_loop(move |w| {
-            if !order.is_some_and(|o| o.is_set()) {
+            if !stop.is_some_and(|s| s.stopped()) && !order.is_some_and(|o| o.is_set()) {
                 update(w);
             }
         });
     }
 
-    /// Has the order of these dialogs been locked?
-    fn stopped(&self) -> bool {
-        self.order.as_ref().is_some_and(order_guard::Locked::is_set)
-    }
-
     /// The dialog belongs to whoever holds the answer queue, from the prompt to its answer,
-    /// so a payment and a sync never take each other's PIN or TAN. An order locked while it
-    /// waits for its turn gets `None`.
+    /// so no sync or payment takes another's PIN or TAN. A sync stopped, or an order locked,
+    /// while it waits for its turn gets `None`.
     fn turn(&self) -> Option<MutexGuard<'_, Receiver<Option<String>>>> {
         loop {
             if self.stopped() {
@@ -1369,8 +1402,8 @@ impl DialogBridge {
         }
     }
 
-    /// Waits for an answer, at most `limit`. A locked order stops waiting: `Ok(None)`. It
-    /// looks up the lock itself, so no prompt waits on behind the lock screen.
+    /// Waits for an answer, at most `limit`; a stopped sync or a locked order stops waiting
+    /// (`Ok(None)`).
     fn wait_reply(
         &self,
         replies: &Receiver<Option<String>>,
@@ -1395,7 +1428,8 @@ impl DialogBridge {
         // a click left over from before does not answer this prompt
         while replies.try_recv().is_ok() {}
         show();
-        self.wait_reply(&replies, None).ok().flatten()
+        let reply = self.wait_reply(&replies, None).ok().flatten();
+        reply.filter(|_| !self.stopped())
     }
 
     fn show(&self, mode: &'static str, title: String, message: String, image: Option<Vec<u8>>) {
@@ -1405,9 +1439,11 @@ impl DialogBridge {
                 let _ = tx.send(());
             })
         });
+        let (sync_prompt, sync) = (self.sync_prompt.clone(), self.stop.is_some());
         let (on_screen, me) = (self.on_screen.clone(), std::thread::current().id());
         self.post(move |w| {
             *on_screen.lock().unwrap() = Some(me);
+            sync_prompt.store(sync, Ordering::SeqCst);
             let img = image.as_deref().and_then(decode_image);
             w.set_tan_has_image(img.is_some());
             w.set_tan_image(img.unwrap_or_default());
@@ -1456,10 +1492,13 @@ impl DialogBridge {
         .map(Zeroizing::new)
     }
 
-    fn drain(&self) {
-        if let Some(replies) = self.turn() {
-            while replies.try_recv().is_ok() {}
-        }
+    /// Forgets clicks left over. `false` = stopped while another prompt was still open.
+    fn drain(&self) -> bool {
+        let Some(replies) = self.turn() else {
+            return false;
+        };
+        while replies.try_recv().is_ok() {}
+        true
     }
 
     /// One masked entry in the PIN dialog (`"pin"` = password field). Empty stays `Some("")`
@@ -1488,6 +1527,7 @@ impl DialogBridge {
 
 fn close_tan_dialog(w: &MainWindow) {
     w.set_tan_open(false);
+    w.set_tan_text(Default::default());
     w.set_tan_image(Default::default());
     w.set_tan_has_image(false);
     clear_tan_comparison(w);
@@ -1519,6 +1559,10 @@ fn decode_image(bytes: &[u8]) -> Option<slint::Image> {
 }
 
 impl sync_flow::Ui for DialogBridge {
+    fn stopped(&self) -> bool {
+        DialogBridge::stopped(self)
+    }
+
     fn ask_secret(&self, bank: &str) -> Option<Zeroizing<String>> {
         self.ask_masked(
             "PIN eingeben",
@@ -1550,9 +1594,10 @@ impl sync_flow::Ui for DialogBridge {
         if let Some(cmp) = tan_comparison_ui::current() {
             self.show_comparison(cmp);
         }
-        match self.wait_reply(&replies, Some(interval)) {
+        let reply = self.wait_reply(&replies, Some(interval));
+        match reply {
             Ok(None) | Err(RecvTimeoutError::Disconnected) => false,
-            Ok(Some(_)) | Err(RecvTimeoutError::Timeout) => true,
+            Ok(Some(_)) | Err(RecvTimeoutError::Timeout) => !self.stopped(),
         }
     }
 
@@ -1590,30 +1635,6 @@ impl sync_flow::SignatureStore for Vault {
     }
 }
 
-/// `SyncSession` driven synchronously (the worker thread owns a small tokio runtime).
-struct CoreStepper {
-    session: Arc<girocrab_core::SyncSession>,
-    rt: tokio::runtime::Runtime,
-}
-
-impl sync_flow::Stepper for CoreStepper {
-    fn start(&self) -> Result<SyncStep, girocrab_core::CoreError> {
-        self.rt.block_on(self.session.start())
-    }
-    fn submit_code(&self, code: String) -> Result<SyncStep, girocrab_core::CoreError> {
-        self.rt.block_on(self.session.submit_code(code))
-    }
-    fn poll(&self) -> Result<SyncStep, girocrab_core::CoreError> {
-        self.rt.block_on(self.session.poll())
-    }
-    fn is_fetching(&self) -> bool {
-        self.session.is_fetching()
-    }
-    fn cancel(&self) {
-        self.rt.block_on(self.session.cancel());
-    }
-}
-
 /// Manual sync: runs every connection to the end. Demo banks are simulated without network; real
 /// banks go through the PIN / TAN / browser dialog. The signed banking policy is checked before
 /// every connection (fail-closed: an unreadable or tampered policy blocks everything), and the
@@ -1629,7 +1650,19 @@ fn run_sync(vault: Arc<Vault>, demo: bool, ui: &DialogBridge) -> Result<String, 
         policy::refresh(VERSION);
     }
     let (mut done, mut imported, mut partial, mut problems) = (0u32, 0u32, 0u32, vec![]);
+    let stop = ui.stop.clone().unwrap_or_default();
     for c in connections.iter().filter(|c| !c.all_accounts_archived) {
+        // locked: no further connection (#3992)
+        if !stop.next_connection() {
+            break;
+        }
+        // a click that stopped the connection before must not answer this one; stopped while
+        // waiting for it: nothing of this connection starts, no file dialog either
+        if !ui.drain() {
+            // the lock ends the run; "Abbrechen" is reported like any other
+            problems.push(format!("{}: {}", c.display_name, sync_flow::CANCELLED));
+            continue;
+        }
         if policy::apply(VERSION).all {
             return Err(
                 "Abruf gesperrt: Diese Version ist durch die Sicherheitssperre gesperrt.".into(),
@@ -1643,7 +1676,7 @@ fn run_sync(vault: Arc<Vault>, demo: bool, ui: &DialogBridge) -> Result<String, 
             continue;
         }
         if sync_flow::auth_for(c.connector) == sync_flow::Auth::FileImport {
-            let result = import_export_file(&vault, c.id, &c.display_name);
+            let result = import_export_file(&vault, c.id, &c.display_name, &stop);
             match result {
                 Ok(Some(s)) => {
                     done += 1;
@@ -1675,11 +1708,18 @@ fn run_sync(vault: Arc<Vault>, demo: bool, ui: &DialogBridge) -> Result<String, 
                 .clone()
                 .begin_sync(c.id, secret, false)
                 .map_err(|e| e.to_string())?;
-            Ok(CoreStepper {
+            Ok(stop::BlockingSession {
                 session,
                 rt: tokio_runtime()?,
+                stop: stop.clone(),
+                ends_dialog: stop::ends_dialog_on_cancel(c.connector),
+                interrupted: Default::default(),
             })
         });
+        // nothing is written for a locked vault, not even the log
+        if stop.locked() {
+            break;
+        }
         // Do not leave an approval or retry visible during the next connection's sync.
         ui.hide();
         match result {
@@ -2514,8 +2554,16 @@ fn pick_import_file() -> Option<PathBuf> {
 
 /// Reads the picked export. The core logs only what it is handed, so a file that cannot be
 /// read is noted in the Abrufprotokoll here.
-fn read_export_logged(vault: &Vault, id: i64, path: &std::path::Path) -> Result<Vec<u8>, String> {
+fn read_export_logged(
+    vault: &Vault,
+    id: i64,
+    path: &std::path::Path,
+    stop: &stop::Stop,
+) -> Result<Vec<u8>, String> {
     sync_flow::read_export(path).inspect_err(|e| {
+        if stop.locked() {
+            return;
+        }
         let _ = vault.log_sync(
             Some(id),
             SyncLogSource::Manual,
@@ -2532,11 +2580,24 @@ fn import_export_file(
     vault: &Arc<Vault>,
     id: i64,
     bank: &str,
+    stop: &stop::Stop,
 ) -> Result<Option<girocrab_core::connectors::SyncSummary>, String> {
     let Some(path) = pick_export_file(bank) else {
         return Ok(None);
     };
-    let bytes = read_export_logged(vault, id, &path)?;
+    // locked while the file dialog was open
+    if stop.locked() {
+        return Ok(None);
+    }
+    let bytes = match read_export_logged(vault, id, &path, stop) {
+        Ok(bytes) => bytes,
+        Err(_) if stop.locked() => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    // locked while the file was read: store nothing
+    if stop.locked() {
+        return Ok(None);
+    }
     vault
         .clone()
         .import_finpension_export(id, bytes)
@@ -2969,8 +3030,12 @@ fn main() -> Result<(), slint::PlatformError> {
         win: win.as_weak(),
         replies: Arc::new(Mutex::new(reply_rx)),
         on_screen: Arc::default(),
+        stop: None,
         order: None,
+        sync_prompt: Arc::default(),
     });
+    // Stop signals of the running manual syncs, for "Abbrechen" and the lock (#3992).
+    let running_sync: Arc<Mutex<stop::Runs>> = Arc::default();
     // The payment order that is running, if any (#4048).
     let orders: Arc<Mutex<order_guard::Orders>> = Arc::default();
     {
@@ -2978,9 +3043,15 @@ fn main() -> Result<(), slint::PlatformError> {
         win.on_tan_submit(move |text| {
             let _ = tx.send(Some(text.to_string()));
         });
-        let tx = reply_tx.clone();
+        let (weak, running_sync, tx) = (win.as_weak(), running_sync.clone(), reply_tx.clone());
+        let sync_prompt = bridge.sync_prompt.clone();
         win.on_tan_cancel(move || {
-            let _ = tx.send(None);
+            // a running bank step ends at once
+            if cancel_prompt(&sync_prompt, &running_sync, &tx)
+                && let Some(win) = weak.upgrade()
+            {
+                close_tan_dialog(&win);
+            }
         });
     }
     win.set_first_run(std::fs::metadata(vault_path()).map_or(true, |m| m.len() == 0));
@@ -3414,12 +3485,22 @@ fn main() -> Result<(), slint::PlatformError> {
             demo_active.clone(),
             bridge.clone(),
         );
+        let running_sync = running_sync.clone();
         win.on_sync(move || {
             let (Some(win), Some(v)) = (weak.upgrade(), vault.lock().unwrap().clone()) else {
                 return;
             };
             let demo = *demo_active.lock().unwrap();
-            let bridge = bridge.clone();
+            let stop = running_sync.lock().unwrap().add();
+            let bridge = DialogBridge {
+                win: bridge.win.clone(),
+                replies: bridge.replies.clone(),
+                on_screen: bridge.on_screen.clone(),
+                stop: Some(stop.clone()),
+                sync_prompt: bridge.sync_prompt.clone(),
+                order: None,
+            };
+            let running_sync = running_sync.clone();
             win.set_busy(true);
             win.set_sync_status("Abruf läuft …".into());
             let weak = win.as_weak();
@@ -3427,6 +3508,11 @@ fn main() -> Result<(), slint::PlatformError> {
             std::thread::spawn(move || {
                 let result = run_sync(v.clone(), demo, &bridge);
                 let _ = weak.upgrade_in_event_loop(move |win| {
+                    // ended by the lock: `on_lock` cleaned up, a newer run may be going
+                    if stop.locked() {
+                        return;
+                    }
+                    running_sync.lock().unwrap().done(&stop);
                     let selected = Some(win.get_selected() as i64).filter(|s| *s >= 0);
                     views_ui::invalidate_planned_count();
                     show(&win, &v, selected);
@@ -3521,16 +3607,19 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let (weak, vault) = (win.as_weak(), vault.clone());
         let orders = orders.clone();
+        let running_sync = running_sync.clone();
         win.on_lock(move || {
             let Some(win) = weak.upgrade() else { return };
+            // End a running fetch first (#3992) and wake it if it waits for PIN or TAN.
+            let stopped = running_sync.lock().unwrap().lock();
+            if stopped {
+                close_tan_dialog(&win);
+                win.set_sync_status(sync_flow::CANCELLED.into());
+            }
             // Give a running payment order up (#4048): no PIN or TAN window stays or follows.
             // Its worker notices the lock by itself (`DialogBridge::wait_reply`).
             if orders.lock().unwrap().lock() {
-                win.set_tan_open(false);
-                win.set_tan_text(Default::default());
-                win.set_tan_image(Default::default());
-                win.set_tan_has_image(false);
-                clear_tan_comparison(&win);
+                close_tan_dialog(&win);
             }
             category_edit::cancel(&win);
             win.set_category_busy(false);
@@ -4381,17 +4470,48 @@ mod tests {
         .unwrap()
     }
 
-    /// A bridge without a window, with "Abbrechen" already clicked once.
-    fn bridge_with_a_click() -> (Sender<Option<String>>, DialogBridge) {
+    /// A bridge without a window, as the sync worker sees it.
+    fn bridge(stop: Option<stop::Stop>) -> (Sender<Option<String>>, DialogBridge) {
         let (tx, rx) = std::sync::mpsc::channel();
-        tx.send(None).unwrap();
         let bridge = DialogBridge {
             win: Default::default(),
             replies: Arc::new(Mutex::new(rx)),
             on_screen: Arc::default(),
+            stop,
+            sync_prompt: Arc::default(),
             order: None,
         };
         (tx, bridge)
+    }
+
+    /// #3992: after the lock no PIN or TAN prompt, and an answer already given counts no more.
+    #[test]
+    fn a_stopped_sync_asks_nothing() {
+        use sync_flow::Ui;
+        let stop = stop::Stop::default();
+        let (tx, sync) = bridge(Some(stop.clone()));
+        let (payment_tx, payment) = bridge(None);
+        stop.lock();
+        // these would wait for an answer (and hang the test) if a dialog were opened
+        assert!(sync.ask_secret("Testbank").is_none());
+        assert!(sync.ask_api_signature("Testbank").is_none());
+        let challenge = Challenge {
+            kind: ChallengeKind::DecoupledPush,
+            title: String::new(),
+            message: String::new(),
+            method_name: String::new(),
+            redirect_url: None,
+            image: None,
+            expires_in_seconds: None,
+            poll_interval_seconds: 1,
+        };
+        assert!(sync.ask_code(&challenge).is_none());
+        tx.send(Some(String::new())).unwrap();
+        assert!(!sync.wait_push(&challenge, Duration::from_millis(1), false));
+        // payments share the window and have no stop signal
+        payment_tx.send(Some(String::new())).unwrap();
+        assert!(!payment.stopped());
+        assert!(payment.wait_push(&challenge, Duration::from_millis(1), false));
     }
 
     fn booked(vault: &Vault) -> usize {
@@ -4419,6 +4539,208 @@ mod tests {
         fn confirm_payee(&self, _: &PayeeCheck) -> bool {
             false
         }
+    }
+
+    /// Longest a test waits for another thread before it fails.
+    const SOON: Duration = Duration::from_secs(10);
+
+    /// Runs `ask` on its own thread. The first channel reports each prompt it shows, the second
+    /// its result.
+    fn on_thread<T: Send + 'static>(
+        ask: impl FnOnce() -> T + Send + 'static,
+    ) -> (Receiver<()>, Receiver<T>) {
+        let (shown, prompts) = std::sync::mpsc::channel();
+        let (done, result) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            PROMPT_SHOWN.set(Some(shown));
+            let _ = done.send(ask());
+        });
+        (prompts, result)
+    }
+
+    /// #3992, #4048: a worker that ends may close its own dialog, not one shown since by another.
+    #[test]
+    fn a_worker_may_close_only_its_own_dialog() {
+        let on_screen = OnScreen::default();
+        let me = std::thread::current().id();
+        assert!(may_close(&on_screen, me));
+        *on_screen.lock().unwrap() = Some(me);
+        assert!(may_close(&on_screen, me));
+        let other = std::thread::spawn(|| std::thread::current().id());
+        *on_screen.lock().unwrap() = Some(other.join().unwrap());
+        assert!(!may_close(&on_screen, me));
+    }
+
+    /// #3992: two runs waiting for an answer each end with their own stop, no reply needed.
+    #[test]
+    fn every_stopped_run_stops_waiting() {
+        use sync_flow::Ui;
+        let mut runs = stop::Runs::default();
+        let (_tx, first) = bridge(Some(runs.add()));
+        let second = DialogBridge {
+            win: Default::default(),
+            replies: first.replies.clone(),
+            on_screen: first.on_screen.clone(),
+            sync_prompt: first.sync_prompt.clone(),
+            order: None,
+            stop: Some(runs.add()),
+        };
+        let (first_shown, first) = on_thread(move || first.ask_secret("Testbank").is_none());
+        first_shown.recv_timeout(SOON).unwrap();
+        let (_, second) = on_thread(move || second.ask_secret("Testbank").is_none());
+        runs.cancel();
+        assert!(first.recv_timeout(SOON).unwrap());
+        assert!(second.recv_timeout(SOON).unwrap());
+    }
+
+    /// #3992: a second run waits its turn and never takes the first one's answer.
+    #[test]
+    fn an_answer_goes_to_the_run_whose_prompt_is_open() {
+        use sync_flow::Ui;
+        let (tx, first) = bridge(Some(stop::Stop::default()));
+        let second = DialogBridge {
+            win: Default::default(),
+            replies: first.replies.clone(),
+            on_screen: first.on_screen.clone(),
+            sync_prompt: first.sync_prompt.clone(),
+            order: None,
+            stop: Some(stop::Stop::default()),
+        };
+        let pin = |b: DialogBridge| on_thread(move || b.ask_secret("Testbank"));
+        let (first_shown, first) = pin(first);
+        first_shown.recv_timeout(SOON).unwrap();
+        let (second_shown, second) = pin(second);
+        // no second prompt while the first is open
+        assert!(
+            second_shown
+                .recv_timeout(Duration::from_millis(200))
+                .is_err()
+        );
+        tx.send(Some("111".into())).unwrap();
+        assert_eq!(first.recv_timeout(SOON).unwrap().unwrap().as_str(), "111");
+        second_shown.recv_timeout(SOON).unwrap();
+        tx.send(Some("222".into())).unwrap();
+        assert_eq!(second.recv_timeout(SOON).unwrap().unwrap().as_str(), "222");
+    }
+
+    /// #3992: "Abbrechen" (`on_tan_cancel`) and the lock end a waiting prompt without the UI
+    /// thread waiting for it, and leave no answer for the next connection.
+    #[test]
+    fn cancelling_an_open_prompt_returns_at_once() {
+        use sync_flow::Ui;
+        for lock in [false, true] {
+            let runs = Arc::new(Mutex::new(stop::Runs::default()));
+            let (tx, sync) = bridge(Some(runs.lock().unwrap().add()));
+            let (replies, sync_prompt) = (sync.replies.clone(), sync.sync_prompt.clone());
+            // without a window nothing renders: the sync's dialog is on screen
+            sync_prompt.store(true, Ordering::SeqCst);
+            let (shown, waiting) = on_thread(move || sync.ask_secret("Testbank").is_none());
+            shown.recv_timeout(SOON).unwrap();
+            // the UI thread; a blocked one fails the test instead of hanging it
+            let (done, clicked) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                if lock {
+                    runs.lock().unwrap().lock();
+                } else {
+                    assert!(cancel_prompt(&sync_prompt, &runs, &tx));
+                }
+                done.send(()).unwrap();
+            });
+            clicked.recv_timeout(SOON).unwrap();
+            assert!(waiting.recv_timeout(SOON).unwrap());
+            assert!(replies.lock().unwrap().try_recv().is_err());
+        }
+    }
+
+    /// #3992: a payment's "Abbrechen" answers the payment and leaves a waiting sync alone.
+    #[test]
+    fn cancelling_a_payment_prompt_does_not_stop_a_sync() {
+        use sync_flow::Ui;
+        let runs = Mutex::new(stop::Runs::default());
+        let run = runs.lock().unwrap().add();
+        let (tx, payment) = bridge(None);
+        let sync_prompt = payment.sync_prompt.clone();
+        let (shown, waiting) = on_thread(move || payment.ask_secret("Testbank").is_none());
+        shown.recv_timeout(SOON).unwrap();
+        assert!(!cancel_prompt(&sync_prompt, &runs, &tx));
+        assert!(waiting.recv_timeout(SOON).unwrap());
+        assert!(!run.stopped());
+    }
+
+    /// #3992: a payment that has the turn but has not rendered yet leaves "Abbrechen" with
+    /// the sync's dialog that is still on screen.
+    #[test]
+    fn cancel_belongs_to_the_dialog_on_screen() {
+        use sync_flow::Ui;
+        let runs = Mutex::new(stop::Runs::default());
+        let run = runs.lock().unwrap().add();
+        let (tx, payment) = bridge(None);
+        let sync_prompt = payment.sync_prompt.clone();
+        sync_prompt.store(true, Ordering::SeqCst);
+        let (shown, waiting) = on_thread(move || payment.ask_secret("Testbank"));
+        shown.recv_timeout(SOON).unwrap();
+        assert!(cancel_prompt(&sync_prompt, &runs, &tx));
+        assert!(run.stopped());
+        // the payment was not answered and still waits
+        assert!(waiting.recv_timeout(Duration::from_millis(200)).is_err());
+        tx.send(None).unwrap();
+        assert!(waiting.recv_timeout(SOON).unwrap().is_none());
+    }
+
+    /// #3992: locked while it waits for another prompt, a run starts nothing.
+    #[test]
+    fn a_drain_reports_the_stop() {
+        let (_tx, payment) = bridge(None);
+        let stop = stop::Stop::default();
+        let sync = DialogBridge {
+            win: Default::default(),
+            replies: payment.replies.clone(),
+            on_screen: payment.on_screen.clone(),
+            sync_prompt: payment.sync_prompt.clone(),
+            order: None,
+            stop: Some(stop.clone()),
+        };
+        assert!(sync.drain());
+        let _open = payment.replies.lock().unwrap();
+        stop.lock();
+        assert!(!sync.drain());
+    }
+
+    /// #3992: once locked, no connection of the run starts and nothing is logged.
+    #[test]
+    fn no_connection_starts_after_the_lock() {
+        let db = TempDb::new("locked-sync");
+        let vault = Vault::open(db.path_string(), vec![7; 32]).unwrap();
+        vault.seed_demo_data().unwrap();
+        assert!(!vault.list_bank_connections().unwrap().is_empty());
+        let logged = || vault.list_sync_log(Default::default()).unwrap().len();
+        let before = logged();
+        let stop = stop::Stop::default();
+        let (_tx, sync) = bridge(Some(stop.clone()));
+        stop.lock();
+        let status = run_sync(vault.clone(), true, &sync).unwrap();
+        // no connection ran, not even one that reports a problem
+        assert_eq!(status, "0 Verbindung(en) abgerufen, 0 neue Umsätze.");
+        assert_eq!(logged(), before);
+        // the next run, with its own signal, fetches again
+        let (_tx, sync) = bridge(Some(stop::Stop::default()));
+        let status = run_sync(vault.clone(), true, &sync).unwrap();
+        assert_ne!(status, "0 Verbindung(en) abgerufen, 0 neue Umsätze.");
+    }
+
+    /// A bridge without a window, with "Abbrechen" already clicked once.
+    fn bridge_with_a_click() -> (Sender<Option<String>>, DialogBridge) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(None).unwrap();
+        let bridge = DialogBridge {
+            win: Default::default(),
+            replies: Arc::new(Mutex::new(rx)),
+            on_screen: Arc::default(),
+            order: None,
+            stop: None,
+            sync_prompt: Arc::default(),
+        };
+        (tx, bridge)
     }
 
     /// #4048, through the real core: cancelled at the login nothing was sent; given up while
@@ -4460,36 +4782,6 @@ mod tests {
         assert!(result.unwrap().starts_with("Überweisung gesendet"));
     }
 
-    /// Longest a test waits for another thread before it fails.
-    const SOON: Duration = Duration::from_secs(10);
-
-    /// Runs `ask` on its own thread. The first channel reports each prompt it shows, the second
-    /// its result.
-    fn on_thread<T: Send + 'static>(
-        ask: impl FnOnce() -> T + Send + 'static,
-    ) -> (Receiver<()>, Receiver<T>) {
-        let (shown, prompts) = std::sync::mpsc::channel();
-        let (done, result) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            PROMPT_SHOWN.set(Some(shown));
-            let _ = done.send(ask());
-        });
-        (prompts, result)
-    }
-
-    /// #4048: a worker that ends closes its own dialog, not one another worker has shown since.
-    #[test]
-    fn hiding_leaves_another_workers_dialog_open() {
-        let on_screen = OnScreen::default();
-        let me = std::thread::current().id();
-        assert!(may_close(&on_screen, me));
-        *on_screen.lock().unwrap() = Some(me);
-        assert!(may_close(&on_screen, me));
-        let other = std::thread::spawn(|| std::thread::current().id());
-        *on_screen.lock().unwrap() = Some(other.join().unwrap());
-        assert!(!may_close(&on_screen, me));
-    }
-
     /// #4048: the lock ends a prompt that already waits, even when its "cancel" was drained.
     #[test]
     fn a_locked_order_stops_waiting_for_an_answer() {
@@ -4500,6 +4792,8 @@ mod tests {
             replies: Arc::new(Mutex::new(rx)),
             on_screen: Arc::default(),
             order: None,
+            stop: None,
+            sync_prompt: Arc::default(),
         };
         let mut orders = order_guard::Orders::default();
         let bridge = shared.for_order(&orders.begin(true).unwrap());
@@ -4524,6 +4818,8 @@ mod tests {
             replies: Arc::new(Mutex::new(rx)),
             on_screen: Arc::default(),
             order: None,
+            stop: None,
+            sync_prompt: Arc::default(),
         };
         let payment = sync.for_order(&order_guard::Locked::default());
         let pin = |b: DialogBridge| on_thread(move || b.ask_secret("Testbank"));
@@ -4687,11 +4983,16 @@ mod tests {
         let db = TempDb::new("unreadable-export");
         let vault = Vault::open(db.path_string(), vec![5; 32]).unwrap();
         let missing = db.0.with_extension("missing");
-        let error = read_export_logged(&vault, 1, &missing).unwrap_err();
+        let stop = stop::Stop::default();
+        let error = read_export_logged(&vault, 1, &missing, &stop).unwrap_err();
         let log = vault.list_sync_log(Default::default()).unwrap();
         assert_eq!(log.len(), 1);
         assert_eq!(log[0].outcome, SyncLogOutcome::Error);
         assert_eq!(log[0].message, error);
+        // locked: not even the log is written (#3992)
+        stop.lock();
+        read_export_logged(&vault, 1, &missing, &stop).unwrap_err();
+        assert_eq!(vault.list_sync_log(Default::default()).unwrap().len(), 1);
     }
 
     #[test]

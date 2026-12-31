@@ -13,6 +13,7 @@ allowlist = {
     "consorsbank_archive",  # Dokumentquelle neben FinTS (#1024), kein eigener Konnektor
     "ing_postbox",  # Post-Box-Quelle neben FinTS (#1465), kein eigener Konnektor
     "norisbank_postbox",  # Postfach-Downloads neben FinTS (#2379), kein eigener Konnektor
+    "c24_postbox",  # Kontoauszüge aus dem C24 Web-Banking neben Enable Banking, kein eigener Konnektor
     "capabilities_export",  # Export von Bank-Faehigkeiten fuer GitHub-Issues, kein eigener Konnektor
     "sparkasse_postfach",  # e-Postfach-Fallback neben FinTS (#2633), kein eigener Konnektor
     "depot_split",  # Trennung von Verrechnungskonto und Depot beim Speichern (#2997), kein eigener Konnektor
@@ -67,6 +68,7 @@ STORES = re.compile(r"RemoteDocument\s*\{|insert_doc\(|store_statement_pdf\(")
 # Document sources next to a connector that have no `ConnectorKind` of their own:
 # module -> the BANK_MATRIX row that stands for what they store.
 DOCUMENT_SOURCE = {
+    "c24_postbox": "C24 (Web-Banking, inoffiziell)",  # statements next to a C24 Enable Banking login
     "consorsbank_archive": "Consorsbank (Online-Archiv, inoffiziell)",  # its row has kind: None
     "ing_postbox": "ING (Post-Box, inoffiziell)",  # Post-Box next to an ING FinTS login (#1465)
     "norisbank_postbox": "norisbank (Postfach, inoffiziell)",  # Postfach next to a norisbank FinTS login (#2379)

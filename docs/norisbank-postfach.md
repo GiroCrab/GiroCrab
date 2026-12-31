@@ -26,8 +26,8 @@ Die Bank nennt einen Auszug `Kontoauszug_<Konto>EUR_<JJJJ-MM-TT>_KK_<…>.pdf`.
 
 1. `<Konto>` (IBAN oder Kontonummer) wählt das Konto des Zugangs.
 2. Sonst die IBAN eines Kontos des Zugangs im PDF-Text.
-3. Sonst das einzige Girokonto des Zugangs.
-4. Sonst bleibt das Dokument ohne Konto und lässt sich von Hand zuordnen.
+3. Sonst bleibt das Dokument ohne Konto (auch bei nur einem Girokonto, #4112) und lässt sich
+   von Hand zuordnen.
 
 Passt eine Regel auf mehrere Konten (z. B. zwei IBANs im Text), bleibt das Dokument ohne Konto, statt der
 nächsten Regel zu folgen.
