@@ -322,6 +322,8 @@ mod tests {
              INSERT INTO other.bank_balance_observations VALUES (1, 100, '2026-12-24', 4200, 'EUR');",
         ).unwrap();
         db.execute_batch(SCHEMA).unwrap();
+        db.execute_batch("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT)")
+            .unwrap();
         assert_eq!(merge_attached(&db, &HashMap::from([(1, 1)])).unwrap(), 1);
         let (cents, date, unknown): (i64, String, bool) = db
             .query_row(

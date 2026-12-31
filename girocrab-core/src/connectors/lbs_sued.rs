@@ -300,9 +300,9 @@ fn parse_bookings(
             let date_like = {
                 let t = first.trim();
                 let digits = t.chars().filter(|c| c.is_ascii_digit()).count();
-                digits >= 6 && t.chars().all(|c| {
-                    c.is_ascii_digit() || matches!(c, '.' | '/' | '-' | ' ')
-                })
+                digits >= 6
+                    && t.chars()
+                        .all(|c| c.is_ascii_digit() || matches!(c, '.' | '/' | '-' | ' '))
             };
             // A date fragment in any cell (not just the first) means a booking row whose
             // date moved; skipping it would silently drop bookings.
