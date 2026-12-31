@@ -164,22 +164,48 @@ impl Vault {
         Ok((changed, tagged))
     }
 
-    /// The rules after a fetch (#2957): they categorise and tag the bookings in `new`, and the
+    /// The rules after a step that brings bookings, such as a fetch, an import or a booking
+    /// entered by hand (#2957): they categorise and tag the bookings in `new`, and the
     /// loans' expressions link only those. A booking stored before changes only when a
     /// counter-booking rule pairs it or takes its pair back (#3510): the other side of a transfer
-    /// may arrive days later. It is then filed as a full run would. Returns the number of
-    /// bookings whose category changed.
+    /// may arrive days later. It is then filed as a full run would, unless the user removed its
+    /// category. Returns the number of bookings whose category changed.
     pub(crate) fn apply_rules_to_new(conn: &Connection, new: &HashSet<i64>) -> CoreResult<u32> {
+        Self::apply_rules_to_changed(conn, new, new)
+    }
+
+    /// `apply_rules_to_new` when stored bookings changed as well: tags and the loans' expressions
+    /// look at all of `ids`, categories only at `open`, the ones `without_cleared` leaves.
+    pub(crate) fn apply_rules_to_changed(
+        conn: &Connection,
+        ids: &HashSet<i64>,
+        open: &HashSet<i64>,
+    ) -> CoreResult<u32> {
         let set = Self::rule_set(conn, RuleScope::new(true, None))?;
-        let mut ids = new.clone();
-        ids.extend(set.counter_bookings());
-        let changed = Self::categorise_by_rules(conn, &set, true, Some(&ids))?;
-        let to_tag = new.union(&changed).copied().collect();
+        let mut to_categorise = Self::without_cleared(conn, &set.counter_bookings().collect())?;
+        to_categorise.extend(open);
+        let changed = Self::categorise_by_rules(conn, &set, true, Some(&to_categorise))?;
+        let to_tag = ids.union(&changed).copied().collect();
         crate::tags::tag_by_rules(conn, &set, false, Some(&to_tag))?;
-        crate::loans::apply_loan_rules_to(conn, new)?;
+        crate::loans::apply_loan_rules_to(conn, ids)?;
         // balance = opening + bookings since, also when bookings only went (#212)
         crate::opening_balance::refresh_all(conn)?;
         Ok(changed.len() as u32)
+    }
+
+    /// `ids` without the bookings whose category the user removed: rules only count
+    /// `category_ms` up by one, a time in it is an edit.
+    pub(crate) fn without_cleared(
+        conn: &Connection,
+        ids: &HashSet<i64>,
+    ) -> CoreResult<HashSet<i64>> {
+        Ok(conn
+            .prepare_cached(
+                "SELECT id FROM transactions WHERE id IN (SELECT value FROM json_each(?1))
+                    AND NOT (category_source = 'none' AND category_ms > 1000000000)",
+            )?
+            .query_map([serde_json::to_string(ids)?], |r| r.get(0))?
+            .collect::<Result<_, _>>()?)
     }
 
     /// The category the rules would give booking `id`, for a split preview; writes nothing. `None`
@@ -699,6 +725,9 @@ impl Vault {
         Ok(changed.len() as u32)
     }
 }
+
+#[cfg(test)]
+mod new_booking_rule_tests;
 
 #[cfg(test)]
 mod expression_rule_tests {

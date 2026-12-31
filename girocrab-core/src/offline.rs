@@ -16,6 +16,8 @@
 
 pub(crate) mod loan_payments;
 
+use std::collections::HashSet;
+
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::connectors::group_for;
@@ -47,7 +49,7 @@ pub struct ManualBookingSetup {
     pub amount_cents: i64,
     pub counterparty: String,
     pub purpose: String,
-    /// `None` = uncategorised (the rules may still pick one).
+    /// `None` = uncategorised (the rules may still pick one for a new booking).
     pub category_id: Option<i64>,
     pub note: String,
 }
@@ -185,7 +187,9 @@ pub(crate) fn insert_booking(
                                   counterparty, purpose, category_id, category_source, note, checked,
                                   category_ms, note_ms, checked_ms, text_ms)
          VALUES (?1, ?2, ?3, ?3, ?4, ?5, ?6, ?7, ?8,
-                 CASE WHEN ?8 IS NULL THEN 'none' ELSE 'manual' END, ?9, 1, ?10, ?10, ?10, ?10)",
+                 -- without a category no stamp: a time there would mean the user removed it
+                 CASE WHEN ?8 IS NULL THEN 'none' ELSE 'manual' END, ?9, 1,
+                 CASE WHEN ?8 IS NULL THEN 0 ELSE ?10 END, ?10, ?10, ?10)",
         params![
             account_id,
             external_id,
@@ -274,9 +278,16 @@ pub(crate) fn create_in(
     Ok(id)
 }
 
-/// Recomputes the account balance and lets the rules categorise what is new.
-fn finish(conn: &Connection, account_id: i64) -> CoreResult<()> {
-    Vault::apply_rules_inner(conn, true)?;
+/// Lets the rules look at the bookings in `ids`, for a category only at `open` (#2957), and
+/// recomputes the loans and the account balance. Also without any: a counter-booking rule may
+/// have to give the other side back.
+fn finish(
+    conn: &Connection,
+    account_id: i64,
+    ids: &HashSet<i64>,
+    open: &HashSet<i64>,
+) -> CoreResult<()> {
+    Vault::apply_rules_to_changed(conn, ids, open)?;
     crate::opening_balance::refresh(conn, account_id)
 }
 
@@ -492,6 +503,13 @@ impl Vault {
         }
         // a category chosen together with the parts (#1662)
         crate::planning::enforce_split_rules_for(&tx, id)?;
+        // rules can match amounts: they look at the booking again (the sync merge takes the result
+        // along); a category set or removed by hand and splits stay
+        let for_rules: HashSet<i64> = (booking_id.is_none() || amount_changed)
+            .then_some(id)
+            .into_iter()
+            .collect();
+        let open = Vault::without_cleared(&tx, &for_rules)?;
         // amount and parts sync as one unit (`splits_ms`), the date on its own (`date_ms`);
         // devices book interest themselves, so a corrected credit needs `amount_ms` to win
         if amount_changed {
@@ -502,8 +520,6 @@ impl Vault {
                   WHERE id = ?1",
                 [id],
             )?;
-            // rules can match amounts: a rule-assigned category is evaluated again by `finish`
-            // (the sync merge takes the result along); manual categories and splits stay
             tx.execute(
                 "UPDATE transactions SET category_id = NULL, rule_id = NULL, category_source = 'none'
                   WHERE id = ?1 AND category_source = 'rule'
@@ -517,7 +533,16 @@ impl Vault {
                 [id],
             )?;
         }
-        finish(&tx, account_id)?;
+        finish(&tx, account_id, &for_rules, &open)?;
+        if open.contains(&id) {
+            // No rule fits the new amount. A time left by an applied rule would say the user removed
+            // the category. The merge needs none: a rule result there goes with its amount.
+            tx.execute(
+                "UPDATE transactions SET category_ms = 0
+                  WHERE id = ?1 AND category_source = 'none' AND category_ms > 1000000000",
+                [id],
+            )?;
+        }
         tx.commit()?;
         Ok(id)
     }
