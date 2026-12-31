@@ -1452,7 +1452,9 @@ extension AppModel {
         // the batch: done, it syncs this login and goes on; cancelled, it skips it.
         if let ce = error as? CoreError, case .BrowserLoginRequired(let m) = ce,
            let conn = connections.first(where: { $0.id == syncingConnectionIDBeforeError }) {
-            guard strictAccountSyncConnectionID != conn.id else {
+            // A portal window fetches the whole login. Trade Republic's only brings a new session: the
+            // fetch after it keeps to the account (#4497).
+            guard strictAccountSyncConnectionID != conn.id || conn.connector == .tradeRepublic else {
                 refuseScopedSync()
                 return
             }
