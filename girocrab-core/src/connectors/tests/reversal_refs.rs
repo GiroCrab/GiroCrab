@@ -1316,3 +1316,14 @@ fn a_date_stamp_is_no_day_of_the_bank() {
         assert_eq!(crate::dates::bank_day_ms(other), None);
     }
 }
+
+/// What the bank sends instead of a day is none, whatever the connector says.
+#[test]
+fn an_unreadable_date_is_no_day_of_the_bank() {
+    let mut b = on("03-20", 10_000);
+    assert_eq!(b.bank_day(), Some(b.booking_date.as_str()));
+    for unreadable in ["offen", "0000-00-00", "2026-02-30", ""] {
+        b.booking_date = unreadable.into();
+        assert_eq!(b.bank_day(), None, "{unreadable}");
+    }
+}
