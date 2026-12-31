@@ -27022,6 +27022,7 @@
       }
     },
     "Keine Ausgaben im Zeitraum" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -27197,6 +27198,7 @@
       }
     },
     "Keine Einnahmen im Zeitraum" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -45452,6 +45454,7 @@
       }
     },
     "Was hier nicht mitzählt" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
