@@ -65,7 +65,7 @@ final class TagFilterTests: XCTestCase {
         for t in model.tags {
             model.tagFilter = BookingTagFilter(tagIDs: [t.id])
             XCTAssertEqual(Int(totals[t.id]?.bookingCount ?? 0), model.bookingCountLabel, t.name)
-            XCTAssertEqual(totals[t.id]?.sumCents ?? 0, model.bookings.reduce(0) { $0 + $1.amountCents }, t.name)
+            XCTAssertEqual(totals[t.id]?.amounts.first?.cents ?? 0, model.bookings.reduce(0) { $0 + $1.amountCents }, t.name)
         }
         model.tagFilter = BookingTagFilter(untagged: true)
         XCTAssertEqual(Int(totals[nil]?.bookingCount ?? 0), model.bookingCountLabel)

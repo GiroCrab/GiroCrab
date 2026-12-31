@@ -121,10 +121,11 @@ extension AppModel {
     /// Bookings and sum per tag (`tagID` nil = untagged) for the list's current filter without its
     /// tag choice: what ticking each tag would show. An aggregate over the whole filter (~80 ms on
     /// 31k bookings), so off the main thread; nil when the vault is locked or was swapped.
-    func loadTagTotals() async -> [Int64?: TagTotal]? {
+    func loadTagTotals() async -> [Int64?: TagChoiceTotal]? {
         let filter = currentFilter
+        let listed = sumCurrency(forAccounts: filter.accountIds), lead = flowCurrency(forAccounts: filter.accountIds)
         guard let rows = try? await vaultOffMain({ try $0.tagTotals(filter: filter) }) else { return nil }
-        return Dictionary(rows.map { ($0.tagId, $0) }, uniquingKeysWith: { a, _ in a })
+        return Dictionary(rows.map { ($0.tagId, TagChoiceTotal($0, listed: listed, lead: lead)) }, uniquingKeysWith: { a, _ in a })
     }
 
     /// „Tags verwalten“: the tag's bookings per account, most first (off the main thread).

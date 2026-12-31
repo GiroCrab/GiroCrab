@@ -132,6 +132,22 @@ final class SidebarTagsTests: XCTestCase {
         XCTAssertEqual(model.page?.netOtherCurrencies.map(\.cents), [-12_34])
     }
 
+    /// A zero in euros beside the dollars would read as „nothing spent“.
+    func testTheTagChoiceNamesNoZeroBesideARealAmount() async throws {
+        let model = demo()
+        let vault = try XCTUnwrap(model.vault), trip = try vault.createTag(name: "Reise", colorHex: "").id
+        let dollars = try vault.createOfflineAccount(name: "Dollar", kind: .cash, currency: "USD", openingCents: 0)
+        let booking = try vault.saveManualBooking(accountId: dollars, bookingId: nil, setup: setup(-40_00))
+        try vault.setBookingTags(bookingId: booking, tagIds: [trip])
+        model.offlineStore.accountIDs.insert(dollars)
+        model.reloadAccounts()
+        let total = await model.loadTagTotals()
+        XCTAssertEqual(total?[trip]?.amounts, [CurrencyAmount(currency: "USD", cents: -40_00)])
+
+        let nothing = TagTotal(tagId: trip, bookingCount: 2, sumCents: 0, netCents: 0, netOtherCurrencies: [], otherCurrencies: [])
+        XCTAssertEqual(TagChoiceTotal(nothing, listed: "CHF", lead: "EUR").amounts, [CurrencyAmount(currency: "EUR", cents: 0)])
+    }
+
     /// The list of a loan in francs shows the rates another account pays: the sum is in francs, the euros stand beside it.
     func testALoanInAnotherCurrencyNamesTheRatesInEuros() async throws {
         let model = demo()
@@ -162,10 +178,14 @@ final class SidebarTagsTests: XCTestCase {
         XCTAssertEqual(model.balanceCurrency, "CHF")
         XCTAssertEqual(model.bookingBandFigure?.value, Money.format(-300_00, currency: "CHF"))
         // the choice of tags names the euros first, both sums stay the same
-        let choice = row.leading(with: "EUR", insteadOf: "CHF")
-        XCTAssertEqual(choice.netCents, -500_00)
-        XCTAssertEqual(choice.netOtherCurrencies, [CurrencyAmount(currency: "CHF", cents: -300_00)])
-        XCTAssertEqual(row.leading(with: "CHF", insteadOf: "CHF"), row)
+        let (euros, inFrancs) = (CurrencyAmount(currency: "EUR", cents: -500_00), CurrencyAmount(currency: "CHF", cents: -300_00))
+        let choice = await model.loadTagTotals()
+        XCTAssertEqual(choice?[trip]?.amounts, [euros, inFrancs])
+        // without rates in euros the francs stand alone
+        let inEuros = try XCTUnwrap(model.bookings.first { $0.accountId == cash.id }).id
+        try vault.setBookingTags(bookingId: inEuros, tagIds: [])
+        let left = await model.loadTagTotals()
+        XCTAssertEqual(left?[trip]?.amounts, [inFrancs])
     }
 
     /// Two vaults can use the same ids for different tags.
