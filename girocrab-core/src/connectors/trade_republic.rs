@@ -1809,6 +1809,18 @@ impl Default for TradeRepublicConnector {
     }
 }
 
+/// Opening the connection has no limit of its own: a fetch that hangs there would never end, and
+/// no order could start beside it.
+const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+async fn in_time<T>(what: &str, answer: impl Future<Output = T>) -> CoreResult<T> {
+    tokio::time::timeout(CONNECT_TIMEOUT, answer)
+        .await
+        .map_err(|_| CoreError::Network {
+            message: trf("Trade Republic hat auf „{0}“ nicht geantwortet.", &[&what]),
+        })
+}
+
 #[async_trait]
 impl BankConnector for TradeRepublicConnector {
     async fn begin(&mut self, ctx: &ConnectContext) -> CoreResult<Phase> {
@@ -1976,7 +1988,13 @@ impl BankConnector for TradeRepublicConnector {
             h.insert("Origin", HeaderValue::from_static(APP_ORIGIN));
             h.insert("User-Agent", HeaderValue::from_static(BROWSER_UA));
         }
-        let (mut ws, _) = tokio_tungstenite::connect_async_tls_with_config(req, None, false, super::http::ws_connector()?).await.map_err(|e| {
+        let connect = tokio_tungstenite::connect_async_tls_with_config(
+            req,
+            None,
+            false,
+            super::http::ws_connector()?,
+        );
+        let (mut ws, _) = in_time("WebSocket", connect).await?.map_err(|e| {
             let detail = match &e {
                 tokio_tungstenite::tungstenite::Error::Http(resp) => format!(
                     "HTTP {} {}",
@@ -4090,6 +4108,16 @@ mod tests {
         let names = std::collections::HashMap::new();
         let holdings = fetch_portfolio(&mut ws, &mut sub_id, "", &names).await;
         (holdings, ws.sent)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_that_never_opens_ends_with_an_error() {
+        let start = tokio::time::Instant::now();
+        let hangs = std::future::pending::<()>();
+        let error = in_time("WebSocket", hangs).await.unwrap_err();
+        assert!(matches!(error, CoreError::Network { .. }), "{error}");
+        assert_eq!(start.elapsed().as_secs(), 30);
+        assert_eq!(in_time("WebSocket", async { 7 }).await.unwrap(), 7);
     }
 
     #[tokio::test(start_paused = true)]
