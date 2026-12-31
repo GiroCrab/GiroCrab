@@ -31,7 +31,9 @@ Gemeinsame Adapter teilen sich ihre Maintainer. Tester werden pro Zugangsweg gez
 | bunq | Offizielle API | `bunq` | 0 | 0 | Maintainer, Tester |
 | BW-Bank Kreditkarte (Kartenservice online) | Direkt-API (inoffiziell) | `bwbank` | 0 | 0 | Maintainer, Tester |
 | C24 | PSD2 (Enable Banking) | `matrix:C24` | 0 | 0 | Maintainer, Tester |
+| C24 (Web-Banking, inoffiziell) | Direkt-API (inoffiziell) | `matrix:C24 (Web-Banking, inoffiziell)` | 0 | 0 | Maintainer, Tester |
 | comdirect | Offizielle API | `comdirect` | 0 | 0 | Maintainer, Tester |
+| Commerzbank Firmenkartenportal (Business/Corporate Card) | Browser-Portal (inoffiziell) | `commerzbankcards` | 0 | 0 | Maintainer, Tester |
 | Consorsbank | FinTS 3.0 | `matrix:Consorsbank` | 0 | 0 | Maintainer, Tester |
 | Consorsbank (Online-Archiv, inoffiziell) | Direkt-API (inoffiziell) | `matrix:Consorsbank (Online-Archiv, inoffiziell)` | 0 | 0 | Maintainer, Tester |
 | DAB BNP Paribas | Browser-Portal (inoffiziell) | `dab` | 0 | 0 | Maintainer, Tester |

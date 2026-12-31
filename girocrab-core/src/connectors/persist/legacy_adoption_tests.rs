@@ -226,6 +226,19 @@ fn a_custom_name_of_a_taken_over_row_stays() {
     assert_eq!(live_name(&conn), "Mein Abo");
 }
 
+/// The user edited the text and left (or restored) the ordinary name: it stays, as in later fetches.
+#[test]
+fn the_ordinary_name_of_a_row_the_user_edited_stays() {
+    let (_dir, v, account) = vault_with_imported_row();
+    let sql = "UPDATE transactions SET external_id = 'fints-1' RETURNING id";
+    let id: i64 = v.db().unwrap().query_row(sql, [], |r| r.get(0)).unwrap();
+    v.update_transaction_text(id, "Zahlungsdienst GmbH".into(), "Mein Abo".into())
+        .unwrap();
+    let conn = v.db().unwrap();
+    rename_taken_over(&conn, account, &taken_over("fints-1")).unwrap();
+    assert_eq!(live_name(&conn), "Zahlungsdienst GmbH");
+}
+
 #[test]
 fn legacy_row_under_the_original_name_wins_over_one_under_the_displayed_name() {
     let (_dir, v, account) = vault_with_imported_row();

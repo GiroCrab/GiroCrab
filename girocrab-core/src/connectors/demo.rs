@@ -144,6 +144,7 @@ impl BankConnector for DemoConnector {
             | ConnectorKind::AxaShareplan
             | ConnectorKind::UnionInvestment
             | ConnectorKind::AirPlus
+            | ConnectorKind::CommerzbankCards
             | ConnectorKind::BerghausCie
             | ConnectorKind::Raisin
             | ConnectorKind::SchwaebischHall

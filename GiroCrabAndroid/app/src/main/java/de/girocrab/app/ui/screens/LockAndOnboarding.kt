@@ -17,9 +17,12 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.compositeOver
+import de.girocrab.app.model.RestoreQuestion
 import de.girocrab.app.ui.theme.GiroColors
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalance
@@ -87,6 +90,7 @@ fun BiometricLockScreen(
     onImportRequest: (() -> Unit)? = null,
     onSetupRequest: (() -> Unit)? = null,
     onKeyRestoreRequest: (() -> Unit)? = null,
+    onEnrollBiometrics: (() -> Unit)? = null,
 ) {
     var previewHint by remember { mutableStateOf<String?>(null) }
 
@@ -122,7 +126,7 @@ fun BiometricLockScreen(
             Spacer(Modifier.height(8.dp))
             Text(
                 when {
-                    setupMode -> "Auf diesem Gerät liegt noch kein Tresor. Lege ihn mit deiner Gerätesperre an — oder spiele eine Sicherung vom Desktop ein."
+                    setupMode -> "Auf diesem Gerät liegt noch kein Tresor. Lege ihn an und schütze ihn mit Fingerabdruck oder Gesicht — oder spiele eine Sicherung vom Desktop ein."
                     previewMode -> "Vorschau des Sperrbildschirms – in der Demo bleiben alle Daten unberührt."
                     else -> "Entsperre mit Fingerabdruck oder Gesicht."
                 },
@@ -133,6 +137,10 @@ fun BiometricLockScreen(
             (previewHint ?: message)?.let {
                 Spacer(Modifier.height(12.dp))
                 Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
+            }
+            if (!previewMode && onEnrollBiometrics != null) {
+                Spacer(Modifier.height(4.dp))
+                TextButton(onClick = onEnrollBiometrics) { Text("Einstellungen öffnen") }
             }
             Spacer(Modifier.height(28.dp))
             if (setupMode && onSetupRequest != null) {
@@ -395,6 +403,24 @@ fun ImportPasswordDialog(
             TextButton(onClick = { onSubmit(password) }, enabled = password.isNotEmpty()) {
                 Text("Einspielen")
             }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Abbrechen") } },
+    )
+}
+
+/** Before a backup replaces the user's data: what goes, as the core reports it (#4049). */
+@Composable
+fun RestoreQuestionDialog(
+    question: RestoreQuestion,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Tresor ersetzen?") },
+        text = { Text(question.text, Modifier.verticalScroll(rememberScrollState())) },
+        confirmButton = {
+            TextButton(onClick = onConfirm) { Text("Ersetzen", color = MaterialTheme.colorScheme.error) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Abbrechen") } },
     )

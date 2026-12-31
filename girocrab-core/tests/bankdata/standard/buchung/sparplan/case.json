@@ -1,0 +1,53 @@
+{
+  "connector": "fints",
+  "description": "Standardfall Sparplan (#3042, Anwendungsfall „Sparplan (ETF, Aktie) und Einzelkauf im Depot“): drei Abbuchungen vom Verrechnungskonto per camt. Der ETF steht als Gegenpartei da, beim Aktien-Sparplan und beim Einzelkauf steht dort die Bank. Erwartet: Alle drei zählen als Investment, nicht als Konsum. Nur der ETF-Sparplan bekommt über die Startregel eine Kategorie; die beiden anderen erkennt GiroCrab ohne Kategorie an „Sparplan“ und „Wertpapierabrechnung“ (heutiges Verhalten, siehe #3732). Keine echten Daten.",
+  "fetches": [
+    {
+      "accounts": [
+        {
+          "external_ref": "ACC",
+          "name": "Verrechnungskonto",
+          "currency": "EUR",
+          "kind": "checking",
+          "balance_cents": 50000,
+          "balance_date": "2026-12-10"
+        }
+      ],
+      "transactions": [
+        {
+          "account_ref": "ACC",
+          "external_id": "camt:SP-1",
+          "booking_date": "2026-12-01",
+          "value_date": "2026-12-03",
+          "amount_cents": -10000,
+          "currency": "EUR",
+          "counterparty": "iShares Core MSCI World UCITS ETF",
+          "purpose": "Sparplan 12/2026 ISIN IE00B4L5Y983",
+          "booking_text": "WERTPAPIERE"
+        },
+        {
+          "account_ref": "ACC",
+          "external_id": "camt:SP-2",
+          "booking_date": "2026-12-02",
+          "value_date": "2026-12-04",
+          "amount_cents": -5000,
+          "currency": "EUR",
+          "counterparty": "Musterbank AG",
+          "purpose": "Sparplan 12/2026 Siemens AG ISIN DE0007236101",
+          "booking_text": "WERTPAPIERE"
+        },
+        {
+          "account_ref": "ACC",
+          "external_id": "camt:SP-3",
+          "booking_date": "2026-12-09",
+          "value_date": "2026-12-11",
+          "amount_cents": -60000,
+          "currency": "EUR",
+          "counterparty": "Musterbank AG",
+          "purpose": "Wertpapierabrechnung Kauf 3 Stück Siemens AG ISIN DE0007236101",
+          "booking_text": "WERTPAPIERE"
+        }
+      ]
+    }
+  ]
+}

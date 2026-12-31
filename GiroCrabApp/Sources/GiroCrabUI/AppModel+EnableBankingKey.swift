@@ -7,9 +7,9 @@ extension AppModel {
     nonisolated static let enableBankingKeySettings: Set<String> = ["enablebanking.application_id", "enablebanking.private_key_pem"]
 
     /// Only with the opt-in "Tresor-Schlüssel über iCloud-Schlüsselbund", and
-    /// never for the demo vault.
+    /// never for the demo vault or in a demo or development run.
     private var sharesEnableBankingKey: Bool {
-        VaultKeyManager.shared.syncViaICloudKeychain && !demoActive && vault != nil
+        VaultKeyManager.shared.syncViaICloudKeychain && !VaultKeyManager.keychainBypassed && !demoActive && vault != nil
     }
 
     private func vaultEnableBankingApp() -> EnableBankingApp? {
@@ -22,6 +22,7 @@ extension AppModel {
     /// After the own vault opened: take over an application another device
     /// shared, or share the one set up here.
     func reconcileEnableBankingKey() {
+        enableBankingSyncKeys = [:]  // another vault can have other ids
         guard sharesEnableBankingKey, let vault else {
             enableBankingKeyLog.info("open: not shared (opt-in \(VaultKeyManager.shared.syncViaICloudKeychain, privacy: .public), demo \(self.demoActive, privacy: .public))")
             return

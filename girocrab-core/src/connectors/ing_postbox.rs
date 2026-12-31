@@ -1529,7 +1529,8 @@ impl PostboxSource for IngPostbox {
     }
 
     /// The account whose IBAN or number is in the row (or else in the PDF
-    /// text); securities documents go to the depot, or the login's only one.
+    /// text); securities documents go to the depot named there. Without a unique
+    /// match the document stays without an account (#4112).
     fn assign<'a>(
         &self,
         doc: &RemoteDocument,
@@ -1549,8 +1550,8 @@ impl PostboxSource for IngPostbox {
             doc.title.clone()
         };
         // a row naming several depots is ambiguous, one naming no known depot but another
-        // number belongs to a depot GiroCrab does not have: neither the PDF text nor the
-        // only-depot rule may then pick an account (least of all the clearing account)
+        // number belongs to a depot GiroCrab does not have: the PDF text may then not pick an
+        // account (least of all the clearing account)
         let mut pdf = None;
         if securities {
             match named_depots(row, accounts).as_slice() {
@@ -1559,7 +1560,7 @@ impl PostboxSource for IngPostbox {
                 [] if names_unknown_account(row, accounts) => return None,
                 [] => {}
             }
-            // the PDF decides before the only-depot rule, by the same measure
+            // else the PDF decides, by the same measure
             let text = pdf.insert(crate::documents::extract_pdf_text(&doc.bytes));
             match named_depots(text, accounts).as_slice() {
                 [depot] => return Some(depot),
@@ -1568,12 +1569,10 @@ impl PostboxSource for IngPostbox {
                 [] => {}
             }
         }
-        assign_account(&title, row, accounts)
-            .or_else(|| {
-                let pdf = pdf.unwrap_or_else(|| crate::documents::extract_pdf_text(&doc.bytes));
-                assign_account(&title, &pdf, accounts)
-            })
-            .or_else(|| only_depot(securities, accounts))
+        assign_account(&title, row, accounts).or_else(|| {
+            let pdf = pdf.unwrap_or_else(|| crate::documents::extract_pdf_text(&doc.bytes));
+            assign_account(&title, &pdf, accounts)
+        })
     }
 }
 
@@ -1596,21 +1595,6 @@ fn names_a_depot_number(text: &str) -> bool {
         .expect("valid regex")
     });
     DEPOT.is_match(text)
-}
-
-/// The login's only depot, for a securities document that names no account.
-fn only_depot<'a>(securities: bool, accounts: &[&'a RemoteAccount]) -> Option<&'a RemoteAccount> {
-    if !securities {
-        return None;
-    }
-    let mut depots = accounts
-        .iter()
-        .copied()
-        .filter(|a| a.kind == AccountKind::Brokerage);
-    match (depots.next(), depots.next()) {
-        (Some(only), None) => Some(only),
-        _ => None,
-    }
 }
 
 #[cfg(test)]

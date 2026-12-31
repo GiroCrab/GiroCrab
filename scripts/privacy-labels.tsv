@@ -1,11 +1,11 @@
-8	GiroCrabApp/Sources/GiroCrabUI/BookingDetailView.swift
+7	GiroCrabApp/Sources/GiroCrabUI/BookingDetailView.swift
 2	GiroCrabApp/Sources/GiroCrabUI/CommandPalette.swift
 2	GiroCrabApp/Sources/GiroCrabUI/CryptoHoldingsUI.swift
 2	GiroCrabApp/Sources/GiroCrabUI/DepotActivitiesView.swift
 1	GiroCrabApp/Sources/GiroCrabUI/DepotPlansHeader.swift
 1	GiroCrabApp/Sources/GiroCrabUI/DepotPositionsTable.swift
 1	GiroCrabApp/Sources/GiroCrabUI/ExternalAccessSettings.swift
-3	GiroCrabApp/Sources/GiroCrabUI/InvestmentDashboardView.swift
+2	GiroCrabApp/Sources/GiroCrabUI/InvestmentDashboardView.swift
 2	GiroCrabApp/Sources/GiroCrabUI/MoneyMoneyDatabaseImportView.swift
 1	GiroCrabApp/Sources/GiroCrabUI/MoneyMoneyImportSheet.swift
 1	GiroCrabApp/Sources/GiroCrabUI/OfflineAccountsUI.swift

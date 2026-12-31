@@ -11,6 +11,7 @@ struct BookingRowText: View {
     let wraps: Bool
     let onSingleClick: (() -> Void)?
     @Environment(\.onSelectedBookingRow) private var onSelection
+    @Environment(\.onPendingRow) private var onPendingRow
     @Environment(\.listSelectionPalette) private var palette
 
     #if os(macOS)
@@ -30,7 +31,7 @@ struct BookingRowText: View {
     private var weight: Font.Weight? { prominent ? .semibold : nil }
     private var color: Color {
         if onSelection { return prominent ? palette.primary : palette.secondary }
-        return prominent ? Theme.text : Theme.secondary
+        return prominent || onPendingRow ? Theme.text : Theme.secondary
     }
 
     var body: some View {
@@ -67,7 +68,7 @@ struct BookingRowText: View {
     }
 }
 
-/// Text and symbols in a booking row follow the same selection as its background.
+/// Text and symbols in a booking row follow the same selection as its background, and the ink of a pending row.
 struct RowText: ShapeStyle {
     let spec: ThemeShade
     var prominent = false
@@ -78,7 +79,7 @@ struct RowText: ShapeStyle {
     static let tertiary = RowText(spec: Theme.tertiarySpec)
 
     func resolve(in environment: EnvironmentValues) -> Color {
-        guard environment.onSelectedBookingRow else { return spec.color }
+        guard environment.onSelectedBookingRow else { return environment.onPendingRow ? Theme.text : spec.color }
         let palette = environment.listSelectionPalette
         return prominent ? palette.primary : palette.secondary
     }
@@ -248,14 +249,17 @@ private struct BookingRowClickRects: PreferenceKey {
 struct BookingRowClicks: ViewModifier {
     let selectRow: (NSEvent.ModifierFlags) -> Void
     let openNote: () -> Void
+    /// Expanded details cover most of the row: the note shortcut then works on labels too.
+    var opensNoteOnLabels = false
     @State private var regions: [BookingRowClickRect] = []
 
     static func selectsRow(at point: CGPoint, regions: [BookingRowClickRect], textClick: Bool) -> Bool {
         !textClick && !regions.contains { $0.region == .control && $0.bounds.contains(point) }
     }
 
-    static func opensNote(at point: CGPoint, regions: [BookingRowClickRect], textClick: Bool) -> Bool {
-        !textClick && !regions.contains { $0.bounds.contains(point) }
+    static func opensNote(at point: CGPoint, regions: [BookingRowClickRect], textClick: Bool,
+                          onLabels: Bool = false) -> Bool {
+        !textClick && !regions.contains { (!onLabels || $0.region == .control) && $0.bounds.contains(point) }
     }
 
     func body(content: Content) -> some View {
@@ -276,7 +280,8 @@ struct BookingRowClicks: ViewModifier {
                 }
             })
             .simultaneousGesture(SpatialTapGesture(count: 2).onEnded { tap in
-                if Self.opensNote(at: tap.location, regions: regions, textClick: ClickModifiers.bookingTextInClickSequence) {
+                if Self.opensNote(at: tap.location, regions: regions, textClick: ClickModifiers.bookingTextInClickSequence,
+                                  onLabels: opensNoteOnLabels) {
                     openNote()
                 }
             })

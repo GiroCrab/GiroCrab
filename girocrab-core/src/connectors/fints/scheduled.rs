@@ -38,7 +38,7 @@ fn parse_hicsb(seg: &Segment, account_ref: &str) -> Option<RemoteScheduledTransf
         purpose: pay.purpose,
         execution_date: execution_date(&xml)?,
         can_delete: allowed,
-        can_change: allowed,
+        can_change: allowed && !pay.structured_reference,
     })
 }
 
@@ -277,6 +277,17 @@ mod tests {
         }
         let o = parse_hicsb(&hicsb(PAIN, "AB12CD+N+N"), "acc").unwrap();
         assert!(!o.can_delete && !o.can_change);
+    }
+
+    #[test]
+    fn a_transfer_with_a_structured_reference_cannot_be_changed() {
+        // A change would send the order back without the reference (#4097).
+        let xml = PAIN.replace(
+            "<Ustrd>Miete Januar</Ustrd>",
+            "<Strd><CdtrRefInf><Ref>RF18539007547034</Ref></CdtrRefInf></Strd>",
+        );
+        let o = parse_hicsb(&hicsb(&xml, "AB12CD+J+J"), "acc").unwrap();
+        assert!(!o.can_change && o.can_delete);
     }
 
     #[test]

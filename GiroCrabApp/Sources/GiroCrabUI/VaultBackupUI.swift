@@ -58,13 +58,22 @@ enum VaultBackupStep: Identifiable {
     var document: VaultBackupDocument?
     var exporting = false
     var importing = false
+    /// Confirmed with a password, handed on when the sheet has closed.
+    var restore: RestoreRequest?
 }
 
 struct VaultBackupSection: View {
     @Environment(VaultBackupFlow.self) private var flow
+    @Environment(AppModel.self) private var model
+    @AppStorage(AppModel.vaultBackedUpKey, store: AppDefaults.store) private var backedUp = false
 
     var body: some View {
         Section {
+            if model.showsBackupHint(backedUp: backedUp) {
+                Label("Sichern Sie Ihren Tresor. Geht der Schlüssel dieses Geräts verloren, lässt sich der Tresor ohne Sicherung oder passenden Schlüssel nicht öffnen. Den Schlüssel zu kopieren ist keine Sicherung.", systemImage: "exclamationmark.shield")
+                    .appFont(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Button("Tresor sichern …", systemImage: "externaldrive.badge.plus") { flow.step = .backup }
             Button("Tresor wiederherstellen …", systemImage: "clock.arrow.circlepath") { flow.importing = true }
             Text("Die Sicherung enthält alle Konten, Buchungen, Kategorien, Regeln und Einstellungen des Tresors, verschlüsselt mit einem Passwort Ihrer Wahl. Sie lässt sich auf jedem Gerät wiederherstellen, auch ohne diesen Schlüsselbund – aber nicht ohne das Passwort.")
@@ -78,6 +87,7 @@ struct VaultBackupSection: View {
 private struct VaultBackupPresenter: ViewModifier {
     @Environment(AppModel.self) private var model
     @State private var flow = VaultBackupFlow()
+    @State private var restoreRequest: RestoreRequest?
 
     private var backupAllowed: Bool {
         model.hasOwnVault && !AppDefaults.store.bool(forKey: PrivacyMode.enabledKey)
@@ -87,7 +97,8 @@ private struct VaultBackupPresenter: ViewModifier {
         @Bindable var flow = flow
         content
             .environment(flow)
-            .capturableSheet(item: $flow.step) { step in
+            // the question what gets replaced comes once the password sheet is gone
+            .capturableSheet(item: $flow.step, onDismiss: { restoreRequest = flow.restore; flow.restore = nil }) { step in
                 switch step {
                 case .backup:
                     BackupPasswordSheet(restoring: false) { password in
@@ -101,13 +112,17 @@ private struct VaultBackupPresenter: ViewModifier {
                     }
                 case .restore(let url):
                     BackupPasswordSheet(restoring: true) { password in
-                        Task { _ = await model.restoreBackup(from: url, password: password) }
+                        flow.restore = RestoreRequest(url: url, password: password)
                     }
                 }
             }
+            .restoreConfirmation($restoreRequest) { _ in } // a failure shows as a toast
             .fileExporter(isPresented: $flow.exporting, document: flow.document, contentType: VaultBackup.contentType,
                           defaultFilename: VaultBackup.fileName()) { result in
-                if case .success = result { model.toast = String(localized: "Sicherung gespeichert") }
+                if case .success = result {
+                    model.backupSaved()
+                    model.toast = String(localized: "Sicherung gespeichert")
+                }
                 flow.document = nil
             }
             .fileImporter(isPresented: $flow.importing, allowedContentTypes: [VaultBackup.contentType, .data]) { result in

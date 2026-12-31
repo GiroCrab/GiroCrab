@@ -13,7 +13,7 @@ struct AppMenuItems: View {
         Button { model.openViewCustomize() } label: { Label("Ansicht anpassen …", systemImage: "slider.horizontal.3") }
         Button { model.showSettings = true } label: { Label("Einstellungen", systemImage: "gearshape") }
         if model.hasOwnVault {
-            Button { model.lock() } label: { Label("Tresor sperren", systemImage: "lock") }
+            Button { model.lock(freeingSpace: true) } label: { Label("Tresor sperren", systemImage: "lock") }
         }
         if model.demoActive && (model.hasOwnVault || AppModel.vaultMayHoldRealData) {
             Button { model.showOwnVault() } label: { Label(AppModel.vaultMayHoldRealData ? "Zurück zum eigenen Tresor" : "Eigenes Konto anlegen", systemImage: "lock.open") }
@@ -61,7 +61,7 @@ struct AppMenuCommands: Commands {
                 .keyboardShortcut(",", modifiers: .command)
             Toggle("Privatmodus", isOn: $privacyMode)
                 .keyboardShortcut("h", modifiers: [.command, .shift])
-            Button("Tresor sperren") { model.lock() }
+            Button("Tresor sperren") { model.lock(freeingSpace: true) }
                 .keyboardShortcut("l", modifiers: [.command, .control])
                 .disabled(!model.hasOwnVault)
         }

@@ -40,6 +40,8 @@ thread_local! {
     /// Counts vault locks. Lives outside `Ui` (which `on_lock` resets) and is never reset, so a
     /// worker result that started before a lock is recognised even after a later unlock.
     static LOCK_EPOCH: Cell<u64> = const { Cell::new(0) };
+    /// Workers still running. Outside `Ui` too: a lock does not end them.
+    static PENDING: Cell<usize> = const { Cell::new(0) };
 }
 
 fn lock_epoch() -> u64 {
@@ -109,6 +111,21 @@ fn set_status(win: &MainWindow, text: impl Into<SharedString>) {
     win.global::<MandatesState>().set_status(text.into());
 }
 
+fn begin_work(win: &MainWindow) {
+    PENDING.with(|p| p.set(p.get() + 1));
+    win.global::<MandatesState>().set_busy(true);
+}
+
+/// Only the last worker frees the buttons: a reload that ends first must not offer "Speichern"
+/// while an edit is still running.
+fn end_work(win: &MainWindow) {
+    let left = PENDING.with(|p| {
+        p.set(p.get().saturating_sub(1));
+        p.get()
+    });
+    win.global::<MandatesState>().set_busy(left > 0);
+}
+
 /// Runs `work` on a worker thread; `done` and errors are shown on the UI thread.
 fn spawn<T: Send + 'static>(
     win: &MainWindow,
@@ -116,14 +133,13 @@ fn spawn<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
     done: impl FnOnce(&MainWindow, T) + Send + 'static,
 ) {
-    let gs = win.global::<MandatesState>();
-    gs.set_busy(true);
-    gs.set_status(busy_text.into());
+    begin_work(win);
+    set_status(win, busy_text);
     let weak = win.as_weak();
     std::thread::spawn(move || {
         let result = work();
         let _ = weak.upgrade_in_event_loop(move |win| {
-            win.global::<MandatesState>().set_busy(false);
+            end_work(&win);
             match result {
                 Ok(v) => done(&win, v),
                 Err(e) => set_status(&win, e),
@@ -311,6 +327,7 @@ fn clear_selection(win: &MainWindow) {
 // ---- loading -----------------------------------------------------------------------------------
 
 struct Snap {
+    account: i64,
     mandates: Vec<Mandate>,
     creditor: String,
     returns: Vec<MandateBooking>,
@@ -319,13 +336,19 @@ struct Snap {
 fn gather(v: &Vault, account: i64) -> Result<Snap, String> {
     let e = |e: girocrab_core::CoreError| e.to_string();
     Ok(Snap {
+        account,
         mandates: v.list_mandates(Some(account)).map_err(e)?,
         creditor: v.creditor_id(account).map_err(e)?,
         returns: v.open_mandate_returns(Some(account)).map_err(e)?,
     })
 }
 
-fn apply(win: &MainWindow, snap: Snap, status: String) {
+/// Fills the dialog, unless another account was chosen meanwhile: that one loads its own data,
+/// and "Speichern" would move the mandates of this one to it.
+fn apply(win: &MainWindow, snap: Snap) {
+    if account_id(win) != Some(snap.account) {
+        return;
+    }
     with_ui(|u| {
         u.picks = view::picks_of(&snap.mandates);
         u.mandates = snap.mandates;
@@ -344,24 +367,28 @@ fn apply(win: &MainWindow, snap: Snap, status: String) {
     render_picks(win);
     render_returns(win);
     render_files(win);
-    gs.set_status(status.into());
 }
 
-fn load(win: &MainWindow, v: &Arc<Vault>, status: String) {
+const LOADING: &str = "Wird geladen …";
+
+/// Shows loaded data. Only its own text goes: an edit may have ended meanwhile and said something.
+fn show_loaded(win: &MainWindow, snap: Snap) {
+    apply(win, snap);
+    if win.global::<MandatesState>().get_status() == LOADING {
+        set_status(win, SharedString::new());
+    }
+}
+
+fn load(win: &MainWindow, v: &Arc<Vault>) {
     let Some(account) = account_id(win) else {
         set_status(win, "Kein Konto vorhanden.");
         return;
     };
     let v = v.clone();
-    spawn(
-        win,
-        "Wird geladen …",
-        move || gather(&v, account),
-        move |win, snap| apply(win, snap, status),
-    );
+    spawn(win, LOADING, move || gather(&v, account), show_loaded);
 }
 
-/// Runs an edit on a worker thread, then reloads the dialog.
+/// Runs an edit on a worker thread, then reloads the dialog and what shows mandates behind it.
 fn job(
     win: &MainWindow,
     v: &Arc<Vault>,
@@ -371,20 +398,52 @@ fn job(
     let Some(account) = account_id(win) else {
         return;
     };
-    let v = v.clone();
+    let (v, shown) = (v.clone(), v.clone());
     spawn(
         win,
         busy,
-        move || {
-            let status = f(&v)?;
-            Ok((gather(&v, account)?, status))
-        },
-        |win, (snap, status)| apply(win, snap, status),
+        move || Ok(f(&v).map(|status| (status, gather(&v, account)))),
+        move |win, edited| show_edit(win, &shown, edited),
     );
+}
+
+/// Shows how an edit ended: its status with the reloaded dialog, or its error.
+fn show_edit(
+    win: &MainWindow,
+    v: &Arc<Vault>,
+    edited: Result<(String, Result<Snap, String>), String>,
+) {
+    // Locked meanwhile: nothing of that vault may come back, error texts included.
+    if !crate::is_current(v) {
+        return;
+    }
+    let (status, snap) = match edited {
+        Ok(stored) => stored,
+        Err(e) => return set_status(win, e),
+    };
+    match snap {
+        Ok(snap) => {
+            apply(win, snap);
+            set_status(win, status);
+        }
+        // The edit is stored: what it has to say must not get lost.
+        Err(e) => set_status(win, format!("{status} {e}")),
+    }
+    crate::views_ui::mandates_changed(win, v);
 }
 
 fn blocked(win: &MainWindow) -> bool {
     win.global::<MandatesState>().get_busy()
+}
+
+/// Marks the mandates of `files` as collected. The core also switches off those whose final
+/// collection (`FNAL`) this was, and stores all of it or nothing: after an error the files stay in
+/// the dialog and can be marked again.
+fn mark_collected(v: &Vault, files: Vec<DebitFile>, due: String) -> Result<String, String> {
+    let n: usize = files.iter().map(|f| f.mandate_ids.len()).sum();
+    v.mark_files_collected(files, due)
+        .map_err(|e| e.to_string())?;
+    Ok(format!("{n} Mandate als eingezogen markiert."))
 }
 
 // ---- wiring ------------------------------------------------------------------------------------
@@ -417,12 +476,12 @@ fn wire_open(win: &MainWindow) {
         gs.set_status(SharedString::new());
         gs.set_tab(0);
         gs.set_open(true);
-        gs.set_busy(true);
+        begin_work(&win);
         let weak = win.as_weak();
         std::thread::spawn(move || {
             let accounts = v.list_accounts().map_err(|e| e.to_string());
             let _ = weak.upgrade_in_event_loop(move |win| {
-                win.global::<MandatesState>().set_busy(false);
+                end_work(&win);
                 match accounts {
                     Ok(list) if !list.is_empty() => {
                         let labels = list
@@ -440,7 +499,7 @@ fn wire_open(win: &MainWindow) {
                         gs.set_acc_names(names(labels));
                         gs.set_acc(0);
                         if let Some(v) = vault_now() {
-                            load(&win, &v, String::new());
+                            load(&win, &v);
                         }
                     }
                     Ok(_) => set_status(&win, "Kein Konto vorhanden."),
@@ -453,7 +512,7 @@ fn wire_open(win: &MainWindow) {
     let weak = win.as_weak();
     gs.on_account_changed(move |_| {
         if let (Some(win), Some(v)) = (weak.upgrade(), vault_now()) {
-            load(&win, &v, String::new());
+            load(&win, &v);
         }
     });
 
@@ -864,22 +923,12 @@ fn wire_collection(win: &MainWindow) {
         if blocked(&win) {
             return;
         }
-        let (ids, due) = with_ui(|u| {
-            (
-                u.files
-                    .iter()
-                    .flat_map(|f| f.mandate_ids.clone())
-                    .collect::<Vec<_>>(),
-                u.due.clone(),
-            )
-        });
-        if ids.is_empty() {
+        let (files, due) = with_ui(|u| (u.files.clone(), u.due.clone()));
+        if files.is_empty() {
             return;
         }
-        let n = ids.len();
         job(&win, &v, "Wird gespeichert …", move |v| {
-            v.mark_collected(ids, due).map_err(|e| e.to_string())?;
-            Ok(format!("{n} Mandate als eingezogen markiert."))
+            mark_collected(v, files, due)
         });
     });
 }
@@ -948,7 +997,7 @@ fn wire_returns(win: &MainWindow) {
         if let (Some(win), Some(v)) = (weak.upgrade(), vault_now())
             && !blocked(&win)
         {
-            load(&win, &v, String::new());
+            load(&win, &v);
         }
     });
 }
@@ -1046,6 +1095,218 @@ mod tests {
         bump_lock_epoch();
         with_ui(|u| *u = Ui::default());
         assert_ne!(captured, lock_epoch());
+    }
+
+    /// Four mandates of one account and the files of a run in which every one is ticked as its last
+    /// collection, except "M-RCUR". Collected before: "M-FNAL" and "M-RCUR".
+    fn run_due(days_from_today: i64) -> (Arc<Vault>, Vec<DebitFile>, String) {
+        use girocrab_core::mandates::{CollectionItem, MandateInput, MandateScheme};
+        let path = crate::test_tmp::path("mandates.sqlite");
+        let v = Vault::open(path.display().to_string(), vec![7; 32]).unwrap();
+        v.seed_demo_data().unwrap();
+        for m in v.list_mandates(None).unwrap() {
+            v.delete_mandate(m.id).unwrap();
+        }
+        let account_id = v.list_accounts().unwrap()[0].id;
+        v.set_creditor_id(account_id, "DE98ZZZ09999999999".into())
+            .unwrap();
+        let mut items = Vec::new();
+        for reference in ["M-FNAL", "M-RCUR", "M-FRST", "M-OOFF"] {
+            let input = MandateInput {
+                account_id,
+                debtor_name: format!("Zahler {reference}"),
+                debtor_iban: "DE02120300000000202051".into(),
+                debtor_bic: String::new(),
+                reference: reference.into(),
+                signed_date: "2026-01-02".into(),
+                scheme: MandateScheme::Core,
+                one_off: reference == "M-OOFF",
+                default_amount_cents: 1500,
+                default_purpose: "Beitrag".into(),
+                note: "Notiz".into(),
+                active: true,
+            };
+            let mut item = CollectionItem {
+                mandate_id: v.save_mandate(None, input).unwrap().id,
+                amount_cents: 1500,
+                purpose: String::new(),
+                last_collection: false,
+            };
+            if matches!(reference, "M-FNAL" | "M-RCUR") {
+                let day = || "2026-01-05".to_string();
+                let earlier = v.build_collection_files(account_id, vec![item.clone()], day());
+                v.mark_files_collected(earlier.unwrap(), day()).unwrap();
+            }
+            item.last_collection = reference != "M-RCUR";
+            items.push(item);
+        }
+        let today = jiff::Timestamp::now().to_zoned_datetime(jiff::tz::TimeZone::system());
+        let due = today
+            .date()
+            .saturating_add(jiff::Span::new().days(days_from_today))
+            .to_string();
+        let files = v
+            .build_collection_files(account_id, items, due.clone())
+            .unwrap();
+        assert_eq!(files.len(), 4);
+        (v, files, due)
+    }
+
+    /// Reference, active, ticked by itself: what the "Mandate" and "Einzug" tabs show after the
+    /// reload that follows every edit.
+    fn shown(v: &Vault) -> Vec<(String, bool, bool)> {
+        let account = v.list_accounts().unwrap()[0].id;
+        let mandates = gather(v, account).unwrap().mandates;
+        let picks = view::picks_of(&mandates);
+        let mut rows: Vec<_> = mandates
+            .iter()
+            .zip(&picks)
+            .map(|(m, p)| (m.reference.clone(), m.active, p.checked))
+            .collect();
+        rows.sort();
+        rows
+    }
+
+    fn row(reference: &str, active: bool, ticked: bool) -> (String, bool, bool) {
+        (reference.into(), active, ticked)
+    }
+
+    #[test]
+    fn only_a_final_collection_ends_the_mandate() {
+        // due yesterday: the date alone no longer keeps a mandate from being ticked
+        let (v, files, due) = run_due(-1);
+        let status = mark_collected(&v, files, due).unwrap();
+        assert_eq!(status, "4 Mandate als eingezogen markiert.");
+        assert_eq!(
+            shown(&v),
+            [
+                row("M-FNAL", false, false),
+                row("M-FRST", true, true),
+                // used up: the core refuses another collection
+                row("M-OOFF", true, false),
+                row("M-RCUR", true, true),
+            ]
+        );
+        // switching off changes nothing else
+        let all = v.list_mandates(None).unwrap();
+        let ended = all.iter().find(|m| m.reference == "M-FNAL").unwrap();
+        assert_eq!(ended.debtor_name, "Zahler M-FNAL");
+        assert_eq!(ended.default_amount_cents, 1500);
+        assert_eq!(ended.note, "Notiz");
+    }
+
+    /// Date of the last collection and active, by reference: what marking stores.
+    fn stored(v: &Vault) -> Vec<(String, Option<String>, bool)> {
+        let mut all = v.list_mandates(None).unwrap();
+        all.sort_by(|a, b| a.reference.cmp(&b.reference));
+        let state = |m: Mandate| (m.reference, m.last_collected, m.active);
+        all.into_iter().map(state).collect()
+    }
+
+    #[test]
+    fn nothing_is_saved_when_a_mandate_is_gone() {
+        let (v, files, due) = run_due(-1);
+        // written and switched off before the core gets to the missing one
+        assert_eq!(files[0].sequence, "FNAL");
+        v.delete_mandate(files[3].mandate_ids[0]).unwrap();
+        let before = stored(&v);
+        assert_eq!(before.len(), 3);
+        let e = mark_collected(&v, files, due).unwrap_err();
+        assert!(e.contains("Das Mandat gibt es nicht mehr."), "{e}");
+        assert_eq!(stored(&v), before);
+    }
+
+    /// The session is one per process: tests that set it take turns.
+    static SESSION_TURN: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn after_a_failed_save_the_same_files_can_be_marked_again() {
+        use std::sync::atomic::Ordering;
+        let _turn = SESSION_TURN.lock().unwrap();
+        let win = crate::settings_import_ui::tests::test_window();
+        let gs = win.global::<MandatesState>();
+        let (v, files, due) = run_due(-1);
+        let account = v.list_accounts().unwrap()[0].id;
+        with_ui(|u| u.accounts = vec![account]);
+        gs.set_acc(0);
+        apply(&win, gather(&v, account).unwrap());
+        with_ui(|u| u.files = files);
+        render_files(&win);
+        crate::SESSION.store(crate::session_id(&v), Ordering::SeqCst);
+        // what "Als eingezogen markieren" does, without its thread
+        let mark = |due: &str| {
+            let edited = mark_collected(&v, with_ui(|u| u.files.clone()), due.into());
+            let edited = edited.map(|status| (status, gather(&v, account)));
+            show_edit(&win, &v, edited);
+        };
+        let before = stored(&v);
+
+        mark("kein Datum");
+        let status = gs.get_status();
+        assert!(status.contains("Fälligkeitsdatum ist ungültig"), "{status}");
+        assert_eq!(stored(&v), before);
+        assert!(gs.get_files_ready());
+        assert_eq!(with_ui(|u| u.files.len()), 4);
+
+        mark(&due);
+        assert_eq!(gs.get_status(), "4 Mandate als eingezogen markiert.");
+        assert!(!gs.get_files_ready());
+        let ended = with_ui(|u| u.mandates.iter().filter(|m| !m.active).count());
+        assert_eq!(ended, 1);
+        crate::SESSION.store(0, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn only_the_last_worker_frees_the_buttons() {
+        let win = crate::settings_import_ui::tests::test_window();
+        let busy = || win.global::<MandatesState>().get_busy();
+        begin_work(&win); // an edit
+        begin_work(&win); // another account is chosen and loads
+        end_work(&win);
+        assert!(busy());
+        end_work(&win);
+        assert!(!busy());
+    }
+
+    #[test]
+    fn a_result_is_shown_only_for_the_chosen_account() {
+        let win = crate::settings_import_ui::tests::test_window();
+        let (v, ..) = run_due(-1);
+        let gs = win.global::<MandatesState>();
+        let account = v.list_accounts().unwrap()[0].id;
+        with_ui(|u| u.accounts = vec![account, account + 1]);
+        let shown = || with_ui(|u| u.mandates.len());
+        gs.set_acc(1);
+        set_status(&win, "Achtung");
+        show_loaded(&win, gather(&v, account).unwrap());
+        assert_eq!(shown(), 0);
+        gs.set_acc(0);
+        show_loaded(&win, gather(&v, account).unwrap());
+        assert_eq!(shown(), 4);
+        // loading takes away its own text, not that of an edit
+        assert_eq!(gs.get_status(), "Achtung");
+        set_status(&win, LOADING);
+        show_loaded(&win, gather(&v, account).unwrap());
+        assert_eq!(gs.get_status(), "");
+    }
+
+    #[test]
+    fn an_edit_keeps_its_status_without_a_reload_and_is_silent_after_a_lock() {
+        use std::sync::atomic::Ordering;
+        let _turn = SESSION_TURN.lock().unwrap();
+        let win = crate::settings_import_ui::tests::test_window();
+        let (v, ..) = run_due(-1);
+        let status = || win.global::<MandatesState>().get_status();
+        let stored = || Ok(("Gespeichert.".into(), Err("Lesefehler.".into())));
+        show_edit(&win, &v, stored());
+        show_edit(&win, &v, Err("Fehler.".into()));
+        assert_eq!(status(), "");
+        crate::SESSION.store(crate::session_id(&v), Ordering::SeqCst);
+        show_edit(&win, &v, stored());
+        assert_eq!(status(), "Gespeichert. Lesefehler.");
+        show_edit(&win, &v, Err("Fehler.".into()));
+        assert_eq!(status(), "Fehler.");
+        crate::SESSION.store(0, Ordering::SeqCst);
     }
 
     #[test]

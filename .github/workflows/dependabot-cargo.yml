@@ -4,9 +4,9 @@ name: Dependabot Cargo
 # (Flatpak's cargo-sources.json, crate versions in THIRD_PARTY_NOTICES.md) as one commit on the PR.
 # Merging stays manual.
 #
-# It needs no App and no secret. A push made with GITHUB_TOKEN starts no workflow, but GitHub
-# exempts `workflow_dispatch` from that rule: the last step starts CI and the Android build for the
-# new commit, and their jobs count as the checks of the PR.
+# It needs no App and no secret. The price: GitHub creates the checks of a commit made with
+# GITHUB_TOKEN, but they wait until someone with write access clicks "Approve workflows to run" on
+# the PR. Do not start CI from here with `workflow_dispatch`: such runs do not count for the PR (#4244).
 
 on:
   pull_request_target:
@@ -42,19 +42,6 @@ jobs:
             scripts/update-notice-versions.py
             GiroCrabLinux/packaging/flatpak/update-cargo-sources.sh
           sparse-checkout-cone-mode: false
-      # The runs started below use the workflows and scripts of the branch. One from before this
-      # workflow lacks the guards that came with it: scripts/ci-mac-runner/pick.sh (never our own
-      # Mac) and android.yml (no FinTS product ID). Stop before anything is committed or started.
-      - name: The branch has the guards for unreviewed dependencies
-        env:
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          git fetch -q --no-tags --depth=1 origin "$HEAD_SHA"
-          if [ -z "$(git ls-tree "$HEAD_SHA" .github/workflows/dependabot-cargo.yml)" ]; then
-            echo "::error::This branch is older than dependabot-cargo.yml. Comment '@dependabot rebase' on the PR."
-            exit 1
-          fi
       - name: Derive both files from the lock files of the PR
         id: derive
         env:
@@ -63,6 +50,7 @@ jobs:
           set -euo pipefail
           sources=GiroCrabLinux/packaging/flatpak/cargo-sources.json
           notices=THIRD_PARTY_NOTICES.md
+          git fetch -q --no-tags --depth=1 origin "$HEAD_SHA"
           for f in Cargo.lock GiroCrabLinux/Cargo.lock GiroCrabWindows/Cargo.lock "$sources" "$notices"; do
             mkdir -p "$(dirname "$f")"
             git show "$HEAD_SHA:$f" > "$f"
@@ -92,7 +80,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write # the commit on Dependabot's branch
-      actions: write # start CI for it
+      actions: write # cancel the runs for Dependabot's own commit
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -108,7 +96,7 @@ jobs:
       - name: Commit to the branch
         run: |
           set -euo pipefail
-          # Re-run after a failure further down: the commit is already there, only CI is missing.
+          # Re-run after a failure further down: the commit is already there.
           last=$(gh api "repos/$GH_REPO/commits/heads/$BRANCH" --jq '[.author.login, .parents[0].sha] | join(" ")')
           if [ "$last" = "github-actions[bot] $HEAD_SHA" ]; then exit 0; fi
           jq -n \
@@ -129,14 +117,11 @@ jobs:
               } }
             }' > request.json
           gh api graphql --input request.json --jq .data.createCommitOnBranch.commit.url
-      - name: Start CI for the new commit
+      # They are obsolete: only the runs of the new commit count for the PR.
+      - name: Cancel the runs for Dependabot's own commit
         run: |
           set -euo pipefail
-          # Without a PR to compare with, both run in full: all platforms, also the ARM and release
-          # builds that PRs skip. New dependencies can break any of them, and main rarely gets
-          # to the end of its own run. The runs for Dependabot's own commit are obsolete.
           for workflow in ci.yml android.yml; do
             gh run list --workflow "$workflow" --commit "$HEAD_SHA" --json databaseId --jq '.[].databaseId' \
               | xargs -r -n1 gh run cancel || true
-            gh workflow run "$workflow" --ref "$BRANCH"
           done

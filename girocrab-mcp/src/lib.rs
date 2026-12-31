@@ -174,8 +174,9 @@ const TOOLS: &[Tool] = &[
             splits in GiroCrab (allows_split_edits). Part amounts must be non-zero and add up \
             to the booking's amount_cents (at least two parts when non-empty). Pass a part's \
             uuid from list_transactions to keep its identity (and part tags/links); omit \
-            category_id on a part to inherit the booking's category before splitting, or pass \
-            null for uncategorized; omit note on a retained part to preserve its existing note, \
+            category_id on a retained part to keep its category, or when first splitting a \
+            booking to inherit the booking's category (a new part of an already split booking \
+            gets none), or pass null for uncategorized; omit note on a retained part to preserve its existing note, \
             or pass null to clear it. Bookings with a manually set category require \
             overwrite_manual: true. A booking that is already split needs expected_split_state: \
             its split_state from list_transactions. On a conflict error nothing was changed: \
@@ -216,8 +217,11 @@ const TOOLS: &[Tool] = &[
         method: "create_rule",
         description: "Adds an auto-categorisation rule for the given shared accounts \
             (account_ids is required). Only works while the user allows creating rules in \
-            GiroCrab, only on text fields the user shares, and only while account numbers \
-            are shared too. The rule runs after all \
+            GiroCrab and only on text fields the user shares. While account numbers are not \
+            shared (get_info: shares_account_numbers), only keyword rules can be created whose \
+            pattern holds no digit and whose every keyword holds a letter; regex and \
+            expression rules, digits in the pattern and the field counterparty_iban need \
+            account numbers shared. The rule runs after all \
             existing rules, except a transfer rule (counter_booking) at the end of the list, \
             and on later bank syncs on new bookings; on stored ones only in exceptions, for \
             example when the bank completes them later. With apply uncategorized it also \
@@ -344,7 +348,7 @@ fn set_splits_schema() -> Value {
                         },
                         "category_id": {
                             "type": ["integer", "null"],
-                            "description": "Category from list_categories; omit to inherit the booking's category before splitting, null for uncategorized"
+                            "description": "Category from list_categories; omit on a retained uuid to keep its category, or when first splitting to inherit the booking's category; null for uncategorized"
                         },
                         "tags": {
                             "type": "array", "items": {"type": "string"},
@@ -389,7 +393,7 @@ fn create_rule_schema() -> Value {
             },
             "match_kind": {
                 "type": "string", "enum": ["keyword", "regex", "expression"],
-                "description": "keyword: words separated by |, any of them matches (default); regex; expression: a search expression over all fields"
+                "description": "keyword: literal words separated by |, a comma or a line break, any of them matches (default); regex; expression: a search expression over all fields"
             },
             "pattern": { "type": "string", "maxLength": 1000, "description": "What the rule looks for, e.g. \"REWE|EDEKA\"" },
             "case_sensitive": { "type": "boolean", "description": "Default false" },
