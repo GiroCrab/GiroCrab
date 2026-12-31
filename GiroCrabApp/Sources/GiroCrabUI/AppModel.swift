@@ -1332,6 +1332,9 @@ public final class AppModel {
     @ObservationIgnored var screenLockObservers: [NSObjectProtocol] = []
     /// The running sync was started by the schedule: no login prompts, no error dialogs.
     var quietSyncConnectionID: Int64?
+    /// Set while a scheduled run goes on with the next due login: the seconds its clock is ahead of the real one
+    /// (0 outside of tests).
+    @ObservationIgnored var scheduledRunClock: TimeInterval?
     /// What the last scheduled fetch did, for the menu bar popover (GitHub #546).
     var autoSyncStatus = AutoSyncStatus()
     private(set) var scheduledBankSyncPaused = false

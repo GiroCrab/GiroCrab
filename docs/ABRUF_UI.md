@@ -68,6 +68,10 @@ Fenster und Hinweise.
   Ergebnis, laufen sie wieder und ändern die Liste nicht. „Erneut versuchen“ und Zusatzaktionen
   warten, bis ein gerade laufender automatischer Abruf fertig und sein Bankdialog beendet ist.
   „Alle abbrechen“ beendet auch ihn.
+- Automatische Abrufe holen alle fälligen Zugänge direkt nacheinander, ohne Fenster (#1997). Ein
+  Fehler oder eine verlangte Freigabe beendet nur den einen Zugang. Ein selbst gestarteter Abruf
+  kommt als Nächster dran, die übrigen fälligen Zugänge folgen dann beim nächsten Durchgang
+  (alle 15 Minuten).
 
 ## Ein weiterer Abruf, während schon einer läuft
 
