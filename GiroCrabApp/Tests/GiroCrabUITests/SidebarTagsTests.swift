@@ -88,12 +88,14 @@ final class SidebarTagsTests: XCTestCase {
         let all = try XCTUnwrap(model.headerBalance?.cents)
         let word = try XCTUnwrap(model.bookings.first { $0.counterparty != model.bookings.last?.counterparty }?.counterparty)
         model.searchText = word
+        model.searchTask?.cancel()  // the delayed search would replace this reload
         model.reloadListInBackground()
         await awaitList(model)
         XCTAssertFalse(model.bookings.isEmpty)
         XCTAssertNotEqual(listed(model), all, "the search leaves bookings out")
         XCTAssertEqual(model.headerBalance?.cents, listed(model))
         model.searchText = ""
+        model.searchTask?.cancel()  // the delayed search would replace this reload
         model.reloadListInBackground()
         await awaitList(model)
         model.toggleTagFilter(urlaub)
@@ -271,6 +273,7 @@ final class SidebarTagsTests: XCTestCase {
         try assertFigures("tag taken off")
         let after = model.consumptionThisMonth
         model.searchText = try XCTUnwrap(model.bookings.first { $0.counterparty != model.bookings.last?.counterparty }?.counterparty)
+        model.searchTask?.cancel()  // the delayed search would replace this reload
         model.reloadListInBackground()
         await awaitList(model)
         XCTAssertNotEqual(model.consumptionThisMonth, after)
