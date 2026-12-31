@@ -1247,12 +1247,7 @@ struct MainSplitView: View {
                 .environment(model)
                 .interactiveDismissDisabled()
         }
-        .capturableSheet(item: outsideSyncRun(\.webLoginConnection), onDismiss: {
-            // "Alle Konten abrufen": the next login once this window is really gone
-            let next = model.afterWebLoginDismiss
-            model.afterWebLoginDismiss = nil
-            next?()
-        }) { c in
+        .capturableSheet(item: outsideSyncRun(\.webLoginConnection)) { c in
             WebLoginContent(connection: c)
                 // "Alle Konten abrufen": where the batch stands, and a way to end it from here
                 .safeAreaInset(edge: .top, spacing: 0) {

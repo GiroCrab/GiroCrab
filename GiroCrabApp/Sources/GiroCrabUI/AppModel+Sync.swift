@@ -191,7 +191,6 @@ extension AppModel {
             // in "Alle Konten abrufen" closing the window goes on with the next login
             if syncRunActive {
                 portalBatchConnectionID = connection.id
-                portalBatchOpenedAt = Int64(Date().timeIntervalSince1970)
             }
             webLoginConnection = connection
             return
@@ -386,26 +385,6 @@ extension AppModel {
                 && !($0.connector == .fnz && offersSyncAllPortal($0)) && syncAllIncludes($0.id)
         }
         return unattended + live.filter { offersSyncAllPortal($0) && syncAllIncludesPortal($0.id) }
-    }
-
-    /// A browser login opened by "Alle Konten abrufen" was closed (imported or closed
-    /// without import): on with the next login, unless a sync runs meanwhile. Closed without
-    /// an import (the login was not fetched since its window opened), it is named in the
-    /// closing "Übersprungen" notice like a skipped PIN or setup prompt.
-    func continueSyncBatchAfterPortal(generation: Int, connection: BankConnection, openedAt: Int64) {
-        guard generation == syncBatchGeneration, syncingConnectionID == nil, syncRunActive else { return }
-        let id = connection.id
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            // -1: never fetched, or the vault is gone
-            let lastSync = (try? await self.vaultOffMain {
-                try $0.listBankConnections().first { $0.id == id }?.lastSyncUnix ?? -1
-            }) ?? -1
-            guard generation == self.syncBatchGeneration, self.syncingConnectionID == nil,
-                  self.syncRun?.running?.connectionID == id else { return }  // not yet moved on by webLoginClosedInSyncRun
-            if lastSync < openedAt { self.syncRun?.skip(id, reason: Self.browserClosed) }
-            self.syncNextInQueue()
-        }
     }
 
     /// A portal login of the batch the banking policy blocks: skipped and named at the end.
@@ -710,11 +689,15 @@ extension AppModel {
         action()
     }
 
-    /// The browser window of a run's login imported it itself (FNZ): its row is done.
-    /// Counted when the window closes, which moves the run on.
-    func webLoginImportedInSyncRun(_ id: Int64, imported: Int) {
-        guard syncRun?.status(of: id) == .running else { return }
-        syncRunBrowserImports[id] = imported
+    /// The browser window of a run's login stored an import: every portal window reports each of
+    /// its imports (`scripts/lint-connectors.sh`). Its row is done once the window closes, which
+    /// moves the run on, and keeps what the imports left out.
+    func webLoginImportedInSyncRun(_ connection: BankConnection, _ s: SyncSummary) {
+        guard syncRun?.status(of: connection.id) == .running else { return }
+        var stored = syncRunBrowserImports[connection.id] ?? (imported: 0, notes: [])
+        stored.imported += Int(s.transactionsImported)
+        stored.notes += syncRunNotes(s, connection).filter { !stored.notes.contains($0) }
+        syncRunBrowserImports[connection.id] = stored
     }
 
     /// A browser login of the run closed without a sync of its own: the run goes on. Only an
@@ -729,9 +712,9 @@ extension AppModel {
                   self.syncRun?.running?.connectionID == connection.id,
                   self.pendingLogin == nil, self.setupRequest == nil, self.activeChallenge == nil,
                   self.webLoginConnection == nil else { return }
-            if let imported = self.syncRunBrowserImports.removeValue(forKey: connection.id) {
-                self.syncRun?.finish(connection.id, imported: imported,
-                                     detail: String(localized: "Im Browser-Fenster abgerufen"))
+            if let stored = self.syncRunBrowserImports.removeValue(forKey: connection.id) {
+                self.syncRun?.finish(connection.id, imported: stored.imported,
+                                     detail: stored.notes.isEmpty ? nil : stored.notes.joined(separator: " · "))
             } else {
                 self.syncRun?.skip(connection.id, reason: Self.browserClosed)
             }
@@ -1089,13 +1072,18 @@ extension AppModel {
 
     /// The notes of a stored fetch in the row of the sync window, which tells them instead of a notice.
     private func syncRunDetail(_ s: SyncSummary, _ connection: BankConnection) -> String? {
+        let parts = syncRunNotes(s, connection)
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private func syncRunNotes(_ s: SyncSummary, _ connection: BankConnection) -> [String] {
         var parts = syncNoticeDetails(s)
         // both notes start with " · " for the toast
         for note in [Self.skippedArchivedNote(s), Self.historyNote(s)] where !note.isEmpty {
             parts.append(String(note.dropFirst(" · ".count)))
         }
         if let n = s.postboxDocuments, n > 0 { parts.append(Self.postboxNote(s, connection)) }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        return parts
     }
 
     private struct ApprovalExpired: LocalizedError {
@@ -1452,7 +1440,9 @@ extension AppModel {
         // the batch: done, it syncs this login and goes on; cancelled, it skips it.
         if let ce = error as? CoreError, case .BrowserLoginRequired(let m) = ce,
            let conn = connections.first(where: { $0.id == syncingConnectionIDBeforeError }) {
-            guard strictAccountSyncConnectionID != conn.id else {
+            // A portal window fetches the whole login. Trade Republic's only brings a new session: the
+            // fetch after it keeps to the account (#4497).
+            guard strictAccountSyncConnectionID != conn.id || conn.connector == .tradeRepublic else {
                 refuseScopedSync()
                 return
             }

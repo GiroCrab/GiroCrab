@@ -5662,7 +5662,7 @@ impl Vault {
                 booking_text
             ],
         )?;
-        Vault::apply_rules_inner(&db, true)?;
+        Vault::apply_rules_to_new(&db, &HashSet::from([db.last_insert_rowid()]))?;
         Ok(())
     }
 }

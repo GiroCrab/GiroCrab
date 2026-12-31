@@ -339,6 +339,8 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
     )?;
     // standing orders are replaced on every fetch
     conn.execute("DELETE FROM standing_orders WHERE account_id = ?1", [dup])?;
+    // the notes on unclear ones are not
+    crate::standing_orders::unclear::pass_on(conn, dup, keep)?;
     Ok(())
 }
 

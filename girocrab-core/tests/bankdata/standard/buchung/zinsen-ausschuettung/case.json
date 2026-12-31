@@ -1,0 +1,53 @@
+{
+  "connector": "fints",
+  "description": "Standardfall aus dem Katalog in #3042, frei erfundene Buchungen: Zinsen, eine Dividende und die Ausschüttung eines ETF zählen als Einnahme. Alle drei erhalten über die Startregel die Kategorie „Zinsen & Dividenden“. Der ETF steht in der mitgelieferten Händlerliste als Wertpapier. Trotzdem zählt seine Ausschüttung nicht als Investment, weil die Kategorie vor der Händlerart entscheidet (#3667).",
+  "fetches": [
+    {
+      "accounts": [
+        {
+          "external_ref": "ACC",
+          "name": "Verrechnungskonto",
+          "currency": "EUR",
+          "kind": "checking",
+          "balance_cents": 109000,
+          "balance_date": "2026-12-18"
+        }
+      ],
+      "transactions": [
+        {
+          "account_ref": "ACC",
+          "external_id": "camt:ZA-1",
+          "booking_date": "2026-12-01",
+          "value_date": "2026-12-01",
+          "amount_cents": 1000,
+          "currency": "EUR",
+          "counterparty": "Musterbank AG",
+          "purpose": "Zinsen November 2026",
+          "booking_text": "ZINSEN"
+        },
+        {
+          "account_ref": "ACC",
+          "external_id": "camt:ZA-2",
+          "booking_date": "2026-12-10",
+          "value_date": "2026-12-10",
+          "amount_cents": 3000,
+          "currency": "EUR",
+          "counterparty": "Musterbank AG",
+          "purpose": "Dividende Siemens AG ISIN DE0007236101",
+          "booking_text": "WERTPAPIERE"
+        },
+        {
+          "account_ref": "ACC",
+          "external_id": "camt:ZA-3",
+          "booking_date": "2026-12-18",
+          "value_date": "2026-12-18",
+          "amount_cents": 5000,
+          "currency": "EUR",
+          "counterparty": "Vanguard FTSE All-World UCITS ETF (Dist)",
+          "purpose": "Ertrag Ausschüttung ISIN IE00B3RBWM25",
+          "booking_text": "WERTPAPIERE"
+        }
+      ]
+    }
+  ]
+}

@@ -222,6 +222,7 @@ struct BerghausCieWebSheet: View {
                 progress = String(localized: "Bestand abrufen …")
                 let snapshot = try await run("return await window.__gcBerghausCie.collect();")
                 let summary = try await pin.run { try $0.importBerghauscieSnapshot(connectionId: connectionId, snapshotJson: snapshot) }
+                model.webLoginImportedInSyncRun(connection, summary)
                 if model.isCurrent(pin) {
                     model.toast = String(localized: "Berghaus & Cie: \(summary.accountsUpdated) Depot aktualisiert.")
                     close()
