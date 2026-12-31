@@ -82,6 +82,7 @@ fn main() {
         "GiroCrabApp/Xcode/App/Assets.xcassets",
         "GiroCrabApp/Xcode/App/Localizable.xcstrings",
         "GiroCrabApp/Xcode/App/InfoPlist.xcstrings",
+        "GiroCrabApp/Xcode/App/PrivacyInfo.xcprivacy",
         "uniffi-bindgen",
     ] {
         println!("cargo:rerun-if-changed={}", root.join(p).display());
@@ -191,6 +192,12 @@ fn make_bundle(app_dir: &Path, exe: &Path, scratch: &Path) {
     let plist = plist.replace("__VERSION__", env!("CARGO_PKG_VERSION"));
     std::fs::write(app_dir.join("Contents/Info.plist"), plist).unwrap();
     compile_localizations(app_dir);
+    let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+    std::fs::copy(
+        root.join("GiroCrabApp/Xcode/App/PrivacyInfo.xcprivacy"),
+        app_dir.join("Contents/Resources/PrivacyInfo.xcprivacy"),
+    )
+    .expect("copy privacy manifest");
     // Ad-hoc signature so Keychain + LocalAuthentication accept the bundle.
     let _ = Command::new("codesign")
         .args(["--force", "--sign", "-"])

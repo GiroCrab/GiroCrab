@@ -24,9 +24,9 @@ Post-Box. Bleibt sie fünf Minuten aus oder lassen Sie sie aus, fehlen nur die D
 - Alle Post-Boxen des Zugangs, auch die von Gemeinschaftskonten.
 - Gespeicherte Dokumente werden nicht noch einmal geladen. Jeder Download markiert das Dokument bei der Bank als
   gelesen.
-- Das Konto ergibt sich aus der IBAN oder Kontonummer in der Zeile, sonst aus dem PDF. Findet GiroCrab für ein
-  Wertpapierdokument in beiden keine Depotnummer, nimmt es das einzige Depot des Zugangs; bitte diese Zuordnung prüfen.
-  Ohne eindeutigen Treffer bleibt das Dokument ohne Konto und lässt sich von Hand zuordnen.
+- Das Konto ergibt sich aus der IBAN oder Kontonummer in der Zeile, sonst aus dem PDF. Ein Wertpapierdokument geht nur
+  an das Depot, dessen Nummer dort steht. Ohne eindeutigen Treffer bleibt das Dokument ohne Konto und lässt sich von
+  Hand zuordnen (Belege › „Ohne Konto“).
 
 ## Grenzen
 
