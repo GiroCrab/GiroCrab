@@ -15,7 +15,8 @@ standardmäßig ausgeschaltet.
    Abruf abwarten. Die Anmeldung in der ING App freigeben.
 
 Danach lädt GiroCrab die Post-Box höchstens einmal pro Woche mit. Jeder Abruf braucht eine eigene Freigabe, zusätzlich
-zu der für FinTS.
+zu der für FinTS. Zuerst ruft GiroCrab Umsätze und Salden per FinTS ab, danach fragt es nach der Freigabe für die
+Post-Box. Bleibt sie fünf Minuten aus oder lassen Sie sie aus, fehlen nur die Dokumente.
 
 ## Was geladen wird
 
@@ -23,9 +24,9 @@ zu der für FinTS.
 - Alle Post-Boxen des Zugangs, auch die von Gemeinschaftskonten.
 - Gespeicherte Dokumente werden nicht noch einmal geladen. Jeder Download markiert das Dokument bei der Bank als
   gelesen.
-- Das Konto ergibt sich aus der IBAN oder Kontonummer in der Zeile, sonst aus dem PDF. Findet GiroCrab für ein
-  Wertpapierdokument in beiden keine Depotnummer, nimmt es das einzige Depot des Zugangs; bitte diese Zuordnung prüfen.
-  Ohne eindeutigen Treffer bleibt das Dokument ohne Konto und lässt sich von Hand zuordnen.
+- Das Konto ergibt sich aus der IBAN oder Kontonummer in der Zeile, sonst aus dem PDF. Ein Wertpapierdokument geht nur
+  an das Depot, dessen Nummer dort steht. Ohne eindeutigen Treffer bleibt das Dokument ohne Konto und lässt sich von
+  Hand zuordnen (Belege › „Ohne Konto“).
 
 ## Grenzen
 

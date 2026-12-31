@@ -8,6 +8,7 @@
 use rusqlite::{Connection, params};
 
 use super::*;
+use crate::connectors::fints::pain008::validate_creditor_id;
 
 /// The fields that tell two bookings under one reference apart. The purpose
 /// is compared as the switch between MT940 and camt compares it
@@ -128,6 +129,8 @@ fn first_word(s: &str) -> &str {
 struct StoredRow {
     id: i64,
     content: Content,
+    /// As stored, with the references an import appended.
+    purpose: String,
     counterparty: String,
     ids: Ids,
     /// A MoneyMoney row the bank booking adopted (`import_fp` set).
@@ -137,6 +140,50 @@ struct StoredRow {
     /// Counterparty or purpose edited by the user (`text_ms`): the purpose cannot
     /// tell it from another booking, its counterparty IBAN and SEPA references still can.
     edited: bool,
+}
+
+impl StoredRow {
+    /// Surely the fetched booking `t`, stored from an import that kept only the first word of
+    /// its end-to-end reference (#3571): the purpose, which the user did not edit, names the
+    /// whole reference, and the payee is the same. Before [`Ids::imported`] the two references
+    /// conflicted, and a fetch stored the booking a second time (#4071). The first word alone
+    /// proves nothing: it can be as common as "RE".
+    fn cut_from(&self, t: &RemoteTransaction) -> bool {
+        let (mine, whole) = (self.ids.end_to_end.trim(), t.end_to_end_id.trim());
+        let iban = squash(&self.ids.iban);
+        self.imported
+            && !self.edited
+            && mine != whole
+            && !mine.is_empty()
+            && mine == first_word(whole)
+            && names_end_to_end(&self.purpose, t)
+            && (squash(&self.counterparty) == squash(&t.counterparty)
+                || (!iban.is_empty() && iban == squash(&t.counterparty_iban)))
+    }
+}
+
+/// The purpose ends in the references of `t` as the import appends them: `EREF:` with the whole
+/// end-to-end reference, then the mandate and creditor id the bank names. All of it has to
+/// match, as a reference may itself hold such a label. Not every bank names the creditor id;
+/// without it one with valid check digits counts.
+fn names_end_to_end(purpose: &str, t: &RemoteTransaction) -> bool {
+    let words = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let purpose = format!(" {}", words(purpose));
+    let Some(rest) = purpose
+        .split_once(" EREF: ")
+        .and_then(|(_, refs)| refs.strip_prefix(&words(&t.end_to_end_id)))
+    else {
+        return false;
+    };
+    let (mandate, creditor) = (words(&t.mandate_id), words(&t.creditor_id));
+    let rest = match rest.strip_prefix(&format!(" MREF: {mandate}")) {
+        Some(after) if !mandate.is_empty() => after,
+        _ => rest,
+    };
+    rest.is_empty()
+        || rest
+            .strip_prefix(" CRED: ")
+            .is_some_and(|id| id == creditor || (creditor.is_empty() && validate_creditor_id(id)))
 }
 
 /// How a fetched booking fits the MoneyMoney row that took over its reference, smaller
@@ -308,16 +355,15 @@ pub(super) fn separate_reused_camt_refs(
                 let row = match account_id {
                     Some(id) => stored
                         .query_row(params![id, t.external_id], |r| {
-                            let mut content = Content::of(
-                                &r.get::<_, String>(1)?,
-                                r.get(2)?,
-                                &r.get::<_, String>(3)?,
-                            );
+                            let purpose: String = r.get(3)?;
+                            let mut content =
+                                Content::of(&r.get::<_, String>(1)?, r.get(2)?, &purpose);
                             let edited = r.get::<_, i64>(11)? != 0;
                             content.clean &= !edited;
                             Ok(StoredRow {
                                 id: r.get(0)?,
                                 content,
+                                purpose,
                                 counterparty: r.get(4)?,
                                 imported: r.get(5)?,
                                 live: r.get(6)?,
@@ -336,15 +382,18 @@ pub(super) fn separate_reused_camt_refs(
                 };
                 // The MoneyMoney row adopted for this booking, under its own day and purpose:
                 // unless a booking of the fetch without a reference fits it better. Then the
-                // reference went to another booking and goes back to that one below.
+                // reference went to another booking and goes back to that one below. With the same
+                // day and text only a cut end-to-end reference left a copy beside it (#4071).
                 let adopted_here = row.as_ref().is_some_and(|row| {
-                    fetched.differs(&row.content)
-                        && adopted_fit(row, &fetched, &t.counterparty, &ids).is_some_and(|fit| {
-                            !unreferenced.iter().any(|(a, c, payee, other)| {
-                                a == &t.account_ref
-                                    && adopted_fit(row, c, payee, other).is_some_and(|f| f < fit)
-                            })
+                    if !fetched.differs(&row.content) {
+                        return row.cut_from(t) && !row.ids.conflict(&ids);
+                    }
+                    adopted_fit(row, &fetched, &t.counterparty, &ids).is_some_and(|fit| {
+                        !unreferenced.iter().any(|(a, c, payee, other)| {
+                            a == &t.account_ref
+                                && adopted_fit(row, c, payee, other).is_some_and(|f| f < fit)
                         })
+                    })
                 });
                 match (row, account_id) {
                     (Some(row), Some(account_id)) if adopted_here => {

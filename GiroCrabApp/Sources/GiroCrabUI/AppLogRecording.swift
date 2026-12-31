@@ -34,9 +34,9 @@ extension AppLog {
     /// write the file: not on the main actor, except where files are deleted anyway.
     static let shared = AppLog.open(dataDir: sharedDirectory.path)
 
-    /// Unit tests get a folder per process and never touch the user's log.
+    /// Unit tests, demo and `--fresh-vault` runs get a folder per process and never touch the user's log.
     private static var sharedDirectory: URL {
-        guard AppModel.runningUnitTests else { return AppModel.vaultURL.deletingLastPathComponent() }
+        guard AppModel.runningUnitTests || VaultKeyManager.isThrowAwayRun else { return AppModel.vaultURL.deletingLastPathComponent() }
         return FileManager.default.temporaryDirectory
             .appendingPathComponent("GiroCrab-AppLog-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
     }
@@ -113,7 +113,10 @@ extension AppLogCause {
         case .keyMissing: return .keyMissing
         case .keychain(let status), .keyNotRestored(let status): return .keyStore(code: status)
         case .biometryUnavailable: return .deviceAuthUnavailable
+        case .vaultNotOpened: return .keyStore(code: errSecNotAvailable)
         case .iCloudSyncUnavailable: return .keyStore(code: errSecMissingEntitlement)
+        case .otherKeyInICloud, .otherOwnCopy: return .keyStore(code: errSecDuplicateItem)
+        case .throwAwayKey: return .keyStore(code: errSecNotAvailable)
         case .cancelled: return .interrupted
         }
     }

@@ -198,6 +198,10 @@ pub(crate) fn issue_body(description: &str, diagnostics: &str) -> String {
             description
         },
         "",
+        "### Bank / Konnektor",
+        "",
+        "<!-- Optional: exact bank name | adapter ID, or public route ID. Lookup / Verzeichnis: https://github.com/GiroCrab/GiroCrab/blob/main/docs/bank-community.md#route-lookup. No account data. / Keine Kontodaten. -->",
+        "",
         "### Diagnose (automatisch bereinigt)",
         "",
         &format!("{fence}text"),
@@ -266,7 +270,7 @@ mod tests {
     #[test]
     fn body_puts_description_above_fenced_diagnostics() {
         let body = issue_body("  Abruf hängt  ", "GiroCrab 1.0\nSystem: windows x86_64\n");
-        assert!(body.starts_with("### Was ist passiert?\n\nAbruf hängt\n\n### Diagnose"));
+        assert!(body.starts_with("### Was ist passiert?\n\nAbruf hängt\n\n### Bank / Konnektor"));
         assert!(body.ends_with("```text\nGiroCrab 1.0\nSystem: windows x86_64\n```"));
         assert!(issue_body("   ", "x").contains(PLACEHOLDER));
     }

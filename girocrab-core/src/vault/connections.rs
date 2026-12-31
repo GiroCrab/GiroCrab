@@ -186,12 +186,36 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
         let keep_has_splits = crate::planning::is_split(conn, k)?;
         let source_had_splits = crate::planning::is_split(conn, o)?;
         let splits_moved = same_amount && !keep_has_splits;
-        if splits_moved {
+        let becomes_split = splits_moved && source_had_splits;
+        // the duplicate's tags go to the kept booking too, before its parts do (#2559)
+        crate::tags::join_duplicate(conn, o, k, becomes_split)?;
+        if becomes_split {
             conn.execute(
                 "UPDATE transaction_splits SET transaction_id = ?1 WHERE transaction_id = ?2",
                 params![k, o],
             )?;
+            // with their stamp: an older split of another device would win (#3974)
+            conn.execute(
+                "UPDATE transactions
+                    SET splits_ms = MAX(splits_ms, (SELECT splits_ms FROM transactions WHERE id = ?2))
+                  WHERE id = ?1",
+                params![k, o],
+            )?;
         }
+        // the tags of parts either booking had before stay known, the newest per part (#3974);
+        // those the whole duplicate had only with its parts: they would replace the tags here.
+        // Equal stamps: the larger set by value, as `merge_part_tags` decides; without its closing
+        // bracket the text of a sorted list compares like the set.
+        conn.execute(
+            "INSERT INTO hidden_part_tags(transaction_id, part_uuid, tags_ms, tag_uuids)
+             SELECT ?1, part_uuid, tags_ms, tag_uuids FROM hidden_part_tags
+              WHERE transaction_id = ?2 AND (part_uuid != '' OR ?3)
+             ON CONFLICT(transaction_id, part_uuid) DO UPDATE
+                SET tags_ms = excluded.tags_ms, tag_uuids = excluded.tag_uuids
+              WHERE (excluded.tags_ms, rtrim(excluded.tag_uuids, ']'))
+                    > (hidden_part_tags.tags_ms, rtrim(hidden_part_tags.tag_uuids, ']'))",
+            params![k, o, becomes_split],
+        )?;
         crate::refunds::fold_booking(conn, o, k, same_amount, source_had_splits)?;
         crate::offline::loan_payments::retire_source(conn, o, k)?;
         // a loan link of `keep` wins ((transaction_id, part_uuid) is the key); part-level links
@@ -215,11 +239,12 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
         // Unlike those they are merged between devices: the move is stamped,
         // or another device would bring the old booking back.
         crate::document_links::hand_over(conn, o, k)?;
-        // the duplicate's tags go to the kept booking too, stamped for sync (#2559)
-        crate::tags::hand_over_tags(conn, o, k)?;
         // the kept booking may now hold a category or loan link next to parts (#1662)
         crate::planning::enforce_split_rules_for(conn, k)?;
     }
+    // with other holds the kept balance is no longer known to have them in it (#4439)
+    crate::bank_balance::note_holds(conn, keep, false)?;
+    crate::bank_balance::note_holds(conn, dup, false)?;
     // bookings only in `dup` move over unchanged (with splits / links / documents)
     conn.execute(
         "UPDATE OR IGNORE transactions SET account_id = ?1 WHERE account_id = ?2",
@@ -270,7 +295,10 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
         [keep],
         |r| r.get(0),
     )?;
-    if !keep_has_holdings {
+    if keep_has_holdings {
+        // a purchase price the user entered only in the other copy
+        crate::connectors::take_purchase_prices(conn, dup, keep)?;
+    } else {
         conn.execute(
             "UPDATE holdings SET account_id = ?1 WHERE account_id = ?2",
             params![keep, dup],
@@ -308,6 +336,90 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
     Ok(())
 }
 
+/// Which of two copies of one account stays, and which one goes: the one of the kept access,
+/// unless only that one is deleted. The copy in use has the balance, name and note the user sees.
+fn copy_to_keep(conn: &Connection, kept_access: i64, other: i64) -> CoreResult<(i64, i64)> {
+    let gone = account_deleted_ms(conn, kept_access)?.is_some();
+    Ok(if gone && account_deleted_ms(conn, other)?.is_none() {
+        (other, kept_access)
+    } else {
+        (kept_access, other)
+    })
+}
+
+fn account_deleted_ms(conn: &Connection, id: i64) -> CoreResult<Option<i64>> {
+    Ok(
+        conn.query_row("SELECT deleted_ms FROM accounts WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })?,
+    )
+}
+
+/// Two copies of one account, only `gone` is deleted: the bookings deleted together with it (same
+/// stamp) come back. `keep` counts as created after that deletion, or a device that still has it
+/// would delete the account again.
+fn keep_live_copy(conn: &Connection, keep: i64, gone: i64) -> CoreResult<()> {
+    let Some(ms) = account_deleted_ms(conn, gone)? else {
+        return Ok(());
+    };
+    if let Some(keep_ms) = account_deleted_ms(conn, keep)? {
+        // both deleted. A third copy may still be in use: then the bookings deleted together
+        // with either of these two come back, and the account counts as created after both
+        let newer = keep_ms.max(ms);
+        // a booking deleted on its own at that very moment in the other copy stays deleted,
+        // one the bank withdrew (`withdraw_booking`) can still come back
+        conn.execute(
+            "UPDATE transactions SET deleted_ms = ?1 + 1,
+                    advanzia_hold_ms = advanzia_hold_ms - (advanzia_hold_ms = -deleted_ms)
+              WHERE deleted_ms = ?1
+                AND ((account_id = ?2 AND ?1 != ?3) OR (account_id = ?4 AND ?1 != ?5))",
+            params![newer, keep, keep_ms, gone, ms],
+        )?;
+        for (id, ms) in [(keep, keep_ms), (gone, ms)] {
+            conn.execute(
+                "UPDATE transactions SET deleted_ms = ?1 WHERE account_id = ?2 AND deleted_ms = ?3",
+                params![newer, id, ms],
+            )?;
+        }
+        conn.execute(
+            "UPDATE accounts SET deleted_ms = ?1 WHERE id = ?2",
+            params![newer, keep],
+        )?;
+        // the newer archive edit: the copy in use has to go above it
+        conn.execute(
+            "UPDATE accounts AS k SET archived_unix = d.archived_unix,
+                    archived_ms = d.archived_ms, archive_unknown = d.archive_unknown
+               FROM accounts d WHERE k.id = ?1 AND d.id = ?2 AND d.archived_ms > k.archived_ms",
+            [keep, gone],
+        )?;
+        return Ok(());
+    }
+    conn.execute(
+        "UPDATE transactions SET deleted_ms = NULL WHERE account_id = ?1 AND deleted_ms = ?2",
+        params![gone, ms],
+    )?;
+    // a booking in both copies: deleted or not as in the live one
+    conn.execute(
+        "UPDATE transactions AS g SET deleted_ms = l.deleted_ms,
+                advanzia_hold_ms = l.advanzia_hold_ms, restored_ms = l.restored_ms
+           FROM transactions l
+          WHERE g.account_id = ?1 AND l.account_id = ?2 AND l.external_id = g.external_id",
+        [gone, keep],
+    )?;
+    // archived or not as in the live copy, stamped above an edit of the other one
+    conn.execute(
+        "UPDATE accounts AS k SET
+                created_ms = MAX(k.created_ms, g.created_ms, ?3),
+                archived_ms = CASE WHEN g.archived_ms > k.archived_ms
+                                     OR (g.archived_ms = k.archived_ms
+                                         AND (g.archived_unix IS NULL) != (k.archived_unix IS NULL))
+                                   THEN next_version_stamp(g.archived_ms) ELSE k.archived_ms END
+           FROM accounts g WHERE k.id = ?1 AND g.id = ?2",
+        params![keep, gone, crate::dates::next_version_stamp(ms)],
+    )?;
+    Ok(())
+}
+
 /// Fold a proven duplicate inside the caller's transaction.
 pub(crate) fn fold_duplicate_connection(conn: &Connection, keep: i64, id: i64) -> CoreResult<()> {
     // move accounts; merge accounts with the same external_ref
@@ -330,9 +442,15 @@ pub(crate) fn fold_duplicate_connection(conn: &Connection, keep: i64, id: i64) -
             .optional()?;
         match target {
             Some(t) => {
-                merge_duplicate_account(conn, t, acc_id)?;
-                // only true duplicates are left; their data now lives on `t`
-                conn.execute("DELETE FROM accounts WHERE id = ?1", [acc_id])?;
+                let (kept, gone) = copy_to_keep(conn, t, acc_id)?;
+                keep_live_copy(conn, kept, gone)?;
+                merge_duplicate_account(conn, kept, gone)?;
+                // only true duplicates are left; their data now lives on `kept`
+                conn.execute("DELETE FROM accounts WHERE id = ?1", [gone])?;
+                conn.execute(
+                    "UPDATE accounts SET connection_id = ?1 WHERE id = ?2",
+                    params![keep, kept],
+                )?;
                 crate::offline::loan_payments::reconcile(conn)?;
                 crate::loans::refresh_all(conn)?;
             }
@@ -415,7 +533,12 @@ pub(crate) fn fold_duplicate_connection(conn: &Connection, keep: i64, id: i64) -
         )?;
     }
     Vault::purge_connection_secrets(conn, id)?;
+    // what the app keeps under the row's own profile goes too, unless a login still uses it
+    let profile = crate::connectors::advanzia::profile_of(conn, id)?;
     conn.execute("DELETE FROM bank_connections WHERE id = ?1", [id])?;
+    if !profile.is_empty() && !crate::connectors::advanzia::profile_in_use(conn, &profile)? {
+        Vault::add_portal_store_removal(conn, &profile)?;
+    }
     Ok(())
 }
 
@@ -513,6 +636,9 @@ impl Vault {
         let baseline = crate::sync_merge::key_of_connection(&kind, &old_login, &bank_code);
         let kind = ConnectorKind::from_str(&kind).ok_or_else(|| CoreError::invalid(kind))?;
         let login = normalize_login(kind, &login_name);
+        if kind == ConnectorKind::Dab {
+            crate::connectors::dab::check_access_label(&tx, &login, Some(connection_id))?;
+        }
         let generic = crate::connectors::descriptor(kind).name;
         let name = if display_name.trim().is_empty() {
             generic.clone()
@@ -525,9 +651,9 @@ impl Vault {
                  sync_origins = CASE WHEN sync_origins = '[]' THEN
                      json_array('v65:' || created_ms || ':' || COALESCE(sync_key, ?4))
                      ELSE sync_origins END,
-                 login_ms = CASE WHEN login_name <> ?2 THEN MAX(?5, login_ms + 1)
+                 login_ms = CASE WHEN login_name <> ?2 THEN next_version_stamp(login_ms)
                      ELSE login_ms END WHERE id = ?3",
-            params![name, login, connection_id, baseline, crate::dates::now_ms()],
+            params![name, login, connection_id, baseline],
         )?;
         // A stored session (cookies, refresh token) belongs to the old login:
         // keeping it would fetch that login's data under the new one.
@@ -918,22 +1044,27 @@ impl Vault {
         for (stale, live, deleted) in stale_bookings {
             if !deleted {
                 // SET expressions see the old values of the live booking
+                // What the user cleared on it stays cleared (as in `copy_hold_entries`).
+                const TAKE: &str = "transactions.category_source <> 'manual' AND s.category_source = 'manual'
+                    AND NOT (transactions.category_source = 'none' AND transactions.category_ms > 1000000000)";
+                const TAKE_NOTE: &str = "transactions.note = '' AND transactions.note_ms = 0";
+                const TAKE_CHECK: &str =
+                    "transactions.checked = 0 AND transactions.checked_ms = 0 AND s.checked = 1";
                 tx.execute(
-                    "UPDATE transactions SET
-                        note = CASE WHEN transactions.note = '' THEN s.note ELSE transactions.note END,
-                        note_ms = CASE WHEN transactions.note = '' THEN s.note_ms ELSE transactions.note_ms END,
-                        checked = MAX(transactions.checked, s.checked),
-                        checked_ms = CASE WHEN transactions.checked = 0 AND s.checked = 1
-                                          THEN s.checked_ms ELSE transactions.checked_ms END,
-                        category_id = CASE WHEN transactions.category_source <> 'manual' AND s.category_source = 'manual'
-                                           THEN s.category_id ELSE transactions.category_id END,
-                        category_ms = CASE WHEN transactions.category_source <> 'manual' AND s.category_source = 'manual'
-                                           THEN s.category_ms ELSE transactions.category_ms END,
-                        category_source = CASE WHEN transactions.category_source <> 'manual' AND s.category_source = 'manual'
-                                               THEN 'manual' ELSE transactions.category_source END
-                       FROM (SELECT note, note_ms, checked, checked_ms, category_id, category_ms, category_source
-                               FROM transactions WHERE id = ?2) AS s
-                      WHERE transactions.id = ?1",
+                    &format!(
+                        "UPDATE transactions SET
+                            note = CASE WHEN {TAKE_NOTE} THEN s.note ELSE transactions.note END,
+                            note_ms = CASE WHEN {TAKE_NOTE} THEN s.note_ms ELSE transactions.note_ms END,
+                            checked = CASE WHEN {TAKE_CHECK} THEN 1 ELSE transactions.checked END,
+                            checked_ms = CASE WHEN {TAKE_CHECK} THEN s.checked_ms ELSE transactions.checked_ms END,
+                            category_id = CASE WHEN {TAKE} THEN s.category_id ELSE transactions.category_id END,
+                            category_ms = CASE WHEN {TAKE} THEN s.category_ms ELSE transactions.category_ms END,
+                            rule_id = CASE WHEN {TAKE} THEN NULL ELSE transactions.rule_id END,
+                            category_source = CASE WHEN {TAKE} THEN 'manual' ELSE transactions.category_source END
+                           FROM (SELECT note, note_ms, checked, checked_ms, category_id, category_ms, category_source
+                                   FROM transactions WHERE id = ?2) AS s
+                          WHERE transactions.id = ?1"
+                    ),
                     params![live, stale],
                 )?;
                 // a manual category from the stale copy next to the live booking's parts (#1662)
@@ -1320,6 +1451,39 @@ mod tests {
         v.update_bank_connection(c, "Firma".into(), "x@y.de".into())
             .unwrap();
         assert!(!v.connection_status(c).unwrap().has_session);
+    }
+
+    /// The duplicate's holds move to the kept account: its balance was fetched without them (#4439).
+    #[test]
+    fn dedup_ends_the_note_that_a_balance_has_its_holds_in_it() {
+        let dir = crate::test_support::TempDir::new("dedup-holds");
+        let path = dir.join("v.db").display().to_string();
+        let v = Vault::open(path, vec![7; 32]).unwrap();
+        let db = v.db().unwrap();
+        db.execute_batch(
+            "INSERT INTO account_groups(name, sf_symbol, sort_order) VALUES ('G', 'tray', 1)
+             ON CONFLICT DO NOTHING;
+             INSERT INTO bank_connections(id, connector, display_name, login_name)
+             VALUES (1, 'comdirect', 'Bank', '123456'), (2, 'comdirect', 'Bank', ' 123456');
+             INSERT INTO accounts(id, connection_id, group_id, external_ref, name, kind, balance_cents, balance_date)
+             SELECT n, n, (SELECT min(id) FROM account_groups), 'CARD', 'Karte', 'credit_card', -10000, '2026-03-02'
+               FROM (SELECT 1 AS n UNION SELECT 2);
+             INSERT INTO transactions(account_id, external_id, booking_date, amount_cents)
+             VALUES (2, 'pending-hold-eb-h2', '2026-03-02', -500);",
+        )
+        .unwrap();
+        crate::bank_balance::note_holds(&db, 1, true).unwrap();
+        crate::bank_balance::note_holds(&db, 2, true).unwrap();
+        drop(db);
+        assert_eq!(v.deduplicate_bank_connections().unwrap(), 1);
+        let count =
+            |sql: &str| -> i64 { v.db().unwrap().query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(
+            count("SELECT count(*) FROM transactions WHERE account_id = 1"),
+            1
+        );
+        let notes = "SELECT count(*) FROM settings WHERE key LIKE 'balance.holds_in.%'";
+        assert_eq!(count(notes), 0);
     }
 
     /// Direct debit, standing order and planned data hang on the duplicate
@@ -1917,6 +2081,12 @@ mod tests {
                 )
                 .unwrap();
             }
+            // a part it had before (#3974)
+            db.execute(
+                "INSERT INTO hidden_part_tags VALUES (?1, 'old', 5, '[]')",
+                [bookings[1]],
+            )
+            .unwrap();
             bookings
         };
         assert_eq!(v.deduplicate_bank_connections().unwrap(), 1);
@@ -1937,6 +2107,307 @@ mod tests {
             )
             .unwrap();
         assert_eq!((parts, category), (2, None));
+        let hidden: i64 = db
+            .query_row(
+                "SELECT count(*) FROM hidden_part_tags WHERE transaction_id = ?1 AND part_uuid = 'old'",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(hidden, 1, "moved with the parts");
+    }
+
+    /// #3974: the tags the duplicate only remembers survive when both bookings are split, and
+    /// of an entry both remember the newer one stays, whichever booking has it.
+    #[test]
+    fn dedup_keeps_the_newest_hidden_tags_of_both_bookings() {
+        for (both_split, stamps, expected) in [
+            (true, [None, Some(5)], 5),
+            (false, [Some(5), Some(6)], 6),
+            (false, [Some(6), Some(5)], 6),
+        ] {
+            let dir = crate::test_support::TempDir::new("dedup-hidden");
+            let v = Vault::open(
+                dir.join("v.db").to_string_lossy().to_string(),
+                vec![4u8; 32],
+            )
+            .unwrap();
+            {
+                let db = v.db().unwrap();
+                db.execute("INSERT INTO account_groups(id, name) VALUES (900, 'G')", [])
+                    .unwrap();
+                for (i, stamp) in (0i64..).zip(stamps) {
+                    let id = 900 + i;
+                    db.execute("INSERT INTO bank_connections(id, connector, display_name, login_name) VALUES (?1, 'fints:52090000', 'VB', '1234567890')", [id]).unwrap();
+                    db.execute("INSERT INTO accounts(id, connection_id, group_id, external_ref, name) VALUES (?1, ?1, 900, 'DE1', 'Giro')", [id]).unwrap();
+                    db.execute("INSERT INTO transactions(id, account_id, external_id, booking_date, amount_cents) VALUES (?1, ?1, 'x1', '2026-11-01', -100)", [id]).unwrap();
+                    if both_split || i == 1 {
+                        db.execute("INSERT INTO transaction_splits(transaction_id, amount_cents, uuid, position) VALUES (?1, -100, 'p' || ?1, 0)", [id]).unwrap();
+                    }
+                    if let Some(ms) = stamp {
+                        db.execute(
+                            "INSERT INTO hidden_part_tags VALUES (?1, 'old', ?2, '[\"t' || ?2 || '\"]')",
+                            [id, ms],
+                        )
+                        .unwrap();
+                    }
+                }
+            }
+            assert_eq!(v.deduplicate_bank_connections().unwrap(), 1);
+            let kept: Vec<(i64, String)> = v
+                .db()
+                .unwrap()
+                .prepare("SELECT tags_ms, tag_uuids FROM hidden_part_tags WHERE part_uuid = 'old'")
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert_eq!(
+                kept,
+                [(expected, format!(r#"["t{expected}"]"#))],
+                "both split: {both_split}, stamps: {stamps:?}"
+            );
+        }
+    }
+
+    /// Equal stamps: the same tags win as when two devices merge them (`merge_part_tags`).
+    #[test]
+    fn dedup_settles_equal_hidden_stamps_like_the_sync() {
+        let sets = [r#"[]"#, r#"["a"]"#, r#"["a","b"]"#, r#"["ab"]"#, r#"["b"]"#];
+        let set = |s: &str| serde_json::from_str::<std::collections::BTreeSet<String>>(s).unwrap();
+        for a in sets {
+            for b in sets {
+                let dir = crate::test_support::TempDir::new("dedup-hidden-equal");
+                let path = dir.join("v.db").to_string_lossy().to_string();
+                let v = Vault::open(path, vec![4u8; 32]).unwrap();
+                {
+                    let db = v.db().unwrap();
+                    db.execute("INSERT INTO account_groups(id, name) VALUES (900, 'G')", [])
+                        .unwrap();
+                    for (id, tags) in [(900i64, a), (901, b)] {
+                        db.execute("INSERT INTO bank_connections(id, connector, display_name, login_name) VALUES (?1, 'fints:52090000', 'VB', '1234567890')", [id]).unwrap();
+                        db.execute("INSERT INTO accounts(id, connection_id, group_id, external_ref, name) VALUES (?1, ?1, 900, 'DE1', 'Giro')", [id]).unwrap();
+                        db.execute("INSERT INTO transactions(id, account_id, external_id, booking_date, amount_cents) VALUES (?1, ?1, 'x1', '2026-11-01', -100)", [id]).unwrap();
+                        db.execute(
+                            "INSERT INTO hidden_part_tags VALUES (?1, 'old', 200, ?2)",
+                            params![id, tags],
+                        )
+                        .unwrap();
+                    }
+                }
+                assert_eq!(v.deduplicate_bank_connections().unwrap(), 1);
+                let kept: String = v
+                    .db()
+                    .unwrap()
+                    .query_row(
+                        "SELECT h.tag_uuids FROM hidden_part_tags h JOIN transactions t ON t.id = h.transaction_id
+                          WHERE h.part_uuid = 'old' AND t.deleted_ms IS NULL AND t.external_id = 'x1'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(set(&kept), set(a).max(set(b)), "{a} / {b}");
+            }
+        }
+    }
+
+    /// A login stored twice, its account deleted in one copy and in use in the other: the account
+    /// stays with the bookings of both, on this device and after a sync with one that still has
+    /// the deletion. A booking deleted on its own stays deleted; for one in both copies the copy
+    /// in use decides, as for the archive.
+    #[test]
+    fn dedup_keeps_an_account_only_one_copy_of_which_is_deleted() {
+        let key = vec![4u8; 32];
+        for deleted_first in [true, false] {
+            let dir = crate::test_support::TempDir::new("dedup-deleted-copy");
+            let open = |name: &str| {
+                let path = dir.path().join(name).to_string_lossy().to_string();
+                Vault::open(path, key.clone()).unwrap()
+            };
+            let (v, peer) = (open("v.db"), open("peer.db"));
+            let (gone, live) = if deleted_first {
+                (901, 902)
+            } else {
+                (902, 901)
+            };
+            // archived on a device whose clock runs ahead
+            let ahead = crate::dates::now_ms() + 600_000;
+            let old = format!(
+                "INSERT INTO account_groups(id, name) VALUES (900, 'G');
+                 INSERT INTO bank_connections(id, connector, display_name, login_name, created_ms)
+                 VALUES ({gone}, 'fints:52090000', 'VB', '1234567890', 1);
+                 INSERT INTO accounts(id, connection_id, group_id, external_ref, name, created_ms, deleted_ms, archived_unix, archived_ms)
+                 VALUES ({gone}, {gone}, 900, 'DE1', 'Giro', 1, 100, 1, {ahead});
+                 INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, deleted_ms)
+                 VALUES ({gone}, 'x0', '2026-10-30', -50, 40), ({gone}, 'x1', '2026-11-01', -100, 100),
+                        ({gone}, 'x2', '2026-11-02', -200, 100), ({gone}, 'x4', '2026-11-04', -400, 100);"
+            );
+            peer.db().unwrap().execute_batch(&old).unwrap();
+            let db = v.db().unwrap();
+            db.execute_batch(&old).unwrap();
+            db.execute_batch(&format!(
+                "INSERT INTO bank_connections(id, connector, display_name, login_name, created_ms)
+                 VALUES ({live}, 'fints:52090000', 'VB', '1234567890', 1);
+                 INSERT INTO accounts(id, connection_id, group_id, external_ref, name, created_ms)
+                 VALUES ({live}, {live}, 900, 'DE1', 'Giro', 1);
+                 INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, deleted_ms)
+                 VALUES ({live}, 'x1', '2026-11-01', -100, NULL), ({live}, 'x3', '2026-11-03', -300, NULL),
+                        ({live}, 'x4', '2026-11-04', -400, 40);"
+            ))
+            .unwrap();
+            drop(db);
+            assert_eq!(v.deduplicate_bank_connections().unwrap(), 1);
+            let bookings = |v: &Vault| -> Vec<String> {
+                v.db()
+                    .unwrap()
+                    .prepare(
+                        "SELECT t.external_id FROM transactions t JOIN accounts a ON a.id = t.account_id
+                          WHERE a.deleted_ms IS NULL AND a.archived_unix IS NULL AND t.deleted_ms IS NULL ORDER BY 1",
+                    )
+                    .unwrap()
+                    .query_map([], |r| r.get(0))
+                    .unwrap()
+                    .collect::<Result<_, _>>()
+                    .unwrap()
+            };
+            assert_eq!(bookings(&v), ["x1", "x2", "x3"], "{deleted_first}");
+            v.merge_other_vault(peer.file_path(), key.clone()).unwrap();
+            peer.merge_other_vault(v.file_path(), key.clone()).unwrap();
+            for v in [&v, &peer] {
+                assert_eq!(bookings(v), ["x1", "x2", "x3"], "synced, {deleted_first}");
+            }
+        }
+    }
+
+    /// A login stored twice, its account deleted in one copy: balance, name, note and holdings are
+    /// those of the copy in use, also when the deleted one belongs to the older login. Only a
+    /// purchase price missing there comes from the deleted copy.
+    #[test]
+    fn dedup_keeps_the_details_of_the_copy_in_use() {
+        for (gone, live) in [(901, 902), (902, 901)] {
+            let (_dir, v) = crate::test_support::open("dedup-details");
+            let db = v.db().unwrap();
+            db.execute("INSERT INTO account_groups(id, name) VALUES (900, 'G')", [])
+                .unwrap();
+            for (id, name, cents, deleted, price) in [
+                (gone, "Alt", 100, "50", 7),
+                (live, "Haushalt", 200, "NULL", 0),
+            ] {
+                db.execute_batch(&format!(
+                    "INSERT INTO bank_connections(id, connector, display_name, login_name, created_ms)
+                     VALUES ({id}, 'fints:52090000', 'VB', '1234567890', 1);
+                     INSERT INTO accounts(id, connection_id, group_id, external_ref, name, note, balance_cents, created_ms, deleted_ms)
+                     VALUES ({id}, {id}, 900, 'DE1', '{name}', 'Notiz {name}', {cents}, 1, {deleted});
+                     INSERT INTO holdings(account_id, isin, name, purchase_price_cents)
+                     VALUES ({id}, 'A', '{name} A', {price}), ({id}, 'B', '{name} B', {price} + 1);"
+                ))
+                .unwrap();
+            }
+            drop(db);
+            assert_eq!(v.deduplicate_bank_connections().unwrap(), 1);
+            let db = v.db().unwrap();
+            let shown: (i64, String, String, i64, String) = db
+                .query_row(
+                    "SELECT a.connection_id, a.name, a.note, a.balance_cents, group_concat(h.name || ' ' || h.purchase_price_cents, ', ' ORDER BY h.isin)
+                       FROM accounts a JOIN holdings h ON h.account_id = a.id WHERE a.deleted_ms IS NULL",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                )
+                .unwrap();
+            let expected = (
+                901,
+                "Haushalt",
+                "Notiz Haushalt",
+                200,
+                "Haushalt A 7, Haushalt B 1",
+            );
+            let shown = (shown.0, &*shown.1, &*shown.2, shown.3, &*shown.4);
+            assert_eq!(shown, expected, "deleted: {gone}");
+        }
+    }
+
+    /// A login stored three times, only one copy in use: the bookings of both deleted ones come
+    /// back, whichever copies are merged first, and stay after a sync with a device that still has
+    /// the later deletion, its clock running ahead. One deleted on its own stays deleted, also at
+    /// the moment of the other copy's deletion, and the account is not archived again.
+    #[test]
+    fn dedup_keeps_the_bookings_of_two_deleted_copies() {
+        let ahead = crate::dates::now_ms() + 600_000;
+        let add = |v: &Vault, id: i64, deleted: Option<i64>| {
+            let deleted = deleted.map_or("NULL".into(), |ms| ms.to_string());
+            v.db().unwrap().execute_batch(&format!(
+                "INSERT OR IGNORE INTO account_groups(id, name) VALUES (900, 'G');
+                 INSERT INTO bank_connections(id, connector, display_name, login_name, created_ms)
+                 VALUES ({id}, 'fints:52090000', 'VB', '1234567890', 1);
+                 INSERT INTO accounts(id, connection_id, group_id, external_ref, name, created_ms, deleted_ms)
+                 VALUES ({id}, {id}, 900, 'DE1', 'Giro', 1, {deleted});
+                 INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, deleted_ms)
+                 VALUES ({id}, 'with-{id}', '2026-11-01', -100, {deleted}),
+                        ({id}, 'alone-{id}', '2026-11-02', -200, 40),
+                        ({id}, 'late-{id}', '2026-11-03', -300, {ahead});
+                 UPDATE transactions SET advanzia_hold_ms = -deleted_ms WHERE external_id = 'late-{id}';
+                 UPDATE accounts SET archived_unix = 1, archived_ms = deleted_ms + 5000
+                  WHERE id = {id} AND deleted_ms = {ahead};
+                 DELETE FROM transactions WHERE external_id = 'late-{id}'
+                    AND (SELECT deleted_ms FROM accounts WHERE id = {id}) = {ahead};"
+            ))
+            .unwrap();
+        };
+        // bookings of the account and whether it is archived
+        let shown = |v: &Vault| -> (Vec<String>, bool) {
+            let db = v.db().unwrap();
+            let archived = "SELECT count(*) FROM accounts WHERE deleted_ms IS NULL AND archived_unix IS NOT NULL";
+            let archived: i64 = db.query_row(archived, [], |r| r.get(0)).unwrap();
+            let bookings = db
+                .prepare(
+                    "SELECT t.external_id FROM transactions t JOIN accounts a ON a.id = t.account_id
+                      WHERE a.deleted_ms IS NULL AND t.deleted_ms IS NULL ORDER BY 1",
+                )
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            (bookings, archived > 0)
+        };
+        let all = ["with-901", "with-902", "with-903"].map(String::from);
+        let all = (all.to_vec(), false);
+        for (first, second, live) in [
+            (901, 902, 903),
+            (902, 901, 903),
+            (901, 903, 902),
+            (902, 903, 901),
+        ] {
+            let (_dir, v) = crate::test_support::open("dedup-two-deleted");
+            let (_peer_dir, peer) = crate::test_support::open("dedup-two-deleted-peer");
+            add(&v, first, Some(100));
+            add(&v, second, Some(ahead));
+            add(&v, live, None);
+            add(&peer, second, Some(ahead));
+            assert_eq!(v.deduplicate_bank_connections().unwrap(), 2);
+            assert_eq!(shown(&v), all, "live {live}");
+            // the ones withdrawn by the bank can still come back
+            let fixed = "SELECT count(*) FROM transactions
+                          WHERE advanzia_hold_ms < 0 AND deleted_ms != -advanzia_hold_ms";
+            let fixed: i64 = v.db().unwrap().query_row(fixed, [], |r| r.get(0)).unwrap();
+            assert_eq!(fixed, 0, "live {live}");
+            // no later than needed: another device may have created it again right after
+            let created = "SELECT created_ms FROM accounts WHERE deleted_ms IS NULL";
+            let created: i64 = v
+                .db()
+                .unwrap()
+                .query_row(created, [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(created, ahead + 1, "live {live}");
+            v.merge_other_vault(peer.file_path(), vec![9u8; 32])
+                .unwrap();
+            peer.merge_other_vault(v.file_path(), vec![9u8; 32])
+                .unwrap();
+            for v in [&v, &peer] {
+                assert_eq!(shown(v), all, "synced, live {live}");
+            }
+        }
     }
 
     /// A duplicate login: a booking present in both accounts keeps its own tags and
@@ -2681,6 +3152,114 @@ mod tests {
             !stale_id.starts_with("mm-"),
             "no takeover candidate any more: {stale_id}"
         );
+    }
+
+    /// The live booking of `comdirect_vault` with a stale copy of it whose category was set
+    /// by hand; `on_live` prepares the live one, given the rule's category.
+    fn switch_with_a_category_on_the_stale_copy(
+        on_live: impl Fn(&Vault, i64, i64),
+    ) -> (
+        std::sync::Arc<Vault>,
+        i64,
+        i64,
+        crate::test_support::TempDir,
+    ) {
+        let dir = crate::test_support::TempDir::new("girocrab-switch-category");
+        let (v, c, giro, _, booking) = comdirect_vault(dir.path(), "v.db");
+        let category = |name: &str| {
+            v.create_category(name.into(), None, "tag".into(), "#000000".into())
+                .unwrap()
+        };
+        let (by_rule, by_hand) = (category("Regel"), category("Von Hand"));
+        let stale = {
+            let db = v.db().unwrap();
+            db.execute(
+                "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose)
+                 VALUES (?1, 'mm-switch-rest-1', '2026-11-03', -8600, 'Vattenfall', 'Abschlag')",
+                [giro],
+            )
+            .unwrap();
+            db.last_insert_rowid()
+        };
+        v.set_transaction_category(stale, Some(by_hand)).unwrap();
+        v.update_transaction_note(stale, "Notiz".into()).unwrap();
+        v.set_transaction_checked(stale, true).unwrap();
+        on_live(&v, booking, by_rule);
+        v.switch_comdirect_access(c).unwrap();
+        (v, booking, by_hand, dir)
+    }
+
+    fn note_and_check_of(v: &Vault, booking: i64) -> (String, bool) {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT note, checked FROM transactions WHERE id = ?1",
+                [booking],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+    }
+
+    fn category_of(v: &Vault, booking: i64) -> Option<i64> {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT category_id FROM transactions WHERE id = ?1",
+                [booking],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn a_category_taken_over_by_a_switch_survives_the_deletion_of_the_old_rule() {
+        let (v, booking, by_hand, _dir) =
+            switch_with_a_category_on_the_stale_copy(|v, booking, by_rule| {
+                v.save_rule(crate::models::Rule {
+                    id: 0,
+                    name: "Strom".into(),
+                    category_id: by_rule,
+                    field: crate::models::RuleField::Counterparty,
+                    match_kind: crate::models::MatchKind::Keyword,
+                    pattern: "Vattenfall".into(),
+                    case_sensitive: false,
+                    min_amount_cents: None,
+                    max_amount_cents: None,
+                    account_ids: vec![],
+                    priority: 0,
+                    enabled: true,
+                    match_count: 0,
+                    tag_ids: vec![],
+                })
+                .unwrap();
+                v.apply_rules(true).unwrap();
+                assert_eq!(category_of(v, booking), Some(by_rule));
+            });
+        assert_eq!(category_of(&v, booking), Some(by_hand));
+        assert_eq!(note_and_check_of(&v, booking), ("Notiz".into(), true));
+        let rule = v
+            .list_rules()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.name == "Strom")
+            .unwrap();
+        v.delete_rule(rule.id).unwrap();
+        assert_eq!(category_of(&v, booking), Some(by_hand));
+    }
+
+    #[test]
+    fn a_switch_does_not_bring_back_what_was_cleared_by_hand() {
+        let (v, booking, _, _dir) =
+            switch_with_a_category_on_the_stale_copy(|v, booking, by_rule| {
+                v.set_transaction_category(booking, Some(by_rule)).unwrap();
+                v.set_transaction_category(booking, None).unwrap();
+                v.update_transaction_note(booking, "Alt".into()).unwrap();
+                v.update_transaction_note(booking, String::new()).unwrap();
+                v.set_transaction_checked(booking, true).unwrap();
+                v.set_transaction_checked(booking, false).unwrap();
+            });
+        assert_eq!(category_of(&v, booking), None);
+        assert_eq!(note_and_check_of(&v, booking), (String::new(), false));
     }
 
     #[test]

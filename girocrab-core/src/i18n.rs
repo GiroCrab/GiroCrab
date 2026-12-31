@@ -197,7 +197,7 @@ fn default_name_en(de: &str) -> Option<&'static str> {
         "Einnahmen" => "Income",
         "Gehalt" => "Salary",
         "Zinsen & Dividenden" => "Interest & dividends",
-        "Erstattungen" => "Refunds",
+        "Erstattungen" => "Refunds", // vaults from before #3735
         "Sonstige Einnahmen" => "Other income",
         "Wohnen & Energie" => "Housing & utilities",
         "Miete" => "Rent",
@@ -256,6 +256,17 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Sicherheitskopie des Tresors nicht angelegt ({0})" => {
             "Safety copy of the vault not made ({0})"
+        }
+        "Tresor-Abgleich mit falscher Uhr: {0} vor" => "Vault sync with a wrong clock: {0} fast",
+        "Tresor-Abgleich mit falscher Uhr: {0} nach" => "Vault sync with a wrong clock: {0} slow",
+        "{0} Minuten" => "{0} minutes",
+        "{0} Stunden" => "{0} hours",
+        "{0} Tage" => "{0} days",
+        "Die Uhr dieses Geräts geht {0} vor. Beim Abgleich mit Ihren anderen Geräten können dadurch Änderungen verloren gehen. Stellen Sie Datum und Uhrzeit auf automatisch." => {
+            "This device's clock is {0} fast. Changes can get lost when syncing with your other devices. Set the date and time to automatic."
+        }
+        "Die Uhr dieses Geräts geht {0} nach. Beim Abgleich mit Ihren anderen Geräten können dadurch Änderungen verloren gehen. Stellen Sie Datum und Uhrzeit auf automatisch." => {
+            "This device's clock is {0} slow. Changes can get lost when syncing with your other devices. Set the date and time to automatic."
         }
         "Verbindung zum Tresor nach einem Absturz im Core wiederhergestellt" => {
             "Connection to the vault restored after a crash in the core"
@@ -386,8 +397,8 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Web-Login mit SMS- oder App-Freigabe" => "Web login with SMS or app approval",
         "Advanzia-Benutzername" => "Advanzia username",
-        "Inoffizielle Web-Schnittstelle: Kreditkartenumsätze (mein.advanzia.com) oder Tagesgeldkonto (mein.advanziakonto.com). Beim Hinzufügen das Portal wählen. SMS-Code im Bankfenster eingeben oder in der Advanzia-App bestätigen. Getrennte Sitzungen für verschiedene Logins. Die Nutzung kann gegen Nutzungsbedingungen verstoßen." => {
-            "Unofficial web interface: card transactions (mein.advanzia.com) or overnight savings account (mein.advanziakonto.com). Choose the portal when adding. Enter the SMS code in the bank window or approve in the Advanzia app. Separate sessions for different logins. Use may violate terms of service."
+        "Inoffizielle Web-Schnittstelle: Kreditkartenumsätze (mein.advanzia.com, mein.gebuhrenfrei.com) oder Tagesgeldkonto (mein.advanziakonto.com). Beim Hinzufügen das Portal wählen. SMS-Code im Bankfenster eingeben oder in der Advanzia-App bestätigen. Getrennte Sitzungen für verschiedene Logins. Die Nutzung kann gegen Nutzungsbedingungen verstoßen." => {
+            "Unofficial web interface: card transactions (mein.advanzia.com, mein.gebuhrenfrei.com) or overnight savings account (mein.advanziakonto.com). Choose the portal when adding. Enter the SMS code in the bank window or approve in the Advanzia app. Separate sessions for different logins. Use may violate terms of service."
         }
         "Bitte bei Advanzia im Bankfenster anmelden und die gewählte Freigabe bestätigen." => {
             "Please sign in to Advanzia in the bank window and confirm the chosen approval method."
@@ -656,6 +667,27 @@ fn english(de: &str) -> Option<&'static str> {
         "Mitarbeiteraktien und Programme mit verfügbaren und gesperrten Beständen. Anmeldung im Browserfenster mit EquateAccess oder SMS. Inoffizielle Portal-Schnittstelle; Änderungen und Einschränkungen durch Nutzungsbedingungen sind möglich. PDF-Dokumente lassen sich optional laden; sie liegen unter „Belege & Postbox“ und werden nicht automatisch Umsätzen oder Aktivitäten zugeordnet." => {
             "Employee share plans with available and restricted holdings. Sign in in the browser window with EquateAccess or SMS. Unofficial portal interface; subject to change and restrictions under the terms of use. PDF documents can optionally be loaded; they are kept under “Documents & Postbox” and are not assigned to bookings or activities automatically."
         }
+        "Bezeichnung (nur Anzeige)" => "Label (display only)",
+        "Der DAB-Abruf ist in dieser Version nicht verfügbar." => {
+            "DAB sync is not available in this version."
+        }
+        "DAB: Konto oder Depot übersprungen." => "DAB: Account or portfolio skipped.",
+        "DAB Tradingcenter (macOS). Beim optionalen Schnellabruf werden Zugangsnummer und Identifier im lokalen macOS-Schlüsselbund gespeichert." => {
+            "DAB Tradingcenter (macOS). Optional quick sync stores the access number and identifier in the local macOS Keychain."
+        }
+        "DAB: Konto, Datum oder Beträge nicht eindeutig. Bitte die vollständige aktuelle Übersicht öffnen." => {
+            "DAB: Ambiguous account, date or amounts. Open the complete current overview."
+        }
+        "DAB: Mehrere bestehende Konten passen zum abgerufenen Konto. Bitte klären Sie die Zuordnung vor einem erneuten Abruf." => {
+            "DAB: Several existing accounts match the fetched account. Resolve the matching ambiguity before trying again."
+        }
+        "Bitte bei DAB im Browserfenster anmelden und die Daten abrufen." => {
+            "Please sign in to DAB in the browser window and fetch the data."
+        }
+        "Bitte bei DAB im Browserfenster abrufen." => {
+            "Please fetch data in the DAB browser window."
+        }
+
         "quirion: Unvollständige oder ungültige Portalantwort. Es wurden keine Daten übernommen." => {
             "quirion: Incomplete or invalid portal response. No data was imported."
         }
@@ -678,6 +710,35 @@ fn english(de: &str) -> Option<&'static str> {
         "AirPlus Corporate Card: gebuchte Umsätze und verbrauchtes Limit. Anmeldung im Browserfenster mit SMS-TAN. Inoffizielle Portal-Schnittstelle; Änderungen und Einschränkungen durch Nutzungsbedingungen sind möglich. Vorgemerkte Umsätze und Abrechnungs-PDFs werden noch nicht übernommen." => {
             "AirPlus Corporate Card: booked transactions and used limit. Sign in in the browser window with an SMS TAN. Unofficial portal interface; subject to change and restrictions under the terms of use. Pending transactions and statement PDFs are not imported yet."
         }
+        "Commerzbank Firmenkartenportal: Unvollständige oder ungültige Portalantwort. Es wurden keine Daten übernommen." => {
+            "Commerzbank card portal: Incomplete or invalid portal response. No data was imported."
+        }
+        "Commerzbank Firmenkartenportal: Keine Karte mit Umsatzliste gefunden. Bitte im Portal anmelden und die Startseite mit der Karte öffnen." => {
+            "Commerzbank card portal: No card with a transaction list found. Please sign in to the portal and open the home page showing the card."
+        }
+        "Commerzbank Firmenkartenportal: Die Umsätze der Karte {0} konnten nicht gelesen werden, sie wurde übersprungen." => {
+            "Commerzbank card portal: The transactions of card {0} could not be read; the card was skipped."
+        }
+        "Commerzbank Firmenkartenportal: Das Portal hat für die Karte {0} nur einen kürzeren Zeitraum geliefert. Ältere Umsätze können fehlen." => {
+            "Commerzbank card portal: The portal returned only a shorter period for card {0}. Older transactions may be missing."
+        }
+        "Commerzbank Firmenkartenportal: Umsätze der Karte {0} wurden zurückgestellt, weil eine andere Karte nicht gelesen werden konnte." => {
+            "Commerzbank card portal: Transactions of card {0} were held back because another card could not be read."
+        }
+        "Commerzbank Firmenkartenportal: Umsätze mit Buchungsdatum, aber unbekanntem Status wurden nicht übernommen. Bitte im Portal prüfen." => {
+            "Commerzbank card portal: Transactions with a booking date but an unknown status were not imported. Please check them in the portal."
+        }
+        "Commerzbank Firmenkarte" => "Commerzbank corporate card",
+        "Auslandseinsatzentgelt zu {0}" => "Foreign transaction fee for {0}",
+        "Bitte im Commerzbank-Firmenkartenportal im Browserfenster anmelden und die Umsätze abrufen." => {
+            "Please sign in to the Commerzbank card portal in the browser window and fetch your transactions."
+        }
+        "Bitte im Commerzbank-Firmenkartenportal im Browserfenster abrufen." => {
+            "Please fetch your data in the Commerzbank card portal browser window."
+        }
+        "Commerzbank Business Card und Corporate Card: gebuchte Umsätze, Auslandseinsatzentgelte und verbrauchtes Limit aus dem Firmenkartenportal. Anmeldung im Browserfenster. Inoffizielle Portal-Schnittstelle; Änderungen und Einschränkungen durch Nutzungsbedingungen sind möglich. Vorgemerkte Umsätze und Abrechnungs-PDFs werden noch nicht übernommen." => {
+            "Commerzbank Business Card and Corporate Card: booked transactions, foreign transaction fees and used limit from the card portal (Firmenkartenportal). Sign in in the browser window. Unofficial portal interface; subject to change and restrictions under the terms of use. Pending transactions and statement PDFs are not imported yet."
+        }
         "Schwäbisch Hall: Unvollständige oder ungültige Portalantwort. Es wurden keine Daten übernommen." => {
             "Schwäbisch Hall: Incomplete or invalid portal response. No data was imported."
         }
@@ -689,6 +750,45 @@ fn english(de: &str) -> Option<&'static str> {
         "Login-Formular der Bank nicht gefunden" => "Bank login form not found",
         "PIN-Schritt des Logins nicht gefunden" => "PIN step of the login not found",
         "Legitimations-Formular nicht gefunden" => "Credentials form not found",
+        "Die TAN wurde nicht akzeptiert. Bitte den Abruf erneut starten." => {
+            "The TAN was not accepted. Please fetch again."
+        }
+        "Dieses TAN-Verfahren wird nicht unterstützt. Bitte im Online-Banking der Sparkasse chipTAN QR wählen." => {
+            "This TAN method is not supported. Please select chipTAN QR in the Sparkasse online banking."
+        }
+        "Geben Sie die vom TAN-Generator angezeigte TAN ein." => {
+            "Enter the TAN shown by the TAN generator."
+        }
+        "Scannen Sie den QR-Code mit dem TAN-Generator und geben Sie die angezeigte TAN ein." => {
+            "Scan the QR code with the TAN generator and enter the TAN shown."
+        }
+        "Scannen Sie den QR-Code mit dem TAN-Generator, bestätigen Sie den Startcode {0} mit OK und geben Sie die TAN ein." => {
+            "Scan the QR code with the TAN generator, confirm start code {0} with OK and enter the TAN."
+        }
+        "Geben Sie den Startcode {0} in den TAN-Generator ein, bestätigen Sie mit OK und tragen Sie die angezeigte TAN ein." => {
+            "Enter start code {0} into the TAN generator, confirm with OK and type in the TAN shown."
+        }
+        "Karte: ******{0}" => "Card: ******{0}",
+        "Freigabe erhalten. Das Postfach wird geladen …" => {
+            "Approval received. Loading the mailbox …"
+        }
+        "Das Postfach wird geladen …" => "Loading the mailbox …",
+        "1 Dokument geladen, es war schon vorhanden." => {
+            "1 document downloaded, it was already stored."
+        }
+        "{0} Dokumente geladen, alle waren schon vorhanden." => {
+            "{0} documents downloaded, all of them were already stored."
+        }
+        "1 Dokument aus dem Postfach geladen." => "1 document downloaded from the mailbox.",
+        "{0} Dokumente aus dem Postfach konnten nicht gespeichert werden." => {
+            "{0} documents from the mailbox could not be saved."
+        }
+        "{0} Dokumente aus dem Postfach geladen." => "{0} documents downloaded from the mailbox.",
+        "Keine neuen Dokumente im Sparkassen-Postfach." => {
+            "No new documents in the Sparkasse mailbox."
+        }
+        "Sparkassen-Postfach wird geladen" => "Loading the Sparkasse mailbox",
+        "Die Postfach-Dokumente wurden ausgelassen." => "The mailbox documents were skipped.",
         "Die pushTAN-Freigabe ist abgelaufen." => "The pushTAN confirmation has expired.",
         "Die pushTAN-Freigabe wurde abgelehnt oder abgebrochen ({0})." => {
             "The pushTAN confirmation was rejected or cancelled ({0})."
@@ -729,8 +829,8 @@ fn english(de: &str) -> Option<&'static str> {
         "Die Freigabe für das Sparkassen-Postfach wurde übersprungen." => {
             "Confirmation for the Sparkasse mailbox was skipped."
         }
-        "Für das Sparkassen-Postfach ist eine pushTAN-Freigabe erforderlich – bitte Kontoauszüge manuell abrufen." => {
-            "A pushTAN confirmation is required for the Sparkasse mailbox – please fetch statements manually."
+        "Für das Sparkassen-Postfach ist eine TAN-Freigabe erforderlich – bitte Kontoauszüge manuell abrufen." => {
+            "A TAN approval is required for the Sparkasse mailbox – please fetch statements manually."
         }
         "Unerwartete Antwort der Sparkasse (HTTP {0})." => {
             "Unexpected response from Sparkasse (HTTP {0})."
@@ -1367,8 +1467,18 @@ fn english(de: &str) -> Option<&'static str> {
         "ING: Die Seite der Post-Box wurde nicht erkannt." => {
             "ING: the Post-Box page was not recognised."
         }
-        "Freigabe erhalten. {0} von {1} Dokumenten geladen, danach folgt der Abruf der Konten." => {
-            "Approved. {0} of {1} documents loaded, then the accounts are fetched."
+        "Freigabe erhalten. {0} von {1} Dokumenten geladen." => {
+            "Approved. {0} of {1} documents loaded."
+        }
+        "Umsätze und Salden sind schon abgerufen. Wenn Sie diese Freigabe auslassen, fehlen nur die Dokumente. Abbrechen verwirft den ganzen Abruf." => {
+            "Bookings and balances are already fetched. If you skip this approval, only the documents are missing. Cancelling discards the whole fetch."
+        }
+        "Die Freigabe ist abgelaufen." => "The approval has expired.",
+        "Freigabe ausgelassen, die Dokumente wurden nicht geladen." => {
+            "Approval skipped, the documents were not loaded."
+        }
+        "{0} von {1} Dokumenten geladen, der Rest wurde ausgelassen." => {
+            "{0} of {1} documents loaded, the rest was skipped."
         }
         "Die Postbox lässt sich nur für comdirect-Zugänge per FinTS zusätzlich abrufen." => {
             "The Postbox can only be fetched additionally for comdirect logins via FinTS."
@@ -1382,6 +1492,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Anmeldename oder PIN wurden abgelehnt. Bei manchen Banken ist die PIN das Kennwort des Online-Bankings (z. B. Deutsche Bank: Kennwort der Deutsche Bank ID). Bitte prüfen, bevor Sie es erneut versuchen: Nach mehreren Fehlversuchen sperrt die Bank den Zugang." => {
             "Login name or PIN was refused. At some banks the PIN is the online banking password (e.g. Deutsche Bank: the password of the Deutsche Bank ID). Please check before trying again: after several failed attempts the bank locks the access."
         }
+        "Anmeldename, Kunden-ID oder PIN wurden abgelehnt. Manche Banken vergeben neben dem Anmeldenamen eine eigene Kunden-ID. Bitte prüfen, bevor Sie es erneut versuchen: Nach mehreren Fehlversuchen sperrt die Bank den Zugang." => {
+            "Login name, customer ID or PIN was refused. Some banks issue a customer ID of its own in addition to the login name. Please check before trying again: after several failed attempts the bank locks the access."
+        }
         "Die Bank meldet Ihren Zugang als vorläufig gesperrt. Heben Sie die PIN-Sperre im Online-Banking oder in der App Ihrer Bank auf (oder wenden Sie sich an die Bank) und rufen Sie danach erneut ab." => {
             "The bank reports your access as temporarily locked. Lift the PIN lock in your bank's online banking or app (or contact the bank), then fetch again."
         }
@@ -1393,6 +1506,12 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "{0}: Ein Teil der gelieferten Umsätze war nicht lesbar. Es können Buchungen fehlen." => {
             "{0}: some of the transactions delivered could not be read. Bookings may be missing."
+        }
+        "{0}: Die Bank hat Umsätze erst ab dem {1} geliefert, angefragt war ab dem {2}." => {
+            "{0}: the bank delivered transactions only from {1} on, requested were those from {2}."
+        }
+        "{0}: Die Bank hat für den Zeitraum ab dem {1} keine Umsätze geliefert." => {
+            "{0}: the bank delivered no transactions for the period from {1} on."
         }
         "{0}: Die Bank hat den angeforderten Zeitraum abgelehnt. Abgerufen wurden nur die Umsätze ab dem {1}, ältere fehlen." => {
             "{0}: the bank refused the requested period. Only transactions from {1} on were fetched, older ones are missing."
@@ -1496,8 +1615,11 @@ fn english(de: &str) -> Option<&'static str> {
         "Der Betrag überschreitet das Limit des Kontos." => {
             "The amount exceeds the account limit."
         }
-        "Das Konto lässt diese Überweisung nicht zu." => {
-            "The account doesn’t allow this transfer."
+        "Die Bank meldet eine Doppeleinreichung; der Auftrag liegt ihr vielleicht schon vor." => {
+            "The bank reports a duplicate; it may already have the order."
+        }
+        "Die Bank meldet einen Fehler zum Auftrag. Nach der Freigabe kann er trotzdem schon ausgeführt sein." => {
+            "The bank reports an error for the order. After the approval it may still have been carried out."
         }
         "Das Konto ist für Überweisungen gesperrt." => "The account is blocked for transfers.",
         "PIN oder Zugangsdaten wurden abgelehnt." => "PIN or login details were rejected.",
@@ -1778,6 +1900,10 @@ fn english(de: &str) -> Option<&'static str> {
         "Automatischer PSD2-Abruf (Stunden)" => "Automatic PSD2 sync (hours)",
         "Solange GiroCrab läuft, werden PSD2-Bankzugänge (Enable Banking) alle N Stunden ohne TAN abgerufen, solange die Zustimmung gilt. Banken erlauben meist nur 4 Abrufe pro Tag. 0 = aus." => {
             "While GiroCrab is running, PSD2 bank connections (Enable Banking) are synced every N hours without a TAN as long as the consent is valid. Banks usually allow only 4 syncs per day. 0 = off."
+        }
+        "Konten ohne Zugriff, nicht abgerufen: {0}" => "Accounts without access, not fetched: {0}",
+        "Konto ohne Zugriff: Zugang neu verbinden und das Konto bei der Bank auswählen. Bietet die Bank es dort nicht an, ist es so nicht abrufbar; archiviert wird es nicht mehr gemeldet." => {
+            "Account without access: reconnect the login and select the account at the bank. If the bank does not offer it there, it cannot be fetched this way; once archived, it is no longer reported."
         }
         "PSD2-Zustimmung abgelaufen oder widerrufen – bitte die Verbindung neu verbinden" => {
             "PSD2 consent expired or revoked – please reconnect"
@@ -2467,6 +2593,10 @@ fn english(de: &str) -> Option<&'static str> {
         "Das Passwort für die Sicherung muss mindestens 8 Zeichen lang sein." => {
             "The backup password must be at least 8 characters long."
         }
+        // ------------------------------------------------------------ vault/free_space.rs
+        "Dieser Dateiname ist für GiroCrab reserviert. Bitte einen anderen wählen." => {
+            "This file name is reserved for GiroCrab. Please choose another one."
+        }
         // ------------------------------------------------------------ importers/moneymoney_import.rs
         "Keine Kopfzeile (Datum/Buchungstag und Betrag) gefunden." => {
             "No header row (date/booking date and amount) found."
@@ -2725,6 +2855,36 @@ fn english(de: &str) -> Option<&'static str> {
         "Die Bank bietet für dieses Konto keine elektronischen Kontoauszüge per FinTS an." => {
             "The bank does not offer electronic statements via FinTS for this account."
         }
+        "Dokumente aus dem Postfach" => "Documents from the mailbox",
+        "Dokument aus dem Postfach" => "Document from the mailbox",
+        "Die Antwort der Bank enthielt kein PDF." => "The bank's reply contained no PDF.",
+        "Wegen eines Fehlers nicht geladene Dokumente: {0} ({1})" => {
+            "Documents not loaded because of an error: {0} ({1})"
+        }
+        "Im Postfach der Bank liegen noch weitere Dokumente dieses Kontos: {0}. Ein weiterer Abruf lädt die nächsten, neueste zuerst." => {
+            "The bank's mailbox holds more documents of this account: {0}. Another fetch loads the next ones, newest first."
+        }
+        "Das Postfach der Bank ließ sich nicht abrufen, nur neue Kontoauszüge wurden abgefragt ({0})." => {
+            "The bank's mailbox could not be fetched, only new statements were asked for ({0})."
+        }
+        "Die Dokumentenliste der Bank ließ sich nicht vollständig lesen." => {
+            "The bank's document list could not be read completely."
+        }
+        "Aus dem Postfach der Bank geladene Dokumente: {0}. Schon vorhandene werden nicht doppelt abgelegt." => {
+            "Documents loaded from the bank's mailbox: {0}. Those already present are not stored twice."
+        }
+        "Im Postfach der Bank liegt kein Dokument zu diesem Konto." => {
+            "The bank's mailbox holds no document for this account."
+        }
+        "Dokumente ohne erkennbares Konto, nicht geladen: {0}" => {
+            "Documents without a recognizable account, not loaded: {0}"
+        }
+        "Keine neuen Dokumente im Postfach der Bank; bereits früher geladen: {0}" => {
+            "No new documents in the bank's mailbox; loaded earlier: {0}"
+        }
+        "Nicht als PDF verfügbare Dokumente, nicht geladen: {0}" => {
+            "Documents not available as PDF, not loaded: {0}"
+        }
         "Export fehlgeschlagen: {0}" => "Export failed: {0}",
         "GiroCrab-Belege" => "GiroCrab Receipts",
         "ohne-Datum" => "no-date",
@@ -2756,6 +2916,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Ungültiger Zeitraum." => "Invalid period.",
         "Das Budget muss größer als 0 sein." => "The budget must be greater than 0.",
         "Kategorie {0}" => "Category {0}",
+        "Die Aufteilung wurde inzwischen geändert. Es wurde nichts gespeichert." => {
+            "The split has changed in the meantime. Nothing was saved."
+        }
         "Eine Splitbuchung braucht mindestens zwei Teilbeträge ungleich 0." => {
             "A split booking needs at least two non-zero parts."
         }
@@ -2993,6 +3156,12 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Enable Banking Application-ID" => "Enable Banking application ID",
         "Bank oder Ländercode ungültig." => "Invalid bank or country code.",
+        "Ein aktives DAB-Konto mit derselben Kontonummer und Währung ist bereits vorhanden." => {
+            "An active DAB account with the same account number and currency already exists."
+        }
+        "DAB: Die Kontenauswahl hat sich geändert. Bitte schließen und erneut öffnen." => {
+            "DAB: The account selection has changed. Close it and open it again."
+        }
         "Diese Bezeichnung wird für diese Bank bereits verwendet. Bitte eine andere Bezeichnung eingeben." => {
             "This label is already used for this bank. Please enter a different label."
         }
@@ -3196,8 +3365,32 @@ fn english(de: &str) -> Option<&'static str> {
             "bunq accepted the cancellation, but the status is not confirmed yet."
         }
         "Die Überweisung wurde bereits ausgeführt." => "The transfer has already been executed.",
+        "Der Status eines Mandats hat sich geändert. Bitte die Auswahl prüfen." => {
+            "The status of a mandate has changed. Please check your selection."
+        }
+        "GiroCrab konnte sich diesen Einzug nicht merken: „Einzug vorbereiten“ warnt vor diesen Mandaten nicht." => {
+            "GiroCrab could not remember this collection: preparing the next one will not warn about these mandates."
+        }
+        "Der Einzug wurde nicht an die Bank gesendet: GiroCrab konnte ihn nicht vormerken." => {
+            "The collection was not sent to the bank: GiroCrab could not note it."
+        }
+        "Die TAN wurde nicht an die Bank gesendet, ohne sie führt die Bank den Einzug nicht aus. GiroCrab konnte ihn nicht vormerken." => {
+            "The TAN was not sent to the bank, and without it the bank does not execute the collection. GiroCrab could not note it."
+        }
+        "Die Bank hat den Einzug bereits angenommen." => {
+            "The bank has already accepted the collection."
+        }
+        "Der Einzug kann bei der Bank schon freigegeben sein." => {
+            "The collection may already have been approved at the bank."
+        }
         "Ob die Überweisung ausgeführt wurde, ist unklar." => {
             "It is unclear whether the transfer was executed."
+        }
+        "Die Bank hat den Auftrag nicht eindeutig bestätigt." => {
+            "The bank did not clearly confirm the order."
+        }
+        "Ob die Bank den Auftrag verarbeitet hat, ist unklar." => {
+            "It is unclear whether the bank processed the order."
         }
         "bunq meldet den Status „{0}“." => "bunq reports the status \"{0}\".",
         "Das Quellkonto wurde bei bunq nicht gefunden." => {

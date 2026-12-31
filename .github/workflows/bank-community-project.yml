@@ -1,0 +1,65 @@
+name: Bank Community Project
+on:
+  issues:
+    types: [opened]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: Issue number (existing issue)
+        required: true
+        type: number
+      apply:
+        description: Write to the Project (false = dry-run)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: bank-project-${{ github.event.issue.number || inputs.issue_number }}
+  queue: max
+
+jobs:
+  route:
+    # Only trusted default-branch code may receive the App key. No fork PR code.
+    if: >-
+      github.repository == 'GiroCrab/GiroCrab' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      (github.event_name == 'workflow_dispatch' ||
+       (vars.BANK_COMMUNITY_PROJECT_ENABLED == 'true' && startsWith(github.event.issue.title, '[BUG]')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      ISSUE_NUMBER: ${{ github.event.issue.number || inputs.issue_number }}
+      BANK_COMMUNITY_PROJECT_ENABLED: ${{ vars.BANK_COMMUNITY_PROJECT_ENABLED }}
+      BANK_COMMUNITY_PROJECT_NUMBER: ${{ vars.BANK_COMMUNITY_PROJECT_NUMBER }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Preview routing (no writes)
+        if: github.event_name == 'workflow_dispatch' && !inputs.apply
+        run: python3 scripts/bank_project.py --issue-number "$ISSUE_NUMBER"
+      - name: App token
+        if: vars.BANK_COMMUNITY_PROJECT_ENABLED == 'true' && (github.event_name == 'issues' || inputs.apply)
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.BANK_COMMUNITY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.BANK_COMMUNITY_APP_PRIVATE_KEY }}
+          owner: GiroCrab
+          repositories: GiroCrab
+      - name: Route to Project
+        if: vars.BANK_COMMUNITY_PROJECT_ENABLED == 'true' && (github.event_name == 'issues' || inputs.apply)
+        env:
+          BANK_PROJECT_TOKEN: ${{ steps.app.outputs.token }}
+        run: python3 scripts/bank_project.py --issue-number "$ISSUE_NUMBER" --apply
+      - name: Report disabled writes
+        if: github.event_name == 'workflow_dispatch' && inputs.apply && vars.BANK_COMMUNITY_PROJECT_ENABLED != 'true'
+        run: |
+          echo "Project writes are disabled; use a dry-run first."
+          exit 1

@@ -32,8 +32,16 @@ extern "C" bool girocrab_grab_window(const char *path)
 }
 
 #include <QtWidgets/QApplication>
+#include <QtCore/QSettings>
 #include <QtGui/QIcon>
 #include <QtGui/QStyleHints>
+
+// Demo runs keep QSettings (and QML QtCore.Settings) in a throw-away directory so the
+// installed app's ~/.config/GiroCrab/GiroCrab.conf is never modified.
+extern "C" void girocrab_set_settings_dir(const char *path)
+{
+    QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, QString::fromUtf8(path));
+}
 
 // A QApplication (not only QGuiApplication): the print dialog (QPrintDialog,
 // printing.cpp) is a widget. argc/argv must outlive the application.

@@ -34,7 +34,9 @@ pub mod bunq;
 pub mod bwbank;
 pub mod comdirect;
 pub(crate) mod comdirect_postbox;
+pub mod commerzbank_cards;
 pub(crate) mod consorsbank_archive;
+pub mod dab;
 pub mod demo;
 mod document_matching;
 pub(crate) mod document_resort;
@@ -76,7 +78,7 @@ pub mod unioninvestment;
 pub mod volkswagen_bank;
 
 pub(crate) mod account_selection;
-pub use account_selection::ConnectionAccountChoice;
+pub use account_selection::{ConnectionAccountChoice, ConnectionAccountSelectionSnapshot};
 pub(crate) mod capabilities_export;
 mod catalog;
 mod depot_split;
@@ -86,7 +88,7 @@ mod html;
 pub(crate) mod http;
 mod paging;
 mod persist;
-pub(crate) use persist::{REVERSAL_IN, REVERSAL_OUT};
+pub(crate) use persist::{REVERSAL_IN, REVERSAL_OUT, take_purchase_prices};
 mod sync_session;
 mod transfer_session;
 mod types;
@@ -297,6 +299,7 @@ pub(crate) async fn read_body_checked(
     mut resp: reqwest::Response,
     limit: usize,
 ) -> Result<Vec<u8>, BodyError> {
+    crate::clock::observe(&resp);
     if resp.content_length().is_some_and(|n| n > limit as u64) {
         return Err(BodyError::TooLarge(too_large(limit)));
     }

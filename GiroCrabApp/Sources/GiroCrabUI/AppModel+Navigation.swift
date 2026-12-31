@@ -15,13 +15,16 @@ extension AppModel {
 
     /// Called when the sidebar selection or a view tab changed.
     func noteNavigation() {
-        guard !isNavigatingHistory, let location = viewLocation else { return }
+        guard !isNavigatingHistory else { return }
+        if arrival?.view != viewLocation { arrival = nil }
+        guard let location = viewLocation else { return }
         navigationHistory.visit(location)
     }
 
     /// Another vault (unlock, lock, demo): nothing visited before belongs to it.
     func resetNavigationHistory() {
         navigationHistory = NavigationHistory(current: viewLocation)
+        arrival = nil
     }
 
     /// Whether the account, group or category of a visited view is still there.
@@ -30,11 +33,19 @@ extension AppModel {
         case .account(let id): account(for: id) != nil
         case .accounts(let ids): ids.allSatisfy { account(for: $0) != nil }
         case .category(let id): categoryTree.node(id) != nil
+        case .categories(let ids): ids.allSatisfy { categoryTree.node($0) != nil }
         case .group(let id): !(groups.first { $0.id == id }?.accounts.isEmpty ?? true)
         case .bank(let key): bankGroup(for: key) != nil
         case .userGroup(let uuid): userGroups.contains { $0.uuid == uuid }
         case .allAccounts, .uncategorized, .documents, .newBookings, .planned, .directDebits, .subscriptions, .wealth: true
         }
+    }
+
+    /// The tab bar (iPhone, narrow iPad window: no ‹ ›) led straight back from where a jump went: the year and
+    /// month it left are picked again.
+    func pickDistributionsAgain() {
+        guard let left = navigationHistory.backStack.dropLast().last, left == viewLocation else { return }
+        arrival = left.distributionPick.map { ViewArrival(view: left, pick: $0) }
     }
 
     var canGoBack: Bool { isUnlocked && navigationHistory.canMove(back: true, where: exists) }
@@ -47,6 +58,7 @@ extension AppModel {
         guard isUnlocked, let target = navigationHistory.move(back: back, where: exists) else { return }
         isNavigatingHistory = true
         defer { isNavigatingHistory = false }
+        arrival = target.distributionPick.map { ViewArrival(view: target, pick: $0) }
         if let tab = target.depotTab { depotTab = tab }
         if let scope = target.wealthScope {
             wealthScope = scope
@@ -62,20 +74,22 @@ extension AppModel {
 
     /// The view shows a chart or diagram that „Diagramm ausblenden“ can hide (`docs/KOPFBAND_UI.md`).
     /// Without one the switch is greyed out: new and uncategorized bookings, search results, order accounts,
-    /// a depot's activities, the distributions, Sachwerte in „Vermögen“ and the lists (documents, planned, debits, subscriptions).
+    /// a depot's activities, the distributions and the lists (documents, planned, debits, subscriptions).
     var hasDiagram: Bool {
         guard isUnlocked else { return false }
         switch mainColumn {
         // the distributions pages' bars are their content, with their own year and unit pickers
-        case .wealth: return wealthScope != .tangibles && !(wealthScope == .securities && wealthShowsDistributions)
+        case .wealth: return !(wealthScope == .securities && wealthShowsDistributions)
         case .documents, .planned, .directDebits, .subscriptions: return false
         case .bookings:
             switch presentation {
             case .securities: return depotTab != .activities && depotTab != .distributions
             case .tangible: return true
             case .bookings:
-                return (demoActive || !allAccounts.isEmpty) && shownSelection != .newBookings
-                    && shownSelection != .uncategorized && !isOrderSelection && searchText.isEmpty
+                switch shownSelection {
+                case .newBookings, .uncategorized, .categories: return false // the balance chart would not be theirs
+                default: return (demoActive || !allAccounts.isEmpty) && !isOrderSelection && searchText.isEmpty
+                }
             }
         }
     }

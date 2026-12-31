@@ -48,7 +48,11 @@ pub enum SyncLogOutcome {
     /// message says which, e.g. bookings the bank wanted a TAN for.
     Partial,
     Error,
+    /// The user gave up a running sync.
     Cancelled,
+    /// Nobody cancelled anything, the sync was left out: an automatic one that would have
+    /// needed an approval, or a login skipped while fetching all (#4114).
+    Skipped,
 }
 
 impl SyncLogOutcome {
@@ -58,6 +62,7 @@ impl SyncLogOutcome {
             SyncLogOutcome::Partial => "partial",
             SyncLogOutcome::Error => "error",
             SyncLogOutcome::Cancelled => "cancelled",
+            SyncLogOutcome::Skipped => "skipped",
         }
     }
 
@@ -66,6 +71,7 @@ impl SyncLogOutcome {
             "ok" => SyncLogOutcome::Ok,
             "partial" => SyncLogOutcome::Partial,
             "cancelled" => SyncLogOutcome::Cancelled,
+            "skipped" => SyncLogOutcome::Skipped,
             _ => SyncLogOutcome::Error,
         }
     }
@@ -461,6 +467,43 @@ impl Vault {
         };
         let used: Vec<&str> = used.iter().map(|v| v.as_str()).collect();
         store(&*self.db()?, entry, now, keep_ms, max_bytes, &used)
+    }
+
+    /// A DAB browser session can outlive its login's numeric ID. Resolve
+    /// the current incarnation and append the receipt in the same transaction.
+    /// Keep a stale receipt in the general log, never under a successor login.
+    pub(crate) fn log_dab_sync(
+        &self,
+        id: i64,
+        incarnation: i64,
+        outcome: SyncLogOutcome,
+        message: &str,
+        imported: u32,
+    ) -> CoreResult<()> {
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        let login: Option<(String, String)> = tx
+            .query_row(
+                "SELECT display_name, login_name FROM bank_connections
+              WHERE id = ?1 AND connector = 'dab' AND deleted_ms IS NULL AND created_ms = ?2",
+                params![id, incarnation],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let (connection_id, name, safe_message) = match login {
+            Some((name, login)) => (Some(id), name, scrub(message, &login)),
+            // Without the old login we cannot reliably scrub its details.
+            None => (None, "DAB BNP Paribas".into(), String::new()),
+        };
+        let now = now_ms();
+        tx.execute(
+            "INSERT INTO sync_log(ts_ms, connection_id, connection_name, source, outcome, message, imported)
+              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![now, connection_id, name, SyncLogSource::Manual.as_str(), outcome.as_str(), safe_message, imported],
+        )?;
+        prune(&tx, now, KEEP_MS, MAX_BYTES)?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// A data import in the log: no bank login, so `name` fills the column its name fills

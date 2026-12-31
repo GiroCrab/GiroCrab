@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use rusqlite::params;
 
+use crate::merchants::tests::PLACE_NAMED_INSURERS;
 use crate::merchants::{FlowKind, MerchantRules};
 use crate::models::{Booking, BookingFilter};
 use crate::test_support::TempDir;
@@ -799,4 +800,89 @@ fn a_logo_domain_set_on_a_booking_of_an_own_merchant_sticks() {
         assert_eq!(m.domain_candidates, [format!("shop{id}.de")]);
         assert_eq!(m.domain_source, "override");
     }
+}
+
+#[test]
+fn a_copy_of_a_place_named_insurer_still_finds_it() {
+    // #3704: a copy matches whole words, but must find what its original finds.
+    let dir = TempDir::new("merchant-place-copy");
+    let v = open(&dir, "v.db");
+    for m in v.merchant_recognition().unwrap().builtin {
+        if PLACE_NAMED_INSURERS.iter().any(|(key, _)| *key == m.key) {
+            assert!(m.needles.iter().all(|n| !n.starts_with('=')));
+            v.save_custom_merchant(None, format!("Kopie {}", m.key), m.needles, Some(m.key))
+                .unwrap();
+        }
+    }
+    for (key, cp) in PLACE_NAMED_INSURERS {
+        let id = book(&v, cp, "", "", "2026-01-02", -100);
+        assert_eq!(
+            booking(&v, id).merchant.name,
+            format!("Kopie {key}"),
+            "{cp}"
+        );
+    }
+    let hotel = book(&v, "BEISPIELHOTEL ZURICH TOWER", "", "", "2026-01-03", -100);
+    assert_ne!(booking(&v, hotel).merchant.name, "Kopie zurich");
+}
+
+#[test]
+fn hidden_series_survive_a_name_added_to_their_merchant() {
+    let dir = TempDir::new("merchant-joined-series");
+    let v = open(&dir, "v.db");
+    let day = |ago: i64| crate::dates::iso(crate::dates::today() - crate::dates::days(ago));
+    let ids = [70, 40, 10].map(|ago| {
+        let cp = "Apple Distribution International Ltd.";
+        book(&v, cp, "Apple Services Rechnung", "", &day(ago), -2_99)
+    });
+    book(&v, "Apple Services", "Rechnung", "", &day(3), -50_00);
+    let share = book(&v, "Apple", "Saveback", "", &day(2), -15_00);
+    assert_eq!(v.merchant_stats("apple".into()).unwrap().count, 4);
+    assert_eq!(booking(&v, share).merchant.key, "x:apple");
+
+    let key = "-m:x:apple-distribution-international-ltd";
+    assert_eq!(booking(&v, ids[0]).recurrence_key, key);
+    let shown = || {
+        let list = v.list_recurring(vec![]).unwrap();
+        list.iter().any(|s| s.base_key == key)
+    };
+    assert!(shown());
+    v.ignore_recurring(key.into()).unwrap();
+    assert!(!shown());
+}
+
+#[test]
+fn names_added_later_follow_the_switches_and_the_copy() {
+    let dir = TempDir::new("merchant-joined-switches");
+    let v = open(&dir, "v.db");
+    let bill = book(&v, "Apple.com/bill", "", "", "2026-01-02", -100);
+    let dist = book(
+        &v,
+        "Apple Distribution International",
+        "",
+        "",
+        "2026-01-03",
+        -100,
+    );
+    let share = book(&v, "Apple", "Kauf", "", "2026-01-04", -100);
+    let keys = || [bill, dist, share].map(|id| booking(&v, id).merchant.key);
+    let own = [
+        "x:apple-com-bill",
+        "x:apple-distribution-international",
+        "x:apple",
+    ];
+    assert_eq!(keys(), ["apple", "apple", "x:apple"]);
+    v.set_builtin_merchant_enabled("apple".into(), false)
+        .unwrap();
+    assert_eq!(keys(), own);
+    v.set_builtin_merchant_enabled("apple".into(), true)
+        .unwrap();
+    v.set_merchant_recognition_enabled(false).unwrap();
+    assert_eq!(keys(), own);
+    v.set_merchant_recognition_enabled(true).unwrap();
+
+    // the user's copy takes the names over, but not the share either
+    let copy = create(&v, "Abos", &["apple services"], Some("apple"));
+    let copy = crate::merchants::custom_key(&copy);
+    assert_eq!(keys(), [copy.clone(), copy, "x:apple".into()]);
 }

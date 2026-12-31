@@ -5,6 +5,7 @@ import de.girocrab.app.model.SyncLogEntry
 import de.girocrab.app.model.SyncLogOutcome
 import de.girocrab.app.model.SyncLogSource
 import de.girocrab.app.model.VaultSnapshotMapper
+import de.girocrab.app.security.SyncSummary
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -65,6 +66,7 @@ class SyncLogUiTest {
         assertEquals("Kontoauszüge", syncLogSourceLabel(SyncLogSource.STATEMENTS))
         assertEquals("Teilweise", syncLogOutcomeLabel(SyncLogOutcome.PARTIAL))
         assertEquals("Abgebrochen", syncLogOutcomeLabel(SyncLogOutcome.CANCELLED))
+        assertEquals("Übersprungen", syncLogOutcomeLabel(SyncLogOutcome.SKIPPED))
     }
 
     @Test
@@ -85,5 +87,19 @@ class SyncLogUiTest {
         assertEquals(3, mapped.imported)
         assertEquals(SyncLogOutcome.ERROR, mapped.outcome)
         assertEquals(SyncLogSource.MANUAL, mapped.source)
+    }
+
+    @Test
+    fun aPartialSyncLogsItsReasonAndTheAdvice() {
+        val summary = SyncSummary(
+            transactionsImported = 2,
+            warnings = listOf("Konten ohne Zugriff, nicht abgerufen: 1"),
+            hints = listOf("Zugang neu verbinden"),
+        )
+        assertEquals(
+            "2 neue Buchungen · Konten ohne Zugriff, nicht abgerufen: 1 · Zugang neu verbinden",
+            summary.logMessage(),
+        )
+        assertEquals("2 neue Buchungen", SyncSummary(transactionsImported = 2).logMessage())
     }
 }

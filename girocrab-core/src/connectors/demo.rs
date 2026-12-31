@@ -138,11 +138,13 @@ impl BankConnector for DemoConnector {
             | ConnectorKind::AmazonVisa
             | ConnectorKind::AmazonOrders
             | ConnectorKind::EquatePlus
+            | ConnectorKind::Dab
             | ConnectorKind::Quirion
             | ConnectorKind::Sharinbox
             | ConnectorKind::AxaShareplan
             | ConnectorKind::UnionInvestment
             | ConnectorKind::AirPlus
+            | ConnectorKind::CommerzbankCards
             | ConnectorKind::BerghausCie
             | ConnectorKind::Raisin
             | ConnectorKind::SchwaebischHall

@@ -1,59 +1,114 @@
 import SwiftUI
-import Charts
 import GiroCrabCore
+
+extension BalanceChartStyle {
+    /// The types of a value history: nothing there to split into shares, so no pie (#4039).
+    static let historyStyles: [BalanceChartStyle] = [.line, .bars]
+
+    /// The type drawn where only `styles` are offered: a stored type that is not among them shows
+    /// as the line, without changing the app-wide setting.
+    func shown(in styles: [BalanceChartStyle]) -> BalanceChartStyle { styles.contains(self) ? self : .line }
+}
 
 /// Chart controls in the row below the header chart (#634): line, bars or pie in one group, then the
 /// bar width. The toolbar's „Diagramm“ hides the chart together with this row.
 struct HeaderChartControls<Unit: View>: View {
-    /// The types offered here: a folder of only depots has no pie (no expenses to split). A stored
-    /// type that is not offered shows as the line; the setting itself stays for the other views.
+    /// The types offered here: a folder of only depots and the value histories in Vermögen have no
+    /// pie. A stored type that is not offered shows as the line; the setting itself stays for the other views.
     var styles: [BalanceChartStyle] = BalanceChartStyle.allCases
     @ViewBuilder var unitMenu: Unit
     @AppStorage(BalanceChartStyle.defaultsKey) private var style: BalanceChartStyle = .line
+    #if os(iOS)
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    #endif
 
-    private var shownStyle: BalanceChartStyle { styles.contains(style) ? style : .line }
+    private var wraps: Bool {
+        #if os(iOS)
+        dynamicTypeSize.isAccessibilitySize
+        #else
+        false
+        #endif
+    }
+
+    private var shownStyle: BalanceChartStyle { style.shown(in: styles) }
 
     private var shownSelection: Binding<BalanceChartStyle> {
         Binding(get: { shownStyle }, set: { style = $0 })
     }
 
     var body: some View {
-        HStack(spacing: 8) {
-            #if os(iOS)
-            ForEach(styles) { choice in
-                Button {
-                    withAnimation(Motion.animation(.easeInOut(duration: 0.25))) { style = choice }
-                } label: {
-                    Image(systemName: choice.systemImage)
-                        .mobileTouchTarget()
-                        .background(shownStyle == choice ? Theme.accent.opacity(0.16) : Color.clear,
-                                    in: RoundedRectangle(cornerRadius: 8))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(choice.title)
-                .accessibilityAddTraits(shownStyle == choice ? .isSelected : [])
-            }
-            #else
-            Picker("Diagramm", selection: shownSelection.animation(Motion.animation(.easeInOut(duration: 0.25)))) {
-                ForEach(styles) { s in
-                    Image(systemName: s.systemImage)
-                        .accessibilityLabel(s.title)
-                        .help(s.title)
-                        .tag(s)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .controlSize(.small)
-            .fixedSize()
-            .help("Diagrammart")
-            #endif
+        ChartControlsRow(wraps: wraps) {
+            types
+        } menus: {
             if shownStyle == .pie { PieValueModeMenu() }
             unitMenu
-            Spacer(minLength: 0)
         }
         .appFont(.caption)
         .foregroundStyle(BandText.secondary)
+    }
+
+    @ViewBuilder private var types: some View {
+        #if os(iOS)
+        ForEach(styles) { choice in
+            Button {
+                withAnimation(Motion.animation(.easeInOut(duration: 0.25))) { style = choice }
+            } label: {
+                Image(systemName: choice.systemImage)
+                    .mobileTouchTarget()
+                    .background(shownStyle == choice ? Theme.accent.opacity(0.16) : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 8))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(choice.title)
+            .accessibilityAddTraits(shownStyle == choice ? .isSelected : [])
+        }
+        #else
+        Picker("Diagramm", selection: shownSelection.animation(Motion.animation(.easeInOut(duration: 0.25)))) {
+            ForEach(styles) { s in
+                Image(systemName: s.systemImage)
+                    .accessibilityLabel(s.title)
+                    .help(s.title)
+                    .tag(s)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .controlSize(.small)
+        .fixedSize()
+        .help("Diagrammart")
+        #endif
+    }
+}
+
+/// The type buttons and the menus behind them: one line, or with `wraps` the menus below the
+/// buttons when they do not fit side by side. Very large text would otherwise widen the whole
+/// header beyond the screen (#4090).
+struct ChartControlsRow<Types: View, Menus: View>: View {
+    var wraps: Bool
+    @ViewBuilder var types: Types
+    @ViewBuilder var menus: Menus
+
+    var body: some View {
+        if wraps {
+            ViewThatFits(in: .horizontal) {
+                line
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) { types }
+                    HStack(spacing: 8) { menus }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        } else {
+            line
+        }
+    }
+
+    private var line: some View {
+        HStack(spacing: 8) {
+            types
+            menus
+            Spacer(minLength: 0)
+        }
     }
 }
 
@@ -96,7 +151,7 @@ struct ChartStyleInlinePicker: View {
     var styles: [BalanceChartStyle] = BalanceChartStyle.allCases
 
     var body: some View {
-        Picker("Darstellung", selection: Binding(get: { styles.contains(style) ? style : .line }, set: { style = $0 })) {
+        Picker("Darstellung", selection: Binding(get: { style.shown(in: styles) }, set: { style = $0 })) {
             ForEach(styles) { Text($0.title).tag($0) }
         }
         .pickerStyle(.inline)
@@ -157,7 +212,7 @@ struct HeaderPieChart: View {
     let slices: [WealthSlice]
     let emptyText: LocalizedStringKey
     var currency: String = "EUR"
-    /// Click on a legend entry (category slices only).
+    /// Click on a slice or a legend entry (category slices only).
     var onSelect: ((String) -> Void)? = nil
     @Environment(\.textScale) private var textScale
     /// Legend shows the share or the amount; the hover card shows both (#889).
@@ -180,16 +235,10 @@ struct HeaderPieChart: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         } else {
             HStack(alignment: .center, spacing: 14) {
-                Chart(slices) { p in
-                    SectorMark(angle: .value("Betrag", p.cents), innerRadius: .ratio(0.55), angularInset: 1)
-                        .cornerRadius(2)
-                        .foregroundStyle(p.color)
-                        .opacity(hovered == nil || hovered == p.id ? 1 : 0.35)
-                }
-                .chartLegend(.hidden)
-                .pieHover(parts: slices.map { ($0.id, $0.cents) }, innerRatio: 0.55, hovered: $hovered, spot: $spot)
-                .aspectRatio(1, contentMode: .fit)
-                .accessibilityHidden(true)
+                PieRing(slices: slices.map { .init(id: $0.id, cents: $0.cents, color: $0.color) }, hovered: $hovered, spot: $spot, tap: open)
+                    .aspectRatio(1, contentMode: .fit)
+                    .sensitive(.amounts) // the size of a slice is its share
+                    .accessibilityHidden(true)
                 legend(total: total)
                 Spacer(minLength: 0)
             }
@@ -201,6 +250,15 @@ struct HeaderPieChart: View {
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Anteile")
         }
+    }
+
+    /// Not every slice is a category: "Sonstige" and the bookings of the category itself open nothing.
+    private func opens(_ id: String) -> Bool { onSelect != nil && Int64(id) != nil }
+
+    func open(_ id: String) -> Bool {
+        guard opens(id) else { return false }
+        onSelect?(id)
+        return true
     }
 
     private func legend(total: Int64) -> some View {
@@ -229,6 +287,8 @@ struct HeaderPieChart: View {
                 case .amount: Text(Money.format(s.cents, currency: currency))
                 }
             }
+            // both, as in the card, which VoiceOver cannot open
+            .accessibilityLabel(Text(verbatim: "\(Money.format(s.cents, currency: currency)), \(PieValueMode.shareText(s.cents, of: total))"))
             .sensitive(.amounts)
             .monospacedDigit()
             .foregroundStyle(BandText.secondary)
@@ -237,8 +297,8 @@ struct HeaderPieChart: View {
         .appFont(.caption2)
         .opacity(hovered == nil || hovered == s.id ? 1 : 0.5)
         .sliceHover(id: s.id, hovered: $hovered, spot: $spot)
-        if let onSelect, Int64(s.id) != nil {
-            Button { onSelect(s.id) } label: { row.contentShape(Rectangle()) }
+        if opens(s.id) {
+            Button { _ = open(s.id) } label: { row.contentShape(Rectangle()) }
                 .buttonStyle(.plain)
         } else {
             row
@@ -258,7 +318,7 @@ struct AccountExpensePie: View {
                 income: model.incomeThisMonth,
                 consumption: model.consumptionThisMonth,
                 invested: model.investedThisMonth
-            ), emptyText: "Keine Buchungen im Zeitraum", currency: model.balanceCurrency)
+            ), emptyText: "Keine Buchungen im Zeitraum", currency: model.shownCurrency)
         }
     }
 

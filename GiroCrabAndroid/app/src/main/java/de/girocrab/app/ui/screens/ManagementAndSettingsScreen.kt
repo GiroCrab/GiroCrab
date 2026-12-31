@@ -1330,6 +1330,8 @@ fun SettingsScreen(
     onDeleteBank: (Long) -> Unit = {},
     /** Name, Anmeldename und optional PIN eines Zugangs über den Kern ändern (Stufe 3). */
     onSaveBankEdit: (Long, String, String, String?, Boolean) -> Unit = { _, _, _, _, _ -> },
+    /** 4.1: per-connection automatic document fetching (iOS ConnectionEditSheet). */
+    onSaveBankDocumentsFetch: (Long, Boolean) -> Unit = { _, _ -> },
     onSyncBank: (BankConnection) -> Unit = {},
     /** „TAN-Verfahren" eines FinTS-Zugangs öffnen, speichern ("" = automatisch), schließen (#2047). */
     onTanChoice: (BankConnection) -> Unit = {},
@@ -1427,6 +1429,7 @@ fun SettingsScreen(
         var editLogin by remember { mutableStateOf("") }
         var editPin by remember { mutableStateOf("") }
         var editClearPin by remember { mutableStateOf(false) }
+        var editDocumentsFetch by remember { mutableStateOf(true) }
 
         // Einstellungen als Tabs, wie iOS SettingsView.swift (Allgemein/Banken/Darstellung/Sicherheit).
         // Der Zustand liegt beim Aufrufer (MainActivity), damit ein Wechsel des Haupt-Tabs den
@@ -1559,6 +1562,7 @@ fun SettingsScreen(
                                     editLogin = conn.loginName
                                     editPin = ""
                                     editClearPin = false
+                                    editDocumentsFetch = conn.documentsFetchEnabled
                                 }) {
                                     Icon(
                                         Icons.Default.Edit,
@@ -1694,6 +1698,9 @@ fun SettingsScreen(
                     )
                 }
             }
+            // Mit eingebauter offizieller Registrierung bleibt die eigene Produkt-ID unsichtbar,
+            // solange GiroCrabs Registrierung aktiv ist (iOS `fintsRegistrationSection`).
+            if (!(state.fintsBuiltinAvailable && !state.useOwnFintsId)) {
             SettingsSection("FinTS-Produkt-ID") {
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                     listOf(false to "GiroCrab (integriert)", true to "Eigene ID").forEachIndexed { i, (own, label) ->
@@ -1734,6 +1741,7 @@ fun SettingsScreen(
                 }
             }
             }
+            }
             3 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             var showAllMerchants by remember { mutableStateOf(false) }
             SettingsSection("Händlererkennung") {
@@ -1765,8 +1773,16 @@ fun SettingsScreen(
                 )
                 val shown = if (showAllMerchants) merchantBuiltin else merchantBuiltin.take(100)
                 shown.forEach { m ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                        Text(m.name.ifBlank { m.key }, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            m.name.ifBlank { m.key },
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                        )
                         Switch(
                             checked = m.enabled,
                             enabled = merchantEnabled && !state.demoActive && !state.saving,
@@ -2055,6 +2071,26 @@ fun SettingsScreen(
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                             modifier = Modifier.fillMaxWidth(),
                         )
+                        if (editing.documentsFetchSupported) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("Dokumente abrufen")
+                                    Text(
+                                        "Aktiviert den automatischen Abruf von Kontoauszügen/Postfachdokumenten beim Sync für diesen Zugang.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = editDocumentsFetch,
+                                    onCheckedChange = { editDocumentsFetch = it },
+                                )
+                            }
+                        }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(
                                 checked = editClearPin,
@@ -2073,13 +2109,21 @@ fun SettingsScreen(
                     }
                 },
                 confirmButton = {
+                    val detailsValid = editName.isNotBlank() && editLogin.isNotBlank()
+                    val fetchChanged = editing.documentsFetchSupported &&
+                        editDocumentsFetch != editing.documentsFetchEnabled
                     Button(
                         onClick = {
-                            onSaveBankEdit(editing.id, editName, editLogin, editPin, editClearPin)
+                            if (detailsValid) {
+                                onSaveBankEdit(editing.id, editName, editLogin, editPin, editClearPin)
+                            }
+                            if (fetchChanged) {
+                                onSaveBankDocumentsFetch(editing.id, editDocumentsFetch)
+                            }
                             editPin = ""
                             bankToEdit = null
                         },
-                        enabled = editName.isNotBlank() && editLogin.isNotBlank(),
+                        enabled = detailsValid || fetchChanged,
                     ) { Text("Speichern") }
                 },
                 dismissButton = {

@@ -135,7 +135,7 @@ GiroCrab übernimmt Umsätze, Kategorien und Notizen aus unterstützten Exportda
 ### Unterstützte Banken & Schnittstellen
 
 <!-- sync:connectors:start -->
-**Browser-Portal (inoffiziell):** [Advanzia Bank](docs/advanzia-connector.md), [AirPlus Corporate Card](docs/airplus-connector.md), Amazon Bestellungen, [Amazon Visa (Web-Portal)](docs/amazon-visa-connector.md), American Express (Web-Portal), [AXA Mitarbeiter Shareplan](docs/axashareplan-connector.md), [Berghaus & Cie (Weindepot)](docs/berghauscie-connector.md), Edenred, [EquatePlus](docs/equateplus-connector.md), [LBS Süd (Bausparen)](docs/lbs-sued-connector.md), [norisbank (Postfach, inoffiziell)](docs/norisbank-postfach.md), [quirion](docs/quirion-connector.md), [Raisin / WeltSparen](docs/raisin-connector.md), [Schwäbisch Hall (Bausparen)](docs/schwaebisch-hall-connector.md), [Sharinbox (Société Générale)](docs/sharinbox-connector.md), [Union Investment](docs/unioninvestment-connector.md)
+**Browser-Portal (inoffiziell):** [Advanzia Bank](docs/advanzia-connector.md), [AirPlus Corporate Card](docs/airplus-connector.md), Amazon Bestellungen, [Amazon Visa (Web-Portal)](docs/amazon-visa-connector.md), American Express (Web-Portal), [AXA Mitarbeiter Shareplan](docs/axashareplan-connector.md), [Berghaus & Cie (Weindepot)](docs/berghauscie-connector.md), [Commerzbank Firmenkartenportal (Business/Corporate Card)](docs/commerzbank-firmenkarten-connector.md), [DAB BNP Paribas](docs/dab-connector.md), Edenred, [EquatePlus](docs/equateplus-connector.md), [LBS Süd (Bausparen)](docs/lbs-sued-connector.md), [norisbank (Postfach, inoffiziell)](docs/norisbank-postfach.md), [quirion](docs/quirion-connector.md), [Raisin / WeltSparen](docs/raisin-connector.md), [Schwäbisch Hall (Bausparen)](docs/schwaebisch-hall-connector.md), [Sharinbox (Société Générale)](docs/sharinbox-connector.md), [Union Investment](docs/unioninvestment-connector.md)
 
 **FinTS 3.0:** 1822direkt, [Consorsbank](docs/consorsbank-connector.md), FinTS-Banken (BLZ + URL), [flatex (flatexDEGIRO Bank)](docs/flatex-connector.md), ING, [Miles & More Kreditkarte (Deutsche Bank)](docs/miles-and-more-connector.md), [norisbank](docs/norisbank-postfach.md), Volksbank Kassel Göttingen
 
@@ -151,6 +151,10 @@ Zugangsarten, Stärken/Einschränkungen und bankzentrierte Funktionsmatrix: [doc
 <!-- sync:connectors:end -->
 
 Neue Bank anbinden: [`connectors/template.rs`](girocrab-core/src/connectors/template.rs) und [CONTRIBUTING.md](CONTRIBUTING.md).
+
+### Bankpatenschaften
+
+Hilf als freiwilliger [Bank-Tester oder Adapter-Maintainer](docs/bank-community.md) mit – auch ohne Programmierkenntnisse. Die [Betreuungsübersicht](docs/bank-coverage.md) zeigt, wo Unterstützung gesucht wird.
 
 ### 🔗 Zusammenspiel mit anderen Apps
 
@@ -294,7 +298,7 @@ which is only read. A preview shows what was recognised before anything is impor
 ### Supported Banks & Interfaces
 
 <!-- sync:connectors:start -->
-**Browser portal (unofficial):** [Advanzia Bank](docs/advanzia-connector.md), [AirPlus Corporate Card](docs/airplus-connector.md), Amazon orders, [Amazon Visa (web portal)](docs/amazon-visa-connector.md), American Express (web portal), [AXA Mitarbeiter Shareplan](docs/axashareplan-connector.md), [Berghaus & Cie (Weindepot)](docs/berghauscie-connector.md), Edenred, [EquatePlus](docs/equateplus-connector.md), [LBS Süd (Bausparen)](docs/lbs-sued-connector.md), [norisbank (post box, unofficial)](docs/norisbank-postfach.md), [quirion](docs/quirion-connector.md), [Raisin / WeltSparen](docs/raisin-connector.md), [Schwäbisch Hall (Bausparen)](docs/schwaebisch-hall-connector.md), [Sharinbox (Société Générale)](docs/sharinbox-connector.md), [Union Investment](docs/unioninvestment-connector.md)
+**Browser portal (unofficial):** [Advanzia Bank](docs/advanzia-connector.md), [AirPlus Corporate Card](docs/airplus-connector.md), Amazon orders, [Amazon Visa (web portal)](docs/amazon-visa-connector.md), American Express (web portal), [AXA Mitarbeiter Shareplan](docs/axashareplan-connector.md), [Berghaus & Cie (Weindepot)](docs/berghauscie-connector.md), [Commerzbank Firmenkartenportal (Business/Corporate Card)](docs/commerzbank-firmenkarten-connector.md), [DAB BNP Paribas](docs/dab-connector.md), Edenred, [EquatePlus](docs/equateplus-connector.md), [LBS Süd (Bausparen)](docs/lbs-sued-connector.md), [norisbank (post box, unofficial)](docs/norisbank-postfach.md), [quirion](docs/quirion-connector.md), [Raisin / WeltSparen](docs/raisin-connector.md), [Schwäbisch Hall (Bausparen)](docs/schwaebisch-hall-connector.md), [Sharinbox (Société Générale)](docs/sharinbox-connector.md), [Union Investment](docs/unioninvestment-connector.md)
 
 **FinTS 3.0:** 1822direkt, [Consorsbank](docs/consorsbank-connector.md), FinTS banks (bank code + URL), [flatex (flatexDEGIRO Bank)](docs/flatex-connector.md), ING, [Miles & More Kreditkarte (Deutsche Bank)](docs/miles-and-more-connector.md), [norisbank](docs/norisbank-postfach.md), Volksbank Kassel Göttingen
 
@@ -310,6 +314,10 @@ Access types, trade-offs and bank-centric feature matrix: [docs/connectors.md](d
 <!-- sync:connectors:end -->
 
 Adding a bank: [`connectors/template.rs`](girocrab-core/src/connectors/template.rs) and [CONTRIBUTING.md](CONTRIBUTING.md).
+
+### Bank Community
+
+Volunteer as a [bank tester or connector maintainer](docs/bank-community.md) – no coding required for testers. See the [community coverage](docs/bank-coverage.md) for open roles.
 
 ### 🔗 Working with other apps
 

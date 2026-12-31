@@ -115,7 +115,7 @@ extension AppModel {
 
     func startStandingOrder() {
         let draft = standingDraft
-        startOrder { [self] in
+        startOrder(errorIn: \.transferError) { [self] in
             if let gate = bankingGate(forAccount: draft.accountID) {
                 transferError = gate.message
                 return

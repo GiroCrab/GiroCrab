@@ -7,6 +7,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.security.KeyStore
 import java.security.SecureRandom
+import javax.crypto.Cipher
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -288,6 +289,33 @@ class VaultImporterTest {
     }
 
     // --- helpers ---------------------------------------------------------------------------
+
+    /** Ohne eingerichtete Biometrie wird vor dem Zurücksetzen abgebrochen, mit eigenem Hinweis (#4403). */
+    @Test
+    fun missingBiometricsStopTheImportBeforeAnythingIsReset() {
+        createVaultWithAccountsAndBackup(wipeDevice = false)
+        deleteAlias()
+        val vaultBefore = vaultPath.length()
+        val keyBefore = wrappedFile.readBytes()
+        val importer = VaultImporter(
+            keyStore = keyStore(),
+            opener = opener,
+            prompt = object : CipherPrompt {
+                override fun authenticate(
+                    cipher: Cipher, title: String, subtitle: String, onResult: (PromptResult) -> Unit,
+                ) = error("no prompt without biometrics")
+
+                override fun missingBiometrics() = UnlockResult.BiometricsMissing(canEnroll = false)
+            },
+            filesDir = dir,
+        )
+
+        val result = runImport(importer, backupFile.path, BACKUP_PASSWORD)
+
+        assertEquals(ImportResult.BiometricsMissing(canEnroll = false), result)
+        assertEquals("the vault file stays", vaultBefore, vaultPath.length())
+        assertTrue("the wrapped key stays", keyBefore.contentEquals(wrappedFile.readBytes()))
+    }
 
     private fun importerThatSucceeds() = VaultImporter(
         keyStore = keyStore(),

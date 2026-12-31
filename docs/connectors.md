@@ -2,6 +2,9 @@
 
 GiroCrab talks to banks, brokers and card providers through **five distinct access types**. The two **generic standards** (FinTS 3.0 and PSD2) cover thousands of institutions without needing a dedicated connector per bank; for providers without a usable standard, GiroCrab ships **dedicated connectors**.
 
+
+[Bankpatenschaften / Bank Community](bank-community.md) · [Community Coverage](bank-coverage.md). Betreuung und technische Verifikation sind getrennt.
+
 ## Access types & trade-offs
 
 | Access type | Official? | How it works | Typical features | Strengths | Shortcomings |
@@ -51,8 +54,10 @@ Die Tabellen unten werden aus dem Konnektor-Katalog erzeugt (`scripts/sync_docs.
 | [BW-Bank Kreditkarte (Kartenservice online)](bwbank-connector.md) | Direkt-API (inoffiziell) | ✓ | ✓ | – | – | – | – | – | 🧪 Test gesucht [#2084](https://github.com/GiroCrab/GiroCrab/issues/2084) |
 | C24 | PSD2 (Enable Banking) | ✓ | ✓ | – | – | – | – | – | ✅ Verifiziert |
 | comdirect | Offizielle API | ✓ | ✓ | ✓ | ✓ | – | – | ✓ | ✅ Verifiziert |
+| [Commerzbank Firmenkartenportal (Business/Corporate Card)](commerzbank-firmenkarten-connector.md) | Browser-Portal (inoffiziell) | ✓ | ✓ | – | – | – | – | – | 🧪 Test gesucht |
 | [Consorsbank](consorsbank-connector.md) | FinTS 3.0 | ✓ | ✓ | ✓ | – | – | – | – | ✅ Verifiziert |
 | [Consorsbank (Online-Archiv, inoffiziell)](consorsbank-connector.md) | Direkt-API (inoffiziell) | – | – | – | – | – | – | ✓ | ✅ Verifiziert |
+| [DAB BNP Paribas](dab-connector.md) | Browser-Portal (inoffiziell) | ✓ | ✓ | ✓ | – | – | – | – | 🧪 Test gesucht |
 | [easybank (ehem. Barclays)](easybank-connector.md) | Direkt-API (inoffiziell) | ✓ | ✓ | – | – | – | – | ✓ | 🧪 Test gesucht |
 | Edenred | Browser-Portal (inoffiziell) | ✓ | ✓ | – | – | – | – | – | 🧪 Test gesucht |
 | [EquatePlus](equateplus-connector.md) | Browser-Portal (inoffiziell) | – | ✓ | ✓ | – | – | – | – | 🧪 Test gesucht |
@@ -122,8 +127,10 @@ Weitere deutsche Banken mit FinTS 3.0 (PIN/TAN) lassen sich über BLZ und FinTS-
 | [BW-Bank Kreditkarte (Kartenservice online)](bwbank-connector.md) | Direct API (unofficial) | ✓ | ✓ | – | – | – | – | – | 🧪 Testing wanted [#2084](https://github.com/GiroCrab/GiroCrab/issues/2084) |
 | C24 | PSD2 (Enable Banking) | ✓ | ✓ | – | – | – | – | – | ✅ Verified |
 | comdirect | Official API | ✓ | ✓ | ✓ | ✓ | – | – | ✓ | ✅ Verified |
+| [Commerzbank Firmenkartenportal (Business/Corporate Card)](commerzbank-firmenkarten-connector.md) | Browser portal (unofficial) | ✓ | ✓ | – | – | – | – | – | 🧪 Testing wanted |
 | [Consorsbank](consorsbank-connector.md) | FinTS 3.0 | ✓ | ✓ | ✓ | – | – | – | – | ✅ Verified |
 | [Consorsbank (Online-Archiv, unofficial)](consorsbank-connector.md) | Direct API (unofficial) | – | – | – | – | – | – | ✓ | ✅ Verified |
+| [DAB BNP Paribas](dab-connector.md) | Browser portal (unofficial) | ✓ | ✓ | ✓ | – | – | – | – | 🧪 Testing wanted |
 | [easybank (ehem. Barclays)](easybank-connector.md) | Direct API (unofficial) | ✓ | ✓ | – | – | – | – | ✓ | 🧪 Testing wanted |
 | Edenred | Browser portal (unofficial) | ✓ | ✓ | – | – | – | – | – | 🧪 Testing wanted |
 | [EquatePlus](equateplus-connector.md) | Browser portal (unofficial) | – | ✓ | ✓ | – | – | – | – | 🧪 Testing wanted |

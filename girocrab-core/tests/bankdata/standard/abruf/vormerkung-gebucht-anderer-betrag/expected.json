@@ -1,0 +1,86 @@
+{
+  "after_fetch": [
+    {
+      "accounts": [
+        {
+          "name": "Giro",
+          "kind": "checking",
+          "balance_cents": 154210
+        }
+      ],
+      "bookings": [
+        {
+          "account": "Giro",
+          "external_id": "pending-hold-eb-R1",
+          "booking_date": "2026-12-02",
+          "value_date": "2026-12-02",
+          "amount_cents": -10000,
+          "counterparty": "ARAL Station 4711",
+          "purpose": "Kartenzahlung 2026-12-02",
+          "purpose_code": "",
+          "category": "Mobilität › Tanken",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": true
+        },
+        {
+          "account": "Giro",
+          "external_id": "pending-hold-eb-R2",
+          "booking_date": "2026-12-03",
+          "value_date": "2026-12-03",
+          "amount_cents": -2475,
+          "counterparty": "REWE Markt GmbH",
+          "purpose": "Kartenzahlung 2026-12-03",
+          "purpose_code": "",
+          "category": "Lebensmittel › Supermarkt",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": true
+        }
+      ]
+    },
+    {
+      "accounts": [
+        {
+          "name": "Giro",
+          "kind": "checking",
+          "balance_cents": 147367
+        }
+      ],
+      "bookings": [
+        {
+          "account": "Giro",
+          "external_id": "pending-hold-eb-R2",
+          "booking_date": "2026-12-03",
+          "value_date": "2026-12-03",
+          "amount_cents": -2475,
+          "counterparty": "REWE Markt GmbH",
+          "purpose": "Kartenzahlung 2026-12-03",
+          "purpose_code": "",
+          "category": "Lebensmittel › Supermarkt",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": true
+        },
+        {
+          "account": "Giro",
+          "external_id": "R1",
+          "booking_date": "2026-12-04",
+          "value_date": "2026-12-04",
+          "amount_cents": -6843,
+          "counterparty": "ARAL Station 4711",
+          "purpose": "Kartenzahlung 2026-12-02",
+          "purpose_code": "",
+          "category": "Mobilität › Tanken",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,42 @@
+name: PR rerun (/rerun)
+
+# GitHub offers "Re-run jobs" only to people with write access. With `/rerun` in a comment, the
+# author of a PR restarts its failed checks instead of pushing an empty commit, which would run
+# the whole CI again. Rules and usage: `scripts/pr_rerun.py`, CONTRIBUTING.md › Pull requests.
+#
+# SECURITY: `issue_comment` runs in the base repository with a write token, also for fork PRs.
+# Only the script of the default branch runs, nothing from the PR; the comment text reaches it
+# through `env:` only. A re-run keeps the (read-only) rights of the PR's original run.
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  actions: write # re-run jobs
+  contents: read
+  issues: write
+  pull-requests: write # reaction and answer (issues API on a PR needs this)
+
+jobs:
+  rerun:
+    if: >-
+      github.event.issue.pull_request &&
+      github.event.issue.state == 'open' &&
+      startsWith(github.event.comment.body, '/rerun') &&
+      (github.event.comment.user.login == github.event.issue.user.login ||
+       contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: scripts
+          persist-credentials: false
+      - name: Re-run failed checks
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+          COMMENT_ID: ${{ github.event.comment.id }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+        run: python3 scripts/pr_rerun.py

@@ -33,6 +33,12 @@ sealed interface UnlockResult {
     data object Unavailable : UnlockResult
 
     /**
+     * No strong biometric to protect a new device key with; nothing was created or reset.
+     * [canEnroll] is true when the device has a sensor and only the enrollment is missing.
+     */
+    data class BiometricsMissing(val canEnroll: Boolean) : UnlockResult
+
+    /**
      * The window is unlocked again while the vault stayed open (#1428, 2.5): the prompt proved who
      * is there, nothing was opened and nothing was read a second time.
      */
@@ -54,6 +60,12 @@ sealed interface PromptResult {
 /** Injection seam: tests replace the system prompt, the app uses [AndroidCipherPrompt]. */
 fun interface CipherPrompt {
     fun authenticate(cipher: Cipher, title: String, subtitle: String, onResult: (PromptResult) -> Unit)
+
+    /**
+     * Asked before a new device key is created: without strong biometrics the Keystore refuses it
+     * with an error that says nothing to the user. `null` means nothing is known to be missing.
+     */
+    fun missingBiometrics(): UnlockResult.BiometricsMissing? = null
 }
 
 /**
@@ -230,10 +242,12 @@ class VaultUnlocker(
                 ),
             )
         }
+        prompt.missingBiometrics()?.let { return deliver(it) }
         val cipher = try {
             keyStore.setupCipher()
         } catch (e: Exception) {
-            return deliver(unreadableKey(e))
+            // Not `unreadableKey`: having no key yet is the normal case here, not an invalidated one.
+            return deliver(UnlockResult.Refused("Einrichten nicht möglich (${e.javaClass.simpleName}: ${e.message})"))
         }
         prompting = true
         try {
@@ -327,6 +341,11 @@ class VaultUnlocker(
         if (!vaultFile.isFile || vaultFile.length() == 0L) {
             key.fill(0)
             deliver(UnlockResult.VaultMissing)
+            return
+        }
+        prompt.missingBiometrics()?.let {
+            key.fill(0)
+            deliver(it)
             return
         }
         val cipher = try {
@@ -503,6 +522,13 @@ class AndroidCipherPrompt(private val activity: FragmentActivity) : CipherPrompt
             .setNegativeButtonText("Abbrechen")
         prompt.authenticate(builder.build(), BiometricPrompt.CryptoObject(cipher))
     }
+
+    override fun missingBiometrics(): UnlockResult.BiometricsMissing? =
+        when (BiometricManager.from(activity).canAuthenticate(authenticators())) {
+            BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> UnlockResult.BiometricsMissing(canEnroll = true)
+            BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE -> UnlockResult.BiometricsMissing(canEnroll = false)
+            else -> null
+        }
 
     private fun canAuthenticate(): Boolean =
         BiometricManager.from(activity).canAuthenticate(authenticators()) == BiometricManager.BIOMETRIC_SUCCESS
