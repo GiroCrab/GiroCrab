@@ -712,13 +712,14 @@ final class FetchOrOrderTests: XCTestCase {
     func testARunOfAnotherVaultIsNotRepeatedHere() async throws {
         for atTheNext in [false, true] {
             let before = fetches.count + (atTheNext ? 1 : 0)
+            let first = fetches.count
             model.requestSyncAll()
-            try await waitUntil("the first login") { model.activeSession != nil }
+            try await waitUntil("the first login") { fetches.count == first + 1 && model.activeSession === fetches[first] }
             try swapVault()
             try await waitUntil("the accounts") { model.accountsLoaded && !model.transferAccounts.isEmpty }
             XCTAssertTrue(model.syncRunActive, "control: the run goes on")
             if atTheNext {
-                fetches[before - 1].answer.open(.success(.finished(summary: summary)))
+                fetches[first].answer.open(.success(.finished(summary: summary)))
                 try await waitUntil("the next login") { fetches.count == before + 1 && model.activeSession === fetches[before] }
             }
             try await refuseAndPause()
