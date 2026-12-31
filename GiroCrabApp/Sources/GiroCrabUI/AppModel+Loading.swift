@@ -878,9 +878,19 @@ extension AppModel {
             : String(localized: "Konten: \(chosen) von \(accountFilterCandidates.count)")
     }
 
-    /// A merchant's list, the new bookings and the investments (they have their own chart) know no groups.
+    /// A merchant's list, the new bookings, the investments (they have their own chart) a folder of depots
+    /// and orders know no groups: a path opened before does not narrow their list, as nothing there shows it.
     var listsOpenedGroup: Bool {
         !grouping.path.isEmpty && merchantFocus == nil && sidebarSelection != .newBookings && scope != .investments
+            && !listsDepotFolder && orderSelectionAccountIDs(of: sidebarSelection) == nil
+    }
+
+    private var listsDepotFolder: Bool {
+        #if os(macOS)
+        DepotFolderOverview.depots(self, of: sidebarSelection) != nil
+        #else
+        false
+        #endif
     }
 
     var currentFilter: BookingFilter {
@@ -1137,10 +1147,16 @@ extension AppModel {
         return "EUR"
     }
 
-    /// Currency of the cashflow and the tag sums. A loan without bookings of its own counts the rates paid from other
+    /// Currency of the cashflow. A loan without bookings of its own counts the rates paid from other
     /// accounts, whose currency the core does not tell: EUR, as in the other apps.
     func flowCurrency(forAccounts ids: [Int64]) -> String {
         ids.count == 1 && account(for: ids[0])?.kind == .loan ? "EUR" : sumCurrency(forAccounts: ids)
+    }
+
+    /// Currency of the tag sums over `filter`. The bookings of an opened group are in the one of the groups, also
+    /// for a loan (core: `net_currency`).
+    func tagSumCurrency(_ filter: BookingFilter) -> String {
+        filter.side == nil ? flowCurrency(forAccounts: filter.accountIds) : sumCurrency(forAccounts: filter.accountIds)
     }
 
     /// Currency of the sidebar's category sums: they follow the account filter of the category views.
@@ -1445,7 +1461,7 @@ extension AppModel {
     }
 
     /// Accounts behind the header chart (balance history, expense pie #634) of a selection.
-    private func chartAccountIDs(_ selection: SidebarItem?) -> [Int64] {
+    func chartAccountIDs(_ selection: SidebarItem?) -> [Int64] {
         let ids: [Int64]
         switch selection {
         case .account(let id): ids = [id]

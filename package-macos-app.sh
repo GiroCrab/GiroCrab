@@ -177,6 +177,8 @@ echo "==> Compiling localisations"
 xcrun xcstringstool compile GiroCrabApp/Xcode/App/Localizable.xcstrings --output-directory "$APP/Contents/Resources"
 # InfoPlist: only English; German stays the Info.plist value above.
 xcrun xcstringstool compile GiroCrabApp/Xcode/App/InfoPlist.xcstrings --language en --output-directory "$APP/Contents/Resources"
+# Apple's privacy manifest; Xcode copies it into the iOS app by itself.
+cp GiroCrabApp/Xcode/App/PrivacyInfo.xcprivacy "$APP/Contents/Resources/"
 
 echo "==> Ad-hoc signing"
 scripts/sign-app.sh - "$APP"

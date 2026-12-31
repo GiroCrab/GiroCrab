@@ -104,6 +104,9 @@ pub enum ConnectorKind {
     /// AirPlus Corporate Card (#1143): booked card bookings via the business travel portal,
     /// authenticated inside the embedded browser (SMS TAN).
     AirPlus,
+    /// Commerzbank Business Card / Corporate Card: booked card bookings via the
+    /// "Firmenkartenportal", authenticated inside the embedded browser (unofficial).
+    CommerzbankCards,
     /// BW-Bank credit cards via "Kartenservice online", the card portal's JSON API
     /// (card number + PIN, unofficial; #2084).
     BwBankCard,
@@ -163,6 +166,7 @@ impl ConnectorKind {
             ConnectorKind::Monefit => "monefit",
             ConnectorKind::GoAndGrow => "goandgrow",
             ConnectorKind::AirPlus => "airplus",
+            ConnectorKind::CommerzbankCards => "commerzbankcards",
             ConnectorKind::AyvensBank => "ayvens",
             ConnectorKind::BwBankCard => "bwbank",
             ConnectorKind::LbsSued => "lbssued",
@@ -252,6 +256,7 @@ impl ConnectorKind {
             ConnectorKind::Bitcoin,
             ConnectorKind::GoAndGrow,
             ConnectorKind::AirPlus,
+            ConnectorKind::CommerzbankCards,
             ConnectorKind::AyvensBank,
             ConnectorKind::BwBankCard,
             ConnectorKind::LbsSued,
@@ -1056,6 +1061,19 @@ pub struct BookingFilter {
     #[uniffi(default)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub category_ids: Vec<i64>,
+    /// The `category_ids` a category group was opened in (`open_booking_group`): the list keeps
+    /// only entries that are in one of these, too.
+    #[uniffi(default = None)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub opened_in: Option<CategorySelection>,
+}
+
+/// Several categories, with `include_subcategories` also what is below them.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct CategorySelection {
+    pub category_ids: Vec<i64>,
+    pub include_subcategories: bool,
 }
 
 impl BookingFilter {

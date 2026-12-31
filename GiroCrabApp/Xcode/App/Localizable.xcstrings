@@ -678,6 +678,17 @@
         }
       }
     },
+    "%@ – Commerzbank Firmenkartenportal" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ – Commerzbank card portal"
+          }
+        }
+      }
+    },
     "%@ – Direkt-Login" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2614,6 +2625,17 @@
         }
       }
     },
+    "%lld weitere Dokumente liegen unter „Belege & Postbox“." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld more documents are in “Documents & Postbox”."
+          }
+        }
+      }
+    },
     "%lld weitere – Suche eingrenzen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3708,6 +3730,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Remove 1 unused tag?"
+          }
+        }
+      }
+    },
+    "1 weiteres Dokument liegt unter „Belege & Postbox“." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1 more document is in “Documents & Postbox”."
           }
         }
       }
@@ -12605,6 +12638,28 @@
         }
       }
     },
+    "Commerzbank Firmenkartenportal: %u Konten aktualisiert, %u neue Buchungen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Commerzbank card portal: %1$u accounts updated, %2$u new transactions."
+          }
+        }
+      }
+    },
+    "Commerzbank Firmenkartenportal: Die Portalantwort konnte nicht gelesen werden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Commerzbank card portal: The portal response could not be read."
+          }
+        }
+      }
+    },
     "Community & Diskussionen (GitHub)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -13185,6 +13240,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "This applies to all depots holding this security. Prices entered by hand and prices from depot fetches stay. A new import can bring the deleted prices back."
+          }
+        }
+      }
+    },
+    "Das ist ein Demo-Lauf. Um eigene Konten anzulegen, starten Sie GiroCrab ohne Startoptionen oder Umgebungsvariablen für Demo oder Entwicklung." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This is a demo run. To add your own accounts, start GiroCrab without launch options or environment variables for demo or development."
           }
         }
       }
@@ -14230,6 +14296,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The “GiroCrab” folder in iCloud Drive already contains other files. Your existing data stays unchanged in its current folder and keeps syncing there."
+          }
+        }
+      }
+    },
+    "Der Privatmodus verdeckt die Portalseite. Schalten Sie ihn aus, um sich anzumelden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Privacy mode covers the portal page. Turn it off to sign in."
           }
         }
       }
@@ -19106,6 +19183,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Unlocking cancelled."
+          }
+        }
+      }
+    },
+    "Entwickler-Tresor: Sein Schlüssel ist öffentlich bekannt. Bitte keine echten Zugangsdaten eintragen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Developer vault: its key is publicly known. Please do not enter real credentials."
           }
         }
       }
@@ -30961,6 +31049,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sign in in the browser window using your email, access code and 2FA. GiroCrab reads transactions directly from the portal – no API keys are needed. The session is retained for later retrieval."
+          }
+        }
+      }
+    },
+    "Melden Sie sich im Firmenkartenportal an. Sobald die Startseite mit Ihrer Karte und den Transaktionen erscheint, startet der Abruf von selbst." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sign in to the card portal. As soon as the home page with your card and its transactions appears, the download starts by itself."
           }
         }
       }

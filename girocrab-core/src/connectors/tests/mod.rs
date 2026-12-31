@@ -4675,6 +4675,7 @@ mod history;
 mod hold_takeover;
 mod import_takeover;
 mod import_twins;
+mod order_guards;
 mod payment_method;
 mod postbox;
 pub(crate) mod redirects;

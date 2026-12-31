@@ -72,7 +72,7 @@ fn leftovers(path: &Path) -> Vec<std::path::PathBuf> {
 
 /// The working copy beside the vault at `path`.
 fn staging_of(path: &Path) -> std::path::PathBuf {
-    staging_path(path.to_str().unwrap()).unwrap().into()
+    format!("{}{STAGING_SUFFIX}", path.display()).into()
 }
 
 fn size(path: &Path) -> u64 {

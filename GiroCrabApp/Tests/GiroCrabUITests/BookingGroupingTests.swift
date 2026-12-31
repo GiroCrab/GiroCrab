@@ -290,6 +290,41 @@ final class BookingGroupingModelTests: XCTestCase {
         XCTAssertEqual(named(), ["Haushalt neu", "Alltag neu"])
     }
 
+    /// A folder of only depots has no groups, so nobody could close one that was opened before.
+    func testMovingTheOpenedAccountOutOfADepotFolderShowsTheWholeListAgain() async throws {
+        let model = demo()
+        let depot = try XCTUnwrap(model.allAccounts.first { model.depotKind(of: $0.id) == .securities && !$0.isArchived && $0.inTotal })
+        _ = try await openLargest(.account, model)
+        guard case .account(let opened)? = model.grouping.path.first?.key else { return XCTFail("no account") }
+        XCTAssertNotEqual(model.depotKind(of: opened), .securities)
+        let folder = try XCTUnwrap(model.createUserGroup(name: "Depot-Ordner", moving: depot.id))
+        model.moveAccount(opened, to: folder)
+        model.sidebarSelection = .userGroup(folder)
+        await settle(model)
+        let page = try await page(model)
+        let group = try XCTUnwrap(page.groups.groups.first { $0.key == .account(accountId: opened) })
+        model.groupBookings(by: .account)
+        await open(group, in: page, model)
+        XCTAssertEqual(model.currentFilter.openedAccount, opened)
+        let account = try XCTUnwrap(model.account(for: opened))
+        for (change, undo) in [
+            ({ model.moveAccount(opened, to: nil) }, { model.moveAccount(opened, to: folder) }),
+            ({ model.setAccountArchived(account, true) }, { model.setAccountArchived(account, false) }),
+        ] {
+            change()
+            await settle(model)
+            XCTAssertFalse(model.canGroupBookings)
+            XCTAssertNil(model.currentFilter.openedAccount)
+            XCTAssertFalse(model.kpiFollowsList)
+            // an archived account stays in the folder, so its bookings may be listed, but not only they
+            let whole = try XCTUnwrap(model.vault).listTransactions(filter: model.selectionFilter)
+            XCTAssertEqual(model.bookings.map(\.id), whole.transactions.map(\.id))
+            undo()
+            await settle(model)
+            XCTAssertEqual(model.currentFilter.openedAccount, opened, "groups again, and the path shows")
+        }
+    }
+
     /// The tiles count the list of the opened group, so a search narrows them, too.
     func testASearchNarrowsTheFiguresOfTheOpenedGroup() async throws {
         let model = demo()

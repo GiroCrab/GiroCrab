@@ -18,6 +18,7 @@ final class AdvanziaAddTests: XCTestCase {
     private func draft() -> AdvanziaAddState {
         let state = AdvanziaAddState(keychain: fake.client)
         state.login = "demo"; state.password = "fictional-password"; state.method = .app
+        state.storePassword = true  // off by default without a keychain
         return state
     }
     func testNewConnectionSavesPasswordAndMethodBeforeAnyFetchStarts() async throws {

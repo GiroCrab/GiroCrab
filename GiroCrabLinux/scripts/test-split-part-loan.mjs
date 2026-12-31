@@ -105,18 +105,20 @@ test("the toast, which names the part and the loan, is covered in reports and pr
 });
 
 const removeClick = bodyAfter('text: qsTr("Aufteilung aufheben")\n                palette.buttonText: Theme.negative\n                onClicked:', sheet);
+const store = bodyAfter("function store(inputs)", sheet);
 const hasPartLoanLinks = bodyAfter("function hasPartLoanLinks(b)", model);
 function remove(stored) {
     const saved = [];
     const s = {
-        sheet: { booking: booking(), confirmRemoveSplit: false, error: "", closed: false, close() { this.closed = true } },
+        sheet: { booking: booking(), splitState: "read", loadGeneration: 1, confirmRemoveSplit: false, error: "", closed: false, close() { this.closed = true } },
         AppModel: {
             freshBooking: () => stored,
-            saveSplits: (parts, b) => { saved.push([parts, b.id]); return "" },
+            saveSplits: (parts, b, state) => { saved.push([parts, b.id, state]); return "" },
         },
     };
     vm.createContext(s);
     vm.runInContext(`AppModel.hasPartLoanLinks = function (b) {${hasPartLoanLinks}}`, s);
+    vm.runInContext(`sheet.store = function (inputs) { with (this) {${store}} }`, s);
     vm.runInContext(removeClick, s);
     return { s, saved };
 }
@@ -138,6 +140,47 @@ test("removing a split asks when the stored booking can't be read", () => {
 test("removing a split without stored links removes it at once", () => {
     const { s, saved } = remove(booking());
     assert.equal(s.sheet.confirmRemoveSplit, false);
-    assert.equal(JSON.stringify(saved), "[[[],7]]");
+    assert.equal(JSON.stringify(saved), '[[[],7,"read"]]');
     assert.equal(s.sheet.closed, true);
+});
+
+/// Saves over a split whose state in the vault is `stored` by now (null: it can't be read).
+function storeOver(stored, refusal) {
+    const s = {
+        booking: booking(), splitState: "read", ready: true, loadGeneration: 1, outdated: false, error: "", closed: false,
+        close() { s.closed = true },
+        AppModel: {
+            splitBookingID: 7,
+            saveSplits: (parts, b, state) => { s.sent = state; return refusal },
+            splitEditorData: (b, done) => done(stored === null ? null : { split_state: stored }),
+        },
+    };
+    vm.createContext(s);
+    vm.runInContext(`(function (inputs) {${store}})([])`, s);
+    return s;
+}
+
+test("saving a split that another edit changed keeps the sheet open and offers to load it again", () => {
+    const s = storeOver("changed", "refused");
+    assert.equal(s.sent, "read");
+    assert.equal(s.closed, false);
+    assert.equal(s.error, "refused");
+    assert.equal(s.outdated, true);
+    // nothing can be saved over it until it was loaded again
+    assert.match(sheet, /readonly property bool canWrite: [^\n]*&& !outdated/);
+    assert.match(sheet, /visible: sheet\.outdated && !sheet\.gone/);
+});
+
+test("another error offers no reload, unless the stored split can't be read", () => {
+    for (const stored of ["read", null]) {
+        const s = storeOver(stored, "refused");
+        assert.equal(s.outdated, stored === null);
+        assert.equal(s.closed, false);
+    }
+});
+
+test("a saved split closes the sheet", () => {
+    const s = storeOver("changed", "");
+    assert.equal(s.closed, true);
+    assert.equal(s.outdated, false);
 });
