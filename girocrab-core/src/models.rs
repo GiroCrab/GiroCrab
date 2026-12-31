@@ -104,6 +104,9 @@ pub enum ConnectorKind {
     /// AirPlus Corporate Card (#1143): booked card bookings via the business travel portal,
     /// authenticated inside the embedded browser (SMS TAN).
     AirPlus,
+    /// Commerzbank Business Card / Corporate Card: booked card bookings via the
+    /// "Firmenkartenportal", authenticated inside the embedded browser (unofficial).
+    CommerzbankCards,
     /// BW-Bank credit cards via "Kartenservice online", the card portal's JSON API
     /// (card number + PIN, unofficial; #2084).
     BwBankCard,
@@ -163,6 +166,7 @@ impl ConnectorKind {
             ConnectorKind::Monefit => "monefit",
             ConnectorKind::GoAndGrow => "goandgrow",
             ConnectorKind::AirPlus => "airplus",
+            ConnectorKind::CommerzbankCards => "commerzbankcards",
             ConnectorKind::AyvensBank => "ayvens",
             ConnectorKind::BwBankCard => "bwbank",
             ConnectorKind::LbsSued => "lbssued",
@@ -170,12 +174,20 @@ impl ConnectorKind {
             ConnectorKind::Ethereum => "ethereum",
         }
     }
+    /// Connector key of an Advanzia login at mein.gebuhrenfrei.com. Its own key keeps it
+    /// apart from a mein.advanzia.com login with the same user name (setup, deduplication,
+    /// device merge), and versions that do not know the portal ignore the login instead
+    /// of opening the other bank site for it.
+    pub const ADVANZIA_GEBUHRENFREI: &'static str = "advanzia:gebuhrenfrei";
     pub fn from_str(s: &str) -> Option<Self> {
         if let Some(k) = Self::all().into_iter().find(|k| k.as_str() == s) {
             return Some(k);
         }
         if Self::fints_blz(s).is_some() {
             return Some(ConnectorKind::FinTsGeneric);
+        }
+        if s == Self::ADVANZIA_GEBUHRENFREI {
+            return Some(ConnectorKind::Advanzia);
         }
         Self::enable_banking_target(s).map(|_| ConnectorKind::EnableBanking)
     }
@@ -244,6 +256,7 @@ impl ConnectorKind {
             ConnectorKind::Bitcoin,
             ConnectorKind::GoAndGrow,
             ConnectorKind::AirPlus,
+            ConnectorKind::CommerzbankCards,
             ConnectorKind::AyvensBank,
             ConnectorKind::BwBankCard,
             ConnectorKind::LbsSued,
@@ -1031,6 +1044,12 @@ pub struct BookingFilter {
     #[uniffi(default = None)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub cursor: Option<BookingCursor>,
+    /// Several categories at once: entries in any of them or in `category_id`, with
+    /// `include_subcategories` also below them. A parent next to its child counts once.
+    /// Empty: no such filter. `uncategorized_only` wins over both.
+    #[uniffi(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub category_ids: Vec<i64>,
 }
 
 /// Serde default of [`Account::include_in_total`].
@@ -1072,6 +1091,19 @@ pub struct BookingPage {
     #[uniffi(default = None)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub next_cursor: Option<BookingCursor>,
+    /// Net sum of the matching bookings, transfers included, for any selection. In the account's
+    /// currency if exactly one is chosen, else in EUR, and only bookings in it: the sums above and
+    /// the category sums of the sidebar also take other currencies booked on that one account. As
+    /// the sums above, counts the totals set with `respect_in_total`, and none before `cursor`.
+    /// A booking without a currency is in its account's here; the sums above take it as EUR
+    /// over several accounts.
+    #[uniffi(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub net_cents: i64,
+    /// The same for each currency `net_cents` leaves out (#569), sorted by currency; none that adds up to zero.
+    #[uniffi(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub net_other_currencies: Vec<CurrencyAmount>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
@@ -1300,8 +1332,8 @@ pub struct CurrencyWealthHistory {
     pub points: Vec<WealthHistoryPoint>,
 }
 
-/// An amount in one currency: what a category holds in currencies other than EUR (#1049).
-#[derive(Debug, Clone, uniffi::Record)]
+/// An amount in one currency for a category or tag (#1049, #2346).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct CurrencyAmount {
     pub currency: String,

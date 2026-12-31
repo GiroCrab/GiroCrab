@@ -241,6 +241,8 @@ struct Entry {
     name: &'static str,
     /// Lower-case needles matched against the normalised text.
     needles: Vec<&'static str>,
+    /// Names added later ("+name" in the table), see [`MerchantRules::joined`].
+    joined: Vec<&'static str>,
     domain: &'static str,
     color: &'static str,
     symbol: &'static str,
@@ -295,7 +297,10 @@ fn entries() -> &'static [Entry] {
         crate::data_tables::rows(MERCHANTS_TSV)
             .filter_map(
                 |[key, name, needles, kind, symbol, color, domain, isin, wkn]| {
-                    let needles: Vec<_> = needles.split('|').filter(|n| !n.is_empty()).collect();
+                    let (joined, needles): (Vec<_>, Vec<_>) = needles
+                        .split('|')
+                        .filter(|n| !n.is_empty())
+                        .partition(|n| n.starts_with('+'));
                     // `resolve` looks behind `needles[0]` of payment processors
                     if needles.is_empty() {
                         return None;
@@ -304,6 +309,7 @@ fn entries() -> &'static [Entry] {
                         key,
                         name,
                         needles,
+                        joined: joined.iter().map(|n| &n[1..]).collect(),
                         domain,
                         color,
                         symbol,
@@ -1388,6 +1394,8 @@ impl MerchantRules {
             // reload after a change costs one cold resolve per booking, not two
             Self::builtin().bundled(counterparty, purpose)
         };
+        // after `bundled`: the analysis and the stored series keep the key without the join
+        let info = self.joined(counterparty, &info).unwrap_or(info);
         let hit = Resolved {
             info: Arc::new(info),
             bundled,
@@ -1409,6 +1417,33 @@ impl MerchantRules {
             }
         }
         hit
+    }
+
+    /// The merchant that shows a booking the table does not know (`info`) because its
+    /// counterparty carries a "+name" of that row; the user's copy stands in for the row.
+    /// Only the shown merchant changes: [`BundledMerchant`] (flow, savings plans,
+    /// suggestions, the key of hidden and marked series) stays what it was before the name
+    /// was added.
+    fn joined(&self, counterparty: &str, info: &MerchantInfo) -> Option<MerchantInfo> {
+        if !self.settings.enabled || !info.key.starts_with("x:") {
+            return None;
+        }
+        let cp = Texts::new(without_card_issuer(counterparty), "", false).cp;
+        // "PAYPAL *APPLE 35314369001": without the reference number
+        let cp = cp.trim_end_matches(|c: char| c == ' ' || c.is_ascii_digit());
+        let row = entries()
+            .iter()
+            .find(|e| e.joined.iter().any(|n| needle_in(cp, n)))?;
+        let copy = |c: &&CustomEntry| c.base.is_some_and(|b| b.key == row.key);
+        if let Some(c) = self.custom.iter().find(copy) {
+            return Some(c.info());
+        }
+        self.bundled_entry(row.key).map(|e| MerchantInfo {
+            // a rule made from the booking takes its pattern from the counterparty, as before:
+            // the short name would also catch other merchants ("Apple Store")
+            known: false,
+            ..to_info(e)
+        })
     }
 
     /// The first bundled entry with a needle in `text` that the user did not switch
@@ -2112,7 +2147,9 @@ pub fn clean_purpose(raw: &str) -> String {
 /// Exposed for tests / tooling: resolve without a vault. Bypasses the cache,
 /// which only the last vault to close clears.
 pub fn resolve_merchant(counterparty: String, purpose: String) -> MerchantInfo {
-    MerchantResolver::resolve_uncached(&counterparty, &purpose)
+    let info = MerchantResolver::resolve_uncached(&counterparty, &purpose);
+    let joined = MerchantRules::builtin().joined(&counterparty, &info);
+    joined.unwrap_or(info)
 }
 
 #[cfg(test)]
@@ -2539,6 +2576,74 @@ mod tests {
     fn insurers_named_after_a_place_are_still_recognised() {
         for (key, cp) in PLACE_NAMED_INSURERS {
             assert_eq!(MerchantResolver::resolve(cp, "Beitrag").key, *key, "{cp}");
+        }
+    }
+
+    #[test]
+    fn a_name_added_later_only_changes_the_shown_merchant() {
+        for (cp, before) in [
+            ("Apple.com/bill", "x:apple-com-bill"),
+            ("APPLE.COM/BILL CORK", "x:apple-com-bill-cork"),
+            ("PAYPAL *APPLE.COM/BILL", "x:apple-com-bill"),
+            ("PAYPAL *APPLE 35314369001", "x:apple"),
+            (
+                "Apple Distribution International",
+                "x:apple-distribution-international",
+            ),
+            (
+                "Apple Distribution International Ltd.",
+                "x:apple-distribution-international-ltd",
+            ),
+        ] {
+            // the purpose names Apple too: the stored key never came from there
+            for purpose in ["", "Apple Services Rechnung"] {
+                let (shown, bundled) = MerchantRules::builtin().resolve_with_bundled(cp, purpose);
+                let row = cp.starts_with("PAYPAL") && !purpose.is_empty();
+                assert_eq!((&*shown.key, &*shown.name), ("apple", "Apple"), "{cp}");
+                assert_eq!(resolve_merchant(cp.into(), purpose.into()).key, "apple");
+                assert!(!shown.svg_path.is_empty(), "{cp}");
+                let key = if row { "apple" } else { before };
+                assert_eq!(&*bundled.key, key, "{cp} / {purpose}");
+                // a rule draft takes the counterparty, not "Apple"
+                assert_eq!(shown.known, row, "{cp}");
+            }
+        }
+        assert_eq!(MerchantResolver::resolve("Apple Services", "").key, "apple");
+    }
+
+    #[test]
+    fn a_name_added_later_joins_nothing_else() {
+        for (cp, purpose, key) in [
+            // brokers write the share like this, whatever the purpose says
+            ("Apple", "", "x:apple"),
+            ("Apple", "Saveback", "x:apple"),
+            ("Apple", "Verkauf", "x:apple"),
+            ("Apple Inc.", "Dividend AAPL", "x:apple-inc"),
+            // only the counterparty counts, and a later table row keeps its booking
+            ("Muster Laden", "APPLE.COM/BILL", "x:muster-laden"),
+            ("Muster Laden", "PAYPAL APPLE.COM/BILL", "paypal"),
+            (
+                "Lastschrift",
+                "Apple Distribution International PayPal",
+                "paypal",
+            ),
+            ("PAYPAL *APPLE TREE CAFE", "", "x:apple-tree-cafe"),
+            ("Apple Store Berlin", "", "apple-store"),
+        ] {
+            assert_eq!(
+                MerchantResolver::resolve(cp, purpose).key,
+                key,
+                "{cp} / {purpose}"
+            );
+        }
+    }
+
+    #[test]
+    fn names_added_later_can_match() {
+        for e in entries() {
+            for n in e.joined.iter().map(|n| n.trim_start_matches('=')) {
+                assert_eq!(normalise(n).trim(), n, "{}", e.key);
+            }
         }
     }
 

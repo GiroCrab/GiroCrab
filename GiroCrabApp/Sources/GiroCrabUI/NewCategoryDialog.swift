@@ -124,7 +124,7 @@ struct NewCategorySheet: View {
     private func create() {
         guard !trimmed.isEmpty else { return }
         if model.createCategory(name: trimmed, parent: parent, symbol: symbol, color: colorHex,
-                                assigning: request.bookings) {
+                                assigning: request.bookings) != nil {
             onCreate()
         }
         dismiss()

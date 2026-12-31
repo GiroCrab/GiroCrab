@@ -8518,6 +8518,26 @@ fn a_confirmed_archive_is_not_taken_back_by_an_import() {
     assert!(archived_unix(&v, giro).is_some());
 }
 
+/// Archived after a change from a device whose clock is ahead: the stamp then lies well after
+/// the archive time, like that of a wrong archive (#998).
+#[test]
+fn an_archive_chosen_under_a_clock_ahead_stays_and_keeps_its_time() {
+    let v = vault();
+    let giro = taken_over_giro(&v, None);
+    let now = crate::dates::now_ms();
+    let ahead = "UPDATE accounts SET archived_ms = ?1 WHERE id = ?2";
+    v.db()
+        .unwrap()
+        .execute(ahead, [now + 600_000, giro])
+        .unwrap();
+    v.set_account_archived(giro, true).unwrap();
+    let chosen = archive_state(&v, giro);
+    assert!(chosen.0.unwrap() * 1000 < now + 60_000, "the real time");
+    v.set_account_archived(giro, true).unwrap();
+    import_with(&v, &fake_db(), |_| {});
+    assert_eq!(archive_state(&v, giro), chosen);
+}
+
 #[test]
 fn a_noted_account_taken_over_by_iban_takes_its_sources_state() {
     // the repair noted it after a fetch had taken it over: its own source (same IBAN) decides
@@ -10341,8 +10361,9 @@ fn adopt_account_replaces_deleted_scalable_duplicates() {
         let original = db.last_insert_rowid();
         db.execute(
             "INSERT INTO accounts(connection_id, group_id, external_ref, name, currency, kind, deleted_ms)
-             VALUES (?1, ?2, ?3, 'Duplicate', 'EUR', ?4, 1000)",
-            params![login, gid, reference, kind.as_str()],
+             VALUES (?1, ?2, ?3, 'Duplicate', 'EUR', ?4, ?5)",
+            // deleted on a device whose clock runs ahead
+            params![login, gid, reference, kind.as_str(), crate::dates::now_ms() + 600_000],
         ).unwrap();
         let deleted = db.last_insert_rowid();
         assert_eq!(
@@ -10361,6 +10382,15 @@ fn adopt_account_replaces_deleted_scalable_duplicates() {
             )
             .unwrap();
         assert_eq!(ext, reference);
+        // newer than the deletion under this key, or the next sync deletes the account
+        let newer: bool = db
+            .query_row(
+                "SELECT a.created_ms > d.deleted_ms FROM accounts a, accounts d WHERE a.id = ?1 AND d.id = ?2",
+                [original, deleted],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(newer);
     }
 }
 

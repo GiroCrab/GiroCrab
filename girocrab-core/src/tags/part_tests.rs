@@ -284,6 +284,20 @@ fn a_typed_tag_is_created_only_for_a_booking_that_can_carry_it() {
     assert_eq!(part_names(&v, ids[2]), vec![Vec::<String>::new(); 2]);
 }
 
+/// #4049: a tag only one part of a split booking carries is in use.
+#[test]
+fn a_tag_of_one_part_is_not_unused() {
+    let dir = TempDir::new("part-tags-unused");
+    let v = open(&dir, "a.db");
+    let ids = seed(&v, 3);
+    let trip = v.create_tag("Urlaub".into(), String::new()).unwrap().id;
+    let parts = split(&v, ids[2], &[-100, -200]);
+    v.set_part_tags(ids[2], parts[1].clone(), vec![trip])
+        .unwrap();
+    assert_eq!(v.delete_unused_tags(vec![trip]).unwrap(), [trip]);
+    assert_eq!(part_names(&v, ids[2]), [vec![], vec!["Urlaub".to_string()]]);
+}
+
 #[test]
 fn split_edits_carry_the_tags() {
     let dir = TempDir::new("part-tags-edit");

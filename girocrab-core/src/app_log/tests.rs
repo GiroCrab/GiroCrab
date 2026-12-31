@@ -65,6 +65,9 @@ fn messages_pass_the_sanitizer_unchanged() {
                 assert_eq!(sanitize_report_text(text.clone(), Vec::new()), text);
             };
             unchanged(AppLogEvent::VaultRecovered);
+            for minutes_ahead in [10, -10, 600, 5_000_000] {
+                unchanged(AppLogEvent::SyncedWithWrongClock { minutes_ahead });
+            }
             for cause in causes {
                 unchanged(AppLogEvent::VaultUnlockFailed { cause });
                 unchanged(AppLogEvent::BackupRestoreFailed { cause });
@@ -149,6 +152,8 @@ fn different_events_have_different_keys() {
         failed(AppLogCause::KeyStore { code: -25_300 }),
         failed(AppLogCause::KeyStore { code: -34_018 }),
         AppLogEvent::VaultRecovered,
+        AppLogEvent::SyncedWithWrongClock { minutes_ahead: 10 },
+        AppLogEvent::SyncedWithWrongClock { minutes_ahead: -10 },
         AppLogEvent::VaultUnlockFailed {
             cause: AppLogCause::Unknown,
         },

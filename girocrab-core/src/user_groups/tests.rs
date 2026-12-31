@@ -471,6 +471,22 @@ fn merge_newest_edit_wins_and_deletions_stick() {
         );
     }
 
+    // saving the name an account already has is no edit: the other device's rename stays
+    tick();
+    a.rename_account(ia[1], "Depot neu".into()).unwrap();
+    tick();
+    b.rename_account(depot_b, "Depot A".into()).unwrap();
+    b.merge_other_vault(a.file_path(), key.clone()).unwrap();
+    a.merge_other_vault(b.file_path(), key.clone()).unwrap();
+    for v in [&a, &b] {
+        assert!(
+            v.list_accounts()
+                .unwrap()
+                .iter()
+                .any(|x| x.name == "Depot neu")
+        );
+    }
+
     // A deletes the group; B (which still has it) must not bring it back
     tick();
     a.delete_user_group(privat.clone()).unwrap();

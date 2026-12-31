@@ -111,34 +111,132 @@ final class DepotPlansTests: XCTestCase {
         XCTAssertEqual(last.plans.count, d.plans.count)
     }
 
-    func testTheChartKeepsMonthsWithoutRunsInItsRange() throws {
-        let d = try XCTUnwrap(DepotPlans.monthDomain(["2026-01", "2026-02", "2026-03"]))
-        XCTAssertEqual(DateText.date("2026-01-01"), d.lowerBound)
-        XCTAssertEqual(DateText.date("2026-04-01"), d.upperBound)
-        XCTAssertNil(DepotPlans.monthDomain([]))
+    func testThePeriodsKeyTellsOpenEndsApart() {
         XCTAssertNotEqual(DepotPlans.key(("2026-01-01", nil)), DepotPlans.key((nil, "2026-01-01")))
     }
 
-    private func pixels(_ view: some View) throws -> Data {
-        let r = ImageRenderer(content: view.frame(width: 420, height: 220).background(Color.white))
-        r.scale = 1
-        let image = try XCTUnwrap(r.cgImage)
-        return try XCTUnwrap(image.dataProvider?.data as Data?)
+    /// A long name wraps beside its amount, so that the amount stays on an iPhone's screen, and pushes the next line down.
+    func testALongNameWrapsBesideItsAmount() throws {
+        let card = { (name: String) in
+            try DrawnContent(DistributionHintCard(hint: .init(title: "August", lines: [
+                .init(label: name, value: "12.345,67 €", color: .red), .init(label: "Next", value: "1,00 €", color: .blue),
+            ])).fixedSize())
+        }
+        let short = try card("World"), long = try card("Emerging Markets World Climate Paris Aligned UCITS ETF USD (Acc)")
+        XCTAssertLessThan(long.size.width, 340)
+        XCTAssertGreaterThan(long.size.height, short.size.height + 10)
+        for text in ["12.345,67 €", "Next", "1,00 €", "(Acc)"] { XCTAssertTrue(long.contains(text), "\(text): \(long.text)") }
     }
 
-    /// Amounts (bar widths, shares) are hidden for `.amounts`, names only for `.labels`; with none nothing is.
+    func testPlansOfOneNameAreToldApart() throws {
+        var d = try plans()
+        XCTAssertEqual(DepotPlansChart.names(d.plans), d.plans.map(\.merchant.name), "different names stay as they are")
+        // both known as the same fund, or only by their issuer: the ISIN of that entry says nothing about them
+        for known in ["IE00BK5BQT80", ""] {
+            for (i, key) in ["security:IE00BK5BQT80", "security:IE00B3RBWM25"].enumerated() {
+                d.plans[i].merchant.name = "Vanguard"
+                d.plans[i].merchant.isin = known
+                d.plans[i].merchant.key = key
+            }
+            XCTAssertEqual(DepotPlansChart.names(d.plans), ["Vanguard IE00BK5BQT80", "Vanguard IE00B3RBWM25"])
+        }
+        // the bank gave no ISIN
+        d.plans[1].merchant.key = "security:vanguard ftse japan"
+        XCTAssertEqual(DepotPlansChart.names(d.plans)[1], "Vanguard (vanguard ftse japan)")
+        d.plans[1].merchant.key = "security:ie00b3rbwm25"
+        XCTAssertEqual(DepotPlansChart.names(d.plans)[1], "Vanguard IE00B3RBWM25")
+    }
+
+    /// Which plan paid how much stands nowhere else in the chart.
+    func testTheCardOfAMonthNamesWhatEachPlanPaid() throws {
+        var d = try plans()
+        let month = try XCTUnwrap(d.months.first), other = try XCTUnwrap(d.months.last)
+        d.plans[0].executions = [PlanExecution(month: month, amountCents: 50_00), PlanExecution(month: other, amountCents: 50_00)]
+        d.plans[1].executions = [PlanExecution(month: month, amountCents: 25_00), PlanExecution(month: other, amountCents: 0)]
+        let both = try XCTUnwrap(DepotPlansChart.hint(d, month: month, currency: "USD"))
+        XCTAssertEqual(both.lines.map(\.value), [50_00, 25_00, 75_00].map { Money.format($0, currency: "USD") })
+        XCTAssertEqual(both.lines.prefix(2).map(\.label), d.plans.map(\.merchant.name))
+        XCTAssertEqual(DepotPlansChart.hint(d, month: other, currency: "USD")?.lines.count, 1, "one plan needs no sum")
+        XCTAssertNil(DepotPlansChart.hint(d, month: "1999-01", currency: "USD"), "nothing paid, no card")
+        let hidden = try DrawnContent(DistributionHintCard(hint: both).environment(\.reportRedaction, .labels))
+        for plan in d.plans { XCTAssertFalse(hidden.contains(plan.merchant.name), hidden.text) }
+
+        // names told apart by their ISIN hide it as personal, plain names stay
+        let personal = { (d: InvestmentDashboard) in
+            try DrawnContent(DistributionHintCard(hint: XCTUnwrap(DepotPlansChart.hint(d, month: month, currency: "USD")))
+                .environment(\.reportRedaction, .personal)).text
+        }
+        let plain = try personal(d)
+        for plan in d.plans { XCTAssertTrue(plain.contains(plan.merchant.name), plain) }
+        let isins = ["IE00BK5BQT80", "IE00B3RBWM25"]
+        for (i, isin) in isins.enumerated() {
+            d.plans[i].merchant.name = "Vanguard"
+            d.plans[i].merchant.key = "security:\(isin)"
+        }
+        XCTAssertEqual(DepotPlansChart.hint(d, month: month, currency: "USD")?.lines.prefix(2).map(\.label), isins.map { "Vanguard \($0)" })
+        let twins = try personal(d)
+        for isin in isins { XCTAssertFalse(twins.contains(isin), twins) }
+    }
+
+    /// The ISIN is the security's own, as in the list of positions, and personal like there.
+    func testThePlanListShowsTheIsinOfTheSecurityAndHidesItAsPersonal() throws {
+        let dashboard = try plans()
+        let isins = dashboard.plans.map(\.merchant.isin)
+        let held = Set(try XCTUnwrap(model.vault).listHoldings(accountId: depot).map(\.isin))
+        XCTAssertTrue(isins.allSatisfy { !$0.isEmpty && held.contains($0) }, "\(isins) \(held)")
+        let grid = PlanGrid(dashboard: dashboard).environment(model).frame(width: 900)
+        let visible = try DrawnContent(grid), hidden = try DrawnContent(grid.environment(\.reportRedaction, .personal))
+        for plan in dashboard.plans {
+            XCTAssertTrue(visible.contains(plan.merchant.isin), visible.text)
+            XCTAssertFalse(hidden.contains(plan.merchant.isin), hidden.text)
+            XCTAssertTrue(hidden.contains(plan.merchant.name), hidden.text)
+        }
+    }
+
+    /// Amounts and shares are hidden for `.amounts`, names only for `.labels`; with none nothing is.
     func testTheShareCardHidesAmountsAndNamesAsRequested() throws {
-        let card = DepotPlanShareCard(dashboard: try plans(), currency: "EUR")
-        let plain = try pixels(card)
-        let amounts = try pixels(card.environment(\.reportRedaction, .amounts))
-        let labels = try pixels(card.environment(\.reportRedaction, .labels))
-        XCTAssertNotEqual(plain, amounts)
-        XCTAssertNotEqual(plain, labels)
-        XCTAssertNotEqual(amounts, labels)
+        let dashboard = try plans()
+        let active = dashboard.plans.enumerated().filter { $0.element.active && $0.element.monthlyCents > 0 }
+        XCTAssertEqual(active.count, 2)
+        let total = max(active.reduce(Int64(0)) { $0 + $1.element.monthlyCents }, 1)
+        let card = DepotPlanShareCard(dashboard: dashboard, currency: "EUR")
+        try assertHidesColor(card.shareBar(active, total: total).frame(width: 420))
+        // The demo plans can have equal rates. A single visible row must not satisfy both checks.
+        let figures = active.flatMap { _, plan in
+            [Money.format(plan.monthlyCents), DepotFormat.percent(Double(plan.monthlyCents) * 100 / Double(total), digits: 0)]
+        }
+        for mode: ReportRedaction in [[], .amounts, .labels] {
+            let drawn = try DrawnContent(card.environment(\.reportRedaction, mode).frame(width: 900))
+            XCTAssertTrue(drawn.contains(String(localized: "Anteil an der Sparrate")), drawn.text)
+            for (_, plan) in active {
+                XCTAssertEqual(drawn.contains(plan.merchant.name), mode != .labels, drawn.text)
+            }
+            for (figure, matches) in Dictionary(grouping: figures, by: { $0 }) {
+                XCTAssertEqual(drawn.occurrences(of: figure), mode == .amounts ? 0 : matches.count, drawn.text)
+            }
+        }
     }
 
     func testTheHeaderChartIsHiddenWithAmountsRedaction() throws {
-        let header = DepotPlansChart(dashboard: try plans(), currency: "EUR").environment(model)
-        XCTAssertNotEqual(try pixels(header), try pixels(header.environment(\.reportRedaction, .amounts)))
+        let dashboard = try plans()
+        let chart = DepotPlansChart(dashboard: dashboard, currency: "EUR")
+        try assertHidesColor(chart.chart(dashboard).frame(width: 420))
+        let header = chart.environment(model).frame(width: 420, height: 220)
+        let visible = try DrawnContent(header), hidden = try DrawnContent(header.environment(\.reportRedaction, .amounts))
+        XCTAssertTrue(visible.contains(Money.symbol("EUR")))
+        XCTAssertTrue(visible.contains(model.depotPeriodTitle))
+        XCTAssertEqual(hidden.text.trimmingCharacters(in: .whitespacesAndNewlines), model.depotPeriodTitle)
+    }
+    /// „Konsum vs. Investition“: the height of a column gives its amount away, so the whole chart is hidden.
+    func testTheConsumptionChartIsHiddenWithAmountsRedaction() throws {
+        let dashboard = try XCTUnwrap(model.vault).investmentDashboard(months: 6)
+        XCTAssertTrue(dashboard.monthly.contains { $0.investmentCents > 0 }, "control: there is a column")
+        let chart = InvestmentFlowChart(dashboard: dashboard).frame(width: 420)
+        let hidden = chart.environment(\.reportRedaction, .amounts)
+        XCTAssertTrue(try drawsColor(chart))
+        XCTAssertFalse(try drawsColor(hidden))
+        let title = String(localized: "Konsum vs. Investition")
+        XCTAssertTrue(try DrawnContent(chart).contains(title))
+        XCTAssertEqual(try DrawnContent(hidden).text.trimmingCharacters(in: .whitespacesAndNewlines), title)
     }
 }

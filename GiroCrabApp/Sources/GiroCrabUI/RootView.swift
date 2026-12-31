@@ -278,6 +278,9 @@ public struct GiroCrabRootView: View {
             splashHold = false
         }
         .onChange(of: scenePhase) { _, phase in CloudSyncManager.shared.sceneChanged(phase) }
+        .onChange(of: CloudSyncManager.shared.clockNote) { old, note in
+            if old == nil, let note { model.showToast(note, notice: true) }
+        }
     }
 }
 
@@ -287,7 +290,13 @@ struct AutoLockOnBackground: ViewModifier {
     let model: AppModel
     @Environment(\.scenePhase) private var phase
     @State private var backgroundedAt: Date?
-    private let timeout: TimeInterval = 60
+    static let timeout: TimeInterval = 60
+
+    /// Someone comes back to the app. They are about to unlock again, so the file is not made
+    /// smaller now (#4113): on iPhone and iPad only locking by hand does that.
+    static func cameBack(to model: AppModel, backgroundedAt: Date?, now: Date = Date()) {
+        if let backgroundedAt, now.timeIntervalSince(backgroundedAt) >= timeout { model.lock() }
+    }
 
     func body(content: Content) -> some View {
         #if os(iOS)
@@ -296,7 +305,7 @@ struct AutoLockOnBackground: ViewModifier {
             case .background:
                 backgroundedAt = Date()
             case .active:
-                if let t = backgroundedAt, Date().timeIntervalSince(t) >= timeout, model.holdsRealData { model.lock() }
+                Self.cameBack(to: model, backgroundedAt: backgroundedAt)
                 backgroundedAt = nil
             default: break
             }
@@ -571,6 +580,7 @@ struct MainSplitView: View {
     @State private var splitterCursorPushed = false
     @Environment(\.openSettings) private var openSettings
     #else
+    @State private var returnsToAccounts = false
     @State private var showsAccounts = LaunchOptions.current.demoSheetName.map {
         $0 == "sidebar" || $0.hasPrefix("icon-color")
     } ?? false
@@ -632,6 +642,7 @@ struct MainSplitView: View {
             HStack(spacing: 0) {
                 bookingColumn
                     .heldAtWidth(bookingHold.frozenWidth) { bookingWidth.value = $0 }
+                    .environment(\.inspectorReplacesRowDetails, model.inspectorReplacesRowDetails(shown: showInspector))
                 // Belege & Postbox has its own preview and Vermögen no booking list (#1808): the booking
                 // inspector has nothing to show there.
                 if showInspector, model.showsBookingInspector {
@@ -652,6 +663,7 @@ struct MainSplitView: View {
                             ideal: showInspector && model.showsBookingInspector ? 700 + InspectorWidth.standard * textScale : 700)
         }
         .navigationSplitViewStyle(.balanced)
+        .modifier(BookingListCommands())
         .containerBackground(Theme.surfaces(surfaceStyle).row.color, for: .window)
         .background(Theme.row)
         .toolbarBackground(Theme.surfaces(surfaceStyle).row.color, for: .windowToolbar)
@@ -827,11 +839,21 @@ struct MainSplitView: View {
         .onChange(of: model.vaultRevision) { _, _ in lastDestination.removeAll() }
         // Settings and other sheets belong to the root: the sidebar sheet gives way to them.
         .onChange(of: model.showSettings) { _, shown in
-            if shown { showsAccounts = false }
+            guard shown else { return }
+            returnsToAccounts = showsAccounts && !usesSplitSidebar && model.settingsCustomizePath == [.sidebar]
+            showsAccounts = false
+        }
+        // „Seitenleiste anpassen“ leads back to the sidebar it was opened in, unless a sync closed the page.
+        .onChange(of: model.settingsCustomizePath) { _, path in
+            guard path == nil, returnsToAccounts else { return }
+            returnsToAccounts = false
+            showsAccounts = !usesSplitSidebar && model.syncRun == nil
         }
         .onChange(of: model.showAddBank) { _, shown in if shown { showsAccounts = false } }
         .onChange(of: model.offlineStore.showNewAccount) { _, shown in if shown { showsAccounts = false } }
         .onChange(of: model.cryptoStore.showNewAccount) { _, shown in if shown { showsAccounts = false } }
+        // the sheet would cover why no own account can be added
+        .onChange(of: model.ownVaultRefusals) { showsAccounts = false }
     }
 
     private var mobileTabs: some View {
@@ -1114,6 +1136,7 @@ struct MainSplitView: View {
         #if os(iOS)
         .capturableSheet(isPresented: $model.showRuleEditor) {
             RuleEditorView()
+                .toastOverlay() // instead of the root's, which is behind the sheet
                 .environment(model)
         }
         #endif
@@ -1176,8 +1199,7 @@ struct MainSplitView: View {
         .overlay {
             // the transfer sheet closes on sending; until the bank answers (a TAN request, the name check)
             // nothing else would show that the app is working
-            if model.transferBusy || model.orderEnding, !model.showTransferSheet && !model.showBatchSheet && !model.showStandingSheet
-                && !model.showCollectionSheet {  // a collection's click that still waits: nothing was sent yet
+            if model.transferBusy || model.orderEnding, !model.showsOrderSheet {  // a collection's click that still waits: nothing was sent yet
                 HStack(spacing: 10) {
                     ProgressView().controlSize(.small)
                     Text(model.orderEnding ? "Der abgebrochene Auftrag wird noch beendet …" : "Auftrag wird an die Bank übermittelt …").appFont(.callout)
@@ -1255,8 +1277,17 @@ struct MainSplitView: View {
                 .environment(model)
         }
         #if os(iOS)
-        .capturableSheet(isPresented: $model.showSettings, onDismiss: { model.settingsDismissed() }) {
-            NavigationStack { SettingsView() }
+        .capturableSheet(isPresented: $model.showSettings, onDismiss: {
+            model.settingsCustomizePath = nil
+            model.settingsDismissed()
+        }) {
+            Group {
+                if let path = model.settingsCustomizePath {
+                    ViewCustomizeSheet(path: path)
+                } else {
+                    NavigationStack { SettingsView() }
+                }
+            }
                 .environment(model)
         }
         #endif
@@ -1278,7 +1309,7 @@ struct MainSplitView: View {
             cancelNoticeShown = false
             guard model.transferCancelNotice != nil else { return }
             // Over a form opened meanwhile, the iPhone would show neither: the notice waits until it is closed.
-            repeat { try? await Task.sleep(for: .milliseconds(600)) } while model.orderFormShown && !Task.isCancelled
+            repeat { try? await Task.sleep(for: .milliseconds(600)) } while model.showsOrderSheet && !Task.isCancelled
             cancelNoticeShown = !Task.isCancelled
         }
         .alert("Stornierung nicht bestätigt", isPresented: $cancelNoticeShown) {
@@ -1326,7 +1357,7 @@ struct MainSplitView: View {
                 }
                 .dialogSuppressionToggle(isSuppressed: $enableBankingNoticeSuppressed)
         }
-        .toastOverlay()
+        .toastOverlay(behindSheet: model.showRuleEditor)
     }
 }
 
@@ -1449,6 +1480,16 @@ enum ToolbarSearch {
 /// Toolbar search of the booking list (macOS), a capsule in the style of `PillSearchField`:
 /// `.searchable(placement: .toolbar)` gets AppKit's square `NSSearchFieldCell` bezel drawn over
 /// any rounding. ⌘F focuses it (`ToolbarSearch`), Escape clears it and gives up the focus.
+/// Whether the toolbar's search field has the focus: each density of the toolbar builds its own field (#4159).
+@MainActor
+final class ToolbarSearchFocus {
+    var held = false
+}
+
+extension EnvironmentValues {
+    @Entry var toolbarSearchFocus: ToolbarSearchFocus?
+}
+
 struct ToolbarSearchField: View {
     @Binding var text: String
     let showsLiteralSearch: Bool
@@ -1458,6 +1499,8 @@ struct ToolbarSearchField: View {
     /// claim ⌘F, or the search over the list never opens.
     @State private var onScreen = false
     @Environment(\.textScale) private var textScale
+    @Environment(\.toolbarSearchFocus) private var keptFocus
+    @State private var host = SearchHostView()
 
     var body: some View {
         HStack(spacing: 6) {
@@ -1500,12 +1543,28 @@ struct ToolbarSearchField: View {
         .frame(minWidth: 130 * textScale, idealWidth: 208 * textScale, maxWidth: 208 * textScale)
         .background { SearchFieldBackdrop { focused = true }.accessibilityHidden(true) }
         .modifier(SearchCapsule())
-        .onAppear { onScreen = true }
+        .background(SearchHostReader(host: host))
+        .onAppear {
+            onScreen = true
+            if keptFocus?.held == true { takeOverFocus() }
+        }
         .onDisappear { onScreen = false }
+        // a field that leaves the screen loses the focus too: that one must not forget it
+        .onChange(of: focused) { _, now in if onScreen { keptFocus?.held = now } }
         .onReceive(NotificationCenter.default.publisher(for: ToolbarSearch.focusRequest)) { _ in
             guard onScreen else { return }
             ToolbarSearch.fieldHandled = true
             focused = true
+        }
+    }
+
+    /// Focusing selects the whole query; the cursor goes to its end so typing continues it.
+    private func takeOverFocus() {
+        DispatchQueue.main.async {
+            focused = true
+            DispatchQueue.main.async {
+                (host.view?.window?.firstResponder as? NSTextView)?.moveToEndOfDocument(nil)
+            }
         }
     }
 }

@@ -30,8 +30,9 @@
 //!      for the order: HKVPP goes in front of the order; the bank answers with
 //!      HIVPP (VOP-ID + result, possibly after polling). A match continues to
 //!      the approval (HKVPA is sent with the TAN). Anything else is shown to
-//!      the user; on confirmation, HKVPA + order + HKTAN is sent again. Cancel
-//!      ends the dialog without HKVPA, so the order is never approved.
+//!      the user; on confirmation, HKVPA + order + HKTAN is sent again, unless
+//!      the bank already holds the order for its approval: then that goes on.
+//!      Cancel ends the dialog without HKVPA, so the order is never approved.
 //!
 //! The registration-bound product ID is never hardcoded; it comes from
 //! Settings (`fints.product_id`).
@@ -80,7 +81,7 @@ use self::dialog::{
     tan_beyond_free_period, tan_demanded,
 };
 use self::syntax::Segment;
-use super::history::ListedPeriod;
+use super::history::{ListedPeriod, late_start_hint};
 use super::{
     BankConnector, BatchTransferJob, Challenge, ChallengeResponse, ConnectContext, DebitJob,
     FetchResult, PayeeMatch, Phase, RemoteAccount, ScheduledTransferJob, StandingOrderJob,
@@ -367,6 +368,11 @@ impl UpdAccount {
     fn allows(&self, tx: &str) -> bool {
         self.allowed.is_empty() || self.allowed.contains(tx)
     }
+
+    /// A depot by its Kontoart or because the bank lists HKWPD for it.
+    fn is_depot(&self) -> bool {
+        kind_from_code(self.kind_code) == AccountKind::Brokerage || self.allowed.contains("HKWPD")
+    }
 }
 
 /// Consorsbank (BNP Paribas): see `docs/consorsbank-connector.md`.
@@ -469,6 +475,8 @@ pub struct FinTsConnector {
     product_version: String,
     /// Accounts from the user parameter data (HIUPD).
     upd: Vec<UpdAccount>,
+    /// Entries another account with the same number and sub-account took the place of in `upd`.
+    upd_replaced: Vec<UpdAccount>,
     /// A SEPA transfer (HKCCS/HKIPZ) is awaiting its TAN.
     transferring: bool,
     /// TAN medium name entered by the user (e.g. Postbank BestSign `SO:Gerät`);
@@ -480,6 +488,8 @@ pub struct FinTsConnector {
     /// The bank answered a statement request with 3997 ("nur teilweise
     /// ausgeführt"): it delivered less than the requested period.
     partial_statements: bool,
+    /// Start (ISO) sent with the last statement request (camt or MT940).
+    asked_since: String,
     /// A statement request still had pages left after the last one GiroCrab
     /// reads: the list is not complete (#1043).
     truncated_statements: bool,
@@ -537,16 +547,23 @@ pub struct FinTsConnector {
     order_seg_no: u32,
     /// VOP-ID from HIVPP, sent back with HKVPA.
     vop_id: Option<Vec<u8>>,
-    /// Name matched: send HKVPA along with the TAN.
+    /// Name matched or confirmed for an order the bank holds: send HKVPA along with the TAN.
     vop_with_tan: bool,
     /// Name-check result shown to the user, awaiting confirmation.
     vop_pending: Option<PayeeMatch>,
-    /// The bank answered the order with 3091 ("VOP-Ausführungsauftrag nicht
-    /// benötigt"): it has accepted the order already and issued its challenge
-    /// (the flag says whether that approval is a pending decoupled one). After
-    /// the user's confirmation this challenge continues; HKVPA and the order
-    /// are not sent again, a second order in the same dialog is rejected.
+    /// The bank holds the order already and issued its challenge, without asking
+    /// for the name to be confirmed first (3945); the flag says whether that
+    /// approval is a pending decoupled one. After the user's confirmation this
+    /// challenge continues; the order is not sent again, a second order in the
+    /// same dialog is rejected.
     vop_resume: Option<(Challenge, bool)>,
+    /// An answer during the name check left it possible that the bank has the order (what it said):
+    /// it must not be sent again.
+    vop_held: Option<String>,
+    /// ... and only because its approval was open, which 3945 can still void.
+    vop_open: bool,
+    /// The bank needs no HKVPA (3091).
+    vop_unneeded: bool,
     /// The last dialog init was rejected because the bank code does not
     /// belong to this login (9210, see [`blz_mismatch`]).
     blz_rejected: bool,
@@ -605,10 +622,12 @@ impl FinTsConnector {
             product_id: String::new(),
             product_version: String::new(),
             upd: Vec::new(),
+            upd_replaced: Vec::new(),
             transferring: false,
             tan_medium_override: String::new(),
             tan_function_override: String::new(),
             partial_statements: false,
+            asked_since: String::new(),
             truncated_statements: false,
             unreadable_statements: false,
             sca_in_dialog: false,
@@ -635,6 +654,9 @@ impl FinTsConnector {
             vop_with_tan: false,
             vop_pending: None,
             vop_resume: None,
+            vop_held: None,
+            vop_open: false,
+            vop_unneeded: false,
             blz_rejected: false,
         }
     }
@@ -871,7 +893,7 @@ impl BankConnector for FinTsConnector {
             .clone()
             .ok_or_else(|| CoreError::protocol("no pending TAN task"))?;
         let sec = self.sec();
-        // Name matched: HKVPA (VOP-ID) goes along with the approval.
+        // Name matched or confirmed: HKVPA (VOP-ID) goes along with the approval.
         let mut payload = Vec::new();
         // Only with the first step after the name check, not with the
         // following decoupled status polls.
@@ -1295,6 +1317,7 @@ impl BankConnector for FinTsConnector {
                     .as_ref()
                     .map_or_else(|| own.to_string(), |l| l.next_start(own, today));
                 let mut read_all = false;
+                let earlier_errors = errors.len();
                 // camt left bookings unreadable and an empty loan answer sent us to MT940
                 let mut camt_unreadable = false;
                 if can_camt {
@@ -1352,6 +1375,10 @@ impl BankConnector for FinTsConnector {
                         .await
                     {
                         Ok((t, closing)) => {
+                            let booked_until = closing
+                                .as_ref()
+                                .filter(|c| balance.is_none_or(|b| b == c.cents))
+                                .and_then(|c| c.booked_until.clone());
                             let recovered = !t.is_empty();
                             camt_unreadable &= !recovered;
                             if !t.is_empty() || txs.is_empty() {
@@ -1365,6 +1392,15 @@ impl BankConnector for FinTsConnector {
                                 if let Some(d) = c.date {
                                     balance_date = d;
                                 }
+                            }
+                            // The bank may date its balance before bookings that are in it
+                            // (Consorsbank, #3770): the running balance would add them again.
+                            // A depot's date is the day of its valuation.
+                            if kind != AccountKind::Brokerage
+                                && let Some(day) = booked_until
+                                && day > balance_date
+                            {
+                                balance_date = day;
                             }
                             ok_any = true;
                             let unreadable = std::mem::take(&mut self.unreadable_statements);
@@ -1395,6 +1431,19 @@ impl BankConnector for FinTsConnector {
                 let stored = !ctx.skipped_accounts.contains(label)
                     && ctx.only_account.as_ref().is_none_or(|o| o == label);
                 if read_all && stored {
+                    // a warning about these statements says enough
+                    if ctx.full_fetch && errors.len() == earlier_errors {
+                        let booked = txs
+                            .iter()
+                            .filter(|t| !t.external_id.starts_with(camt::HOLD_PREFIX));
+                        let oldest = booked.map(|t| t.booking_date.as_str()).min();
+                        not_offered.extend(late_start_hint(
+                            label,
+                            &self.asked_since,
+                            oldest,
+                            today,
+                        ));
+                    }
                     let period = ListedPeriod::after_listing(earlier.as_ref(), &start, today);
                     self.st.listed.insert(label.clone(), period);
                 }
@@ -1718,12 +1767,9 @@ impl BankConnector for FinTsConnector {
         kept.pending_receipts
             .retain(|code| self.stored.pending_receipts.contains(code));
         if let Some(pf) = kept.postfach.as_mut() {
-            pf.documents = self
-                .stored
-                .postfach
-                .as_ref()
-                .map(|s| s.documents.clone())
-                .unwrap_or_default();
+            let stored = self.stored.postfach.clone().unwrap_or_default();
+            pf.documents.clone_from(&stored.documents);
+            pf.sources.clone_from(&stored.sources);
         }
         SecretJson::encode(&kept).ok()
     }
@@ -1785,13 +1831,25 @@ impl BankConnector for FinTsConnector {
         r
     }
 
-    async fn send_direct_debit(
+    async fn prepare_direct_debit(
         &mut self,
         ctx: &ConnectContext,
         job: &DebitJob,
-    ) -> CoreResult<Phase> {
+    ) -> CoreResult<()> {
         self.begin_order();
-        let r = self.start_direct_debit(ctx, job).await;
+        let r = self.build_direct_debit(ctx, job).await;
+        // also when it is ready: the session may still decide against sending it
+        self.transferring = false;
+        r
+    }
+
+    async fn send_direct_debit(
+        &mut self,
+        ctx: &ConnectContext,
+        _job: &DebitJob,
+    ) -> CoreResult<Phase> {
+        self.transferring = true;
+        let r = self.send_built_debit(ctx).await;
         if r.is_err() {
             self.transferring = false;
         }
@@ -1841,6 +1899,9 @@ mod tests;
 
 #[cfg(test)]
 mod mailbox_tests;
+
+#[cfg(test)]
+mod order_status_tests;
 
 #[cfg(test)]
 mod sca_seen_tests {

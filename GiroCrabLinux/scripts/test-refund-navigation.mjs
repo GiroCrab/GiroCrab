@@ -188,7 +188,7 @@ function fixture() {
         searchTimer: { stop() {} },
         revealTimer: { request: 0, restart() {}, stop() { s.stopped = true; } },
         cancelLoad(channel) { cancelled.push(channel); },
-        dropPendingPage() { s.listGeneration++; }, endSelectionLoad() {}, vaultReplaced() {},
+        dropPendingPage() { s.listGeneration++; }, endSelectionLoad() {}, vaultReplaced() {}, cancelOrderStart() {},
         isLoadPending() { return false; }, restart() { s.waiting = true; },
         core() { throw new Error("UI-thread core read"); },
         run() { throw new Error("UI-thread read"); },

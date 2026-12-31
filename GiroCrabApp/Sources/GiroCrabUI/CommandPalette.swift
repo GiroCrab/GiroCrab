@@ -44,7 +44,9 @@ struct CommandPaletteView: View {
         return [item(window, String(localized: "Ansicht"), model.tabForOpenPage)]
             + [item(String(localized: "Seitenleiste anpassen"), "\(window) › \(ViewTab.sidebar.title)", .sidebar),
                item(String(localized: "Auswertungen in der Übersicht anzeigen"), "\(window) › \(ViewTab.list.title)", .list)]
-            + ViewOption.all.map { item($0.name, "\(window) › \($0.tab.title)", $0.tab) }
+            + ViewOption.all.compactMap { option in
+                option.name.map { item($0, "\(window) › \(option.tab.title)", option.tab) }
+            }
     }
 
     /// The bookings without a category, under the name the user gave them; the sidebar can hide their row.
@@ -71,7 +73,7 @@ struct CommandPaletteView: View {
                 out.append(Item(title: s.title, subtitle: String(localized: "Ansicht"), symbol: "rectangle.split.3x1") { model.selectScope(s) })
             }
         }
-        if model.canTransfer {
+        if model.canOpenNewTransfer {
             out.append(Item(title: String(localized: "Überweisung senden"), subtitle: "\(action) · ⌘N", symbol: "paperplane") { model.openTransfer() })
         }
         if !model.bankingBlocksAll {
@@ -273,16 +275,11 @@ struct CategorizerAmounts: View {
         }
     }
 
-    /// The texts as drawn. Hidden ones are all alike: mask widths and line breaks must not depend on the values.
-    func shown(_ redaction: ReportRedaction) -> [String] {
-        amounts.map { redaction.masking($0, .amounts) }
-    }
-
     var body: some View {
-        let shown = shown(redaction)
         TagFlow(spacing: 8) {
-            ForEach(shown.indices, id: \.self) { index in
-                Text(shown[index])
+            ForEach(amounts.indices, id: \.self) { index in
+                // Keep mask widths and line breaks independent of the hidden values.
+                Text(redaction.masking(amounts[index], .amounts))
                     .appFont(.caption, monospacedDigit: true)
                     .foregroundStyle(Theme.secondary)
                     .sensitive(.amounts)

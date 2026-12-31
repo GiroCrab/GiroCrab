@@ -68,8 +68,12 @@ struct DirectDebitsView: View {
                                                         saved: model.creditorID)
             creditorLoaded = true
         }
-        .capturableSheet(item: $model.mandateDraft) { MandateEditorSheet(initial: $0) }
-        .capturableSheet(isPresented: $model.showCollectionSheet) {
+        // a sync can bring another ID: an untouched field follows, a typed text stays
+        .onChange(of: model.creditorID) { old, new in
+            creditorText = Self.creditorTextAfterReload(current: creditorText, atStart: old, saved: new)
+        }
+        .capturableSheet(item: $model.mandateDraft, onDismiss: model.bookingWindowDismissed) { MandateEditorSheet(initial: $0) }
+        .capturableSheet(isPresented: $model.showCollectionSheet, onDismiss: model.bookingWindowDismissed) {
             CollectionSheet().interactiveDismissDisabled(model.transferBusy)
         }
         .fileImporter(isPresented: $showImporter, allowedContentTypes: [.commaSeparatedText, .plainText, .text, .xml]) { result in
@@ -265,7 +269,7 @@ struct DirectDebitsView: View {
     private var collectButton: some View {
         Button("Einzug vorbereiten …", systemImage: "arrow.down.doc") { model.openCollection() }
             .buttonStyle(.borderedProminent)
-            .disabled(!model.mandates.contains(where: \.active) || model.creditorID.isEmpty || model.orderEnding)
+            .disabled(!model.canOpenCollection || model.creditorID.isEmpty)
             .help(model.creditorID.isEmpty ? "Zuerst die Gläubiger-ID eintragen." : "")
     }
 
@@ -285,7 +289,7 @@ struct DirectDebitsView: View {
                 .padding(.horizontal, ViewLayout.listInset)
                 .padding(.bottom, 18)
             }
-            .focusable()
+            .focusable(ViewLayout.listsTakeFocus)
             .focusEffectDisabled()
             .focused($listFocused)
             .onKeyPress(.downArrow) { model.moveMandateSelection(1); return .handled }
@@ -330,6 +334,37 @@ extension MandateScheme {
 }
 
 extension Mandate {
+    /// Due date of a collection already submitted that is due today or later, else nil. Collecting again
+    /// before it has passed would most likely charge the debtor twice.
+    func pendingDueDate(today: String = DateText.iso(Date())) -> String? {
+        lastCollected.flatMap { $0 >= today ? $0 : nil }
+    }
+
+    /// Why "Einzug vorbereiten" does not tick this mandate by itself, else nil: the bank has a collection that
+    /// is not due yet, or may have one (`unclearDue`; the core drops it once settled or past), or it is a one-off
+    /// mandate that was collected: the core refuses to collect it again.
+    var openCollectionHint: String? {
+        if let due = unclearDue, due >= DateText.iso(Date()) { return String(localized: "Status unklar, bitte bei der Bank prüfen (fällig am \(DateText.medium(due)))") }
+        if let due = pendingDueDate() { return String(localized: "bereits eingereicht, fällig am \(DateText.medium(due))") }
+        return oneOff ? lastCollected.map { String(localized: "Einmalmandat, bereits eingezogen am \(DateText.medium($0))") } : nil
+    }
+
+    /// Whether the bank has, or may have, a collection that `known`, an earlier state of this mandate, does not show.
+    func hasCollectionUnknown(to known: Mandate) -> Bool {
+        (lastCollected ?? "") > (known.lastCollected ?? "") || !Set(unclearDues).isSubset(of: known.unclearDues)
+    }
+
+    /// Whether a debit file built from `other` is right for this mandate. Everything counts, also what is added to
+    /// `Mandate` later, except what no file contains; a new collection is `hasCollectionUnknown`.
+    /// `purpose`: what the form says, the default only fills an empty one.
+    func givesSameDebit(as other: Mandate, purpose: String) -> Bool {
+        var m = self
+        if !purpose.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { m.defaultPurpose = other.defaultPurpose }
+        (m.note, m.defaultAmountCents) = (other.note, other.defaultAmountCents)
+        (m.lastCollected, m.unclearDue, m.unclearDues) = (other.lastCollected, other.unclearDue, other.unclearDues)
+        return m == other
+    }
+
     /// "Erster Einzug" / "Folgeeinzug" / "Einmalig".
     var sequenceText: String {
         switch nextSequence {

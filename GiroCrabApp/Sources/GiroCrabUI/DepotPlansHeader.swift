@@ -1,4 +1,3 @@
-import Charts
 import SwiftUI
 import GiroCrabCore
 
@@ -23,15 +22,6 @@ extension DepotPlans {
 
     /// Identifies a period (`depotPeriodRange`) for comparing.
     static func key(_ period: (String?, String?)) -> String { (period.0 ?? "") + "…" + (period.1 ?? "") }
-
-    /// The x range of the chart: from the first month's start to the end of the last, so months without a run keep their place.
-    static func monthDomain(_ months: [String]) -> ClosedRange<Date>? {
-        let cal = Calendar(identifier: .gregorian)
-        guard let first = months.first.flatMap({ DateText.date($0 + "-01") }),
-              let last = months.last.flatMap({ DateText.date($0 + "-01") }),
-              let end = cal.date(byAdding: .month, value: 1, to: last), first < end else { return nil }
-        return first...end
-    }
 
     /// One page of the plans grid: `size` months ending `back` months before the period's last month
     /// (clamped to the period, returned as `back`), and whether there are earlier or later months to page to.
@@ -87,18 +77,12 @@ private func planColor(_ index: Int) -> Color { WealthPalette.color(index) }
 /// Header of the "Sparpläne" tab, below the depot's name and value: what was paid in over the period,
 /// the period chips and the paid-in amount of each month, stacked by plan.
 struct DepotPlansChart: View {
-    @Environment(\.chartAreaHeight) private var chartAreaHeight
     @Environment(AppModel.self) private var model
     @Environment(\.reportRedaction) private var redaction
     let dashboard: InvestmentDashboard?
     let currency: String
 
-    private struct Bar: Identifiable {
-        let id: String
-        let month: Date
-        let plan: Int
-        let euros: Double
-    }
+    @State private var pointer = ColumnPointer()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -113,7 +97,12 @@ struct DepotPlansChart: View {
                     summary
                 }
             }
-            if let dashboard, !dashboard.plans.isEmpty { chart(dashboard) }
+            if let dashboard, !dashboard.plans.isEmpty {
+                chart(dashboard).chartArea()
+            }
+        }
+        .columnCard(pointer) { month in
+            if let hint = dashboard.flatMap({ Self.hint($0, month: month, currency: currency) }) { DistributionHintCard(hint: hint) }
         }
     }
 
@@ -148,32 +137,59 @@ struct DepotPlansChart: View {
                 String(localized: "\(f.activePlans) aktive Pläne")].joined(separator: " · ")
     }
 
-    private func chart(_ d: InvestmentDashboard) -> some View {
-        let bars = d.plans.enumerated().flatMap { i, plan in
-            plan.executions.filter { $0.amountCents > 0 }.compactMap { e in
-                DateText.date(e.month + "-01").map { Bar(id: "\(i)-\(e.month)", month: $0, plan: i, euros: Double(e.amountCents) / 100) }
-            }
-        }
-        let domain = DepotPlans.monthDomain(d.months)
-        return Chart(bars) { b in
-            BarMark(x: .value("Monat", b.month, unit: .month), y: .value("Betrag", b.euros))
-                .foregroundStyle(planColor(b.plan))
-        }
-        .chartYAxis {
-            AxisMarks(position: .trailing) { v in
-                AxisGridLine().foregroundStyle(Theme.border)
-                AxisValueLabel {
-                    if let e = v.as(Double.self) {
-                        Text(e, format: .number.precision(.fractionLength(0))).appFont(.caption2).fixedSize().sensitive(.amounts)
-                    }
+    /// Without a legend: the card names the plans of a month, the card "Anteil an der Sparrate" the colours of the active ones.
+    func chart(_ d: InvestmentDashboard) -> some View {
+        let running = String(DateText.iso(Date()).prefix(7)), names = Self.names(d.plans)
+        return PeriodColumns(
+            periods: d.months.map { .init(key: $0, title: DateText.monthLabel($0), isRunning: $0 == running) },
+            pieces: d.plans.enumerated().flatMap { i, plan in
+                plan.executions.filter { $0.amountCents > 0 }.map {
+                    .init(period: $0.month, name: names[i], cents: $0.amountCents, color: planColor(i))
                 }
+            },
+            currency: currency, pointer: pointer
+        )
+        .columnChartHeight()
+        .accessibilityLabel("Eingezahlt je Monat")
+        .accessibilityChartDescriptor(BarChartDescriptor(
+            title: String(localized: "Eingezahlt je Monat"),
+            categoryTitle: String(localized: "Monat"),
+            categories: d.months.map(DateText.monthLabel),
+            valueTitle: String(localized: "Betrag"),
+            currency: currency,
+            series: zip(names, d.plans).map { name, plan in
+                let paid = Dictionary(plan.executions.map { ($0.month, $0.amountCents) }, uniquingKeysWith: +)
+                return .init(name: name, values: d.months.map { Double(paid[$0] ?? 0) / 100 })
             }
-        }
-        .chartXScale(domain: domain ?? Date()...Date().addingTimeInterval(31 * 86_400))
-        .frame(height: chartAreaHeight)
+        ))
         .sensitive(.amounts)
-        .chartArea()
-        .accessibilityLabel(Text("Eingezahlt je Monat"))
+    }
+
+    /// Funds the app knows only by their issuer, or as one fund in two share classes, have the same name: then the key tells them
+    /// apart, "security:<ISIN>" or, where the bank gives none, its own name in lower case. `merchant.isin` belongs to the app's name.
+    static func names(_ plans: [SavingsPlan]) -> [String] {
+        let count = Dictionary(plans.map { ($0.merchant.name, 1) }, uniquingKeysWith: +)
+        return plans.map { plan in
+            let name = plan.merchant.name, security = plan.merchant.key.replacingOccurrences(of: "security:", with: "")
+            guard count[name, default: 0] > 1, !security.isEmpty else { return name }
+            let isISIN = security.range(of: "^[A-Za-z]{2}[A-Za-z0-9]{9}[0-9]$", options: .regularExpression) != nil
+            return "\(name) \(isISIN ? security.uppercased() : "(\(security))")"
+        }
+    }
+
+    /// What each plan paid in that month, in the order of the grid below.
+    static func hint(_ d: InvestmentDashboard, month: String, currency: String) -> DistributionHint? {
+        let names = names(d.plans)
+        let paid = d.plans.enumerated().compactMap { i, plan -> (cents: Int64, line: DistributionHint.Line)? in
+            let cents = plan.executions.filter { $0.month == month }.reduce(0) { $0 + $1.amountCents }
+            guard cents > 0 else { return nil }
+            // a name told apart by its ISIN is personal like the ISIN
+            let kind: ReportRedaction = names[i] == plan.merchant.name ? .labels : [.personal, .labels]
+            return (cents, .init(label: names[i], value: Money.format(cents, currency: currency), color: planColor(i), kind: kind))
+        }
+        guard !paid.isEmpty else { return nil }
+        let sum = DistributionHint.Line(label: String(localized: "Summe"), value: Money.format(paid.reduce(0) { $0 + $1.cents }, currency: currency), strong: true)
+        return DistributionHint(title: DateText.monthYear(month), lines: paid.map(\.line) + (paid.count > 1 ? [sum] : []))
     }
 }
 
@@ -187,16 +203,7 @@ struct DepotPlanShareCard: View {
         let total = max(active.reduce(Int64(0)) { $0 + $1.element.monthlyCents }, 1)
         VStack(alignment: .leading, spacing: 10) {
             Text("Anteil an der Sparrate").appFont(.subheadline, weight: .semibold)
-            GeometryReader { geo in
-                HStack(spacing: 2) {
-                    ForEach(active, id: \.offset) { i, plan in
-                        planColor(i).frame(width: max(geo.size.width * CGFloat(plan.monthlyCents) / CGFloat(total) - 2, 2))
-                    }
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-            }
-            .frame(height: 18)
-            .sensitive(.amounts)
+            shareBar(active, total: total)
             ForEach(active, id: \.offset) { i, plan in
                 HStack(spacing: 8) {
                     RoundedRectangle(cornerRadius: 2).fill(planColor(i)).frame(width: 10, height: 10)
@@ -209,5 +216,18 @@ struct DepotPlanShareCard: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .card()
+    }
+
+    func shareBar(_ active: [(offset: Int, element: SavingsPlan)], total: Int64) -> some View {
+        GeometryReader { geo in
+            HStack(spacing: 2) {
+                ForEach(active, id: \.offset) { i, plan in
+                    planColor(i).frame(width: max(geo.size.width * CGFloat(plan.monthlyCents) / CGFloat(total) - 2, 2))
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+        }
+        .frame(height: 18)
+        .sensitive(.amounts)
     }
 }

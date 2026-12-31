@@ -334,6 +334,85 @@ fn documents_can_be_moved_to_another_account_or_none() {
     assert!(v.set_document_account(9999, Some(depot)).is_err());
 }
 
+/// Rule 6 of the document connectors (#4112): a document gets an account only
+/// when the bank names one this login has; otherwise it is kept without one.
+#[test]
+fn a_document_of_an_unknown_account_stays_without_one() {
+    let (_dir, v) = vault("girocrab-postbox-unknown-ref");
+    let c = connection(&v, "fints:20041155");
+    let acc = |r: &str, kind| RemoteAccount {
+        external_ref: r.into(),
+        name: r.into(),
+        owner: String::new(),
+        iban: String::new(),
+        account_number: String::new(),
+        currency: "EUR".into(),
+        kind,
+        balance_cents: 0,
+        balance_date: "2026-11-17".into(),
+    };
+    let first = FetchResult {
+        accounts: vec![
+            acc("giro", AccountKind::Checking),
+            acc("depot", AccountKind::Brokerage),
+        ],
+        documents: vec![doc("giro", "own"), doc("tagesgeld", "other")],
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::FinTsGeneric, c, first).unwrap();
+    // a fetch without accounts (documents only) still keeps its documents
+    let docs_only = FetchResult {
+        documents: vec![doc("giro", "later"), doc("tagesgeld", "lone")],
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::FinTsGeneric, c, docs_only).unwrap();
+    let account_of = |id: &str| -> Option<String> {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT a.external_ref FROM booking_documents d
+                   LEFT JOIN accounts a ON a.id = d.account_id WHERE d.source_url = ?1",
+                [format!("comdirect:postbox:{id}")],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(account_of("own").as_deref(), Some("giro"));
+    assert_eq!(
+        account_of("other"),
+        None,
+        "not another account of the fetch"
+    );
+    assert_eq!(account_of("later").as_deref(), Some("giro"));
+    assert_eq!(account_of("lone"), None, "kept, not dropped");
+
+    // the user's choice stays when the bank names the document's account again
+    let (doc_id, depot): (i64, i64) = {
+        let db = v.db().unwrap();
+        (
+            db.query_row(
+                "SELECT id FROM booking_documents WHERE source_url = 'comdirect:postbox:own'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap(),
+            db.query_row(
+                "SELECT id FROM accounts WHERE external_ref = 'depot'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap(),
+        )
+    };
+    v.set_document_account(doc_id, Some(depot)).unwrap();
+    let again = FetchResult {
+        documents: vec![doc("giro", "own")],
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::FinTsGeneric, c, again).unwrap();
+    assert_eq!(account_of("own").as_deref(), Some("depot"));
+}
+
 /// Consorsbank Online-Archiv (#1024): same switch, no API credentials; documents
 /// stored before (fetched or imported under the bank's file name) are known.
 #[test]

@@ -19,6 +19,7 @@ pub use csv::{
     BookingCsvFile, BookingCsvRequest, ExportCsvBalanceLine, ExportCsvColumns, ExportCsvRow,
     export_csv,
 };
+pub(crate) use csv::{csv_name, csv_purpose, csv_unguard};
 pub use print::{
     BookingPrintReport, BookingPrintRequest, PrintReportAccount, PrintReportAssets,
     PrintReportData, PrintReportDirection, PrintReportFormat, PrintReportLogo, PrintReportOptions,

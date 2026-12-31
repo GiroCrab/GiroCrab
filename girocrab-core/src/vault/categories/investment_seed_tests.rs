@@ -1,4 +1,4 @@
-//! Schema step 83 (`Vault::seed_investment_roles`, #3667) on vaults of schema 82.
+//! Schema step 85 (`Vault::seed_investment_roles`, #3667) on vaults of schema 84.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -26,11 +26,11 @@ fn vault(dir: &TempDir) -> Arc<Vault> {
     v
 }
 
-/// Opens the vault again as one the build before step 83 wrote.
+/// Opens the vault again as one the build before step 85 wrote.
 fn upgrade(v: Arc<Vault>, dir: &TempDir) -> Arc<Vault> {
     v.db()
         .unwrap()
-        .execute_batch("PRAGMA user_version = 82")
+        .execute_batch("PRAGMA user_version = 84")
         .unwrap();
     drop(v);
     open(dir)

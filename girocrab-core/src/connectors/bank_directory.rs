@@ -273,7 +273,7 @@ fn own_api() -> Vec<(ConnectorKind, &'static str, &'static str, &'static str)> {
             ConnectorKind::Advanzia,
             "Advanzia Bank",
             "advanzia",
-            "mein.advanzia.com mastercard kreditkarte tagesgeld advanziakonto savings",
+            "mein.advanzia.com mein.gebuhrenfrei.com gebuehrenfrei mastercard kreditkarte tagesgeld advanziakonto savings",
         ),
         (ConnectorKind::Comdirect, "comdirect", "comdirect", ""),
         (
@@ -331,6 +331,12 @@ fn own_api() -> Vec<(ConnectorKind, &'static str, &'static str, &'static str)> {
             "AirPlus Corporate Card",
             "airplus, air plus",
             "corporate card firmenkreditkarte kreditkarte business travel",
+        ),
+        (
+            ConnectorKind::CommerzbankCards,
+            "Commerzbank Firmenkartenportal (Business/Corporate Card)",
+            "commerzbank firmenkartenportal, commerzbank business card, commerzbank corporate card, coba firmenkarte",
+            "corporate card business card firmenkreditkarte firmenkarte kreditkarte kartenportal",
         ),
         (
             ConnectorKind::HanseaticBank,
