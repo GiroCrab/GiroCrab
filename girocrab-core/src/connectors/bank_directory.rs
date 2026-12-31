@@ -333,6 +333,12 @@ fn own_api() -> Vec<(ConnectorKind, &'static str, &'static str, &'static str)> {
             "corporate card firmenkreditkarte kreditkarte business travel",
         ),
         (
+            ConnectorKind::CommerzbankCards,
+            "Commerzbank Firmenkartenportal (Business/Corporate Card)",
+            "commerzbank firmenkartenportal, commerzbank business card, commerzbank corporate card, coba firmenkarte",
+            "corporate card business card firmenkreditkarte firmenkarte kreditkarte kartenportal",
+        ),
+        (
             ConnectorKind::HanseaticBank,
             "Hanseatic Bank",
             "hanseatic, hanseaticbank, genialcard",
