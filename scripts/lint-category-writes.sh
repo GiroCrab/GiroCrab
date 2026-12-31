@@ -20,7 +20,7 @@ UPDATE = re.compile(
     re.S | re.I,
 )
 # SQL comments and literals (a WHERE or ; in them ends nothing) and the quotes around names
-LITERAL = re.compile(r"--[^\n]*|\x27(?:[^\x27]|\x27\x27)*\x27")
+LITERAL = re.compile(r"--[^\n]*|/\*.*?\*/|\x27(?:[^\x27]|\x27\x27)*\x27", re.S)
 QUOTES = re.compile(r"\\?\"|`|\[(?=\w+\])|(?<=\w)\]")
 NAME = r"(?:\b(?:category_id|category_source|rule_id|category_ms)\b|\{\w*\})"
 # one column, several as `(a, b) = (...)`, or a whole list filled in by the code
