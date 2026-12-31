@@ -408,6 +408,7 @@ fn collect(
 
 fn net_holdings(lots: Vec<Lot>, account_ref: &str) -> CoreResult<Vec<RemoteHolding>> {
     struct Net {
+        lots: usize,
         quantity: f64,
         cost: Option<f64>,
     }
@@ -416,9 +417,11 @@ fn net_holdings(lots: Vec<Lot>, account_ref: &str) -> CoreResult<Vec<RemoteHoldi
         let net = nets
             .entry((lot.name, lot.state, lot.price.to_bits()))
             .or_insert(Net {
+                lots: 0,
                 quantity: 0.0,
                 cost: Some(0.0),
             });
+        net.lots += 1;
         net.quantity += lot.quantity;
         // A historical disposal price is not the cost of the remaining shares.
         net.cost = if lot.quantity < 0.0 {
@@ -439,7 +442,12 @@ fn net_holdings(lots: Vec<Lot>, account_ref: &str) -> CoreResult<Vec<RemoteHoldi
         }
         let price = f64::from_bits(bits);
         // 100.1 - 99.9 is not exactly 0.2. Much finer than the 1e-7 `reconcile` accepts for the sum.
-        let quantity = (net.quantity * 1e10).round() / 1e10;
+        // A single lot was not calculated and stays as the portal sent it.
+        let quantity = if net.lots > 1 {
+            (net.quantity * 1e10).round() / 1e10
+        } else {
+            net.quantity
+        };
         result.push(RemoteHolding {
             account_ref: account_ref.into(),
             holding: Holding {
@@ -1525,6 +1533,19 @@ mod tests {
         };
         let held = net_holdings(vec![lot(100.1), lot(-99.9)], "x").unwrap();
         assert_eq!(held[0].holding.quantity, 0.2);
+    }
+
+    #[test]
+    fn a_single_quantity_stays_as_the_portal_sent_it() {
+        let lot = Lot {
+            name: "Own SAP".into(),
+            state: "Verfügbar",
+            quantity: 0.000000123456789,
+            price: 100.0,
+            purchase: None,
+        };
+        let held = net_holdings(vec![lot], "x").unwrap();
+        assert_eq!(held[0].holding.quantity, 0.000000123456789);
     }
 
     #[test]
