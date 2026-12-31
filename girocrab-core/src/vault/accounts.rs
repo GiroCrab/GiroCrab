@@ -233,7 +233,9 @@ impl Vault {
                 sync_key
             ],
         )?;
-        Ok((conn.last_insert_rowid(), true))
+        let id = conn.last_insert_rowid();
+        Self::clear_connection_settings(conn, id)?;
+        Ok((id, true))
     }
 
     fn delete_account_rows(db: &Connection, account_id: i64) -> Result<(), CoreError> {
@@ -285,6 +287,38 @@ impl Vault {
         db: &Connection,
         connection_id: i64,
     ) -> Result<(), CoreError> {
+        Self::clear_connection_settings(db, connection_id)?;
+        // the account choice of this login (#346): a re-added login starts fresh,
+        // while a live twin with the same login keeps its choice
+        let sel = crate::connectors::account_selection::key(db, connection_id)?;
+        let others: Vec<i64> = {
+            let mut stmt = db
+                .prepare("SELECT id FROM bank_connections WHERE deleted_ms IS NULL AND id <> ?1")?;
+            let rows = stmt.query_map([connection_id], |r| r.get(0))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        let mut shared = false;
+        for other in others {
+            if crate::connectors::account_selection::key(db, other)? == sel {
+                shared = true;
+                break;
+            }
+        }
+        if !shared {
+            db.execute(
+                "DELETE FROM settings WHERE key = ?1 OR substr(key, 1, length(?1) + 8) = ?1 || ':reopen:'",
+                [sel],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Removes everything stored under the row id `connection_id`. SQLite gives the id of a
+    /// removed row away again, so every new row starts with this, before anything is stored for it.
+    pub(crate) fn clear_connection_settings(
+        db: &Connection,
+        connection_id: i64,
+    ) -> Result<(), CoreError> {
         db.execute(
             "DELETE FROM settings WHERE key IN (?1, ?2, ?3, ?4, ?5)",
             params![
@@ -327,28 +361,6 @@ impl Vault {
         super::enable_banking_apps::forget(db, connection_id)?;
         // its own PayPal credentials (#1846)
         super::paypal_logins::forget(db, connection_id)?;
-        // the account choice of this login (#346): a re-added login starts fresh,
-        // while a live twin with the same login keeps its choice
-        let sel = crate::connectors::account_selection::key(db, connection_id)?;
-        let others: Vec<i64> = {
-            let mut stmt = db
-                .prepare("SELECT id FROM bank_connections WHERE deleted_ms IS NULL AND id <> ?1")?;
-            let rows = stmt.query_map([connection_id], |r| r.get(0))?;
-            rows.collect::<Result<Vec<_>, _>>()?
-        };
-        let mut shared = false;
-        for other in others {
-            if crate::connectors::account_selection::key(db, other)? == sel {
-                shared = true;
-                break;
-            }
-        }
-        if !shared {
-            db.execute(
-                "DELETE FROM settings WHERE key = ?1 OR substr(key, 1, length(?1) + 8) = ?1 || ':reopen:'",
-                [sel],
-            )?;
-        }
         Ok(())
     }
 

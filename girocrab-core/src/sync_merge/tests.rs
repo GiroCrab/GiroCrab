@@ -8649,6 +8649,72 @@ fn concurrent_login_edits_converge_and_a_later_edit_wins() {
     }
 }
 
+/// SQLite gives a new login the id of a removed one: nothing stored under that id may
+/// reach it, whether it is added here, with a TAN medium of its own, or by a merge.
+#[test]
+fn a_new_login_starts_without_settings_left_under_its_id() {
+    let dir = temp_dir("left-settings");
+    let peer = open(&dir, "peer.db");
+    add_login_with_booking(&peer, "neu", "N");
+    for way in ["added", "with TAN medium", "merged"] {
+        let v = open(&dir, &format!("{way}.db"));
+        let first = add_login_with_booking(&v, "erste", "E");
+        v.set_connection_pin(first, Some("pin-erste".into()))
+            .unwrap();
+        let id = first + 1;
+        for key in [
+            "pin.conn.{}",
+            "pin.conn.{}.login",
+            "fints.tan_medium.{}",
+            "fints.tan_function.{}",
+            "fints.customer_id.{}",
+            "fints.rah10.private.{}",
+            "fints.rah10.counter.{}",
+            "fints.rah10.bank_keys.{}",
+            "paypal.client_id.conn.{}",
+            "paypal.client_secret.conn.{}",
+            "enablebanking.application_id.{}",
+            "enablebanking.private_key_pem.{}",
+            "web.secret_cookies.{}",
+            "web.portal_store.{}",
+        ] {
+            let key = key.replace("{}", &id.to_string());
+            v.set_setting(key, "rest".into()).unwrap();
+        }
+        match way {
+            "added" => {
+                add_login_with_booking(&v, "neu", "N");
+            }
+            "merged" => {
+                merge(&v, &peer);
+            }
+            _ => {
+                let url = "https://fints.example.com/fints".to_string();
+                v.add_fints_connection(
+                    "33020000".into(),
+                    url,
+                    "Bank".into(),
+                    "neu".into(),
+                    "Handy".into(),
+                )
+                .unwrap();
+            }
+        }
+        let new = n(
+            &v,
+            "SELECT id FROM bank_connections WHERE login_name = 'neu'",
+        );
+        assert_eq!(new, id, "{way}: the id is used again");
+        let left = uuids(&v, "SELECT key FROM settings WHERE value = 'rest'");
+        // the browser data of the removed login is listed for the app to delete (#3001)
+        assert_eq!(left, ["web.portal_store.removed"], "{way}");
+        let own = v.get_setting(format!("fints.tan_medium.{id}")).unwrap();
+        assert_eq!(own.is_some(), way == "with TAN medium");
+        let pin = v.get_setting(format!("pin.conn.{first}")).unwrap();
+        assert_eq!(pin.as_deref(), Some("pin-erste"), "{way}");
+    }
+}
+
 #[test]
 fn reusing_a_login_after_an_edit_creates_a_distinct_connection_on_both_devices() {
     let dir = temp_dir("reused-login");
