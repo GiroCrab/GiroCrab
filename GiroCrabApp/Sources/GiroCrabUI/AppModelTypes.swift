@@ -873,19 +873,23 @@ struct TransferUnknownNotice: Identifiable {
 /// may still be approvable. The session stays alive so the status can be re-checked.
 struct UnconfirmedTransferCancel: Identifiable {
     let id = UUID()
-    /// Nil after a lock: it keeps the vault file open, and unlocking would fail.
+    /// To ask again, only for an order at bunq. Nil after a lock: it keeps the vault file open, and unlocking would fail.
     var session: TransferSession?
+    /// Whose notice it is, for a reference that comes late; also where `session` is nil.
+    var order: ObjectIdentifier?
     var outcome: CancelOutcome
     var busy = false
     /// EndToEnd ID of an unclear single or batch transfer, which the core stored as a booking „Status unklar“.
     var reference: String?
+    /// The core stored that booking: also without a reference the user finds it in the list.
+    var booked = false
     /// A direct debit collection: its texts do not speak of a transfer.
     var debit = false
     /// The collection had more files, which were not sent.
     var unsentFiles = false
 
     /// Locked, or another vault (demo): what belongs to the vault goes, the text stays.
-    mutating func leaveVault() { session = nil; reference = nil }
+    mutating func leaveVault() { session = nil; order = nil; reference = nil; booked = false }
 
     var message: String { text(reference: reference) }
 
@@ -928,7 +932,8 @@ struct UnconfirmedTransferCancel: Identifiable {
         let advice = session != nil
             ? String(localized: "Sie kann möglicherweise noch in der bunq-App freigegeben werden. Prüfen Sie den Status erneut oder lehnen Sie sie dort ab.")
             : String(localized: "Prüfen Sie in der App oder im Online-Banking Ihrer Bank, was aus ihr geworden ist, bevor Sie sie erneut senden.")
-        let booking = reference.map { _ in String(localized: "In GiroCrab ist sie als „Status unklar“ vorgemerkt.") }
+        let booking = reference != nil || booked
+            ? String(localized: "In GiroCrab ist sie als „Status unklar“ vorgemerkt.") : nil
         return [head, reason, advice, unsent, booking, shown.map { String(localized: "Referenz (EndToEnd-ID): \($0)") }]
             .compactMap { $0 }.joined(separator: "\n\n")
     }
