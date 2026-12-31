@@ -463,7 +463,9 @@ final class SidebarTagsTests: XCTestCase {
             try DrawnContent(StreamHeaderCard(part: .band).environment(model).environment(\.reportRedaction, hidden).frame(width: 900))
         }
         XCTAssertTrue(try title([]).contains("Auto"), "control")
-        XCTAssertFalse(try title(.tagNames).contains("Auto"))
+        let hidden = try title(.tagNames)
+        XCTAssertTrue(hidden.contains("Summe im Zeitraum"), "control: the hidden header still has text to read")
+        XCTAssertFalse(hidden.contains("Auto"))
         model.sidebarSelection = .allAccounts
         XCTAssertEqual(model.titlePrivacy, .labels)
     }
