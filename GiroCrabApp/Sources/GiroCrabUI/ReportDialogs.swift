@@ -259,7 +259,7 @@ enum ReportPickOverlay {
         guard let top, !(top is UIAlertController) else { return false }
         // The presenter dismisses what it presented: the report.
         let host = UIHostingController(rootView: BugReportSheet(onClose: { [weak top] in top?.dismiss(animated: true) })
-            .environment(model))
+            .environment(model).countedAsOpen())
         top.present(host, animated: true)
         return true
     }

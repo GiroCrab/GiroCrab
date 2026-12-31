@@ -160,6 +160,7 @@ struct BugReportView: View {
             if let base {
                 MaskEditorScreen(image: base, masks: masks, canUndo: canUndo,
                                  onAdd: addMask, onUndo: { undoManager?.undo(); undoTick &+= 1 })
+                    .countedAsOpen()
             }
         }
         #endif
