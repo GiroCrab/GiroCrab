@@ -348,6 +348,28 @@ final class RequestsAwaitingPolicyTests: XCTestCase {
         }
     }
 
+    /// A login left out of the run is asked for again, then "Alle abbrechen": it does not start by itself afterwards,
+    /// also when the policy would still have to be checked for it.
+    func testCancellingTheRunEndsARequestForASkippedLogin() async throws {
+        for c in [login!, postboxLogin!] { XCTAssertTrue(model.setSyncSchedule(c.id, 24)) }
+        XCTAssertTrue(model.setSyncAllIncludes(scheduled.id, false))
+        model.requestSyncAll()
+        try await waitUntil("first bank dialog") { model.activeSession != nil }
+        let first = try XCTUnwrap(model.connections.first { $0.id == model.syncingConnectionID })
+        model.skipCurrentSync()
+        try await waitUntil("second bank dialog") { model.activeSession != nil && model.syncingConnectionID != first.id }
+        let held = try holdThePolicy()
+        model.requestFullSync(first)
+        try await Task.sleep(for: .milliseconds(50))
+        model.cancelAllSync()
+        held.release()
+        try await waitUntil("the end of the run") { model.syncingConnectionID == nil }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertNil(model.syncingConnectionID)
+        XCTAssertTrue(model.syncQueue.isEmpty)
+        XCTAssertEqual(model.syncRun?.skippedCount, 2)
+    }
+
     /// "Alle Konten abrufen" began while the click waited and fetches the same login: whole, and it
     /// goes on to its end. Also when it still asks for the PIN.
     func testARunIsNotChangedByAClickThatWaited() async throws {

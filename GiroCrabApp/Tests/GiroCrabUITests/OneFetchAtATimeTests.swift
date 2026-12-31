@@ -222,6 +222,110 @@ final class OneFetchAtATimeTests: XCTestCase {
                       && model.syncQueue.isEmpty)
     }
 
+    /// The first bank asks for a TAN, alone or as the first of a run with the second one, and the third waits.
+    private func askWithAWaitingLogin(run: Bool, _ a: BankConnection, _ b: BankConnection, _ c: BankConnection) async throws
+        -> RecordingSession {
+        let session = RecordingSession()
+        session.isClosing = true
+        if run {
+            model.syncRun = SyncRun(logins: [a, b].map { ($0.id, $0.displayName) })
+            model.syncRun?.start(a.id)
+            model.syncQueue = [b]
+        }
+        (model.syncingConnectionID, model.activeSession, model.syncVaultRevision) = (a.id, session, model.vaultRevision)
+        model.handle(question(.code), connection: a)
+        model.requestFullSync(c)
+        try await settle()
+        XCTAssertEqual(model.syncQueue.map(\.id), run ? [b.id, c.id] : [c.id])
+        return session
+    }
+
+    /// Every way to end a fetch while another login waits: "Abbrechen" and "Überspringen" go on with it once the bank
+    /// dialog is closed, "Alle abbrechen" and a lock end it too, also when that dialog is closing already.
+    func testEveryEndOfAFetchWithALoginThatWaits() async throws {
+        let (a, b, c) = (try XCTUnwrap(easybank), try XCTUnwrap(bhw), try XCTUnwrap(monefit))
+        let vault = try XCTUnwrap(model.vault)
+        for run in [false, true] {
+            for closing in [false, true] {
+                for end in ["one", "all", "lock"] {
+                    let what = "\(run ? "run" : "single"), \(end)\(closing ? " while it closes" : "")"
+                    let before = try log().count
+                    let session = try await askWithAWaitingLogin(run: run, a, b, c)
+                    if closing || end == "one" { model.skipCurrentSync() }
+                    if closing { try await waitUntil("the cancel (\(what))") { session.cancels == 1 } }
+                    if end == "all" { model.cancelAllSync() }
+                    if end == "lock" { model.releaseVaultState() }
+                    try await settle()
+                    XCTAssertNil(model.activeSession, "nothing starts beside the closing dialog (\(what))")
+                    session.isClosing = false
+                    if end == "lock" {
+                        try await settle()
+                        XCTAssertNil(model.syncRun, what)
+                        model.useVault(vault, demo: true)
+                        model.demoActive = false
+                    }
+                    if run, end == "one" { try await answerTheRun() }
+                    try await waitForTheEnd()
+                    try await settle()
+                    XCTAssertTrue(model.syncingConnectionID == nil && model.activeChallenge == nil && model.syncQueue.isEmpty, what)
+                    let fetched = try log().dropFirst(before).filter { $0.hasSuffix(" ok") }
+                    XCTAssertEqual(fetched, end == "one" ? (run ? [b, c] : [c]).map { "\($0.id) ok" } : [], what)
+                    if end != "lock" { XCTAssertEqual(model.syncRun?.isFinished, run ? true : nil, what) }
+                    model.syncRun = nil
+                }
+            }
+        }
+    }
+
+    /// ⌘R over the PIN prompt of a single fetch leaves the prompt and the login that waits behind it alone; a lock ends both.
+    func testAllLoginsAreNotFetchedOverAnOpenPrompt() async throws {
+        let (a, c) = (try XCTUnwrap(easybank), try XCTUnwrap(monefit))
+        XCTAssertTrue(model.setConnectionPin(a.id, nil))
+        for lock in [false, true] {
+            let before = try log().count, vault = try XCTUnwrap(model.vault)
+            model.requestFullSync(a)
+            model.requestFullSync(c)
+            model.requestSyncAll()
+            try await settle()
+            XCTAssertNil(model.syncRun)
+            XCTAssertEqual(model.pendingLogin?.connection.id, a.id)
+            XCTAssertEqual(model.syncQueue.map(\.id), [c.id])
+            if lock {
+                model.releaseVaultState()
+                model.loginPromptDismissed()  // its sheet goes with the lock
+                model.useVault(vault, demo: true)
+                model.demoActive = false
+            } else {
+                model.cancelPendingLogin()
+            }
+            try await waitForTheEnd()
+            try await settle()
+            XCTAssertEqual(try log().dropFirst(before).map { $0 }, lock ? [] : ["\(c.id) ok"])
+        }
+    }
+
+    /// "Alle abrufen" with one login while a cancelled bank dialog still closes: the PIN typed for it counts, once.
+    func testAPinTypedWhileACancelledFetchClosesIsUsedOnce() async throws {
+        let (a, b, c) = (try XCTUnwrap(easybank), try XCTUnwrap(bhw), try XCTUnwrap(monefit))
+        for login in [a, b] { XCTAssertTrue(model.setSyncAllIncludes(login.id, false)) }
+        XCTAssertTrue(model.setConnectionPin(c.id, nil))
+        let session = RecordingSession()
+        session.isClosing = true
+        (model.syncingConnectionID, model.activeSession, model.syncVaultRevision) = (a.id, session, model.vaultRevision)
+        model.handle(question(.code), connection: a)
+        model.skipCurrentSync()
+        model.requestSyncAll()
+        try await waitUntil("the PIN prompt") { model.pendingLogin?.connection.id == c.id }
+        model.startSync(c, secret: "12345")
+        try await waitUntil("its end") { model.syncingConnectionID == nil }
+        session.isClosing = false
+        try await waitUntil("the closed dialog") { model.fetchesEnding == 0 }
+        try await waitForTheEnd()
+        try await settle()
+        XCTAssertEqual(try log().filter { $0.hasSuffix(" ok") }, ["\(c.id) ok"])
+        XCTAssertNil(model.pendingLogin)
+    }
+
     // MARK: the same bank twice
 
     /// Clicks in the same moment, a little later and with the window open: one login at the bank.
@@ -353,6 +457,26 @@ final class OneFetchAtATimeTests: XCTestCase {
         try await answerTheRun()
         XCTAssertEqual(model.syncRun?.doneCount, 2)
         XCTAssertEqual(try log().suffix(2), [logins[1], logins[0]].map { "\($0.id) ok" })
+    }
+
+    /// "Alle abrufen" begins while a cancelled bank dialog still closes: the login that waits for its end and is not
+    /// among them comes last instead of being forgotten.
+    func testARunTakesAWaitingLoginAlong() async throws {
+        let (a, c) = (try XCTUnwrap(easybank), try XCTUnwrap(monefit))
+        XCTAssertTrue(model.setSyncAllIncludes(c.id, false))
+        let session = RecordingSession()
+        session.isClosing = true
+        (model.syncingConnectionID, model.activeSession, model.syncVaultRevision) = (a.id, session, model.vaultRevision)
+        model.handle(question(.code), connection: a)
+        model.requestFullSync(c)
+        try await settle()
+        model.skipCurrentSync()
+        model.requestSyncAll()
+        session.isClosing = false
+        try await answerTheRun()
+        XCTAssertEqual(model.syncRun?.doneCount, 3)
+        XCTAssertEqual(try log().last, "\(c.id) ok")
+        XCTAssertTrue(model.syncQueue.isEmpty)
     }
 
     /// The same while the run asks for a PIN: nothing is at a bank then.

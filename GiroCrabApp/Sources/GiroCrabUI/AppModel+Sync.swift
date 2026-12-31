@@ -28,12 +28,17 @@ extension AppModel {
             showSettings = false
             return
         }
+        // Not open in the run that goes on (left out, failed or not part of it): into its queue at once, so that
+        // "Alle abbrechen" ends it like the others. The policy is checked when it is its turn.
+        let inRun = syncRunActive
+        if inRun, syncRun?.entries.first(where: { $0.connectionID == connection.id })?.isOpen != true {
+            if !refusesFetch(connection) { _ = waitsForBankDialog(connection, targets) }
+            return
+        }
         // A login of a run waits here for the policy check: "Alle abbrechen", a lock or a
-        // closed window meanwhile must not start it afterwards (#2055 review). One the run left out
-        // or that failed is asked for anew: `waitsForBankDialog` takes it in again.
-        let generation = syncGeneration, inRun = syncRunActive
-        let isOpen = syncRun?.entries.first { $0.connectionID == connection.id }?.isOpen == true
-        let runGeneration = inRun && isOpen ? generation : nil
+        // closed window meanwhile must not start it afterwards (#2055 review).
+        let generation = syncGeneration
+        let runGeneration = inRun ? generation : nil
         let currentVaultRevision = vaultRevision
         let stillWanted = { [self] in
             // locked or another vault meanwhile: the ids may name another login or account there.
@@ -519,8 +524,9 @@ extension AppModel {
 
     /// Runs `logins` one after another; read once the banking policy is fresh.
     private func requestSyncBatch(_ logins: @escaping @MainActor () -> [BankConnection]) {
-        // a batch waiting for its browser login keeps its queue: no second batch over it
-        guard syncingConnectionID == nil, syncRun == nil, portalBatchConnectionID == nil else { return }
+        // a batch waiting for its browser login keeps its queue: no second batch over it, and none over
+        // the prompt of a single fetch (⌘R works over a sheet), which would be lost
+        guard syncingConnectionID == nil, syncRun == nil, portalBatchConnectionID == nil, promptedLogin == nil else { return }
         // iOS: the sync window cannot appear over the Einstellungen sheet (#1831)
         if showSettings {
             afterSettingsDismiss = { [weak self] in self?.requestSyncBatch(logins) }
@@ -540,12 +546,14 @@ extension AppModel {
                 }
                 return
             }
+            // asked for before and not among them: still wanted, so they come last
+            let waiting = syncQueue.filter { login in !batch.contains { $0.id == login.id } }
             syncBatchGeneration &+= 1
-            syncQueue = Array(allowed.dropFirst())
+            syncQueue = Array(allowed.dropFirst()) + waiting
             clearSyncTargets()  // every login whole, also when a click for one of them still waits
             syncRunActions = [:]
-            if batch.count > 1 {
-                var run = SyncRun(logins: batch.map { ($0.id, $0.displayName) })
+            if batch.count + waiting.count > 1 {
+                var run = SyncRun(logins: (batch + waiting).map { ($0.id, $0.displayName) })
                 for b in blocked { run.skip(b.id, reason: Self.skippedByLock) }
                 syncRun = run
             }
@@ -828,8 +836,9 @@ extension AppModel {
         let status = syncRunActive ? syncRun?.status(of: connection.id) : nil
         // taken from the queue of the run, or its prompt was answered
         let itsTurn = !queued && (status == .waiting || status == .running)
-        // outside a run a cancelled fetch still closes its bank dialog; a scheduled one asks nothing and starts beside it
-        let isClosing = fetchesEnding > 0 && quietSyncConnectionID != connection.id
+        // Outside a run a cancelled fetch still closes its bank dialog. A scheduled one asks nothing and starts beside
+        // it, and an answered prompt keeps its PIN.
+        let isClosing = fetchesEnding > 0 && quietSyncConnectionID != connection.id && promptedLogin == nil
         let isNext = syncRunActive ? itsTurn : !isClosing && (promptedLogin ?? connection).id == connection.id
         if syncingConnectionID == nil, isNext { return false }
         if runningFetchBrings(targets, of: connection) { return true }
