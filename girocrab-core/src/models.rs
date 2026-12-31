@@ -104,6 +104,9 @@ pub enum ConnectorKind {
     /// AirPlus Corporate Card (#1143): booked card bookings via the business travel portal,
     /// authenticated inside the embedded browser (SMS TAN).
     AirPlus,
+    /// Commerzbank Business Card / Corporate Card: booked card bookings via the
+    /// "Firmenkartenportal", authenticated inside the embedded browser (unofficial).
+    CommerzbankCards,
     /// BW-Bank credit cards via "Kartenservice online", the card portal's JSON API
     /// (card number + PIN, unofficial; #2084).
     BwBankCard,
@@ -163,6 +166,7 @@ impl ConnectorKind {
             ConnectorKind::Monefit => "monefit",
             ConnectorKind::GoAndGrow => "goandgrow",
             ConnectorKind::AirPlus => "airplus",
+            ConnectorKind::CommerzbankCards => "commerzbankcards",
             ConnectorKind::AyvensBank => "ayvens",
             ConnectorKind::BwBankCard => "bwbank",
             ConnectorKind::LbsSued => "lbssued",
@@ -252,6 +256,7 @@ impl ConnectorKind {
             ConnectorKind::Bitcoin,
             ConnectorKind::GoAndGrow,
             ConnectorKind::AirPlus,
+            ConnectorKind::CommerzbankCards,
             ConnectorKind::AyvensBank,
             ConnectorKind::BwBankCard,
             ConnectorKind::LbsSued,

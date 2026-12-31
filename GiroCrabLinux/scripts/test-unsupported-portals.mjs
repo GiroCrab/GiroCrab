@@ -23,7 +23,7 @@ const define = (ctx, source, signature) => vm.runInContext(`function ${signature
 /// The expression of `readonly property var <name>: …` (one line).
 const expression = (source, name) => source.split(`readonly property var ${name}: `)[1].split("\n")[0];
 const plain = v => JSON.parse(JSON.stringify(v));
-const portals = ["AirPlus", "AxaShareplan", "BerghausCie", "Edenred", "Raisin", "Sharinbox"];
+const portals = ["AirPlus", "AxaShareplan", "BerghausCie", "CommerzbankCards", "Edenred", "Raisin", "Sharinbox"];
 
 function model(isDemo = false) {
     const m = { isDemo, webLoginConnection: null, errorTitle: "", errorMessage: "", skipped: [], qsTr: t => t,

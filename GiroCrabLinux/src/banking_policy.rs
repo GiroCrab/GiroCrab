@@ -477,6 +477,7 @@ pub fn display_name(id: &str) -> String {
         "axashareplan" => "AXA Mitarbeiter Shareplan",
         "unioninvestment" => "Union Investment",
         "airplus" => "AirPlus",
+        "commerzbankcards" => "Commerzbank Firmenkartenportal",
         "berghauscie" => "Berghaus & Cie (Weindepot)",
         "raisin" => "Raisin / WeltSparen",
         "uberspace" => "Uberspace",

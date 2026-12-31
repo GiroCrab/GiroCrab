@@ -298,6 +298,8 @@ jobs:
         run: scripts/lint-fonts.sh
       - name: No macOS-only APIs outside #if os(macOS) (iOS build)
         run: scripts/lint-ios-compat.sh
+      - name: Privacy manifest declares the Apple API categories the app uses
+        run: scripts/lint-privacy-manifest.sh
       - name: No third-party software brands in user-visible texts
         run: scripts/lint-brand-names.sh
       - name: Linux version (Cargo.toml, Cargo.lock, metainfo) follows the workspace version

@@ -1,0 +1,135 @@
+{
+  "connector": "commerzbankcards",
+  "description": "Zwei gleiche Zahlungen in Fremdwährung am selben Tag, jede mit eigenem Auslandseinsatzentgelt, bleiben einzeln. Der zweite Abruf überschneidet sich mit dem ersten und bringt nur die neue Zahlung. Abruf über das Firmenkartenportal, alle Angaben erfunden.",
+  "fetches": [
+    {
+      "accounts": [
+        {
+          "external_ref": "commerzbankcards:1000000000000002",
+          "name": "Commerzbank Firmenkarte 0002",
+          "account_number": "**** 0002",
+          "currency": "EUR",
+          "kind": "credit_card",
+          "balance_cents": -8120,
+          "balance_date": "2026-03-05"
+        }
+      ],
+      "transactions": [
+        {
+          "account_ref": "commerzbankcards:1000000000000002",
+          "external_id": "commerzbankcards:100000000001",
+          "booking_date": "2026-03-04",
+          "value_date": "2026-03-04",
+          "amount_cents": -4000,
+          "currency": "EUR",
+          "counterparty": "Software Beispiel",
+          "purpose": "SAN FRANCISCO, USA · 44,00 USD",
+          "booking_text": ""
+        },
+        {
+          "account_ref": "commerzbankcards:1000000000000002",
+          "external_id": "commerzbankcards:100000000001:fee",
+          "booking_date": "2026-03-04",
+          "value_date": "2026-03-04",
+          "amount_cents": -60,
+          "currency": "EUR",
+          "counterparty": "Commerzbank",
+          "purpose": "Auslandseinsatzentgelt zu Software Beispiel",
+          "booking_text": "Entgelt"
+        },
+        {
+          "account_ref": "commerzbankcards:1000000000000002",
+          "external_id": "commerzbankcards:100000000002",
+          "booking_date": "2026-03-04",
+          "value_date": "2026-03-04",
+          "amount_cents": -4000,
+          "currency": "EUR",
+          "counterparty": "Software Beispiel",
+          "purpose": "SAN FRANCISCO, USA · 44,00 USD",
+          "booking_text": ""
+        },
+        {
+          "account_ref": "commerzbankcards:1000000000000002",
+          "external_id": "commerzbankcards:100000000002:fee",
+          "booking_date": "2026-03-04",
+          "value_date": "2026-03-04",
+          "amount_cents": -60,
+          "currency": "EUR",
+          "counterparty": "Commerzbank",
+          "purpose": "Auslandseinsatzentgelt zu Software Beispiel",
+          "booking_text": "Entgelt"
+        }
+      ]
+    },
+    {
+      "accounts": [
+        {
+          "external_ref": "commerzbankcards:1000000000000002",
+          "name": "Commerzbank Firmenkarte 0002",
+          "account_number": "**** 0002",
+          "currency": "EUR",
+          "kind": "credit_card",
+          "balance_cents": -10620,
+          "balance_date": "2026-03-07"
+        }
+      ],
+      "transactions": [
+        {
+          "account_ref": "commerzbankcards:1000000000000002",
+          "external_id": "commerzbankcards:100000000003",
+          "booking_date": "2026-03-06",
+          "value_date": "2026-03-06",
+          "amount_cents": -2500,
+          "currency": "EUR",
+          "counterparty": "Hotel Beispiel",
+          "purpose": "KÖLN, DEU",
+          "booking_text": ""
+        },
+        {
+          "account_ref": "commerzbankcards:1000000000000002",
+          "external_id": "commerzbankcards:100000000001",
+          "booking_date": "2026-03-04",
+          "value_date": "2026-03-04",
+          "amount_cents": -4000,
+          "currency": "EUR",
+          "counterparty": "Software Beispiel",
+          "purpose": "SAN FRANCISCO, USA · 44,00 USD",
+          "booking_text": ""
+        },
+        {
+          "account_ref": "commerzbankcards:1000000000000002",
+          "external_id": "commerzbankcards:100000000001:fee",
+          "booking_date": "2026-03-04",
+          "value_date": "2026-03-04",
+          "amount_cents": -60,
+          "currency": "EUR",
+          "counterparty": "Commerzbank",
+          "purpose": "Auslandseinsatzentgelt zu Software Beispiel",
+          "booking_text": "Entgelt"
+        },
+        {
+          "account_ref": "commerzbankcards:1000000000000002",
+          "external_id": "commerzbankcards:100000000002",
+          "booking_date": "2026-03-04",
+          "value_date": "2026-03-04",
+          "amount_cents": -4000,
+          "currency": "EUR",
+          "counterparty": "Software Beispiel",
+          "purpose": "SAN FRANCISCO, USA · 44,00 USD",
+          "booking_text": ""
+        },
+        {
+          "account_ref": "commerzbankcards:1000000000000002",
+          "external_id": "commerzbankcards:100000000002:fee",
+          "booking_date": "2026-03-04",
+          "value_date": "2026-03-04",
+          "amount_cents": -60,
+          "currency": "EUR",
+          "counterparty": "Commerzbank",
+          "purpose": "Auslandseinsatzentgelt zu Software Beispiel",
+          "booking_text": "Entgelt"
+        }
+      ]
+    }
+  ]
+}
