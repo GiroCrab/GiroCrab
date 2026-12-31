@@ -25,6 +25,9 @@ TOKEN = re.compile(
 # SQL comments and literals, and the quotes SQL allows around names
 SKIPPED = re.compile(r"--[^\n]*|/\*.*?\*/|'(?:[^']|'')*'", re.S)
 NAME_QUOTES = re.compile(r"\\?\"|`|\[(?=\w+\])|(?<=\w)\]")
+CLAUSE = r"(?:WHERE|FROM|RETURNING)"
+# a name that reads like a clause once its quotes are gone
+QUOTED_CLAUSE = re.compile(rf"\\?[\"`\[]{CLAUSE}\\?[\"`\]]", re.I)
 TESTS = re.compile(
     r"^#\[cfg\(test\)\]\n(?:#\[[^\n]*\]\n)*mod \w+ \{\n.*?^\}\n",
     re.M | re.S,
@@ -121,16 +124,17 @@ def plain_sql(tok: re.Match[str]) -> str:
     # a plain string may be wrapped with a backslash at the end of the line
     sql = tok.group("raw") or re.sub(r"\\\n\s*", "", tok.group("text") or "").replace(r"\n", "\n")
     sql = SKIPPED.sub(lambda m: " 0 " if m.group(0).startswith("'") else " ", sql)
+    sql = NAME_QUOTES.sub("", QUOTED_CLAUSE.sub("x", sql))
     # IS DISTINCT FROM compares, it starts no FROM clause
-    return re.sub(r"\bDISTINCT\s+FROM\b", " 0 ", NAME_QUOTES.sub("", sql), flags=re.I)
+    return re.sub(r"\bDISTINCT\s+FROM\b", " 0 ", sql, flags=re.I)
 
 
 def assigned(after_set: str) -> str:
     """What `a = 1, (b, c) = (2, 3) WHERE ...` sets: the left sides only, so that no comparison
     in a value or a subquery counts."""
     left, depth, target = "", 0, True
-    # a parameter may have the name of a clause: `:returning`
-    for w in re.finditer(r"(?<![:@$])\b(?:WHERE|FROM|RETURNING)\b|.", after_set, re.S | re.I):
+    # a parameter or placeholder may have the name of a clause: `:returning`, `{returning}`
+    for w in re.finditer(rf"(?<![:@${{])\b{CLAUSE}\b|.", after_set, re.S | re.I):
         c = w.group(0)
         depth += {"(": 1, ")": -1}.get(c, 0)
         if depth == 0 and len(c) > 1:
