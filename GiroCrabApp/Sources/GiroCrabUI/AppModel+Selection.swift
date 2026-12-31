@@ -389,9 +389,12 @@ extension AppModel {
     }
 
     /// For a caller that reloads next: until its data is in, nothing of the previous selection stays.
-    func showAllAccountsBeforeReload() {
+    func showAllAccountsBeforeReload() { showBeforeReload(.allAccounts) }
+
+    /// Same for another selection.
+    func showBeforeReload(_ selection: SidebarItem) {
         resetsSelectionBeforeReloadAll = true
-        sidebarSelection = .allAccounts
+        sidebarSelection = selection
         resetsSelectionBeforeReloadAll = false
         showSelectionWithoutData()
     }

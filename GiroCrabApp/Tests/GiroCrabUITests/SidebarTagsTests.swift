@@ -423,6 +423,27 @@ final class SidebarTagsTests: XCTestCase {
         XCTAssertNotNil(model.errorMessage)
     }
 
+    /// The merge worked, reading the list afterwards does not: the sum of the old tag never stands under the new one.
+    func testAMergedTagLeavesNoListWhenReadingFails() throws {
+        let model = demo()
+        let vault = ListlessVault(unsafeFromHandle: try XCTUnwrap(model.vault).uniffiCloneHandle())
+        model.useVault(vault, demo: true)
+        model.period = .all
+        let auto = try tag("Auto", model), family = try tag("Familie", model)
+        model.sidebarSelection = .tag(auto)
+        XCTAssertFalse(model.bookings.isEmpty, "control")
+        vault.fails = true
+        model.mergeTags([auto], into: family)
+        XCTAssertEqual(model.shownSelection, .tag(family))
+        XCTAssertNil(model.page)
+        XCTAssertTrue(model.bookings.isEmpty)
+        XCTAssertNotNil(model.errorMessage)
+        // the next successful reload shows the new tag
+        vault.fails = false
+        model.sidebarSelection = .tag(family)
+        XCTAssertFalse(model.bookings.isEmpty)
+    }
+
     /// Two lists lead back to the tag they were opened from; it may be gone by then.
     func testNothingLeadsBackToADeletedTag() throws {
         for merchant in [false, true] {

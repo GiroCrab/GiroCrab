@@ -575,7 +575,10 @@ extension AppModel {
         runCore {
             for s in sources where s != target {
                 try vault.mergeTagInto(source: s, target: target)
-                if sidebarSelection == .tag(s) { sidebarSelection = .tag(target) }
+                if sidebarSelection == .tag(s) {
+                    showBeforeReload(.tag(target))  // should the reload below fail
+                    sidebarSelection = .tag(target)
+                }
             }
         }
         afterTagEdit()
