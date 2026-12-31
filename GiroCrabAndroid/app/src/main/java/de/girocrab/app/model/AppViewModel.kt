@@ -5969,8 +5969,14 @@ class AppViewModel(
                             }
                         }
                     }
-                    else -> _state.update {
-                        it.copy(transferBusy = false, transferCancelNotice = outcome, transferChallenge = null)
+                    else -> if (outcome is TransferCancel.Unknown && _state.value.transferPayee != null) {
+                        // Only FinTS checks the name. With the approval already open in the bank's app
+                        // the order may be out, and asking again tells no more (#4464).
+                        endUnclearOrder(outcome.reason, "", ownVault)
+                    } else {
+                        _state.update {
+                            it.copy(transferBusy = false, transferCancelNotice = outcome, transferChallenge = null)
+                        }
                     }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -6063,32 +6069,38 @@ class AppViewModel(
                     return
                 }
                 is TransferStep.OutcomeUnknown -> {
-                    val standing = activeTransferIsStanding || _state.value.transferIsStanding
                     if (activeTransferKind == ActiveTransferKind.Debit) {
                         debitOutcomeUnknown(current.reason, current.endToEndId, vault)
-                        return
+                    } else {
+                        endUnclearOrder(current.reason, current.endToEndId, vault)
                     }
-                    // A batch the bank may have accepted must not keep its rows in memory: a
-                    // reopened sheet plus a fresh begin would create new end-to-end ids and could
-                    // send the same payments again. Failures that confirm nothing was sent keep it.
-                    val wasBatch = activeTransferKind == ActiveTransferKind.Batch
-                    closeTransfer()
-                    activeTransferKind = ActiveTransferKind.Single
-                    _state.update {
-                        it.copy(
-                            transferBusy = false,
-                            transferChallenge = null,
-                            transferUnknown = TransferUnknown(current.reason, current.endToEndId),
-                            transferIsStanding = standing,
-                            batchDraft = if (wasBatch) null else it.batchDraft,
-                        )
-                    }
-                    // The core stored a booking marked "Status unklar" unless that write failed too.
-                    if (vault != null) runWrite(if (standing) "Dauerauftrag laden" else "Überweisung laden", vault) { }
                     return
                 }
             }
         }
+    }
+
+    /** The bank may have the order: ends the run, and nothing of it stays to be sent again. */
+    private suspend fun endUnclearOrder(reason: String, endToEndId: String, vault: OwnVault?) {
+        val standing = activeTransferIsStanding || _state.value.transferIsStanding
+        // A batch the bank may have accepted must not keep its rows in memory: a
+        // reopened sheet plus a fresh begin would create new end-to-end ids and could
+        // send the same payments again. Failures that confirm nothing was sent keep it.
+        val wasBatch = activeTransferKind == ActiveTransferKind.Batch
+        closeTransfer()
+        activeTransferKind = ActiveTransferKind.Single
+        _state.update {
+            it.copy(
+                transferBusy = false,
+                transferChallenge = null,
+                transferPayee = null,
+                transferUnknown = TransferUnknown(reason, endToEndId),
+                transferIsStanding = standing,
+                batchDraft = if (wasBatch) null else it.batchDraft,
+            )
+        }
+        // The core stored a booking marked "Status unklar" unless that write failed too.
+        if (vault != null) runWrite(if (standing) "Dauerauftrag laden" else "Überweisung laden", vault) { }
     }
 
     /** Waits the interval the bank asked for, then polls until the answer is not "still waiting". */
