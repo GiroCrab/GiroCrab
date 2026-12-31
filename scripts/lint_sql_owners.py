@@ -129,7 +129,8 @@ def assigned(after_set: str) -> str:
     """What `a = 1, (b, c) = (2, 3) WHERE ...` sets: the left sides only, so that no comparison
     in a value or a subquery counts."""
     left, depth, target = "", 0, True
-    for w in re.finditer(r"\b(?:WHERE|FROM|RETURNING)\b|.", after_set, re.S | re.I):
+    # a parameter may have the name of a clause: `:returning`
+    for w in re.finditer(r"(?<![:@$])\b(?:WHERE|FROM|RETURNING)\b|.", after_set, re.S | re.I):
         c = w.group(0)
         depth += {"(": 1, ")": -1}.get(c, 0)
         if depth == 0 and len(c) > 1:

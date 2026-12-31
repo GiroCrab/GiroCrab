@@ -84,6 +84,9 @@ mod tests {
             "UPDATE transactions SET gvc = (SELECT 1 WHERE a = b), category_ms = 2",
             "UPDATE transactions SET ({columns}) = (SELECT {columns} FROM transactions WHERE id = 1)",
             "UPDATE transactions SET {assignments} WHERE id = 1",
+            "UPDATE transactions SET gvc = :returning, category_id = 2 WHERE id = 1",
+            "UPDATE transactions SET gvc = @where, category_id = 2 WHERE id = 1",
+            "UPDATE transactions SET gvc = $from, category_id = 2 WHERE id = 1",
         ]:
             self.assertGreater(hits(sql), 0, sql)
         for sql in [
