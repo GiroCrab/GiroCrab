@@ -734,3 +734,219 @@ fn a_booking_that_names_one_hold_never_takes_the_entries_of_another() {
     let noted: Option<i64> = s.v.db().unwrap().query_row(sql, [], |r| r.get(0)).unwrap();
     assert_eq!(noted, Some(-47_30));
 }
+
+impl Sync {
+    fn tag(&self, name: &str) -> i64 {
+        let known = self.v.list_tags().unwrap();
+        known.iter().find(|t| t.name == name).map_or_else(
+            || self.v.create_tag(name.into(), String::new()).unwrap().id,
+            |t| t.id,
+        )
+    }
+
+    fn set_tags(&self, external_id: &str, names: &[&str]) {
+        let tags = names.iter().map(|n| self.tag(n)).collect();
+        self.v.set_booking_tags(self.id(external_id), tags).unwrap();
+    }
+
+    /// The tags on a booking or its parts, by name, and their edit stamp.
+    fn tags(&self, external_id: &str) -> (Vec<String>, i64) {
+        let id = self.id(external_id);
+        let db = self.v.db().unwrap();
+        let mut names: Vec<String> = crate::tags::tags_for_bookings(&db, &[id])
+            .unwrap()
+            .remove(&id)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        names.sort();
+        let sql = "SELECT tags_ms FROM transactions WHERE id = ?1";
+        (names, db.query_row(sql, [id], |r| r.get(0)).unwrap())
+    }
+
+    fn tag_rule(&self, pattern: &str, tag: &str) {
+        let rule = crate::models::Rule {
+            id: 0,
+            name: tag.into(),
+            category_id: 0,
+            field: crate::models::RuleField::Any,
+            match_kind: crate::models::MatchKind::Keyword,
+            pattern: pattern.into(),
+            case_sensitive: false,
+            min_amount_cents: None,
+            max_amount_cents: None,
+            account_ids: Vec::new(),
+            priority: 10,
+            enabled: true,
+            match_count: 0,
+            tag_ids: vec![self.tag(tag)],
+        };
+        self.v.save_rule(rule).unwrap();
+    }
+
+    fn split(&self, external_id: &str, amounts: [i64; 2]) {
+        let line = |amount_cents| crate::models::TransactionSplitInput {
+            uuid: None,
+            category_id: None,
+            amount_cents,
+            note: String::new(),
+        };
+        let id = self.id(external_id);
+        let lines = amounts.map(line).to_vec();
+        self.v.set_transaction_splits(id, lines).unwrap();
+    }
+}
+
+const HOLD: &str = "pending-hold-eb-R";
+
+/// A tag alone is enough, with the time the user set it; a deleted tag stays away.
+#[test]
+fn the_booking_takes_over_the_tags_of_its_hold() {
+    for (reference, cents) in [("R", -47_30), ("0", -50_00)] {
+        let s = Sync::enable_banking();
+        let hold = format!("pending-hold-eb-{reference}");
+        s.fetch(vec![eb(reference, -50_00)]);
+        s.set_tags(&hold, &["Urlaub", "Alt"]);
+        s.v.delete_tag(s.tag("Alt")).unwrap();
+        let by_hand = s.tags(&hold);
+        s.fetch(vec![booking(reference, "2026-05-19", cents)]);
+        assert_eq!(by_hand.0, ["Urlaub"]);
+        assert_eq!(s.tags(reference), by_hand, "{reference}");
+    }
+}
+
+/// "0001" is on hold and booking, "GOK" only on the hold, "MUSTERHANDEL" only on the booking.
+#[test]
+fn tags_of_rules_follow_the_rules_and_not_the_hold() {
+    // `set`: the user's tags for the hold, `None`: untouched
+    for (set, expected) in [
+        (None, vec!["Beide", "Handel"]),
+        (
+            Some(vec!["Beide", "Hand", "Vormerkung"]),
+            vec!["Beide", "Hand", "Handel", "Vormerkung"],
+        ),
+        // taken off by hand
+        (Some(vec!["Hand"]), vec!["Hand", "Handel"]),
+        (Some(vec![]), vec!["Handel"]),
+    ] {
+        // the booking comes when the hold goes, or beside it and has its rules' tags already
+        for beside in [false, true] {
+            let s = Sync::enable_banking();
+            s.tag_rule("0001", "Beide");
+            s.tag_rule("GOK", "Vormerkung");
+            s.tag_rule("MUSTERHANDEL", "Handel");
+            s.fetch(vec![eb("R", -50_00)]);
+            assert_eq!(s.tags(HOLD).0, ["Beide", "Vormerkung"]);
+            if let Some(names) = &set {
+                s.set_tags(HOLD, names);
+            }
+            s.wait();
+            let posted = || booking("R", "2026-05-19", -47_30);
+            if beside {
+                s.fetch(vec![eb("R", -50_00), posted()]);
+                assert_eq!(s.tags("R").0, ["Beide", "Handel"]);
+            }
+            s.fetch(vec![posted()]);
+            assert_eq!(s.tags("R").0, expected, "{set:?}, {beside}");
+        }
+    }
+}
+
+#[test]
+fn tags_the_user_changed_on_the_booking_stay_as_they_are() {
+    // `None`: the control that this way does take over
+    for (on_booking, expected) in [
+        (None, vec!["Urlaub"]),
+        (Some(vec!["Arbeit"]), vec!["Arbeit"]),
+        (Some(vec![]), vec![]),
+    ] {
+        let s = Sync::enable_banking();
+        s.fetch(vec![eb("R", -50_00)]);
+        s.set_tags(HOLD, &["Urlaub"]);
+        s.wait();
+        let posted = || booking("R", "2026-05-19", -47_30);
+        s.fetch(vec![eb("R", -50_00), posted()]);
+        if let Some(names) = &on_booking {
+            s.set_tags("R", &["Urlaub"]);
+            s.set_tags("R", names);
+        }
+        s.fetch(vec![posted()]);
+        assert_eq!(s.tags("R").0, expected, "{on_booking:?}");
+    }
+}
+
+/// A hold cannot be split, its booking can: every part gets the tags.
+#[test]
+fn every_part_of_a_split_booking_gets_the_tags_of_the_hold() {
+    let s = Sync::enable_banking();
+    s.fetch(vec![eb("R", -50_00)]);
+    s.set_tags(HOLD, &["Urlaub"]);
+    s.wait();
+    let posted = || booking("R", "2026-05-19", -50_00);
+    s.fetch(vec![eb("R", -50_00), posted()]);
+    s.split("R", [-20_00, -30_00]);
+    s.fetch(vec![posted()]);
+    let id = s.id("R");
+    let parts = crate::tags::part_tags_for_bookings(&s.v.db().unwrap(), &[id]).unwrap();
+    assert_eq!(parts.len(), 2);
+    assert!(
+        parts
+            .values()
+            .all(|t| t.len() == 1 && t[0].name == "Urlaub")
+    );
+}
+
+/// Both devices see the hold being booked, with and without rules that tag the booking.
+#[test]
+fn two_devices_end_up_with_the_same_tags() {
+    for with_rules in [false, true] {
+        let (mac, phone) = (Sync::enable_banking(), Sync::enable_banking());
+        if with_rules {
+            mac.tag_rule("0001", "Beide");
+        }
+        mac.fetch(vec![eb("R", -50_00)]);
+        mac.set_tags(HOLD, &["Urlaub"]);
+        phone.merge(&mac);
+        let posted = || booking("R", "2026-05-19", -47_30);
+        for s in [&mac, &phone] {
+            s.wait();
+            s.fetch(vec![eb("R", -50_00), posted()]);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            s.fetch(vec![posted()]);
+        }
+        mac.merge(&phone);
+        phone.merge(&mac);
+        let settled = mac.tags("R");
+        assert_eq!(settled.0, ["Urlaub"], "{with_rules}");
+        assert_eq!(phone.tags("R"), settled, "{with_rules}");
+        // nothing moves any more
+        mac.merge(&phone);
+        phone.merge(&mac);
+        assert_eq!((mac.tags("R"), phone.tags("R")), (settled.clone(), settled));
+    }
+}
+
+/// The hand-over is no new edit: what the user entered on the booking since wins.
+#[test]
+fn an_edit_of_the_booking_on_another_device_beats_the_older_tags_of_the_hold() {
+    for edited in [false, true] {
+        let (mac, phone) = (Sync::enable_banking(), Sync::enable_banking());
+        mac.fetch(vec![eb("R", -50_00)]);
+        mac.set_tags(HOLD, &["Urlaub"]);
+        let pause = || std::thread::sleep(std::time::Duration::from_millis(3));
+        pause();
+        // the phone never heard of the hold
+        phone.fetch(vec![booking("R", "2026-05-19", -47_30)]);
+        if edited {
+            phone.set_tags("R", &["Arbeit"]);
+        }
+        pause();
+        mac.fetch(vec![booking("R", "2026-05-19", -47_30)]);
+        mac.merge(&phone);
+        phone.merge(&mac);
+        let expected = if edited { ["Arbeit"] } else { ["Urlaub"] };
+        assert_eq!(mac.tags("R").0, expected);
+        assert_eq!(phone.tags("R"), mac.tags("R"));
+    }
+}

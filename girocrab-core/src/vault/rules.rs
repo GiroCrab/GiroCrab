@@ -1,6 +1,6 @@
 //! Categorisation rules (pattern and expression rules): storage, preview and application.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 
@@ -200,6 +200,20 @@ impl Vault {
             )
             .optional()?;
         Ok(row.and_then(|r| set.categorise(&r.input()).map(|(_, category)| category)))
+    }
+
+    /// The tags the rules give booking `id` (#580), also a deleted one; writes nothing.
+    pub(crate) fn rule_tags(conn: &Connection, id: i64) -> CoreResult<BTreeSet<i64>> {
+        let set = Self::rule_set(conn, RuleScope::new(true, Some(&HashSet::from([id]))))?;
+        let row = conn.query_row(
+            &format!(
+                "SELECT {} FROM transactions t JOIN accounts a ON a.id = t.account_id WHERE t.id = ?1",
+                RuleRow::COLUMNS
+            ),
+            [id],
+            RuleRow::read,
+        )?;
+        Ok(set.tags_for(&row.input()).into_iter().collect())
     }
 
     /// Runs the rules over the uncategorised bookings in `ids`; their tags as on a fetch.

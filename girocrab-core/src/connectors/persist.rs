@@ -5460,7 +5460,7 @@ fn settle_by_new_holds(tx: &rusqlite::Connection, holds: Vec<NewHold>) -> CoreRe
 const MAY_BE_HOLD: &str = "b.booking_date BETWEEN date(h.booking_date, '-7 days') AND date(h.booking_date, '+31 days')
     AND upper(COALESCE(NULLIF(b.currency, ''), a.currency)) = upper(COALESCE(NULLIF(h.currency, ''), a.currency))";
 
-/// The category and note the user set on a hold that `vanished` from one account go to the
+/// The category, note, check mark and tags the user set on a hold that `vanished` from one account go to the
 /// booking in its place (#3232), but only when there is no doubt which: the booking with
 /// the hold's bank reference, whatever its amount (#4045), unless that differs and another
 /// new booking that may be the hold's (`MAY_BE_HOLD`) has the hold's amount. Most banks link the
@@ -5477,7 +5477,7 @@ fn take_over_hold_entries(
 ) -> CoreResult<()> {
     let mut read = tx.prepare_cached(
         "SELECT account_id, amount_cents, currency, booking_date,
-                category_source = 'manual' OR note <> '' OR checked = 1
+                category_source = 'manual' OR note <> '' OR checked = 1 OR tags_ms > 0
            FROM transactions WHERE id = ?1",
     )?;
     let holds = vanished
@@ -5605,6 +5605,8 @@ fn booking_of_hold(
 }
 
 fn copy_hold_entries(tx: &rusqlite::Connection, hold: i64, booking: i64) -> CoreResult<()> {
+    // before the note: rules can match it
+    crate::tags::take_over_hold_tags(tx, hold, booking)?;
     // SET expressions see the old values of the booking
     // A category, note or check mark the user cleared on the booking stays cleared. Rules only count `category_ms`
     // up by one; a time in it is the user's (or a rule applied or deleted by hand).

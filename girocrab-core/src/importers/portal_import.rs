@@ -1995,8 +1995,8 @@ fn hold_sql(legacy: bool) -> &'static str {
 
 /// Settles holds whose posted booking has arrived: same amount, posted from
 /// [`SETTLE_DAYS_BEFORE`] days before to [`SETTLE_DAYS_AFTER`] days after the charge,
-/// stored after the hold, each posted booking settles one hold. Category, note and
-/// check mark go to the posted booking when it has none; the hold is deleted (syncs).
+/// stored after the hold, each posted booking settles one hold. Category, note,
+/// check mark and tags go to the posted booking when it has none; the hold is deleted (syncs).
 /// A pre-#629 copy of a charge that is a hold again merges into that hold.
 /// Holds with splits or documents stay (user work). Returns the number settled.
 pub(crate) fn resolve_holds(
@@ -2403,7 +2403,7 @@ pub(crate) fn fold_imported_parts(
     Ok(())
 }
 
-/// Moves category, note and check mark from `from` to `to` where `to` has none,
+/// Moves category, note, check mark and tags from `from` to `to` where `to` has none,
 /// except what the user cleared there, with the time it was entered (as in `copy_hold_entries`),
 /// then deletes `from` (tombstone, so other devices drop it too).
 pub(crate) fn hand_over(db: &rusqlite::Connection, from: i64, to: i64) -> Result<(), CoreError> {
@@ -2416,6 +2416,8 @@ pub(crate) fn hand_over(db: &rusqlite::Connection, from: i64, to: i64) -> Result
             AND (SELECT category_id FROM transactions WHERE id = ?1) IS NOT NULL",
         [from, to],
     )?;
+    // before the note: rules can match it
+    crate::tags::take_over_hold_tags(db, from, to)?;
     db.execute(
         "UPDATE transactions SET (note, note_ms) =
                 (SELECT f.note, f.note_ms FROM transactions f WHERE f.id = ?1)
@@ -6870,6 +6872,90 @@ mod hold_tests {
             )
             .unwrap();
         assert_eq!(left, (None, String::new(), false));
+    }
+
+    /// Tags like category, note and check mark: the hold's go to the posting, also when a rule tagged
+    /// that before; what the user changed on the posting stays.
+    #[test]
+    fn a_settled_hold_hands_over_its_tags() {
+        // tags set by hand on the hold and on the posting, and what is left
+        for (on_hold, on_post, expected) in [
+            (Some(vec!["Urlaub"]), None, vec!["Shop", "Urlaub"]),
+            (Some(vec!["Karte"]), None, vec!["Karte", "Shop"]),
+            (Some(vec![]), None, vec!["Shop"]),
+            (Some(vec!["Urlaub"]), Some(vec!["Arbeit"]), vec!["Arbeit"]),
+            (Some(vec!["Urlaub"]), Some(vec![]), vec![]),
+            // only the rules' tags: the rules decide on the posting too
+            (None, None, vec!["Karte", "Shop"]),
+        ] {
+            let (v, conn, _dir) = vault();
+            let tag = |name: &str| Vault::ensure_tag(&v.db().unwrap(), name).unwrap();
+            let id = |external: &str| -> i64 {
+                v.db()
+                    .unwrap()
+                    .query_row(
+                        "SELECT id FROM transactions WHERE external_id = ?1",
+                        [external],
+                        |r| r.get(0),
+                    )
+                    .unwrap()
+            };
+            for (pattern, name) in [("SHOP", "Karte"), ("CITY", "Shop")] {
+                v.save_rule(crate::models::Rule {
+                    id: 0,
+                    name: name.into(),
+                    category_id: 0,
+                    field: crate::models::RuleField::Any,
+                    match_kind: crate::models::MatchKind::Keyword,
+                    pattern: pattern.into(),
+                    case_sensitive: false,
+                    min_amount_cents: None,
+                    max_amount_cents: None,
+                    account_ids: Vec::new(),
+                    priority: 10,
+                    enabled: true,
+                    match_count: 0,
+                    tag_ids: vec![tag(name)],
+                })
+                .unwrap();
+            }
+            let set = |booking: i64, names: &[&str]| {
+                let tags = names.iter().map(|n| tag(n)).collect();
+                v.set_booking_tags(booking, tags).unwrap();
+            };
+            let p = pending("P1", "2026-01-05", "10,00", "SHOP B");
+            sync(&v, conn, &body(&[], Some(&[p]))).unwrap();
+            let hold = id(&format!("{HOLD_PREFIX}id:P1"));
+            if let Some(names) = &on_hold {
+                set(hold, names);
+            }
+            // a receipt keeps the hold open beside the posting
+            let receipt = on_post.as_ref().map(|_| {
+                v.attach_document_to_booking(hold, "beleg.pdf".into(), b"%PDF-1.4 Beleg".to_vec())
+                    .unwrap()
+            });
+            let b = body(
+                &[posted("AT9", "2026-01-06", "10,00", "SHOP B CITY")],
+                Some(&[]),
+            );
+            sync(&v, conn, &b).unwrap();
+            let post = id("id:AT9");
+            if let (Some(names), Some(receipt)) = (&on_post, receipt) {
+                set(post, names);
+                v.link_document(receipt, Some(post)).unwrap();
+                sync(&v, conn, &b).unwrap();
+            }
+            assert_eq!(ids(&v), ["id:AT9"], "the hold is settled");
+            let mut names: Vec<String> = crate::tags::tags_for_bookings(&v.db().unwrap(), &[post])
+                .unwrap()
+                .remove(&post)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|t| t.name)
+                .collect();
+            names.sort();
+            assert_eq!(names, expected, "{on_hold:?}, {on_post:?}");
+        }
     }
 
     #[test]
