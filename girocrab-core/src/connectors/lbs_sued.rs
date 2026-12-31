@@ -295,9 +295,18 @@ fn parse_bookings(
         // cell) claims to be a booking and must fail loudly instead of silently
         // losing bookings (Kodus-Review).
         if !DATE_CELL.is_match(first) {
+            // A booking-shaped row whose numeric date has no separators (`17112026`) or
+            // spaces (`17. 11. 2026`) must fail loudly, not be skipped as a header.
+            let date_like = {
+                let t = first.trim();
+                let digits = t.chars().filter(|c| c.is_ascii_digit()).count();
+                digits >= 6 && t.chars().all(|c| {
+                    c.is_ascii_digit() || matches!(c, '.' | '/' | '-' | ' ')
+                })
+            };
             // A date fragment in any cell (not just the first) means a booking row whose
             // date moved; skipping it would silently drop bookings.
-            if row.iter().any(|cell| DATE_FRAGMENT.is_match(cell)) {
+            if date_like || row.iter().any(|cell| DATE_FRAGMENT.is_match(cell)) {
                 return Err(page_changed());
             }
             continue;

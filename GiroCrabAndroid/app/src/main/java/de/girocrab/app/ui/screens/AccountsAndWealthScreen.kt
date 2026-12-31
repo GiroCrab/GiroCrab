@@ -176,7 +176,7 @@ fun wealthBreakdown(s: AppUiState): WealthBreakdown {
     val tangibleAccountIds = d.assets.map { it.accountId }.filter { it.isNotBlank() }.toSet()
     val plain = counted.filter { it.id !in tangibleAccountIds }
     val plainIds = plain.map { it.id }.toSet()
-    val holdingsByAccount = d.holdings.filter { it.accountId in plainIds && it.valueCents > 0 }
+    val holdingsByAccount = d.holdings.filter { it.accountId in plainIds }
         .groupBy { it.accountId }
     val depotFromHoldings = holdingsByAccount.values.flatten().sumOf { it.valueCents }
     // Only the accounts whose balance actually enters one of the sums below can make
@@ -193,7 +193,7 @@ fun wealthBreakdown(s: AppUiState): WealthBreakdown {
             AccountKind.Giro, AccountKind.Savings, AccountKind.TimeDeposit,
             AccountKind.BuildingSavings, AccountKind.Wallet, AccountKind.Cash, AccountKind.Order,
         ),
-        depot = if (depotFromHoldings > 0) depotFromHoldings else depotAccounts,
+        depot = if (holdingsByAccount.isNotEmpty()) depotFromHoldings else depotAccounts,
         tangibles = d.assets
             .filter { it.accountId.isBlank() || it.accountId in countedIds }
             .sumOf { it.valueCents },
