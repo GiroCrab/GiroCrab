@@ -660,7 +660,7 @@ extension AppModel {
             // Its subcategories went with it. Not left to the reload: when reading fails, that keeps the old tree,
             // and the figures of the category would stand under the new title.
             let left = Set(categoryMoveTargets(for: id).map(\.id))
-            if !left.isSuperset(of: sidebarSelection?.categoryIDs ?? []) { showAllAccountsBeforeReloadAll() }
+            if !left.isSuperset(of: sidebarSelection?.categoryIDs ?? []) { showAllAccountsBeforeReload() }
         }
         reloadAll()
     }

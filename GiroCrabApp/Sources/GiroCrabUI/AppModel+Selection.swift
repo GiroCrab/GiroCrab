@@ -388,8 +388,8 @@ extension AppModel {
         showSelectionWithoutData()
     }
 
-    /// For a caller that runs `reloadAll` next: until its data is in, nothing of the previous selection stays.
-    func showAllAccountsBeforeReloadAll() {
+    /// For a caller that reloads next: until its data is in, nothing of the previous selection stays.
+    func showAllAccountsBeforeReload() {
         resetsSelectionBeforeReloadAll = true
         sidebarSelection = .allAccounts
         resetsSelectionBeforeReloadAll = false
@@ -401,6 +401,7 @@ extension AppModel {
         showSelection()
         page = nil
         orderCurrencySummaries = []
+        otherCurrencyFlows = []
         bookings = []
         listBalances = ListBalances()
         history = []
