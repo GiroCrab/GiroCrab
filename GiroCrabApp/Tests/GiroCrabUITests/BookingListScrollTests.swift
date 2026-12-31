@@ -81,11 +81,20 @@ final class BookingListScrollTests: XCTestCase {
 
     /// Waits until the list has stood still for 300 ms and returns where it was on the way. By the clock: a sleep of
     /// 10 ms takes several times that on the CI runner. At least ten looks, so a busy main thread is no standstill.
+    /// A new width or height of the list counts as movement. `afterKey`: also until all tries of the app are over; a
+    /// try that moves nothing looks like a standstill, and only the next one brings the row into view.
     @discardableResult
-    private func scrollSettles(file: StaticString = #filePath, line: UInt = #line) async throws -> [CGFloat] {
+    private func scrollSettles(afterKey: Bool = false, file: StaticString = #filePath,
+                               line: UInt = #line) async throws -> [CGFloat] {
         let clock = ContinuousClock(), deadline = clock.now + .seconds(20)
-        var path = [try offset()], unchanged = 0, since = clock.now
-        while unchanged < 10 || clock.now - since < .milliseconds(300) {
+        var over = !afterKey
+        let tries = Task { @MainActor in
+            if afterKey { await self.allTries() }
+            over = true
+        }
+        defer { tries.cancel() }
+        var path = [try offset()], sizes = try listSizes(), unchanged = 0, since = clock.now
+        while !over || unchanged < 10 || clock.now - since < .milliseconds(300) {
             guard clock.now < deadline else {
                 XCTFail("the list does not stand still", file: file, line: line)
                 break
@@ -93,17 +102,29 @@ final class BookingListScrollTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(10))
             let now = try offset()
             unchanged += 1
-            if now != path.last { (unchanged, since) = (0, clock.now); path.append(now) }
+            let newSizes = try listSizes()
+            if now != path.last || newSizes != sizes { (unchanged, since, sizes) = (0, clock.now, newSizes) }
+            if now != path.last { path.append(now) }
         }
         return path
     }
 
-    /// Where the list is until all tries of `SelectionScroller` after a key are over. Sleeps in the same steps, so it
-    /// takes longer where they do; the last step is for the time until the first try is set up.
+    private func listSizes() throws -> [CGSize] {
+        let list = try list()
+        return [list.contentView.bounds.size, list.documentView?.frame.size ?? .zero]
+    }
+
+    /// As long as all tries of `SelectionScroller` after a key. Sleeps in the same steps, so it takes longer where they
+    /// do; the last step is for the time until the first try is set up.
+    private func allTries() async {
+        for delay in [150, 100, 100, 100, 100, 150] { try? await Task.sleep(for: .milliseconds(delay)) }
+    }
+
+    /// Where the list is until all tries after a key are over.
     private func pathDuringAllTries() async throws -> [CGFloat] {
         var over = false
         let tries = Task { @MainActor in
-            for delay in [150, 100, 100, 100, 100, 150] { try? await Task.sleep(for: .milliseconds(delay)) }
+            await self.allTries()
             over = true
         }
         defer { tries.cancel() }
@@ -145,11 +166,11 @@ final class BookingListScrollTests: XCTestCase {
         let ids = model.visibleBookings.prefix(3).map(\.id)
         guard ids.count == 3 else { return XCTFail("Need three demo bookings") }
         model.moveSelection(-.max)
-        try await scrollSettles()
+        try await scrollSettles(afterKey: true)
         let start = try offset()
         for (delta, index) in [(1, 1), (1, 2), (-1, 1)] {
             model.moveSelection(delta)
-            try await scrollSettles()
+            try await scrollSettles(afterKey: true)
             XCTAssertEqual(model.selectedBookingID, ids[index])
             XCTAssertTrue(visibleIDs.contains(ids[index]))
             XCTAssertEqual(try offset(), start, accuracy: 1)
@@ -158,7 +179,7 @@ final class BookingListScrollTests: XCTestCase {
         try await wait(for: "compact selection past the viewport") {
             (self.findList()?.contentView.bounds.minY ?? 0) > start
         }
-        try await scrollSettles()
+        try await scrollSettles(afterKey: true)
         XCTAssertTrue(visibleIDs.contains(try XCTUnwrap(model.selectedBookingID)))
     }
 
@@ -173,7 +194,7 @@ final class BookingListScrollTests: XCTestCase {
             try await show(.allAccounts)
             let ids = model.visibleBookings.map(\.id)
             model.moveSelection(-.max)
-            try await scrollSettles()
+            try await scrollSettles(afterKey: true)
             let start = try offset()
             for index in [1, 2, 3, 2] {
                 model.moveSelection(index - (ids.firstIndex(of: try XCTUnwrap(model.selectedBookingID)) ?? 0))
@@ -216,7 +237,7 @@ final class BookingListScrollTests: XCTestCase {
         model.switchView(to: .simple)
         try await show(.allAccounts)
         model.moveSelection(-.max)
-        try await scrollSettles()
+        try await scrollSettles(afterKey: true)
         for step in [1, 1, 1, -1] {
             let start = try offset()
             model.moveSelection(step)
@@ -268,16 +289,18 @@ final class BookingListScrollTests: XCTestCase {
         let picked = try XCTUnwrap(model.selectedBookingID)
         model.moveSelection(0)
         try await wait(for: "expanded booking") { self.visibleIDs.contains(picked) }
-        try await scrollSettles()
+        try await scrollSettles(afterKey: true)
         model.moveSelection(1)
-        try await scrollSettles()
+        try await scrollSettles(afterKey: true)
         let next = try XCTUnwrap(model.selectedBookingID)
         XCTAssertNotEqual(next, picked)
         XCTAssertTrue(visibleIDs.contains(next))
+        let narrow = try list().contentView.bounds.width
         window.setContentSize(NSSize(width: 1440, height: 850))
+        try await wait(for: "list in the wider window") { (self.findList()?.contentView.bounds.width ?? 0) > narrow }
         try await scrollSettles()
         model.moveSelection(-1)
-        try await scrollSettles()
+        try await scrollSettles(afterKey: true)
         XCTAssertEqual(model.selectedBookingID, picked)
         XCTAssertTrue(visibleIDs.contains(picked), "layout height \(layoutHeight ?? 0), content \(window.contentView?.frame.height ?? 0)")
     }
@@ -315,7 +338,7 @@ final class BookingListScrollTests: XCTestCase {
         // changing it, after checking the initial viewport independently.
         model.moveSelection(0)
         try await wait(for: "selected booking in viewport") { self.visibleIDs.contains(picked.id) }
-        try await scrollSettles()
+        try await scrollSettles(afterKey: true)
         XCTAssertEqual(model.selectedBooking?.id, picked.id)
         XCTAssertTrue(visibleIDs.contains(picked.id))
     }
@@ -361,7 +384,7 @@ final class BookingListScrollTests: XCTestCase {
         model.moveSelectionToEnd()
         XCTAssertEqual(model.selectedBookingID, last)
         try await wait(for: "last booking visible after End") { self.visibleIDs.contains(last) }
-        try await scrollSettles()
+        try await scrollSettles(afterKey: true)
         XCTAssertTrue(visibleIDs.contains(last))
         XCTAssertGreaterThan(try offset(), 0)
 
@@ -385,7 +408,7 @@ final class BookingListScrollTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(35))
         }
         let held = try offset()
-        try await scrollSettles()
+        try await scrollSettles(afterKey: true)
         XCTAssertGreaterThan(try offset(), 0)
         XCTAssertEqual(held, try offset(), accuracy: 120) // about two rows
     }
