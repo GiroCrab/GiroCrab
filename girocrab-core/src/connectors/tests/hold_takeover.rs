@@ -1054,6 +1054,27 @@ fn an_edit_of_the_booking_on_another_device_beats_the_older_tags_of_the_hold() {
     }
 }
 
+/// A rule tagged the booking later than the user tagged the hold, and the other device already has that
+/// state: the tags handed over must pass the rule's stamp, or the older state wins at the merge.
+#[test]
+fn the_tags_of_the_hold_pass_the_stamp_a_rule_left_on_the_booking() {
+    let (mac, phone) = (Sync::enable_banking(), Sync::enable_banking());
+    let posted = || booking("R", "2026-05-19", -47_30);
+    mac.fetch(vec![eb("R", -50_00)]);
+    mac.set_tags(HOLD, &["Urlaub"]);
+    mac.wait();
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    mac.tag_rule("MUSTERHANDEL", "Handel");
+    mac.fetch(vec![eb("R", -50_00), posted()]);
+    phone.merge(&mac);
+    assert_eq!(phone.tags("R").0, ["Handel"]);
+    mac.fetch(vec![posted()]);
+    mac.merge(&phone);
+    phone.merge(&mac);
+    assert_eq!(mac.tags("R").0, ["Handel", "Urlaub"]);
+    assert_eq!(phone.tags("R"), mac.tags("R"));
+}
+
 /// Known limit: a rule stamps its tags with the real time. On a device that does not know the hold's
 /// tags yet it is later than the user's edit, and wins on both.
 #[test]

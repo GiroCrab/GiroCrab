@@ -604,13 +604,14 @@ pub(crate) fn copy_tags(conn: &Connection, from: i64, to: i64) -> CoreResult<usi
 }
 
 /// Gives `booking` the live tags of the `hold` it replaces, beside its own (every part of a split
-/// one), whoever set them: rules stamp like the user, so nobody can tell. Runs after the rules, which
-/// leave stamped tags alone. A booking whose tags were all cleared stays without. One tag taken off
-/// the hold or the booking alone can come back, from a rule or from the hold.
+/// one), whoever set them: rules stamp like the user, so nobody can tell. So the tag of a rule that
+/// matches only the hold stays on the booking too. Runs after the rules, which leave stamped tags
+/// alone. A booking whose tags were all cleared stays without. One tag taken off the hold or the
+/// booking alone can come back, from a rule or from the hold.
 ///
 /// The tags keep the time of the hold's edit, so a later edit on another device wins, but a stamp
 /// the booking has is passed. Known limit: the real time of a rule on a device that does not know
-/// the tags yet wins too, and they are lost there.
+/// the tags yet wins too: they are lost, or one the user took off meanwhile is back.
 pub(crate) fn hand_over_hold_tags(conn: &Connection, hold: i64, booking: i64) -> CoreResult<()> {
     let (own_ms, cleared): (i64, bool) = conn.query_row(
         "SELECT ms, ms > 0 AND NOT EXISTS (SELECT 1 FROM transaction_tags x

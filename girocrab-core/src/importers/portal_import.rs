@@ -1995,8 +1995,8 @@ fn hold_sql(legacy: bool) -> &'static str {
 
 /// Settles holds whose posted booking has arrived: same amount, posted from
 /// [`SETTLE_DAYS_BEFORE`] days before to [`SETTLE_DAYS_AFTER`] days after the charge,
-/// stored after the hold, each posted booking settles one hold. Category, note,
-/// check mark and tags go to the posted booking when it has none; the hold is deleted (syncs).
+/// stored after the hold, each posted booking settles one hold. Category, note and
+/// check mark go to the posted booking when it has none, tags are added; the hold is deleted (syncs).
 /// A pre-#629 copy of a charge that is a hold again merges into that hold.
 /// Holds with splits or documents stay (user work). Returns the number settled.
 pub(crate) fn resolve_holds(
