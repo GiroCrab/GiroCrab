@@ -59,6 +59,8 @@ impl OrderKind {
 /// open order (see `cancel` and `BankConnector::has_open_order`).
 #[derive(PartialEq, Eq)]
 enum Stage {
+    /// Nothing was asked of the bank yet.
+    New,
     LoggingIn,
     /// The order was sent; waiting for its TAN.
     Submitted,
@@ -78,9 +80,11 @@ struct TransferState {
     order: OrderKind,
     account_id: i64,
     stage: Stage,
-    /// A collection, or its TAN, may be at the bank and no answer told what became of it. Also true
-    /// after a step the caller dropped.
+    /// The order, or its TAN, may be at the bank and no answer told what became of it. Also true
+    /// after a step the caller dropped. For a collection the vault holds a note as long.
     in_flight: bool,
+    /// The name check the user has not answered yet.
+    payee_check: Option<PayeeCheck>,
 }
 
 impl TransferState {
@@ -148,27 +152,53 @@ impl TransferSession {
                 ctx,
                 order,
                 account_id,
-                stage: Stage::LoggingIn,
+                stage: Stage::New,
                 in_flight: false,
+                payee_check: None,
             }),
         }
     }
 
-    /// Before a collection, or its TAN, leaves for the bank: stored, because the app may end before the answer.
-    /// A failed write does not stop the order.
-    fn mark_in_flight(&self, st: &mut TransferState) {
-        if let OrderKind::Debit(d) = &st.order
-            && !std::mem::replace(&mut st.in_flight, true)
-            && let Err(e) = self.vault.record_sending_debit(d)
-        {
-            eprintln!("transfer: direct debit on its way, not recorded: {e}");
+    /// Before an order, or its TAN, leaves for the bank. A collection is stored, because the app may end before
+    /// the answer. An error means that it must not leave. Once the bank may act on its own, a failed write stops nothing:
+    /// the next step tries again.
+    fn mark_in_flight(&self, st: &mut TransferState) -> CoreResult<()> {
+        if let OrderKind::Debit(d) = &st.order {
+            match self.vault.record_sending_debit(d) {
+                Err(e) if !st.in_flight => return Err(e),
+                Err(e) => eprintln!("transfer: direct debit on its way, not recorded: {e}"),
+                Ok(()) => st.in_flight = true,
+            }
+        } else {
+            st.in_flight = true;
         }
+        Ok(())
     }
 
-    /// The bank certainly does not have the collection, or executes nothing before the next step.
+    /// Ends the dialog instead of sending what could not be noted: the bank executes nothing.
+    async fn not_sent(
+        &self,
+        st: &mut TransferState,
+        text: &str,
+        e: CoreError,
+    ) -> CoreResult<TransferStep> {
+        st.stage = Stage::Closed;
+        st.connector.finish(&st.ctx).await;
+        // not `BankingBlocked`: nothing about the order changed, the form keeps its files
+        let cause = match e {
+            CoreError::Database { message } => message,
+            e => e.to_string(),
+        };
+        Err(CoreError::Database {
+            message: format!("{text} {cause}"),
+        })
+    }
+
+    /// The bank certainly does not have the order, or executes nothing before the next step.
     fn withdraw_in_flight(&self, st: &mut TransferState) {
+        let was_in_flight = std::mem::take(&mut st.in_flight);
         if let OrderKind::Debit(d) = &st.order
-            && std::mem::take(&mut st.in_flight)
+            && was_in_flight
             && let Err(e) = self.vault.withdraw_sending_debit(d)
         {
             eprintln!("transfer: direct debit not sent, still recorded: {e}");
@@ -182,19 +212,39 @@ impl TransferSession {
         }
     }
 
-    /// Runs one dialog step; `SessionClosed` once the dialog is over.
-    async fn step(
-        &self,
-        call: impl AsyncFnOnce(&mut TransferState) -> CoreResult<Phase>,
-    ) -> CoreResult<TransferStep> {
+    /// Runs one dialog step, `None` starts the dialog; `SessionClosed` once it is over, for a second
+    /// start and for an answer nobody asked for. An open name check is only answered by `ConfirmPayee`.
+    async fn step(&self, response: Option<ChallengeResponse>) -> CoreResult<TransferStep> {
         let mut st = self.state.lock().await;
-        if !matches!(st.stage, Stage::LoggingIn | Stage::Submitted) {
+        let confirms = matches!(response, Some(ChallengeResponse::ConfirmPayee));
+        let expected = match st.stage {
+            Stage::New => response.is_none(),
+            Stage::LoggingIn | Stage::Submitted => response.is_some(),
+            _ => false,
+        };
+        if !expected || confirms && st.payee_check.is_none() {
             return Err(CoreError::SessionClosed);
         }
-        if st.stage == Stage::Submitted {
-            self.mark_in_flight(&mut st);
+        if !confirms && let Some(check) = st.payee_check.clone() {
+            return Ok(TransferStep::NeedsPayeeConfirmation { check });
         }
-        let phase = call(&mut st).await;
+        if st.stage == Stage::Submitted
+            && let Err(e) = self.mark_in_flight(&mut st)
+        {
+            let text = tr(
+                "Die TAN wurde nicht an die Bank gesendet, ohne sie führt die Bank den Einzug nicht aus. GiroCrab konnte ihn nicht vormerken.",
+            );
+            return self.not_sent(&mut st, text, e).await;
+        }
+        if st.stage == Stage::New {
+            st.stage = Stage::LoggingIn;
+        }
+        st.payee_check = None;
+        let TransferState { connector, ctx, .. } = &mut *st;
+        let phase = match response {
+            None => connector.begin(ctx).await,
+            Some(response) => connector.respond(ctx, response).await,
+        };
         self.advance(phase, &mut st).await
     }
 
@@ -230,6 +280,11 @@ impl TransferSession {
                     return Ok(TransferStep::StillWaiting { challenge: c });
                 }
                 Ok(Phase::ConfirmPayee(check)) => {
+                    // held until the user answers, unless the bank's app asks for the approval already
+                    if !st.connector.approval_open_in_app() {
+                        self.withdraw_in_flight(st);
+                    }
+                    st.payee_check = Some(check.clone());
                     return Ok(TransferStep::NeedsPayeeConfirmation { check });
                 }
                 Ok(Phase::Ready) if st.stage == Stage::LoggingIn => {
@@ -245,8 +300,13 @@ impl TransferSession {
                         phase = Err(e);
                         continue;
                     }
+                    if let Err(e) = self.mark_in_flight(st) {
+                        let text = tr(
+                            "Der Einzug wurde nicht an die Bank gesendet: GiroCrab konnte ihn nicht vormerken.",
+                        );
+                        return self.not_sent(st, text, e).await;
+                    }
                     st.stage = Stage::Submitted;
-                    self.mark_in_flight(st);
                     phase = match &st.order {
                         OrderKind::Single(job) => st.connector.send_transfer(&st.ctx, job).await,
                         OrderKind::Batch { batch, .. } => {
@@ -272,6 +332,12 @@ impl TransferSession {
                         let step = self.outcome_unknown(st, reason);
                         st.connector.finish(&st.ctx).await;
                         return Ok(step);
+                    }
+                    if matches!(
+                        st.connector.transfer_result(),
+                        TransferResult::InstantDeclined { .. }
+                    ) {
+                        self.withdraw_in_flight(st);
                     }
                     st.connector.finish(&st.ctx).await;
                     return match st.connector.transfer_result() {
@@ -407,29 +473,22 @@ impl Drop for TransferSession {
 #[uniffi::export(async_runtime = "tokio")]
 impl TransferSession {
     pub async fn start(&self) -> Result<TransferStep, CoreError> {
-        self.step(async |s| s.connector.begin(&s.ctx).await).await
+        self.step(None).await
     }
 
     pub async fn submit_code(&self, code: String) -> Result<TransferStep, CoreError> {
         let code = ChallengeResponse::Code(SecretString::new(code));
-        self.step(async |s| s.connector.respond(&s.ctx, code).await)
-            .await
+        self.step(Some(code)).await
     }
 
     pub async fn poll(&self) -> Result<TransferStep, CoreError> {
-        self.step(async |s| s.connector.respond(&s.ctx, ChallengeResponse::Poll).await)
-            .await
+        self.step(Some(ChallengeResponse::Poll)).await
     }
 
     /// Send the transfer although the name check did not confirm the
     /// recipient (after `NeedsPayeeConfirmation`).
     pub async fn confirm_payee(&self) -> Result<TransferStep, CoreError> {
-        self.step(async |s| {
-            s.connector
-                .respond(&s.ctx, ChallengeResponse::ConfirmPayee)
-                .await
-        })
-        .await
+        self.step(Some(ChallengeResponse::ConfirmPayee)).await
     }
 
     /// Cancels the transfer. The result says whether the bank confirmed it:
@@ -440,9 +499,10 @@ impl TransferSession {
     /// out to have accepted counts as executed from then on: every later
     /// call answers `CancellationFailed`. After `OutcomeUnknown`
     /// with no order left to withdraw, it always answers `CancellationUnknown`:
-    /// only the account shows whether the order went through. The same for a
-    /// direct debit that waits for its approval in the bank's app: the bank is
-    /// not asked again, since the question itself might complete the order.
+    /// only the account shows whether the order went through. The same for an
+    /// order that waits for its approval in the bank's app and that the bank
+    /// cannot withdraw: it is not asked again, since the question itself might
+    /// complete the order.
     pub async fn cancel(&self) -> CancelOutcome {
         let mut st = self.state.lock().await;
         match st.stage {
@@ -466,12 +526,12 @@ impl TransferSession {
             Stage::Closed if !st.connector.has_open_order() => return CancelOutcome::Cancelled,
             _ => {}
         }
-        // The user may already have approved this collection in the bank's app. Without a TAN that is typed here,
-        // in contrast, the bank executes nothing.
-        if matches!(st.order, OrderKind::Debit(_))
-            && st.stage == Stage::Submitted
+        // The user may already have approved this order in the bank's app. Without a TAN that is typed here,
+        // in contrast, the bank executes nothing. An open order (bunq) can be withdrawn below.
+        if st.stage == Stage::Submitted
             && st.connector.order_submitted()
             && st.in_flight
+            && !st.connector.has_open_order()
         {
             // stored before the dialog ends: that waits for the network
             let reason = st.unclear_reason();
@@ -483,17 +543,17 @@ impl TransferSession {
             connector.finish(ctx).await;
             return CancelOutcome::CancellationUnknown { reason };
         }
-        self.withdraw_in_flight(&mut st);
         let TransferState { connector, ctx, .. } = &mut *st;
         let outcome = connector.cancel_transfer(ctx).await;
         // Refused, and nothing left to withdraw: the bank had already accepted the order.
         let executed = matches!(outcome, CancelOutcome::CancellationFailed { .. })
             && !connector.has_open_order();
         if outcome == CancelOutcome::Cancelled {
+            self.withdraw_in_flight(&mut st);
             st.stage = Stage::Cancelled;
         } else if executed {
             st.stage = Stage::Executed;
-        } else if matches!(st.stage, Stage::LoggingIn | Stage::Submitted) {
+        } else if matches!(st.stage, Stage::New | Stage::LoggingIn | Stage::Submitted) {
             st.stage = Stage::Closed;
         }
         outcome

@@ -10013,6 +10013,32 @@ fn transfer_twins_count_only_for_chosen_accounts() {
     assert_eq!(twins, 2);
 }
 
+/// #3667: categories the database import creates start as investment when all their bookings
+/// are investments (Geldanlage) or by their name (Wertpapierverkäufe). A dividend category
+/// below one of them starts as income.
+#[test]
+fn created_investment_categories_start_as_investment() {
+    let v = vault();
+    let mm = fake_db_with(
+        false,
+        "INSERT INTO category_groups (rowid, name, group_key, sort) VALUES (10, 'Wertpapierverkäufe', 0, 4);
+         INSERT INTO categories (rowid, name, type, group_key, sort) VALUES
+           (10, 'Geldanlage', 1, 0, 10),
+           (11, 'Ausschüttungen', 1, 10, 11);
+         INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, currency, timestamp, value_timestamp, comment, booked, unformatted_type, unformatted_purpose, name, checkmark, splitted, split_key, category_key) VALUES
+           (90, 1, '', '', -50.0, 'EUR', 1772884800, 0, '', 1, 'LASTSCHRIFT', 'Sparplan Januar', 'Musterbank', 0, 0, 90, 10),
+           (91, 1, '', '', 30.0, 'EUR', 1772884800, 0, '', 1, 'GUTSCHRIFT', 'Dividende', 'Musterbank', 0, 0, 91, 11);",
+    );
+    import_with(&v, &mm, |_| {});
+    let cats = v.list_categories(None, None).unwrap();
+    let role = |name: &str| cats.iter().find(|c| c.name == name).unwrap().role;
+    use crate::models::CategoryRole;
+    assert_eq!(role("Geldanlage"), Some(CategoryRole::Investment));
+    assert_eq!(role("Wertpapierverkäufe"), Some(CategoryRole::Investment));
+    assert_eq!(role("Ausschüttungen"), Some(CategoryRole::Income));
+    assert_eq!(role("Supermarkt"), None);
+}
+
 /// #931: categories hidden from diagrams (`showInDiagrams = 0`) import with
 /// `CategoryRole::Neutral`; visible ones stay `None` (`Consumption`), and a
 /// re-import does not overwrite an explicit role set in GiroCrab.
@@ -10335,8 +10361,9 @@ fn adopt_account_replaces_deleted_scalable_duplicates() {
         let original = db.last_insert_rowid();
         db.execute(
             "INSERT INTO accounts(connection_id, group_id, external_ref, name, currency, kind, deleted_ms)
-             VALUES (?1, ?2, ?3, 'Duplicate', 'EUR', ?4, 1000)",
-            params![login, gid, reference, kind.as_str()],
+             VALUES (?1, ?2, ?3, 'Duplicate', 'EUR', ?4, ?5)",
+            // deleted on a device whose clock runs ahead
+            params![login, gid, reference, kind.as_str(), crate::dates::now_ms() + 600_000],
         ).unwrap();
         let deleted = db.last_insert_rowid();
         assert_eq!(
@@ -10355,6 +10382,15 @@ fn adopt_account_replaces_deleted_scalable_duplicates() {
             )
             .unwrap();
         assert_eq!(ext, reference);
+        // newer than the deletion under this key, or the next sync deletes the account
+        let newer: bool = db
+            .query_row(
+                "SELECT a.created_ms > d.deleted_ms FROM accounts a, accounts d WHERE a.id = ?1 AND d.id = ?2",
+                [original, deleted],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(newer);
     }
 }
 

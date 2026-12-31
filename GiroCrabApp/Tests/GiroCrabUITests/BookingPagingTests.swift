@@ -407,6 +407,29 @@ final class BookingPagingTests: XCTestCase {
         XCTAssertEqual(model.selectedBookingID, all.last?.id)
     }
 
+    /// The list aims for its top a second time only while nothing newer moved it.
+    func testEveryWayToMoveTheListChangesItsPosition() throws {
+        let all = try allMatching()
+        let far = try XCTUnwrap(DateText.date(all[60].bookingDate))
+        loadFirstPage(of: 20)
+        let ways: [(String, () -> Void)] = [
+            ("↓", { self.model.moveSelection(1) }),
+            ("↓ on the last row", { self.model.moveSelection(1) }),
+            ("a click", { self.model.selectedBookingID = self.model.bookings.first?.id }),
+            ("a loaded day", { self.model.jumpToDay(DateText.date(self.model.bookings[0].bookingDate)!) }),
+            ("a day not loaded yet", { self.model.jumpToDay(far) }),
+            ("Ende, with more to load", { self.model.moveSelectionToEnd() }),
+            ("another top", { self.model.requestStreamTop() })
+        ]
+        for (name, move) in ways {
+            if name == "↓ on the last row" { model.moveSelection(Int.max) } // the selection stays the same then
+            if name == "Ende, with more to load" { model.pendingDayJump = nil } // else Ende changes the position by clearing it
+            let before = model.streamPosition
+            move()
+            XCTAssertNotEqual(model.streamPosition, before, name)
+        }
+    }
+
     /// A click in the balance chart while Ende loads the rest is the newer wish: the list goes to that
     /// day, and Ende works again afterwards.
     func testAJumpToADayDuringEndSupersedesIt() async throws {

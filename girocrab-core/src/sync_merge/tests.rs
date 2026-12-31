@@ -1601,6 +1601,73 @@ fn pending_booking_removed_by_fetch_is_soft_deleted() {
     );
 }
 
+/// The holds of a card count into its earlier balances only with the balance they were fetched
+/// with (#4439): not after a merge that brings another hold or the balance of another device.
+#[test]
+fn a_merge_ends_the_note_that_a_balance_has_its_holds_in_it() {
+    for other in ["", "hold", "balance"] {
+        let dir = temp_dir("holds-in-balance");
+        let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+        let kind = ConnectorKind::EnableBanking;
+        let c = a
+            .add_bank_connection(kind, String::new(), "login".into())
+            .unwrap();
+        let day = |back: i64| crate::dates::iso(crate::dates::today() - crate::dates::days(back));
+        let fetch = |v: &Vault, conn: i64, noted: bool| {
+            let mut card = remote_account("CARD");
+            card.kind = crate::models::AccountKind::CreditCard;
+            (card.balance_cents, card.balance_date) = (-10_000, day(0));
+            let mut booked = remote_tx("CARD", "b1");
+            let mut hold = remote_tx("CARD", "pending-hold-eb-h1");
+            (booked.booking_date, booked.amount_cents) = (day(0), -8_000);
+            (hold.booking_date, hold.amount_cents) = (day(0), -2_000);
+            let data = crate::connectors::FetchResult {
+                accounts: vec![card],
+                transactions: vec![booked, hold],
+                hold_prefix: Some("pending-hold-eb-".into()),
+                holds_in_balance: if noted {
+                    vec!["CARD".into()]
+                } else {
+                    Vec::new()
+                },
+                ..Default::default()
+            };
+            crate::connectors::store_fetch(v, kind, conn, data).unwrap();
+        };
+        fetch(&a, c, true);
+        merge(&b, &a);
+        let noted = |v: &Vault| {
+            n(
+                v,
+                "SELECT count(*) FROM settings WHERE key LIKE 'balance.holds_in.%'",
+            )
+        };
+        assert_eq!((noted(&a), noted(&b)), (1, 0), "device-local");
+        match other {
+            "hold" => exec(
+                &b,
+                &format!(
+                    "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, currency)
+                     SELECT id, 'pending-hold-eb-h2', '{}', -500, 'EUR' FROM accounts",
+                    day(0)
+                ),
+            ),
+            "balance" => {
+                let cb = n(&b, "SELECT id FROM bank_connections");
+                fetch(&b, cb, false);
+                exec(
+                    &b,
+                    "UPDATE bank_balance_observations SET fetched_ms = fetched_ms + 60000",
+                );
+            }
+            _ => {}
+        }
+        merge(&a, &b);
+        let kept = i64::from(other.is_empty());
+        assert_eq!(noted(&a), kept, "after a merge with another {other:?}");
+    }
+}
+
 #[test]
 fn twin_merge_soft_deletes_the_bank_copy() {
     let v = open(&temp_dir("twin"), "a.db");
@@ -9029,6 +9096,104 @@ fn login_fold_review_rename_into_older_row_survives_a_stale_peer() {
         assert_eq!(live_login_accounts(v), ["a/A", "a/Z"]);
         assert!(n(v, "SELECT login_ms FROM bank_connections") > 0);
     }
+}
+
+/// Another device renamed "z" to "a", which this one has too: the PIN stored here for "z"
+/// is not sent for "a", and the one stored for "a" stays.
+#[test]
+fn a_rename_from_another_device_leaves_the_pin_of_the_former_login_behind() {
+    // `both_known`: the other device had "a" as well and has already folded the two
+    for both_known in [false, true] {
+        for z_first in [false, true] {
+            for own_pin in [None, Some("pin-a")] {
+                let dir = temp_dir("fold-pin");
+                let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+                if !z_first {
+                    add_login_with_booking(&b, "a", "A");
+                }
+                let z = add_login_with_booking(&a, "z", "Z");
+                merge(&b, &a);
+                if z_first {
+                    add_login_with_booking(&b, "a", "A");
+                }
+                if both_known {
+                    merge(&a, &b);
+                }
+                for (login, pin) in [("a", own_pin), ("z", Some("pin-z"))] {
+                    let id = n(
+                        &b,
+                        &format!("SELECT id FROM bank_connections WHERE login_name = '{login}'"),
+                    );
+                    b.set_connection_pin(id, pin.map(str::to_owned)).unwrap();
+                }
+                a.update_bank_connection(z, "Bank".into(), "a".into())
+                    .unwrap();
+                merge(&b, &a);
+                let case = format!("{both_known} {z_first} {own_pin:?}");
+                assert_eq!(live_login_accounts(&b), ["a/A", "a/Z"], "{case}");
+                assert_eq!(pins_of(&b), Vec::from_iter(own_pin), "{case}");
+            }
+        }
+    }
+}
+
+fn pins_of(v: &Vault) -> Vec<String> {
+    uuids(
+        v,
+        "SELECT value FROM settings WHERE key LIKE 'pin.conn.%' ORDER BY value",
+    )
+}
+
+/// The other device folded "z" into "a", but "a" is not here (any more) or the result has
+/// a third name since: nothing tells whose PIN it is, so none is kept.
+#[test]
+fn a_folded_login_without_its_owner_here_keeps_no_pin() {
+    for [owner, former] in [["a", "z"], ["z", "a"]] {
+        for case in ["third name", "owner unknown", "owner deleted"] {
+            let dir = temp_dir("fold-pin-owner");
+            let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+            let renamed = add_login_with_booking(&a, former, "F");
+            if case == "owner unknown" {
+                merge(&b, &a);
+            }
+            let kept = add_login_with_booking(&a, owner, "O");
+            if case != "owner unknown" {
+                merge(&b, &a);
+            }
+            for id in b.list_bank_connections().unwrap().iter().map(|c| c.id) {
+                b.set_connection_pin(id, Some("pin".into())).unwrap();
+            }
+            if case == "owner deleted" {
+                let id = format!("SELECT id FROM bank_connections WHERE login_name = '{owner}'");
+                b.delete_bank_connection(n(&b, &id)).unwrap();
+            }
+            let rename = |id: i64, to: &str| a.update_bank_connection(id, "Bank".into(), to.into());
+            rename(renamed, owner).unwrap();
+            if case == "third name" {
+                rename(renamed.min(kept), "m").unwrap();
+            }
+            merge(&b, &a);
+            assert_eq!(b.list_bank_connections().unwrap().len(), 1, "{case}");
+            assert_eq!(pins_of(&b), Vec::<String>::new(), "{owner} {case}");
+        }
+    }
+}
+
+/// The same login set up on both devices, and one simply renamed: the PIN stays.
+#[test]
+fn ordinary_merges_keep_the_pin() {
+    let dir = temp_dir("merge-pin");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    let id = add_login_with_booking(&a, "a", "A");
+    let here = add_login_with_booking(&b, "a", "A");
+    b.set_connection_pin(here, Some("pin".into())).unwrap();
+    both_ways(&a, &b);
+    assert_eq!(pins_of(&b), ["pin"]);
+    a.update_bank_connection(id, "Bank".into(), "b".into())
+        .unwrap();
+    both_ways(&a, &b);
+    assert_eq!(live_login_accounts(&b), ["b/A"]);
+    assert_eq!(pins_of(&b), ["pin"]);
 }
 
 #[test]

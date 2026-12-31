@@ -9,6 +9,7 @@ extension AppModel {
     var offersOnlyEffectiveFilters: Bool { viewMode.template == .simple && shownSelection == .newBookings }
 
     func offersHeaderItem(_ item: BookingHeaderLayout.Item) -> Bool {
+        if item == .categorySums { return showsCategorySumsPin || showsCategorySumsSwitch }
         guard offersOnlyEffectiveFilters else { return true }
         switch item {
         case .period, .direction, .tags, .uncategorized, .unchecked: return false

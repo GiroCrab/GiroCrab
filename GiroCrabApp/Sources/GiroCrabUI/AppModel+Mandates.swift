@@ -298,6 +298,17 @@ extension AppModel {
 
     // MARK: Einzug
 
+    /// See `dropForms`: these two would come back with the page.
+    func dropMandateForms() {
+        mandates = []
+        mandateDraft = nil
+        mandateError = nil
+        showCollectionSheet = false
+        collectionLines = []
+        collectionFiles = []
+        droppedFilesMayBeHandedIn = false
+    }
+
     /// Not during a running collection: it still needs its lines and date.
     var canOpenCollection: Bool { mandates.contains(where: \.active) && !orderEnding && debitRun == nil }
 
@@ -381,8 +392,11 @@ extension AppModel {
             }
             guard isShown(pin) else { return }
             mandateError = nil
+            untick(files)
+            let marked = Set(files.flatMap(\.mandateIds))
+            collectionFiles.removeAll { !marked.isDisjoint(with: $0.mandateIds) }
+            guard collectionFiles.isEmpty else { return }  // the others can still be submitted or marked
             showCollectionSheet = false
-            collectionFiles = []
             droppedFilesMayBeHandedIn = false
         }
     }

@@ -51,6 +51,7 @@ pub mod export;
 mod ffi;
 mod fnv;
 mod fsutil;
+pub mod grouping;
 pub mod i18n;
 pub mod iban;
 pub mod importers;

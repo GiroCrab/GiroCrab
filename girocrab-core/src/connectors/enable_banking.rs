@@ -2065,6 +2065,13 @@ impl EnableBankingConnector {
                 balance_cents = 0;
             }
             out.accounts[acct_idx].balance_cents = balance_cents;
+            if generic
+                && balance_cents != 0
+                && !out.holds_incomplete.contains(&external_ref)
+                && (excludes_pending || matches!(picked_type.as_deref(), Some("XPCD" | "OTHR")))
+            {
+                out.holds_in_balance.push(external_ref.clone());
+            }
             crate::depot_debug::log(&format!(
                 "amex transactions: since={booked_since} raw={} skipped_non_book={skipped_non_book} skipped_unreadable={skipped_unreadable} booked_kept={n} pending={pending_n} pending_sign={} final_balance_sign={}",
                 booked.len(),

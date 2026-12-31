@@ -170,7 +170,7 @@ struct AppCommands: Commands {
                     .disabled(!AppUpdates.shared.canCheckForUpdates)
                 Divider()
             }
-            Button("Tresor sperren") { model.lock() }
+            Button("Tresor sperren") { model.lock(freeingSpace: true) }
                 .keyboardShortcut("l", modifiers: [.command, .control])
                 .disabled(!model.hasOwnVault)
         }

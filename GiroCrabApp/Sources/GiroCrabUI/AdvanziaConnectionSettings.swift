@@ -127,7 +127,7 @@ struct AdvanziaConnectionFields: View {
     var body: some View {
         Section {
             LabeledContent("Portal", value: state.portal.title)
-            Toggle("Passwort lokal im Schlüsselbund speichern", isOn: $state.storePassword)
+            Toggle("Passwort lokal im Schlüsselbund speichern", isOn: $state.storePassword).disabled(!AdvanziaLocalSecrets.canSave)
             if state.storePassword {
                 SecureField(state.hasSavedPassword ? String(localized: "Neues Passwort (leer = unverändert)") : String(localized: "Advanzia-Passwort"), text: $state.password)
                     .textContentType(.password).sensitive()

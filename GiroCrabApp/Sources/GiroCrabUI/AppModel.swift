@@ -55,6 +55,11 @@ public final class AppModel {
             }
             showRuleEditor = false
             ruleDraft = nil
+            // an unlock opens the same file again
+            if let file = vault?.filePath(), file != formsFile {
+                if formsFile != nil { dropForms() }
+                formsFile = file
+            }
             advanziaWorkflow?.cancel()
             // connection ids belong to one vault: the demo must not show the own vault's progress
             historyIncomplete = [:]
@@ -64,6 +69,8 @@ public final class AppModel {
             if vault != nil { refreshSidebarCounts() }
         }
     }
+    /// The vault file whose accounts, orders and mandates the open forms name (`dropForms`).
+    @ObservationIgnored private var formsFile: String?
     /// Counts vault swaps (unlock, lock, demo ↔ own): views that cache vault data reload when it changes.
     private(set) var vaultRevision = 0
     @ObservationIgnored var visaPortalWriteGate = VisaPortalWriteGate()
@@ -102,9 +109,12 @@ public final class AppModel {
         // Dock badge: unchecked bookings of the own vault; locking (ownVault
         // is gone before the lists are emptied) keeps the last known count.
         didSet {
+            accountGroupsVersion &+= 1
             if dockBadge.record(newCount, ownVaultOpen: holdsRealData) { dockBadge.show() }
         }
     }
+    /// Counts every write of `groups`, like `selectionFlowVersion`.
+    @ObservationIgnored private(set) var accountGroupsVersion = 0
     @ObservationIgnored private let dockBadge = DockBadge()
     /// "Nach Gruppe" sidebar view (user groups, then "Ohne Gruppe").
     var userGroups: [UserGroup] = []
@@ -119,11 +129,14 @@ public final class AppModel {
     var uncategorizedName = ""
     private(set) var categories: [GiroCrabCore.Category] = [] {
         didSet {
+            categorySumsVersion &+= 1
             categoriesRequest = categorySumsRequest
             categoriesAwaitRefresh = false
             refreshOtherCurrencies()
         }
     }
+    /// Counts every write of `categories`, like `selectionFlowVersion`.
+    @ObservationIgnored private(set) var categorySumsVersion = 0
     /// Every category by the filters of the shown view, a pinned one (#1469) too: parts of one whole, all in `currency`.
     /// Nil until the shown view has its own.
     private(set) var categoryShares: (rows: [GiroCrabCore.Category], currency: String)?
@@ -275,6 +288,7 @@ public final class AppModel {
             // Without a background load the column follows at once; otherwise when the load publishes.
             defer { if selectionLoadTask == nil { showSelection() } }
             if oldValue != sidebarSelection {
+                if !isNavigatingHistory { grouping.enter(groupingScope) }
                 noteNavigation()
                 refreshSelectedAccountEligibility()
                 for row in oldValue?.rows ?? [] { sidebarRowSelections[row]?.isSelected = false }
@@ -396,6 +410,10 @@ public final class AppModel {
     /// only the period still applies. Set by `focusMerchant(of:)`, ended by
     /// `leaveMerchantFocus()` or any sidebar selection.
     var merchantFocus: MerchantFocus?
+    /// Grouping of the booking list and the opened groups (`AppModel+Grouping`).
+    var grouping = BookingGrouping()
+    /// The figures of the shown level; the previous ones until they are loaded.
+    var groupedPage: GroupedPage?
     /// Sidebar selection and list filters to return to when the merchant list is left.
     @ObservationIgnored var merchantFocusReturn: MerchantFocusReturn?
     /// The selection the „Ohne Kategorie“ pill of the stream header returns to (#1866).
@@ -421,8 +439,9 @@ public final class AppModel {
             loadScopeCategories()
             listLimit = Self.defaultListLimit
             if scope == .investments, dashboardStale { loadDashboard() }
-            // A selection still loading in the background has to pick up the new scope.
-            reloadListInBackground()
+            // A selection still loading in the background has to pick up the new scope. The investments know
+            // no opened group: the tiles change with it between the group and the whole selection.
+            reloadListInBackground(withTiles: !grouping.path.isEmpty && (scope == .investments || oldValue == .investments))
         }
     }
     var period: Period = .all {
@@ -533,15 +552,18 @@ public final class AppModel {
     var includeSubcategories = true {
         didSet {
             guard includeSubcategories != oldValue, !suspendsFilterReloads,
-                  case .category? = sidebarSelection else { return }
+                  sidebarSelection?.categoryIDs.isEmpty == false else { return }
+            if !includeSubcategories {
+                grouping.leaveCategories(in: groupingScope)
+                navigationHistory.note(grouping.place)
+            }
             listLimit = Self.defaultListLimit
             reloadAfterFilterChange()
         }
     }
 
     var showsSubcategoryFilter: Bool {
-        if case .category? = shownSelection { return true }
-        return false
+        shownSelection?.categoryIDs.isEmpty == false
     }
 
     private var excludesSubcategories: Bool {
@@ -1277,6 +1299,8 @@ public final class AppModel {
     @ObservationIgnored var waitingOrderStart: (id: UUID, action: @MainActor () -> Void)?
     /// Fetches waiting for the banking policy (`startFetch`).
     @ObservationIgnored var fetchesStarting = 0
+    /// Cancelled ones outside a run that may still store what the bank sent (`cancelSync`).
+    @ObservationIgnored var fetchesEnding = 0
     /// A fetch and an order share one bank dialog (`activeChallenge`, `pollTask`), so only one of them runs.
     /// `startOrder` asks the first, `refusesFetch` the second: every start goes through one of the two.
     /// Advanzia has a dialog of its own; it counts all the same.
@@ -1387,7 +1411,7 @@ public final class AppModel {
     // MARK: State used by AppModel+Documents.swift
 
     /// Folder that receives a copy of every document (nil = off). Per Mac, not per vault.
-    var documentMirrorPath: String? = AppDefaults.store.string(forKey: "documents.mirrorDir")
+    var documentMirrorPath: String? = VaultKeyManager.isThrowAwayRun ? nil : AppDefaults.store.string(forKey: "documents.mirrorDir")
     /// Result of the latest mirror run, for the settings.
     var documentMirrorStatus: String?
     var mirrorRunning = false
@@ -1471,7 +1495,8 @@ public final class AppModel {
             GiroCrabCore.setLanguage(code: options.simulateSystemLanguage ?? AppLanguage.coreCode)
         }
         if options.freshVault {
-            openFreshVault()
+            // refused: the demo, never on to the normal start with the user's own vault
+            if let refusal = Self.ownVaultRefusal { openDemoVault(); showOwnVaultRefusal(refusal) } else { openFreshVault() }
             return
         }
         if !options.demoSeed {
@@ -1578,6 +1603,7 @@ public final class AppModel {
             }
             // the start view of the launch arguments is where the history begins
             resetNavigationHistory()
+            if let groups = options.demoGroups { showDemoGroups(opening: groups) }
         }
     }
 
@@ -1746,7 +1772,7 @@ public final class AppModel {
     /// Opens the MoneyMoney import. An import belongs in the own vault, so the
     /// demo data an empty vault starts with is left first.
     func openMoneyMoneyImport() {
-        if options.demoSeed { showMoneyMoneyImport = true; return }
+        if options.demoSeed, Self.ownVaultRefusal == nil { showMoneyMoneyImport = true; return }
         runInOwnVault { [self] in showMoneyMoneyImport = true }
     }
 
@@ -1766,6 +1792,7 @@ public final class AppModel {
     /// Loads (or reloads) the throw-away demo vault with fictitious data for all banks,
     /// including the simulated sync / TAN / transfer flows. Own data stays untouched.
     func loadDemoData() {
+        guard demoActive || !waitsForOpenForm() else { return }
         openDemoVault()
     }
     var hasOwnVault: Bool { ownVault != nil }
@@ -1774,6 +1801,8 @@ public final class AppModel {
     /// Bumped by „Abbrechen“ in the paste sheet: a folder check still running
     /// for an earlier attempt sets nothing afterwards (#1503).
     @ObservationIgnored private var keyAdoptionAttempt = 0
+    /// Also dropped ones that still hold a vault file: the reset waits for them.
+    @ObservationIgnored private(set) var keyAdoptionsRunning = 0
 
     // MARK: - Vault lifecycle
 
@@ -2078,6 +2107,8 @@ public final class AppModel {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
             .appendingPathComponent(AppVariant.folderName, isDirectory: true)
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        // The file `openFreshVault` made, also after locking it.
+        if VaultKeyManager.launchOptions.freshVault { return tempVaultURL("GiroCrab-Fresh") }
         // Keychain bypass (dev): separate file, so the real vault is never opened with the throw-away key.
         return base.appendingPathComponent(VaultKeyManager.keychainBypassed ? "tresor-dev.girocrab" : "tresor.girocrab")
     }
@@ -2085,9 +2116,18 @@ public final class AppModel {
     /// In-flight backup/restore task holding an `ownVault` reference, awaited before
     /// `unlock()` opens the vault file again so the exclusive lock is released first.
     @ObservationIgnored private var pendingBackupTask: Task<Void, Never>?
+    var hasBackupWork: Bool { pendingBackupTask != nil }
     @ObservationIgnored private var pendingBackupID = 0
+    /// The vault just locked whose file is being made smaller (`freeUnusedSpace`).
+    @ObservationIgnored weak var freeingVault: Vault?
 
     func trackBackupWork<T: Sendable>(_ body: @escaping @MainActor () async throws -> T) async throws -> T {
+        try await startBackupWork(body).value.get()
+    }
+
+    /// `trackBackupWork` without waiting: `unlock()` knows of the work as soon as this returns.
+    @discardableResult
+    func startBackupWork<T: Sendable>(_ body: @escaping @MainActor () async throws -> T) -> Task<Result<T, Error>, Never> {
         let previous = pendingBackupTask
         pendingBackupID &+= 1
         let id = pendingBackupID
@@ -2099,20 +2139,55 @@ public final class AppModel {
             return result
         }
         pendingBackupTask = Task { _ = await job.value }
-        return try await job.value.get()
+        return job
+    }
+
+    /// Waits until backup work has let go of the vault file. Making it smaller may go on for
+    /// `patience`, then it is broken off: the next lock tries again.
+    func waitForBackupWork(patience: Duration) async {
+        let impatient = Task { [weak self] in
+            try await Task.sleep(for: patience)
+            self?.freeingVault?.stopFreeingSpace()
+        }
+        while let work = pendingBackupTask { await work.value }
+        impatient.cancel()
+        // reads that queued up behind it let go of the vault, and with it the file, a moment later
+        for _ in 0..<300 where freeingVault != nil { try? await Task.sleep(for: .milliseconds(10)) }
+    }
+
+    /// A demo run has no vault for the user's own accounts: it would be locked with a key that is in the
+    /// source code, and be missing at the next normal start. Development builds may open one.
+    static var ownVaultRefusal: String? {
+        guard VaultKeyManager.isThrowAwayRun, !VaultKeyManager.allowsDeveloperVault else { return nil }
+        return String(localized: "Das ist ein Demo-Lauf. Um eigene Konten anzulegen, starten Sie GiroCrab ohne Startoptionen oder Umgebungsvariablen für Demo oder Entwicklung.")
+    }
+
+    func showOwnVaultRefusal(_ text: String) {
+        showToast(text, notice: true)
+        ownVaultRefusals += 1
+    }
+    /// Counts them: a second refusal has the same text and changes `toast` no more.
+    private(set) var ownVaultRefusals = 0
+
+    /// Development builds only: a release build refuses that vault. Never in a picture.
+    private func warnAboutDeveloperVault() {
+        guard VaultKeyManager.keychainBypassed, !demoActive, options.screenshotPath == nil else { return }
+        showToast(String(localized: "Entwickler-Tresor: Sein Schlüssel ist öffentlich bekannt. Bitte keine echten Zugangsdaten eintragen."), notice: true)
     }
 
     func unlock() {
-        guard vaultState != .unlocking else { return }
+        // a reset waits for the vault file before it deletes it: nothing may open it meanwhile
+        guard vaultState != .unlocking, !isResettingApp else { return }
         demoDismissedLock = false
         lockPreview = false
+        if Self.ownVaultRefusal != nil { openDemoVault(); return } // e.g. „Sperrbildschirm testen“
         vaultState = .unlocking
         Task {
             do {
                 // Wait for any lock-time cloud flush or backup/restore still holding the
                 // previous `Vault` handle before opening the locked file again.
                 await CloudSyncManager.shared.waitForPendingFlush()
-                while let backup = self.pendingBackupTask { await backup.value }
+                await self.waitForBackupWork(patience: .seconds(3))
                 // A new key only while no vault file exists: with a file, a missing
                 // key (e.g. iCloud Keychain not synced yet) is an error, never a
                 // fresh key that would shadow the real one.
@@ -2123,6 +2198,7 @@ public final class AppModel {
                 Self.debugLog("unlock: vault=\(Self.vaultURL.lastPathComponent) size=\(fileSize) key_created_new=\(keyManager.lastUnlockCreatedKey)")
                 self.vaultKeyRead(created: keyManager.lastUnlockCreatedKey, vaultExists: existingSize > 0)
                 guard let v = try await self.openOwnVault(path: Self.vaultURL.path, key: keys[0], others: Array(keys.dropFirst())) else { return }
+                self.warnAboutDeveloperVault()
                 if CloudSyncManager.shared.isEnabled {
                     await self.performSyncOrAutoAdopt(vault: v)
                 }
@@ -2182,7 +2258,7 @@ public final class AppModel {
         StartupClock.mark("own vault opened (background)")
         // A first start or a vault known to be empty (demo) has nothing to lock.
         if lockAfterOpening, !isEmpty || mayHoldRealData {
-            if !isEmpty { AppDefaults.store.set(true, forKey: Self.realDataKey) }
+            if !isEmpty { Self.rememberRealData(true) }
             // Unlocked from the demo: that goes as well. Not otherwise, it would forget a paused sync.
             if demoActive { releaseVaultState() }
             // as after `lock()`: no automatic prompt, a waiting add or import is dropped
@@ -2215,7 +2291,7 @@ public final class AppModel {
         pendingOwnVaultAction = nil
         if isEmpty && pending == nil {
             // Nothing synced yet: show demo bookings so the UI can be judged.
-            AppDefaults.store.set(false, forKey: Self.realDataKey)
+            Self.rememberRealData(false)
             await hop.value
             await openDemoVaultAsync(emptyVaultFallback: true) { self.ownVault === v && self.vaultState == .unlocking }
             // locked meanwhile: the lock screen stays
@@ -2224,7 +2300,7 @@ public final class AppModel {
             }
         } else {
             await useOwnVaultAfterUnlock(v, hop: hop)
-            if vault === v, !demoActive { pending?() }
+            if vault === v, !demoActive, let pending { pending(); warnAboutDeveloperVault() }
         }
     }
 
@@ -2239,18 +2315,25 @@ public final class AppModel {
     /// (fresh install): the unlock / key creation comes first, and the empty vault is
     /// kept instead of falling back to the demo; `action` runs after it opened.
     /// `allowDemo`: the explicit demo bank may stay in the demo while no own vault exists.
-    func runInOwnVault(allowDemo: Bool = false, _ action: @escaping () -> Void) {
-        guard demoActive else { action(); return }
+    /// False: refused (`ownVaultRefusal`), `action` never runs.
+    @discardableResult
+    func runInOwnVault(allowDemo: Bool = false, _ action: @escaping () -> Void) -> Bool {
+        guard demoActive else { action(); return true }
         if let ov = ownVault {
             useVault(ov, demo: false)
             action()
+            warnAboutDeveloperVault()  // again: `action` may have shown a notice of its own
         } else if allowDemo {
             action()
+        } else if let refusal = Self.ownVaultRefusal {
+            showOwnVaultRefusal(refusal)
+            return false
         } else {
             pendingOwnVaultAction = action
             leaveMainView(to: .locked)
             if let request = requestOwnVaultUnlock { request() } else { unlock() }
         }
+        return true
     }
 
     /// Merges the other devices' snapshots and writes this device's one.
@@ -2270,13 +2353,15 @@ public final class AppModel {
     /// Progress and failure are published in `keyAdoption`, so the sheet stays open
     /// and shows the reason instead of vanishing (#646).
     func adoptSyncKey(_ text: String) {
-        guard keyAdoption != .working else { return }
+        guard keyAdoption != .working, !isResettingApp else { return }
         let pasted: Data
         do { pasted = try VaultKeyManager.parseKey(text) } catch {
             keyAdoption = .failed(describe(error)); return
         }
         guard let v = ownVault else {
-            if demoActive {
+            if let refusal = Self.ownVaultRefusal {
+                keyAdoption = .failed(refusal)
+            } else if demoActive {
                 // Fresh install showing the demo: open (create) the own, empty vault first, then adopt.
                 keyAdoption = .working
                 pendingOwnVaultAction = { [weak self] in
@@ -2294,7 +2379,10 @@ public final class AppModel {
             return
         }
         keyAdoption = .working
+        let attempt = keyAdoptionAttempt
+        keyAdoptionsRunning += 1
         Task {
+            defer { keyAdoptionsRunning -= 1 }
             do {
                 // Nil: an earlier try could not store the key of the open vault (`keyNotRestored`).
                 let current: Data?
@@ -2309,6 +2397,7 @@ public final class AppModel {
                 // the previous run's result behind (#1503): wait for it first.
                 await cloud.waitUntilIdle()
                 await cloud.sync(vault: v, remoteKey: pasted, mergeOnly: true)
+                guard attempt == self.keyAdoptionAttempt else { return }
                 if let e = cloud.lastError { self.keyAdoption = .failed(e); self.toast = e; return }
                 // Also with the device's own key (#1503): nothing found and nothing here
                 // means the other device syncs elsewhere, not „done“.
@@ -2393,7 +2482,9 @@ public final class AppModel {
         let storeKey = storeRecoveredKeyHandler
         // „Abbrechen“ bumps the counter: a dropped attempt never stores a key or opens the vault.
         let attempt = keyAdoptionAttempt
+        keyAdoptionsRunning += 1
         Task {
+            defer { keyAdoptionsRunning -= 1 }
             do {
                 let exists = ((try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int) ?? 0) > 0
                 if exists {
@@ -2497,7 +2588,7 @@ public final class AppModel {
     /// Active sheet, form draft or bank dialog that an automatic vault switch must not discard.
     private var hasActiveModalOrDraft: Bool {
         showSettings || showRuleEditor || showTagManager || showTransferSheet
-            || showBatchSheet || showStandingSheet || refundPickerBookingID != nil || refundGroupIDs != nil
+            || showBatchSheet || showStandingSheet || showCollectionSheet || mandateDraft != nil || refundPickerBookingID != nil || refundGroupIDs != nil
             || splitBookingID != nil || customRecurringBookingID != nil
             || webLoginConnection != nil || activeChallenge != nil || pendingLogin != nil
             || setupRequest != nil || payeeCheck != nil || advanziaWorkflow != nil
@@ -2614,7 +2705,7 @@ public final class AppModel {
         resetNavigationHistory()
         vault = v
         demoActive = false
-        AppDefaults.store.set(true, forKey: Self.realDataKey)
+        Self.rememberRealData(true)
         logoCache = [:]; institutionLogoCache = [:]
         // nothing of the vault shown before (demo) may appear under the new one
         page = nil; bookings = []; history = []; historyCreditSnapshot = nil; categoryOtherCurrencies = []; listBalances = ListBalances()
@@ -2668,7 +2759,7 @@ public final class AppModel {
         // The accounts loaded so far are the previous vault's (demo ↔ own): a waiting link
         // waits for this vault's (`applyAccountGroups`).
         accountsLoaded = false
-        if !demo { AppDefaults.store.set(true, forKey: Self.realDataKey) }
+        if !demo { Self.rememberRealData(true) }
         vaultState = .open
         selectedBookingID = nil
         selectAllAccountsForReloadAll()
@@ -2676,6 +2767,7 @@ public final class AppModel {
         reloadAll()
         selectedBookingID = bookings.first?.id
         if demo { stopAutoSync() } else { startAutoSync() }
+        if !demo { warnAboutDeveloperVault() }
         if !demo { reconcileEnableBankingKey() }
         if !demo { writeSuggestionEvalIfAsked() }
         // portal sessions of logins deleted while locked or not yet removed (#3001)
@@ -2697,13 +2789,15 @@ public final class AppModel {
     /// Switch to the demo data (own vault stays unlocked in the background).
     func showDemo() {
         guard !demoActive else { return }
-        openDemoVault()
+        loadDemoData()
     }
 
     /// Switch back to the personal vault (unlocks it first if needed).
     func showOwnVault() {
         if let ov = ownVault {
             useVault(ov, demo: false)
+        } else if let refusal = Self.ownVaultRefusal {
+            showOwnVaultRefusal(refusal)
         } else {
             leaveMainView(to: .locked)
             unlock()
@@ -2717,10 +2811,15 @@ public final class AppModel {
 
     nonisolated private static let realDataKey = "girocrab.hasRealData"
 
+    /// The stored answer is about the user's own vault, not about a throw-away run's.
+    private static func rememberRealData(_ holds: Bool) {
+        if !VaultKeyManager.isThrowAwayRun { AppDefaults.store.set(holds, forKey: realDataKey) }
+    }
+
     /// Real data may exist in the (encrypted, hence unreadable while locked) vault.
     /// Without a stored answer, an existing vault file counts as real data.
     nonisolated static var vaultMayHoldRealData: Bool {
-        if let v = AppDefaults.store.object(forKey: realDataKey) as? Bool { return v }
+        if !VaultKeyManager.isThrowAwayRun, let v = AppDefaults.store.object(forKey: realDataKey) as? Bool { return v }
         return FileManager.default.fileExists(atPath: vaultURL.path)
     }
 
@@ -2746,7 +2845,9 @@ public final class AppModel {
         openDemoVault()
     }
 
-    func lock() {
+    /// `freeingSpace`: makes the file smaller afterwards (`freeUnusedSpace`). Not where someone is
+    /// likely to unlock again at once: that would have to wait.
+    func lock(freeingSpace: Bool = false) {
         guard holdsRealData else {
             // The file is just being opened: `openOwnVault` locks as soon as that is done.
             // While Touch ID still asks there is nothing to do: the vault stays closed without it.
@@ -2757,7 +2858,10 @@ public final class AppModel {
         if showTagManager { applyTagDraft() }
         demoDismissedLock = true
         let hadSchedule = hasScheduledBankSync
+        let idleVault = freeingSpace && activeSession == nil && fetchesEnding == 0 && !fetchUsesBankDialog && !orderUsesBankDialog
+            ? ownVault : nil
         releaseVaultState()
+        if let idleVault { freeUnusedSpace(of: idleVault) }
         scheduledBankSyncPaused = hadSchedule
         vaultState = .locked
     }
@@ -2836,7 +2940,7 @@ public final class AppModel {
         pollTask = nil
         let session = activeSession
         activeSession = nil
-        if let activeTransfer { endOrder(activeTransfer) }
+        closeOrders(ranIn: vault)
         transferCancelNotice?.leaveVault()
         activeChallenge = nil
         payeeCheck = nil
@@ -2854,16 +2958,42 @@ public final class AppModel {
         syncGeneration &+= 1
         resetSyncBatch()
         transferBusy = false
+        debitRun = nil
+        Task { await session?.cancel() }
+    }
+
+    /// Ends the running order and closes the order forms. `ranIn`: the vault in which its form may come back.
+    private func closeOrders(ranIn: Vault?) {
+        if let activeTransfer {
+            pollTask?.cancel()  // its next poll would find a fetch of the other vault
+            endOrder(activeTransfer, ranIn: ranIn)
+        }
         showTransferSheet = false
         showBatchSheet = false
         showStandingSheet = false
-        debitRun = nil
         // the whole draft: name, IBAN and amount are personal too (#881)
         transferDraft = TransferDraft()
         batchDraft.pin = ""
         standingDraft = StandingDraft()
         standingOrders = []
-        Task { await session?.cancel() }
+    }
+
+    /// Another vault, or other contents of this one: ids of accounts, standing orders and mandates repeat, so a form
+    /// that stays open would act on others here. After a lock the collection form stays: its files may be at the bank.
+    func dropForms() {
+        closeOrders(ranIn: nil)
+        batchDraft = BatchDraft()
+        dropMandateForms()
+    }
+
+    /// The own vault is not replaced while a form or an order is open: its files may be at the bank already, and the
+    /// order's outcome belongs to it. Says so. (⇧⌘D and the settings window work over a sheet.)
+    func waitsForOpenForm() -> Bool {
+        guard orderFormOpen || mandateDraft != nil || activeTransfer != nil || orderEnding else { return false }
+        showToast(String(localized: "Bitte zuerst das offene Formular schließen, auch unter „Lastschriften“, oder den laufenden Auftrag beenden."),
+                  notice: true)
+        showSettings = false  // iPhone: the sheet with the button would cover the notice
+        return true
     }
 
     // MARK: - Off-main vault access

@@ -17,6 +17,8 @@ enum InspectorDetail: String, CaseIterable, Identifiable {
     /// Runs once at launch: an answer that is stored is never changed.
     static func migrate(store: UserDefaults = AppDefaults.store, hasData: Bool = AppModel.vaultMayHoldRealData) {
         guard store.object(forKey: defaultsKey) == nil else { return }
-        store.set((hasData ? InspectorDetail.advanced : .simple).rawValue, forKey: defaultsKey)
+        let value = (hasData ? InspectorDetail.advanced : .simple).rawValue
+        // a throw-away run decides only for this process
+        if VaultKeyManager.isThrowAwayRun { store.register(defaults: [defaultsKey: value]) } else { store.set(value, forKey: defaultsKey) }
     }
 }

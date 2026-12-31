@@ -104,6 +104,9 @@ extension AppModel {
         (transferAccounts + savingsTransferSources).contains { $0.id == accountID } && bankingGate(forAccount: accountID) == nil
     }
 
+    /// Also a collection form hidden behind another page, unlike `showsOrderSheet`.
+    var orderFormOpen: Bool { showTransferSheet || showBatchSheet || showStandingSheet || showCollectionSheet }
+
     var canTransfer: Bool {
         vault != nil && !transferFormAccounts.isEmpty && syncingConnectionID == nil && activeTransfer == nil && !orderEnding
     }
@@ -499,7 +502,7 @@ extension AppModel {
                     reportUnrecordedOrder(error, debit: debit)
                 } else if case .outcomeUnknown(_, let reference) = step, !debit, !standing {
                     unclearOrder = (ObjectIdentifier(session), reference)
-                    if transferCancelNotice?.session === session { transferCancelNotice?.reference = reference }
+                    if transferCancelNotice?.order == ObjectIdentifier(session) { transferCancelNotice?.reference = reference }
                 }
             } catch {
                 if activeTransfer === session { finishTransfer(error: error) }
@@ -511,7 +514,10 @@ extension AppModel {
     /// `cancel()` returns, which waits for the bank call that is running: until then no other order can be
     /// approved (`orderEnding`), and only then its form comes back, or is emptied. `message`, `bankName`: for the form.
     func endOrder(_ session: TransferSession, message: String = "", bankName: String? = nil) {
-        let ranIn = vault
+        endOrder(session, message: message, bankName: bankName, ranIn: vault)
+    }
+
+    func endOrder(_ session: TransferSession, message: String = "", bankName: String? = nil, ranIn: Vault?) {
         unclearOrder = nil
         orderEnding = true  // before `activeTransfer`, whose end lets a waiting payment link look again
         activeTransfer = nil
@@ -520,6 +526,7 @@ extension AppModel {
         transferBusy = false
         transferError = nil
         let unsentFiles = (debitRun?.remaining.count ?? 0) > 1
+        let atBunq = orderIsAtBunq
         debitRun = nil
         batchDraft.pin = ""
         standingDraft.pin = ""
@@ -530,7 +537,7 @@ extension AppModel {
                 // not after a lock or in another vault: there is no form to go back to
                 if vault != nil, vault === ranIn { reopenOrderForm(message: message, bankName: bankName) }
             } else {
-                dropOrderForm(session, outcome, ranIn: ranIn, unsentFiles: unsentFiles)
+                dropOrderForm(session, outcome, ranIn: ranIn, unsentFiles: unsentFiles, atBunq: atBunq)
             }
             activeTransferIsDebit = false
             activeTransferIsBatch = false
@@ -539,10 +546,18 @@ extension AppModel {
         }
     }
 
+    /// bunq keeps an order that can be withdrawn and asked about again. Any other bank is not asked: the core
+    /// answers the same each time. Batches and standing orders never go through bunq.
+    private var orderIsAtBunq: Bool {
+        !activeTransferIsDebit && !activeTransferIsBatch && !activeTransferIsStanding
+            && transferDraft.accountID.flatMap { account(for: $0) }?.connector == .bunq
+    }
+
     private func showUnconfirmedCancel(_ session: TransferSession, _ outcome: CancelOutcome, ranIn: Vault?) {
         let sameVault = vault != nil && vault === ranIn
         let reference = unclearOrder.flatMap { $0.session == ObjectIdentifier(session) ? $0.reference : nil }
-        transferCancelNotice = UnconfirmedTransferCancel(session: sameVault ? session : nil, outcome: outcome,
+        transferCancelNotice = UnconfirmedTransferCancel(session: sameVault ? session : nil,
+                                                         order: sameVault ? ObjectIdentifier(session) : nil, outcome: outcome,
                                                          reference: sameVault ? reference : nil)
     }
 
@@ -566,7 +581,8 @@ extension AppModel {
     }
 
     /// The order went out, or may have: one more click must not send it again, and the user hears why its form is empty.
-    private func dropOrderForm(_ session: TransferSession, _ outcome: CancelOutcome, ranIn: Vault?, unsentFiles: Bool) {
+    private func dropOrderForm(_ session: TransferSession, _ outcome: CancelOutcome, ranIn: Vault?, unsentFiles: Bool,
+                               atBunq: Bool) {
         if activeTransferIsDebit {
             collectionFiles = []
             mandatesVersion += 1
@@ -579,10 +595,17 @@ extension AppModel {
         }
         reloadAll()
         showUnconfirmedCancel(session, outcome, ranIn: ranIn)
+        if !atBunq {
+            transferCancelNotice?.session = nil  // asked again, the core knows no more
+            // without its order the notice has left the vault that holds the booking
+            if !activeTransferIsDebit, !activeTransferIsStanding, transferCancelNotice?.order != nil,
+               case .cancellationUnknown = outcome {
+                transferCancelNotice?.booked = true
+            }
+        }
         if activeTransferIsDebit {
             transferCancelNotice?.debit = true
             transferCancelNotice?.unsentFiles = unsentFiles
-            transferCancelNotice?.session = nil  // asked again, the core knows no more
             if case .cancellationFailed = outcome {} else { mandateError = UnconfirmedTransferCancel.debitUnclear }
         }
     }

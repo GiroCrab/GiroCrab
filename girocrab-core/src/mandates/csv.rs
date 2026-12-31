@@ -10,7 +10,19 @@ use crate::iban::{normalize_iban, validate_iban};
 use crate::money::parse_cents;
 use crate::text::parse_bool_loose;
 
-use super::{MandateInput, MandateScheme};
+use super::{Mandate, MandateInput, MandateScheme};
+
+/// A column the file may leave out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum MandateCsvColumn {
+    Bic,
+    Scheme,
+    OneOff,
+    Active,
+    Amount,
+    Purpose,
+}
 
 #[derive(Debug, Clone, uniffi::Record)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -29,6 +41,8 @@ pub struct MandateCsvRow {
     pub active: bool,
     pub default_amount_cents: i64,
     pub default_purpose: String,
+    /// Columns the file does not have: a known mandate keeps its values there.
+    pub missing: Vec<MandateCsvColumn>,
     /// Empty = the row is fine.
     pub errors: Vec<String>,
 }
@@ -59,6 +73,27 @@ impl MandateCsvRow {
             active: self.active,
         }
     }
+
+    /// The same for the mandate `old` it updates: what the file does not say stays, always so the note.
+    pub(super) fn to_update(&self, old: Mandate) -> MandateInput {
+        let mut input = self.to_input(old.account_id);
+        input.note = old.note;
+        for column in &self.missing {
+            match column {
+                // it belongs to the IBAN
+                MandateCsvColumn::Bic if input.debtor_iban == old.debtor_iban => {
+                    input.debtor_bic = old.debtor_bic.clone();
+                }
+                MandateCsvColumn::Bic => {}
+                MandateCsvColumn::Scheme => input.scheme = old.scheme,
+                MandateCsvColumn::OneOff => input.one_off = old.one_off,
+                MandateCsvColumn::Active => input.active = old.active,
+                MandateCsvColumn::Amount => input.default_amount_cents = old.default_amount_cents,
+                MandateCsvColumn::Purpose => input.default_purpose = old.default_purpose.clone(),
+            }
+        }
+        input
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -73,6 +108,22 @@ struct Columns {
     active: Option<usize>,
     amount: Option<usize>,
     purpose: Option<usize>,
+}
+
+impl Columns {
+    fn missing(&self) -> Vec<MandateCsvColumn> {
+        [
+            (self.bic, MandateCsvColumn::Bic),
+            (self.scheme, MandateCsvColumn::Scheme),
+            (self.one_off, MandateCsvColumn::OneOff),
+            (self.active, MandateCsvColumn::Active),
+            (self.amount, MandateCsvColumn::Amount),
+            (self.purpose, MandateCsvColumn::Purpose),
+        ]
+        .into_iter()
+        .filter_map(|(i, column)| i.is_none().then_some(column))
+        .collect()
+    }
 }
 
 fn columns(header: &[String]) -> Option<Columns> {
@@ -188,6 +239,7 @@ fn to_row(line: u32, f: &[String], cols: Columns) -> MandateCsvRow {
         active: cols.active.is_none() || parse_bool_loose(&get(cols.active)),
         default_amount_cents,
         default_purpose: unguard(get(cols.purpose)),
+        missing: cols.missing(),
         errors,
     }
 }

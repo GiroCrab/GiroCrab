@@ -100,7 +100,7 @@ struct CardAvailability: Equatable {
 
 struct StreamHeaderCard: View {
     /// The band, the notes and diagram below it, the filter row and the figures (`BookingBand.swift`).
-    enum Part { case band, diagram, filters, figureRow }
+    enum Part { case band, notes, diagram, filters, figureRow }
     var part: Part
     @Environment(AppModel.self) var model
     @Environment(\.textScale) private var textScale
@@ -244,6 +244,7 @@ struct StreamHeaderCard: View {
             .sensitive(account == nil ? .labels : .personal)
             .foregroundStyle(Theme.text)
             .contentShape(Rectangle())
+            .help(redaction.masking(model.pickedCategoryNames ?? "", .labels))
         accountCopyTarget(account) { title }
     }
 
@@ -262,13 +263,21 @@ struct StreamHeaderCard: View {
     var body: some View {
         switch part {
         case .band: band
+        case .notes:
+            details
+            loanProgress
+            savingsInterest
         case .diagram:
+            #if os(macOS)
+            diagram
+            #else
             VStack(alignment: .leading, spacing: ViewLayout.sectionSpacing) {
                 details
                 diagram
                 loanProgress
                 savingsInterest
             }
+            #endif
         case .filters:
             filterRow.flatSection(vertical: 8)
                 .background(Theme.accent.opacity(0.1))
@@ -366,7 +375,7 @@ struct StreamHeaderCard: View {
 
     /// The tiles belong to the selection: no stale sums while it loads or after its load failed.
     private func kpiValue(_ cents: Int64) -> String {
-        model.selectionFiguresMissing ? "–" : Money.format(cents, currency: model.balanceCurrency)
+        model.selectionFiguresMissing ? "–" : Money.format(cents, currency: model.shownCurrency)
     }
 
     #if os(iOS)
@@ -462,7 +471,7 @@ struct StreamHeaderCard: View {
     private func freeKPI(keepsAmountsVisible: Bool = true) -> some View {
         let cents = model.freeThisMonth
         return KPI(title: "Frei verfügbar", subtitle: LocalizedStringKey(model.periodSubtitle),
-                   value: model.selectionFiguresMissing ? "–" : Money.signed(cents, currency: model.balanceCurrency),
+                   value: model.selectionFiguresMissing ? "–" : Money.signed(cents, currency: model.shownCurrency),
                    tint: cents >= 0 ? Theme.inflow : Theme.outflow,
                    extra: kpiExtra { FreeCash.cents(income: $0.incomeCents, consumption: $0.consumptionCents, invested: $0.investedCents) },
                    keepsAmountsVisible: keepsAmountsVisible)
@@ -798,9 +807,11 @@ struct StreamHeaderCard: View {
         let header = BookingHeaderLayoutStore.shared.layout
         var inEffect = model.headerItemsInEffect(header: header, toolbar: ToolbarLayoutStore.shared.layout, analytics: showAnalytics)
         if let openedFilter { inEffect.insert(openedFilter) }
-        return header.visibleRows(inEffect: inEffect).filter { row in
+        let rows = header.visibleRows(inEffect: inEffect).filter { row in
             if case .item(let item) = row { model.offersHeaderItem(item) } else { true }
         }
+        // no line before the first control
+        return Array(rows.drop { if case .separator = $0 { true } else { false } })
     }
 
     /// The filters whose button is switched off, at the end of the menu „Filter“.

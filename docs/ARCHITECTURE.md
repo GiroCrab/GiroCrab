@@ -88,7 +88,10 @@ and `migrate` runs the missing ones in a single transaction.
 | 81 | No table change: marks vaults that can hold counter-booking rules (#3510), so builds that would read one as a keyword rule refuse to open or merge them |
 | 82 | `transaction_splits.tags_ms`: edit stamp of one part's tags (#2773); NULL = the booking's `tags_ms` |
 | 83 | `hidden_part_tags`: tags and edit stamp of entries a booking does not show at the moment (removed parts; the whole booking while it is split), so a merge in any order still knows them (#3974) |
-| 84+ | future changes; the tables of securities depots are described in `docs/DEPOT_DATENMODELL.md` |
+| 84 | `mandate_deletions.last_collected` and `collected_ms` (the deletion it belongs to): a deleted mandate that a merge brings back is still known as collected |
+| 85 | `document_sources`: further bank `source_url`s of a stored document whose content a fetch finds already stored (#4111; written from #4212 on); deleted with the document, not merged |
+| 86 | investment roles (#3667): a category nobody chose a role for (or chose to inherit one) that counts as consumption by default and whose bookings all count as investments gets `role = 'investment'`; so does one known by name as a securities category, also in place of an automatic income role. A category with other bookings keeps the role it had, also below one that changed. Stamp 0, so any choice on another device wins |
+| 87+ | future changes; the tables of securities depots are described in `docs/DEPOT_DATENMODELL.md` |
 
 **Changing the schema**
 
