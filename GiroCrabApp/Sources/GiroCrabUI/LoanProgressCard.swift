@@ -14,7 +14,7 @@ struct LoanProgressCard: View {
     private var manual: ManualLoan? { model.manualLoan(account.id) }
     private var initial: Int64? { account.initialBalanceCents.map { abs($0) }.flatMap { $0 > 0 ? $0 : nil } }
     private var repaid: Double? {
-        guard let p = initial else { return nil }
+        guard !account.balanceUnknown, let p = initial else { return nil }
         let outstanding = model.isOffline(account.id)
             ? max(0, -Double(account.balanceCents))
             : Double(account.balanceCents.magnitude)
@@ -56,7 +56,11 @@ struct LoanProgressCard: View {
             // narrow detail column never breaks "Tilgung" in the middle of the word
             HStack {
                 if !compact { Label("Tilgung", systemImage: "house").appFont(.headline).fixedSize() }
-                if let repaid {
+                if account.balanceUnknown {
+                    Text("Saldo unbekannt")
+                        .appFont(.callout, weight: .semibold).foregroundStyle(Theme.secondary)
+                        .fixedSize()
+                } else if let repaid {
                     Text("\(repaid.formatted(.percent.precision(.fractionLength(0)))) getilgt")
                         .sensitive(.amounts)
                         .appFont(.callout, weight: .semibold).foregroundStyle(Theme.loan)
@@ -112,6 +116,8 @@ struct LoanTotal: Equatable {
     var outstandingCents: Int64 = 0
     /// Loans left out because their original amount is not entered.
     var missingCount = 0
+    /// Loans left out because their current balance has not been reported yet.
+    var unknownCount = 0
 
     var repaid: Double? {
         originalCents > 0 ? max(0, min(1, 1 - Double(outstandingCents) / Double(originalCents))) : nil
@@ -121,7 +127,9 @@ struct LoanTotal: Equatable {
         var byCurrency: [String: LoanTotal] = [:]
         for account in accounts where account.kind == .loan {
             var total = byCurrency[account.currency] ?? LoanTotal(currency: account.currency)
-            if let original = account.initialBalanceCents.map({ abs($0) }), original > 0 {
+            if account.balanceUnknown {
+                total.unknownCount += 1
+            } else if let original = account.initialBalanceCents.map({ abs($0) }), original > 0 {
                 total.count += 1
                 total.originalCents += original
                 // same reading of the balance as the single loan's card
@@ -172,6 +180,10 @@ struct LoanTotalCard: View {
                     if total.missingCount > 0 {
                         Text("Nicht eingerechnet, ursprünglicher Kreditbetrag fehlt: \(total.missingCount)")
                             .sensitive(.amounts) // how many loans: a quantity
+                            .appFont(.caption).foregroundStyle(Theme.secondary)
+                    }
+                    if total.unknownCount > 0 {
+                        Text("Saldo unbekannt")
                             .appFont(.caption).foregroundStyle(Theme.secondary)
                     }
                 }

@@ -562,6 +562,7 @@ struct SidebarView: View {
             // restore its own saved collapse state for sidebar sections.
             SectionHeader(
                 name: group.name, sfSymbol: group.sfSymbol, balances: AppModel.displaySectionBalances(group.accounts, enabled: usedCreditIDs),
+                unknownCurrencies: AppModel.unknownCurrencyCodes(in: group.accounts),
                 item: .group(group.id),
                 isLoanGroup: !group.accounts.isEmpty && group.accounts.allSatisfy { $0.kind == .loan },
                 isOrderSection: !group.accounts.isEmpty && group.accounts.allSatisfy { $0.kind == .order },
@@ -600,6 +601,7 @@ struct SidebarView: View {
                 }
                 SectionHeader(
                     name: group.name, sfSymbol: group.sfSymbol, balances: AppModel.displaySectionBalances(group.accounts, enabled: usedCreditIDs),
+                    unknownCurrencies: AppModel.unknownCurrencyCodes(in: group.accounts),
                     item: .bank(group.id),
                     isLoanGroup: !group.accounts.isEmpty && group.accounts.allSatisfy { $0.kind == .loan },
                     isOrderSection: !group.accounts.isEmpty && group.accounts.allSatisfy { $0.kind == .order },
@@ -1345,6 +1347,8 @@ struct SectionHeader: View {
     let name: String
     let sfSymbol: String
     let balances: [CurrencyAmount]
+    /// Currency codes with a counted unknown balance; their sum is shown as "—".
+    var unknownCurrencies: Set<String> = []
     /// The header's own sidebar item. Its selection flag (`sidebarRowSelection(for:)`) is read
     /// here, so a selection change re-runs only the old and the new header, not
     /// `SidebarView.body` (the whole outline).
@@ -1426,11 +1430,14 @@ struct SectionHeader: View {
     private var groupAmount: some View {
         VStack(alignment: .trailing, spacing: 1) {
             ForEach(balances, id: \.currency) { balance in
-                Text(Money.format(displayCents(balance.cents), currency: balance.currency))
+                let isUnknown = unknownCurrencies.contains(balance.currency)
+                let shown = isUnknown ? "—" : Money.format(displayCents(balance.cents), currency: balance.currency)
+                Text(shown)
                     .sensitive(.amounts)
                     .appFont(.footnote, weight: .semibold, monospacedDigit: true)
                     .fixedSize()
                     .foregroundStyle(selected ? AnyShapeStyle(SidebarInk.primary) : sumColor(balance.cents))
+                    .accessibilityLabel(Text(verbatim: isUnknown ? String(localized: "Saldo unbekannt") : shown))
             }
         }
     }

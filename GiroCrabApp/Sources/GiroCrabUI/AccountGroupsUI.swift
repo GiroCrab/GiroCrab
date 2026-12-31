@@ -233,14 +233,20 @@ struct UserGroupHeader: View {
     private var groupTotals: some View {
         // One amount per currency, EUR last, stacked under the first one (#1844).
         let totals = model.displayUserGroupBalances(group, enabled: usedCreditIDs)
+        let unknown = Set(model.userGroupBalanceAccounts(group.uuid)
+            .filter(\.balanceUnknown)
+            .map { $0.currency.isEmpty ? "EUR" : $0.currency.uppercased() })
         return VStack(alignment: .trailing, spacing: 1) {
             ForEach(totals, id: \.currency) { total in
-                Text(Money.format(groupSumCents(total.cents), currency: total.currency))
+                let isUnknown = unknown.contains(total.currency)
+                let shown = isUnknown ? "—" : Money.format(groupSumCents(total.cents), currency: total.currency)
+                Text(shown)
                     .sensitive(.amounts)
                     .appFont(.footnote, weight: .semibold, monospacedDigit: true)
                     .fixedSize()
                     .foregroundStyle(selected ? AnyShapeStyle(SidebarInk.primary) : groupSumColor(total.cents))
                     .opacity(group.inTotal || selection != nil ? 1 : 0.6)
+                    .accessibilityLabel(Text(verbatim: isUnknown ? String(localized: "Saldo unbekannt") : shown))
             }
         }
     }

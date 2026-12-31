@@ -650,6 +650,15 @@ extension AppModel {
             cents: UsedCreditDisplay.adjust($0.cents, currency: $0.currency, accounts: accounts, enabled: enabled)) }
     }
 
+    /// Currency codes whose displayed sum is incomplete because a counted account's
+    /// balance has not been reported yet.
+    static func unknownCurrencyCodes(in accounts: [Account]) -> Set<String> {
+        let evidence = accounts.allSatisfy { $0.kind == .order }
+        return Set(accounts
+            .filter { ($0.inTotal || (evidence && !$0.isArchived)) && $0.balanceUnknown }
+            .map { $0.currency.isEmpty ? "EUR" : $0.currency.uppercased() })
+    }
+
     /// The sums of a section by kind or bank, one per currency, EUR last like the group sums. The accounts in the
     /// total count; order accounts with their evidence value even outside of it, in a section of nothing else (#337).
     static func displaySectionBalances(_ accounts: [Account], enabled: Set<Int64>) -> [CurrencyAmount] {
