@@ -388,6 +388,14 @@ extension AppModel {
         showSelectionWithoutData()
     }
 
+    /// For a caller that runs `reloadAll` next: until its data is in, nothing of the previous selection stays.
+    func showAllAccountsBeforeReloadAll() {
+        resetsSelectionBeforeReloadAll = true
+        sidebarSelection = .allAccounts
+        resetsSelectionBeforeReloadAll = false
+        showSelectionWithoutData()
+    }
+
     /// The column switches to the new selection with nothing of the previous one in it.
     private func showSelectionWithoutData() {
         showSelection()

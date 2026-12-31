@@ -657,9 +657,10 @@ extension AppModel {
         guard let vault else { return }
         runCore {
             try vault.deleteCategory(id: id)
-            // its subcategories went with it; not left to the reload, which keeps the old tree when reading fails
+            // Its subcategories went with it. Not left to the reload: when reading fails, that keeps the old tree,
+            // and the figures of the category would stand under the new title.
             let left = Set(categoryMoveTargets(for: id).map(\.id))
-            if !left.isSuperset(of: sidebarSelection?.categoryIDs ?? []) { sidebarSelection = .allAccounts }
+            if !left.isSuperset(of: sidebarSelection?.categoryIDs ?? []) { showAllAccountsBeforeReloadAll() }
         }
         reloadAll()
     }
