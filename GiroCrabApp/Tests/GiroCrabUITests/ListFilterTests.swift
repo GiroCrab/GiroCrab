@@ -64,6 +64,36 @@ final class ListFilterTests: XCTestCase {
         XCTAssertEqual(model.accountFilterCandidates.map(\.id), active)
     }
 
+    /// #4427: with only archived accounts, hiding them leaves the chosen one; its filter must stay visible and clearable.
+    func testAccountMenuStaysWhileAnAccountFilterIsActive() throws {
+        let shownBefore = model.showArchivedAccounts
+        defer { model.showArchivedAccounts = shownBefore }
+        let vault = try XCTUnwrap(model.vault)
+        for id in model.allAccounts.map(\.id) {
+            try vault.setAccountArchived(accountId: id, archived: true)
+        }
+        model.reloadAccounts()
+        let chosen = try XCTUnwrap(model.allAccounts.first?.id)
+        model.sidebarSelection = .allAccounts
+
+        model.showArchivedAccounts = true
+        XCTAssertTrue(model.offersAccountMenu)
+
+        model.showArchivedAccounts = false
+        model.categoryAccountFilter = [chosen]
+        XCTAssertEqual(model.accountFilterCandidates.map(\.id), [chosen])
+        XCTAssertTrue(model.offersAccountMenu)
+
+        // cleared: nothing left to choose from
+        model.toggleCategoryAccount(chosen)
+        XCTAssertTrue(model.categoryAccountFilter.isEmpty)
+        XCTAssertFalse(model.offersAccountMenu)
+
+        // a single account never offers the menu
+        model.sidebarSelection = .account(chosen)
+        XCTAssertFalse(model.offersAccountMenu)
+    }
+
     func testAllAccountsListFollowsTheChosenAccounts() throws {
         model.sidebarSelection = .allAccounts
         let all = model.bookings.count

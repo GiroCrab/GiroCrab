@@ -482,6 +482,12 @@ extension AppModel {
     /// groups and „Neue Umsätze“. A single account has nothing to choose from.
     var showsAccountFilter: Bool { Self.offersAccountFilter(shownSelection) }
 
+    /// The account menu needs a choice, or a filter in effect: hiding archived accounts can leave only the
+    /// chosen one, and the menu must still show and clear it (#4427).
+    var offersAccountMenu: Bool {
+        showsAccountFilter && (accountFilterCandidates.count > 1 || !categoryAccountIDs.isEmpty)
+    }
+
     /// The switch „Filter auch in den Kategorien anwenden“ (#1469) is offered wherever the sums do not follow the
     /// filters by themselves: „Alle Konten“, groups, banks, accounts and „Neue Umsätze“.
     var showsCategorySumsSwitch: Bool {

@@ -812,7 +812,7 @@ struct StreamHeaderCard: View {
         let visible = visibleRows
         let offered: [BookingHeaderLayout.Item] = [
             model.showsTagFilter ? .tags : nil,
-            model.showsAccountFilter && model.accountFilterCandidates.count > 1 ? .accounts : nil,
+            model.offersAccountMenu ? .accounts : nil,
             .amount,
             model.scope == .all ? .uncategorized : nil,
         ].compactMap { $0 }.filter { !visible.contains(.item($0)) && model.offersHeaderItem($0) }
@@ -874,7 +874,7 @@ struct StreamHeaderCard: View {
                     #endif
             }
         case .accounts:
-            if model.showsAccountFilter && model.accountFilterCandidates.count > 1 { categoryAccountMenu }
+            if model.offersAccountMenu { categoryAccountMenu }
         case .amount:
             amountFilterPill
                 #if os(macOS)
