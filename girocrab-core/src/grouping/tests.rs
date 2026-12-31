@@ -498,6 +498,46 @@ fn an_account_opened_in_a_loan_lists_only_its_payments() {
     assert_groups_open_as_shown(&s.v, &filter);
 }
 
+/// With several categories chosen, an opened one shows only what the choice holds of it: not the
+/// other chosen ones, and no subcategories the choice left out.
+#[test]
+fn a_category_opened_among_several_stays_within_them() {
+    let s = small();
+    let food = category(&s.v, "Essen", None, Some(CategoryRole::Consumption));
+    book(&s.v, s.giro, "2026-03-06", -4_00, "Laden", Some(food));
+    let side = FlowSide::Expenses;
+    // 50 + 30 - 10 for fuel and 12 of the split booking; 8 for parking; 7 in "Fahren" itself
+    for (chosen, subcategories, sums) in [
+        (vec![s.mobility, food], true, [97_00, 4_00]),
+        (vec![s.mobility, food], false, [7_00, 4_00]),
+        (vec![s.fuel, food], false, [82_00, 4_00]),
+    ] {
+        let filter = BookingFilter {
+            category_ids: chosen,
+            include_subcategories: subcategories,
+            ..Default::default()
+        };
+        let groups =
+            s.v.group_bookings(filter.clone(), BookingGroupBy::Category, side)
+                .unwrap();
+        let shown: Vec<_> = groups.groups.iter().map(|g| g.sum_cents).collect();
+        assert_eq!(shown, sums, "{filter:?}");
+        assert_groups_open_as_shown(&s.v, &filter);
+        // one step deeper: still nothing the choice leaves out
+        let opened = open_booking_group(filter, side, groups.groups[0].key.clone());
+        assert_groups_open_as_shown(&s.v, &opened);
+        let page = s.v.list_transactions(opened.clone()).unwrap();
+        let ids: Vec<i64> = page.transactions.iter().map(|t| t.id).collect();
+        let shares = s.v.booking_kpi_shares_for_filter(ids, opened).unwrap();
+        let shares: i64 = shares
+            .iter()
+            .filter(|s| s.currency == "EUR")
+            .map(|s| s.expense_cents)
+            .sum();
+        assert_eq!(-shares, sums[0], "the figures of a multiple selection");
+    }
+}
+
 #[test]
 fn an_opened_account_outside_the_chosen_ones_is_empty() {
     let s = small();

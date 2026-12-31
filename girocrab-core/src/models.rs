@@ -1056,6 +1056,19 @@ pub struct BookingFilter {
     #[uniffi(default)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub category_ids: Vec<i64>,
+    /// The `category_ids` a category group was opened in (`open_booking_group`): the list keeps
+    /// only entries that are in one of these, too.
+    #[uniffi(default = None)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub opened_in: Option<CategorySelection>,
+}
+
+/// Several categories, with `include_subcategories` also what is below them.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct CategorySelection {
+    pub category_ids: Vec<i64>,
+    pub include_subcategories: bool,
 }
 
 impl BookingFilter {

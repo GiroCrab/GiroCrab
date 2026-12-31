@@ -12,14 +12,14 @@
 
 ## Regeln
 
-- Die Summe einer Gruppe ist die der Buchungen, die sich beim Klick zeigen. Beides rechnet der Kern mit derselben Regel (`grouping.rs`, `kpi_side`). Wie jede Liste zeigt auch die einer Gruppe Buchungen, die in keiner Summe zählen: solche in einer anderen Währung und, wo nur die Konten der Gesamtsumme zählen, die der übrigen Konten. Erstattungen mindern die Ausgaben ihres Empfängers.
+- Die Summe einer Gruppe ist die der Buchungen, die sich beim Klick zeigen. Beides rechnet der Kern mit derselben Regel (`grouping.rs`, `kpi_side`). Wie jede Liste zeigt auch die einer Gruppe Buchungen, die in keiner Summe zählen: solche in einer anderen Währung und, wo nur die Konten der Gesamtsumme zählen, die der übrigen Konten. Erstattungen mindern die Ausgaben ihres Empfängers. Werden verknüpfte Erstattungen verrechnet, mindern sie auch dann die Summe, wenn sie auf einem anderen Konto als dem geöffneten eingingen und deshalb nicht in der Liste stehen.
 - Kategorien führen zu ihren Unterkategorien, danach zu den Empfängern. Dort bleibt das Diagramm stehen und hebt die gewählte Gruppe hervor. Ein zweiter Klick lässt sie los, ein Klick daneben wechselt.
 - Eine andere Gruppierung gilt für alle Gruppen derselben Art: in jeder Kategorie mit Unterkategorien, in jeder ohne, unter jedem Empfänger.
 - Hat eine Auswahl nur Einnahmen, zeigt sie diese. Die nächste Auswahl zeigt wieder die gewünschte Richtung.
 - ‹ › gehen auch durch geöffnete Gruppen. Ein anderer Eintrag der Seitenleiste beginnt wieder oben.
 - „Kontostand“ zeigt die ganze Liste. „Aus“ blendet nur das Diagramm aus: Eine geöffnete Gruppe engt die Liste weiter ein, und ihr Pfad bleibt sichtbar.
 - Die Kennzahlen über der Liste zählen wie bei einer Kategorie die geöffnete Gruppe.
-- Ein geöffnetes Konto zeigt in Liste und Export seinen eigenen laufenden Saldo, nicht den der ganzen Auswahl. Kategorien und Empfänger ändern den Saldo nicht, wie jeder andere Filter.
+- Wo Liste und Export einen laufenden Saldo zeigen (bei Konten, nicht bei einer Kategorie in der Seitenleiste), ist es in einem geöffneten Konto dessen eigener, nicht der der ganzen Auswahl. Kategorien und Empfänger ändern den Saldo nicht, wie jeder andere Filter.
 - Beträge verschiedener Währungen werden nicht summiert (#569). Umbuchungen und andere neutrale Buchungen zählen auf keiner Seite, das ⓘ nennt ihre Zahl.
 - Eine eigene Farbe haben die 16 größten Gruppen, die übrigen und „Ohne Kategorie“ sind grau. Die Farbe geht von der Gruppe selbst aus (`DepotColors`), nicht von ihrem Rang. Träfen sich zwei bei derselben, weicht eine aus. Deshalb kann sich eine Farbe ändern, wenn eine andere Gruppe zu den 16 größten kommt oder herausfällt.
 - Empfänger und Konten sind `.personal`, Kategorien `.labels`, Beträge `.amounts`.

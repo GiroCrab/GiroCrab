@@ -755,6 +755,8 @@ extension AppModel {
     private func afterGroupChange() {
         invalidateTotals()
         reloadAccounts()
+        // only depots are left: the list has no groups any more, and nobody could close an opened one
+        if let sidebarSelection, !canGroupBookings { leaveOpenedGroups(of: sidebarSelection) }
         reloadHistory()
         // A cancelled category refresh may not have published its totals yet.
         reloadCategories()

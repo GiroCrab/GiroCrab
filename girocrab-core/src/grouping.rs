@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use crate::error::CoreError;
 use crate::merchants::MerchantRules;
-use crate::models::{BookingFilter, FlowSide, KpiSide, kpi_side};
+use crate::models::{BookingFilter, CategorySelection, FlowSide, KpiSide, kpi_side};
 use crate::vault::Vault;
 use crate::vault::bookings::{GroupedEntry, net_currency, sql_int_list, totals_set};
 
@@ -337,6 +337,15 @@ pub fn open_booking_group(
             category_id,
             direct,
         } => {
+            // one of several chosen categories may lie partly outside them
+            if !f.category_ids.is_empty() {
+                let mut category_ids = std::mem::take(&mut f.category_ids);
+                category_ids.extend(f.category_id);
+                f.opened_in = Some(CategorySelection {
+                    category_ids,
+                    include_subcategories: f.include_subcategories,
+                });
+            }
             f.category_id = Some(category_id);
             f.include_subcategories = !direct;
         }

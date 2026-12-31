@@ -938,17 +938,28 @@ impl Vault {
                 .copied()
                 .chain(filter.category_id)
                 .collect();
-            if filter.include_subcategories {
+            let mut below = Vec::new();
+            let mut is_in = |name: &str, picked: &[i64], subcategories: bool| {
+                if !subcategories {
+                    return format!("IN ({})", sql_int_list(picked));
+                }
                 // UNION, not UNION ALL: a category picked next to its parent is there once
                 let picked: Vec<String> = picked.iter().map(|id| format!("({id})")).collect();
-                cte = format!(
-                    "WITH RECURSIVE sub(id) AS (VALUES {} UNION SELECT c.id FROM categories c JOIN sub ON c.parent_id = sub.id WHERE c.deleted_ms IS NULL) ",
+                below.push(format!(
+                    "{name}(id) AS (VALUES {} UNION SELECT c.id FROM categories c JOIN {name} ON c.parent_id = {name}.id WHERE c.deleted_ms IS NULL)",
                     picked.join(",")
-                );
-                Some("IN (SELECT id FROM sub)".into())
-            } else {
-                Some(format!("IN ({})", sql_int_list(&picked)))
+                ));
+                format!("IN (SELECT id FROM {name})")
+            };
+            let mut matches = is_in("sub", &picked, filter.include_subcategories);
+            if let Some(from) = &filter.opened_in {
+                let within = is_in("chosen", &from.category_ids, from.include_subcategories);
+                matches = format!("{matches} AND {} {within}", entry_sql::CATEGORY);
             }
+            if !below.is_empty() {
+                cte = format!("WITH RECURSIVE {} ", below.join(", "));
+            }
+            Some(matches)
         } else {
             None
         };
@@ -3271,6 +3282,7 @@ impl Vault {
             account_ids: filter.account_ids,
             category_id: filter.category_id,
             category_ids: filter.category_ids,
+            opened_in: filter.opened_in,
             include_subcategories: filter.include_subcategories,
             uncategorized_only: filter.uncategorized_only,
             scope: filter.scope,
