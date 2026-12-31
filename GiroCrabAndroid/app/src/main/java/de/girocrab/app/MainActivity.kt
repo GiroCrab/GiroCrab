@@ -1530,6 +1530,7 @@ private fun RecoveryKeyDialog(key: String, onCopied: () -> Unit, onDone: () -> U
         properties = androidx.compose.ui.window.DialogProperties(
             dismissOnBackPress = false,
             dismissOnClickOutside = false,
+            securePolicy = androidx.compose.ui.window.SecureFlagPolicy.SecureOn,
         ),
     ) {
         androidx.compose.material3.Card(
@@ -1557,22 +1558,19 @@ private fun RecoveryKeyDialog(key: String, onCopied: () -> Unit, onDone: () -> U
                         "und ohne vorherige Sicherung sind die Daten dauerhaft verloren.",
                     style = MaterialTheme.typography.bodySmall,
                 )
-                // Die Zusage „Die App zeigt ihn nur dieses eine Mal“ gilt nur, wenn der Schlüssel
-                // hier tatsächlich sichtbar ist. SelectionContainer erlaubt das Markieren;
-                // der Schlüssel wird weder geloggt noch in ein Bundle geschrieben.
-                androidx.compose.foundation.text.selection.SelectionContainer {
-                    androidx.compose.material3.Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = MaterialTheme.shapes.small,
-                        color = MaterialTheme.colorScheme.surface,
-                    ) {
-                        Text(
-                            recoveryKeyDisplayText(key),
-                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.padding(12.dp),
-                        )
-                    }
+                // Der Schlüssel bleibt nicht markierbar: der einzige Kopierweg ist der Button mit
+                // EXTRA_IS_SENSITIVE und 60-Sekunden-Aufräumen (#3465, #4129/#4130/#4131 review).
+                androidx.compose.material3.Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.surface,
+                ) {
+                    Text(
+                        recoveryKeyDisplayText(key),
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(12.dp),
+                    )
                 }
                 androidx.compose.foundation.layout.Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
                     androidx.compose.material3.Button(onClick = onCopied) {

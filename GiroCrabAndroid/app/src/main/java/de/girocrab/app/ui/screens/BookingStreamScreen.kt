@@ -956,8 +956,8 @@ private fun BookingRow(
                         color = pillColor,
                         modifier = Modifier.clip(RoundedCornerShape(50))
                             .background(pillColor.copy(alpha = 0.15f))
-                            .semantics { contentDescription = categoryPillContentDescription(category.name) }
-                            .clickable(
+                            .semantics { contentDescription = categoryPillContentDescription(category.name, selectionActive) }
+                            .combinedClickable(
                                 // Das Kind-Clickable schluckt den Tap, sodass der Row nicht
                                 // zusätzlich onClick auslöst. Im Langpress-Auswahlmodus hat
                                 // das Umschalten der Auswahl Vorrang vor dem Kategorie-Picker.
@@ -967,6 +967,7 @@ private fun BookingRow(
                                         BookingCategoryPillTapAction.PickCategory -> onPickCategory()
                                     }
                                 },
+                                onLongClick = onLongClick,
                                 role = Role.Button,
                             )
                             .padding(vertical = 1.dp, horizontal = 6.dp),
@@ -1159,5 +1160,6 @@ internal fun bookingCategoryPillTapAction(selectionActive: Boolean): BookingCate
     if (selectionActive) BookingCategoryPillTapAction.ToggleSelection
     else BookingCategoryPillTapAction.PickCategory
 
-internal fun categoryPillContentDescription(categoryName: String): String =
-    "Kategorie $categoryName ändern"
+internal fun categoryPillContentDescription(categoryName: String, selectionActive: Boolean = false): String =
+    if (selectionActive) "Auswahl für Kategorie $categoryName umschalten"
+    else "Kategorie $categoryName ändern"

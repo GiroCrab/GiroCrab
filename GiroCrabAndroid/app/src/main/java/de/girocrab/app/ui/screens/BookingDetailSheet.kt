@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -901,7 +902,7 @@ internal fun ruleBadgeLabel(): String = "per Regel"
 private fun RuleOriginBadge() {
     val colors = AssistChipDefaults.assistChipColors()
     Surface(
-        modifier = Modifier.height(AssistChipDefaults.Height),
+        modifier = Modifier.heightIn(min = AssistChipDefaults.Height),
         shape = AssistChipDefaults.shape,
         color = colors.containerColor,
         contentColor = colors.labelColor,
