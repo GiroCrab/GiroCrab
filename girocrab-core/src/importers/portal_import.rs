@@ -2152,6 +2152,7 @@ fn convert_legacy_copies(db: &rusqlite::Connection, account_id: i64) -> Result<u
         ))?;
         if let Some(survivor) = survivor {
             crate::refunds::move_booking(db, *id, survivor)?;
+            crate::tags::copy_tags(db, *id, survivor)?; // `tags_ms` came with the row
         }
         // the row under the hold id, just made or there before
         let under_hold_id: Option<i64> = db
@@ -2403,8 +2404,9 @@ pub(crate) fn fold_imported_parts(
     Ok(())
 }
 
-/// Moves category, note, check mark and tags from `from` to `to` where `to` has none,
+/// Moves category, note and check mark from `from` to `to` where `to` has none,
 /// except what the user cleared there, with the time it was entered (as in `copy_hold_entries`),
+/// and adds the tags (`hand_over_hold_tags`),
 /// then deletes `from` (tombstone, so other devices drop it too).
 pub(crate) fn hand_over(db: &rusqlite::Connection, from: i64, to: i64) -> Result<(), CoreError> {
     db.execute(
@@ -2416,8 +2418,6 @@ pub(crate) fn hand_over(db: &rusqlite::Connection, from: i64, to: i64) -> Result
             AND (SELECT category_id FROM transactions WHERE id = ?1) IS NOT NULL",
         [from, to],
     )?;
-    // before the note: rules can match it
-    crate::tags::take_over_hold_tags(db, from, to)?;
     db.execute(
         "UPDATE transactions SET (note, note_ms) =
                 (SELECT f.note, f.note_ms FROM transactions f WHERE f.id = ?1)
@@ -2432,6 +2432,7 @@ pub(crate) fn hand_over(db: &rusqlite::Connection, from: i64, to: i64) -> Result
             AND (SELECT checked FROM transactions WHERE id = ?1) = 1",
         [from, to],
     )?;
+    crate::tags::hand_over_hold_tags(db, from, to)?;
     crate::refunds::move_booking(db, from, to)?;
     crate::document_links::hand_over(db, from, to)?;
     crate::sync_merge::soft_delete_booking(db, from)
@@ -6875,18 +6876,18 @@ mod hold_tests {
     }
 
     /// Tags like category, note and check mark: the hold's go to the posting, also when a rule tagged
-    /// that before; what the user changed on the posting stays.
+    /// that before; a posting whose tags the user cleared stays without.
     #[test]
     fn a_settled_hold_hands_over_its_tags() {
         // tags set by hand on the hold and on the posting, and what is left
         for (on_hold, on_post, expected) in [
-            (Some(vec!["Urlaub"]), None, vec!["Shop", "Urlaub"]),
-            (Some(vec!["Karte"]), None, vec!["Karte", "Shop"]),
-            (Some(vec![]), None, vec!["Shop"]),
-            (Some(vec!["Urlaub"]), Some(vec!["Arbeit"]), vec!["Arbeit"]),
+            (Some(vec!["Urlaub"]), None, vec!["Karte", "Shop", "Urlaub"]),
+            (
+                Some(vec!["Urlaub"]),
+                Some(vec!["Arbeit"]),
+                vec!["Arbeit", "Urlaub"],
+            ),
             (Some(vec!["Urlaub"]), Some(vec![]), vec![]),
-            // only the rules' tags: the rules decide on the posting too
-            (None, None, vec!["Karte", "Shop"]),
         ] {
             let (v, conn, _dir) = vault();
             let tag = |name: &str| Vault::ensure_tag(&v.db().unwrap(), name).unwrap();
@@ -7227,6 +7228,10 @@ mod hold_tests {
              SELECT id, 'id:P3', '2026-01-07', '2026-01-07', -500, 'EUR', 'SHOP', '', '', 'Kartenumsatz'
                FROM accounts;",
         );
+        let copy = "SELECT id FROM transactions WHERE external_id = 'id:P2'";
+        let copy: i64 = v.db().unwrap().query_row(copy, [], |r| r.get(0)).unwrap();
+        let tag = v.create_tag("Urlaub".into(), String::new()).unwrap().id;
+        v.set_booking_tags(copy, vec![tag]).unwrap();
         // P1 posts under a new id; P2 is gone without a posting; P3 is still pending
         let b = body(
             &[old, posted("AT9", "2026-01-07", "1,87", "SHOP   CITY")],
@@ -7258,6 +7263,15 @@ mod hold_tests {
             (text.as_str(), old_deleted),
             ("Kartenumsatz (vorgemerkt)", true)
         );
+        let tagged: i64 = db
+            .query_row(
+                "SELECT count(*) FROM transaction_tags x JOIN transactions h ON h.id = x.transaction_id
+                  WHERE h.external_id = 'pending-hold-portal-id:P2'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tagged, 1, "with its tag");
         drop(db);
         let note: String = v
             .db()

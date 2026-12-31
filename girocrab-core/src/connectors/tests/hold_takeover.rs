@@ -766,12 +766,16 @@ impl Sync {
     }
 
     fn tag_rule(&self, pattern: &str, tag: &str) {
+        self.save_tag_rule(crate::models::MatchKind::Keyword, pattern, tag);
+    }
+
+    fn save_tag_rule(&self, match_kind: crate::models::MatchKind, pattern: &str, tag: &str) {
         let rule = crate::models::Rule {
             id: 0,
             name: tag.into(),
             category_id: 0,
             field: crate::models::RuleField::Any,
-            match_kind: crate::models::MatchKind::Keyword,
+            match_kind,
             pattern: pattern.into(),
             case_sensitive: false,
             min_amount_cents: None,
@@ -816,19 +820,16 @@ fn the_booking_takes_over_the_tags_of_its_hold() {
     }
 }
 
-/// "0001" is on hold and booking, "GOK" only on the hold, "MUSTERHANDEL" only on the booking.
+/// The booking has what the hold had and what its own rules give it. "0001" is on both, "GOK" only
+/// on the hold, "MUSTERHANDEL" only on the booking.
 #[test]
-fn tags_of_rules_follow_the_rules_and_not_the_hold() {
-    // `set`: the user's tags for the hold, `None`: untouched
+fn the_tags_of_the_hold_and_of_the_rules_add_up() {
+    // the user's tags for the hold, `None`: untouched
     for (set, expected) in [
-        (None, vec!["Beide", "Handel"]),
-        (
-            Some(vec!["Beide", "Hand", "Vormerkung"]),
-            vec!["Beide", "Hand", "Handel", "Vormerkung"],
-        ),
-        // taken off by hand
-        (Some(vec!["Hand"]), vec!["Hand", "Handel"]),
-        (Some(vec![]), vec!["Handel"]),
+        (None, vec!["Beide", "Handel", "Vormerkung"]),
+        (Some(vec!["Hand"]), vec!["Beide", "Hand", "Handel"]),
+        // the control: nothing to hand over; a rule's tag comes back where the rule matches
+        (Some(vec![]), vec!["Beide", "Handel"]),
     ] {
         // the booking comes when the hold goes, or beside it and has its rules' tags already
         for beside in [false, true] {
@@ -842,23 +843,102 @@ fn tags_of_rules_follow_the_rules_and_not_the_hold() {
                 s.set_tags(HOLD, names);
             }
             s.wait();
-            let posted = || booking("R", "2026-05-19", -47_30);
             if beside {
-                s.fetch(vec![eb("R", -50_00), posted()]);
+                s.fetch(vec![eb("R", -50_00), booking("R", "2026-05-19", -47_30)]);
                 assert_eq!(s.tags("R").0, ["Beide", "Handel"]);
             }
-            s.fetch(vec![posted()]);
+            s.fetch(vec![booking("R", "2026-05-19", -47_30)]);
             assert_eq!(s.tags("R").0, expected, "{set:?}, {beside}");
         }
     }
 }
 
+/// Rules see the note the booking takes over, and give it their tags beside the hold's.
 #[test]
-fn tags_the_user_changed_on_the_booking_stay_as_they_are() {
+fn a_rule_on_the_note_still_tags_the_booking() {
+    for by_hand in [false, true] {
+        let s = Sync::enable_banking();
+        s.tag_rule("GOK", "Vormerkung");
+        s.save_tag_rule(
+            crate::models::MatchKind::Expression,
+            "comment:Steuer",
+            "Finanzamt",
+        );
+        s.fetch(vec![eb("R", -50_00)]);
+        if by_hand {
+            s.set_tags(HOLD, &["Urlaub"]);
+        }
+        s.v.update_transaction_note(s.id(HOLD), "Steuer 2026".into())
+            .unwrap();
+        s.fetch(vec![booking("R", "2026-05-19", -47_30)]);
+        let from_hold = if by_hand { "Urlaub" } else { "Vormerkung" };
+        assert_eq!(s.tags("R").0, ["Finanzamt", from_hold], "{by_hand}");
+    }
+}
+
+/// A tag stays on the hold when its rule goes, so the booking gets it too, also when the user had
+/// set it before there was a rule.
+#[test]
+fn what_becomes_of_a_rule_does_not_matter_for_the_tags_of_the_hold() {
+    for how in ["kept", "deleted", "disabled", "edited", "made later"] {
+        let s = Sync::enable_banking();
+        if how != "made later" {
+            s.tag_rule("GOK", "Urlaub");
+        }
+        s.fetch(vec![eb("R", -50_00)]);
+        if how == "made later" {
+            s.set_tags(HOLD, &["Urlaub"]);
+            s.tag_rule("GOK", "Urlaub");
+        }
+        let rules = s.v.list_rules().unwrap();
+        let mut rule = rules.into_iter().find(|r| r.name == "Urlaub").unwrap();
+        match how {
+            "deleted" => s.v.delete_rule(rule.id).unwrap(),
+            "disabled" | "edited" => {
+                rule.enabled = how == "edited";
+                rule.pattern = "NIEMALS".into();
+                s.v.save_rule(rule).unwrap();
+            }
+            _ => {}
+        }
+        assert_eq!(s.tags(HOLD).0, ["Urlaub"], "{how}");
+        s.fetch(vec![booking("R", "2026-05-19", -47_30)]);
+        assert_eq!(s.tags("R").0, ["Urlaub"], "{how}");
+    }
+}
+
+/// A transfer between own accounts: that rule gives its tag again when it matches the booking.
+#[test]
+fn a_counter_booking_rule_does_not_block_the_tags_of_the_hold() {
+    for (on_hold, expected) in [
+        (vec!["Urlaub"], vec!["Umbuchung", "Urlaub"]),
+        // taken off by hand: only the rule brings it
+        (vec![], vec!["Umbuchung"]),
+    ] {
+        let s = Sync::enable_banking();
+        let counter = crate::models::MatchKind::CounterBooking;
+        let rules = s.v.list_rules().unwrap();
+        let mut rule = rules.into_iter().find(|r| r.match_kind == counter).unwrap();
+        rule.tag_ids = vec![s.tag("Umbuchung")];
+        s.v.save_rule(rule).unwrap();
+        let own = |t: RemoteTransaction| RemoteTransaction {
+            counterparty_iban: "DE00000000001000000001".into(),
+            ..t
+        };
+        s.fetch(vec![own(eb("R", -50_00))]);
+        assert_eq!(s.tags(HOLD).0, ["Umbuchung"]);
+        s.set_tags(HOLD, &on_hold);
+        s.fetch(vec![own(booking("R", "2026-05-19", -47_30))]);
+        assert_eq!(s.tags("R").0, expected);
+    }
+}
+
+#[test]
+fn a_booking_whose_tags_the_user_cleared_stays_without() {
     // `None`: the control that this way does take over
     for (on_booking, expected) in [
         (None, vec!["Urlaub"]),
-        (Some(vec!["Arbeit"]), vec!["Arbeit"]),
+        (Some(vec!["Arbeit"]), vec!["Arbeit", "Urlaub"]),
         (Some(vec![]), vec![]),
     ] {
         let s = Sync::enable_banking();
@@ -868,7 +948,7 @@ fn tags_the_user_changed_on_the_booking_stay_as_they_are() {
         let posted = || booking("R", "2026-05-19", -47_30);
         s.fetch(vec![eb("R", -50_00), posted()]);
         if let Some(names) = &on_booking {
-            s.set_tags("R", &["Urlaub"]);
+            s.set_tags("R", &["Arbeit"]);
             s.set_tags("R", names);
         }
         s.fetch(vec![posted()]);
@@ -876,30 +956,52 @@ fn tags_the_user_changed_on_the_booking_stay_as_they_are() {
     }
 }
 
-/// A hold cannot be split, its booking can: every part gets the tags.
+/// Known limit: a booking's stamp does not say what was taken off it, so of several tags the one the
+/// user took off comes back when the hold still has it.
 #[test]
-fn every_part_of_a_split_booking_gets_the_tags_of_the_hold() {
+fn known_limit_a_tag_taken_off_the_booking_alone_comes_back_from_the_hold() {
     let s = Sync::enable_banking();
     s.fetch(vec![eb("R", -50_00)]);
     s.set_tags(HOLD, &["Urlaub"]);
     s.wait();
-    let posted = || booking("R", "2026-05-19", -50_00);
+    let posted = || booking("R", "2026-05-19", -47_30);
     s.fetch(vec![eb("R", -50_00), posted()]);
-    s.split("R", [-20_00, -30_00]);
+    s.set_tags("R", &["Arbeit", "Urlaub"]);
+    s.set_tags("R", &["Arbeit"]);
     s.fetch(vec![posted()]);
-    let id = s.id("R");
-    let parts = crate::tags::part_tags_for_bookings(&s.v.db().unwrap(), &[id]).unwrap();
-    assert_eq!(parts.len(), 2);
-    assert!(
-        parts
-            .values()
-            .all(|t| t.len() == 1 && t[0].name == "Urlaub")
-    );
+    assert_eq!(s.tags("R").0, ["Arbeit", "Urlaub"]);
 }
 
-/// Both devices see the hold being booked, with and without rules that tag the booking.
+/// A hold cannot be split, its booking can: every part gets the tags, beside those of a rule.
 #[test]
-fn two_devices_end_up_with_the_same_tags() {
+fn every_part_of_a_split_booking_gets_the_tags_of_the_hold() {
+    for (rule, expected) in [(false, vec!["Urlaub"]), (true, vec!["Handel", "Urlaub"])] {
+        let s = Sync::enable_banking();
+        if rule {
+            s.tag_rule("MUSTERHANDEL", "Handel");
+        }
+        s.fetch(vec![eb("R", -50_00)]);
+        s.set_tags(HOLD, &["Urlaub"]);
+        s.wait();
+        let posted = || booking("R", "2026-05-19", -50_00);
+        s.fetch(vec![eb("R", -50_00), posted()]);
+        s.split("R", [-20_00, -30_00]);
+        s.fetch(vec![posted()]);
+        let id = s.id("R");
+        let parts = crate::tags::part_tags_for_bookings(&s.v.db().unwrap(), &[id]).unwrap();
+        assert_eq!(parts.len(), 2, "{rule}");
+        for tags in parts.values() {
+            let mut names: Vec<_> = tags.iter().map(|t| t.name.as_str()).collect();
+            names.sort();
+            assert_eq!(names, expected);
+        }
+    }
+}
+
+/// Both devices know the hold's tags before they see it being booked. A rule tags the booking on
+/// one of them, or none does.
+#[test]
+fn two_devices_that_know_the_tags_of_the_hold_end_up_the_same() {
     for with_rules in [false, true] {
         let (mac, phone) = (Sync::enable_banking(), Sync::enable_banking());
         if with_rules {
@@ -918,7 +1020,8 @@ fn two_devices_end_up_with_the_same_tags() {
         mac.merge(&phone);
         phone.merge(&mac);
         let settled = mac.tags("R");
-        assert_eq!(settled.0, ["Urlaub"], "{with_rules}");
+        assert!(settled.0.contains(&"Urlaub".into()), "{with_rules}");
+        assert_eq!(settled.0.len(), 1 + usize::from(with_rules));
         assert_eq!(phone.tags("R"), settled, "{with_rules}");
         // nothing moves any more
         mac.merge(&phone);
@@ -948,5 +1051,32 @@ fn an_edit_of_the_booking_on_another_device_beats_the_older_tags_of_the_hold() {
         let expected = if edited { ["Arbeit"] } else { ["Urlaub"] };
         assert_eq!(mac.tags("R").0, expected);
         assert_eq!(phone.tags("R"), mac.tags("R"));
+    }
+}
+
+/// Known limit: a rule stamps its tags with the real time. On a device that does not know the hold's
+/// tags yet it is later than the user's edit, and wins on both.
+#[test]
+fn known_limit_a_later_rule_on_another_device_beats_the_tags_of_the_hold() {
+    for with_rule in [false, true] {
+        let (mac, phone) = (Sync::enable_banking(), Sync::enable_banking());
+        for s in [&mac, &phone] {
+            if with_rule {
+                s.tag_rule("MUSTERHANDEL", "Handel");
+            }
+            s.fetch(vec![eb("R", -50_00)]);
+        }
+        let pause = || std::thread::sleep(std::time::Duration::from_millis(3));
+        mac.set_tags(HOLD, &["Urlaub"]);
+        pause();
+        // the rule's stamp on the Mac is passed by one, the phone's is later still
+        mac.fetch(vec![booking("R", "2026-05-19", -47_30)]);
+        pause();
+        phone.fetch(vec![booking("R", "2026-05-19", -47_30)]);
+        mac.merge(&phone);
+        phone.merge(&mac);
+        let expected = if with_rule { ["Handel"] } else { ["Urlaub"] };
+        assert_eq!(mac.tags("R").0, expected);
+        assert_eq!(phone.tags("R").0, expected);
     }
 }

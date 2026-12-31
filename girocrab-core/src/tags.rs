@@ -603,67 +603,33 @@ pub(crate) fn copy_tags(conn: &Connection, from: i64, to: i64) -> CoreResult<usi
     )?)
 }
 
-/// The live tags of booking `id`, those of its parts included, and the stamp of their last edit,
-/// by hand or by a rule (0 = never), also when only `hidden_part_tags` still has it.
-fn tag_state(conn: &Connection, id: i64) -> CoreResult<(i64, BTreeSet<i64>)> {
-    let edited_ms = conn.query_row(
-        "SELECT MAX(tags_ms, COALESCE((SELECT MAX(h.tags_ms) FROM hidden_part_tags h
-                  WHERE h.transaction_id = ?1 AND h.part_uuid NOT GLOB ?2), 0))
-           FROM transactions WHERE id = ?1",
-        params![id, merge::FOLDED_PATTERN],
-        |r| r.get(0),
-    )?;
-    let tags = conn
-        .prepare_cached(
-            "SELECT x.tag_id FROM transaction_tags x JOIN tags g ON g.id = x.tag_id
-              WHERE x.transaction_id = ?1 AND g.deleted_ms IS NULL",
-        )?
-        .query_map([id], |r| r.get(0))?
-        .collect::<Result<_, _>>()?;
-    Ok((edited_ms, tags))
-}
-
-/// The tags the user gave `hold` go to the `booking` in its place, unless the user changed the
-/// booking's own. Rules stamp like the user does, so a tag set counts as the user's when it is
-/// not what the rules give. A hold with only its rules' tags hands over nothing: the rules run on
-/// the booking. Otherwise the booking also gets the tags rules give it but not the hold; a rule's
-/// tag the user took off the hold stays off. Every part of a split booking gets the tags.
+/// Gives `booking` the live tags of the `hold` it replaces, beside its own (every part of a split
+/// one), whoever set them: rules stamp like the user, so nobody can tell. Runs after the rules, which
+/// leave stamped tags alone. A booking whose tags were all cleared stays without. One tag taken off
+/// the hold or the booking alone can come back, from a rule or from the hold.
 ///
-/// The tags keep the time of the hold's edit, so an edit made since on another device wins; only
-/// the stamp a rule left on the booking has to be passed. Both devices reach the same stamp when
-/// no rule tagged the booking before.
-pub(crate) fn take_over_hold_tags(conn: &Connection, hold: i64, booking: i64) -> CoreResult<()> {
-    let (hold_ms, held) = tag_state(conn, hold)?;
-    let (own_ms, own) = tag_state(conn, booking)?;
-    let cleared = own.is_empty() && own_ms > 0;
-    if hold_ms == 0 || cleared {
-        return Ok(());
-    }
-    let hold_rules = Vault::rule_tags(conn, hold)?;
-    if held == hold_rules {
-        return Ok(());
-    }
-    // rules leave split bookings alone
-    let booking_rules = if split_bookings(conn, &[booking])?.is_empty() {
-        Vault::rule_tags(conn, booking)?
-    } else {
-        BTreeSet::new()
-    };
-    if !own.is_empty() && own != booking_rules {
-        return Ok(());
-    }
-    conn.execute(
-        "DELETE FROM transaction_tags WHERE transaction_id = ?1",
-        [booking],
+/// The tags keep the time of the hold's edit, so a later edit on another device wins, but a stamp
+/// the booking has is passed. Known limit: the real time of a rule on a device that does not know
+/// the tags yet wins too, and they are lost there.
+pub(crate) fn hand_over_hold_tags(conn: &Connection, hold: i64, booking: i64) -> CoreResult<()> {
+    let (own_ms, cleared): (i64, bool) = conn.query_row(
+        "SELECT ms, ms > 0 AND NOT EXISTS (SELECT 1 FROM transaction_tags x
+                      JOIN tags g ON g.id = x.tag_id AND g.deleted_ms IS NULL WHERE x.transaction_id = ?1)
+           FROM (SELECT MAX(tags_ms, COALESCE((SELECT MAX(h.tags_ms) FROM hidden_part_tags h
+                           WHERE h.transaction_id = ?1 AND h.part_uuid NOT GLOB ?2), 0)) AS ms
+                   FROM transactions WHERE id = ?1)",
+        params![booking, merge::FOLDED_PATTERN],
+        |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    copy_tags(conn, hold, booking)?;
-    let more: Vec<i64> = booking_rules.difference(&hold_rules).copied().collect();
-    tag_part(conn, booking, "", &more)?;
-    conn.execute(
-        "UPDATE transactions SET tags_ms = MAX(?2, ?3 + 1) WHERE id = ?1",
-        [booking, hold_ms, own_ms],
-    )?;
-    parts_follow_booking(conn, booking)
+    if !cleared && copy_tags(conn, hold, booking)? > 0 {
+        conn.execute(
+            "UPDATE transactions SET tags_ms = MAX(?3 + 1, (SELECT tags_ms FROM transactions WHERE id = ?2))
+              WHERE id = ?1",
+            [booking, hold, own_ms],
+        )?;
+        parts_follow_booking(conn, booking)?;
+    }
+    Ok(())
 }
 
 /// Stamps the tag sets of `ids` as edited now (#2773): later than the tags they replace,
