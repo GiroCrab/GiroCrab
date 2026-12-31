@@ -867,7 +867,8 @@ pub trait BankConnector: Send {
         CancelOutcome::Cancelled
     }
     /// Submit a SEPA credit transfer (only valid after `Ready`). `Ready`
-    /// means the bank accepted it; challenges are answered via `respond`.
+    /// means the order is finished, not that it was executed: `transfer_result`
+    /// says that. Challenges are answered via `respond`.
     async fn send_transfer(
         &mut self,
         _ctx: &ConnectContext,

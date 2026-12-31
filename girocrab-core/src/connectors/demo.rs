@@ -26,7 +26,7 @@ pub struct DemoConnector {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DemoApproval {
-    Executed,
+    Executed { instant: bool },
     Unclear,
     ConnectionLost,
 }
@@ -38,7 +38,7 @@ impl DemoConnector {
             polls: 0,
             challenge: None,
             result: super::TransferResult::unconfirmed(),
-            after_approval: DemoApproval::Executed,
+            after_approval: DemoApproval::Executed { instant: false },
             order_submitted: false,
             orders_sent: 0,
         }
@@ -52,7 +52,9 @@ impl DemoConnector {
             return Ok(Phase::Ready);
         }
         match self.after_approval {
-            DemoApproval::Executed => {}
+            DemoApproval::Executed { instant } => {
+                self.result = super::TransferResult::Executed { instant };
+            }
             DemoApproval::Unclear => {
                 self.result = super::TransferResult::Unknown {
                     reason: tr("Demo: 9800 Dialog abgebrochen.").to_string(),
@@ -213,10 +215,10 @@ impl BankConnector for DemoConnector {
         //   "…unklar…"     – ambiguous bank reply after the approval
         //   "…netzfehler…" – connection lost after the approval
         let name = job.recipient_name.to_lowercase();
-        self.result = super::TransferResult::Executed {
+        self.result = super::TransferResult::unconfirmed();
+        self.after_approval = DemoApproval::Executed {
             instant: job.instant,
         };
-        self.after_approval = DemoApproval::Executed;
         if job.instant && name.contains("langsam") {
             self.result = super::TransferResult::InstantDeclined {
                 reason: tr(
