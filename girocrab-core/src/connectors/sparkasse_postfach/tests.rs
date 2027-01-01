@@ -2491,3 +2491,79 @@ async fn a_bundle_with_a_file_of_another_account_is_fetched_again_for_it() {
         })
     }));
 }
+
+#[tokio::test]
+async fn a_row_with_only_files_of_another_account_is_fetched_again_for_it() {
+    // every file of the row belongs to B while only A is fetched: the row must not stay known
+    let title = "Ihre Unterlagen zur Kontoeröffnung vom 01.12.2025";
+    let row = format!(
+        r##"<tr class="postbox-message-row"><td><input type="checkbox" name="cb" value="t1">
+<a class="postbox-message" href="/d1">{title}</a></td></tr>"##
+    );
+    let inbox = inbox_page("p1", &row, "");
+    let page = |body: &str| {
+        Ok(Page {
+            body: body.into(),
+            location: None,
+        })
+    };
+    let portal = MockPortal::default();
+    portal.gets.lock().unwrap().push_back(page(&inbox));
+    portal.posts.lock().unwrap().push_back(page(SAMMEL_SEND));
+    let file =
+        |acct: &str| format!("Ihre_Unterlagen_zur_Kontoeroeffnung_vom_01_12_2025_Konto_{acct}.pdf");
+    portal.post_bins.lock().unwrap().push_back(Ok(Binary {
+        bytes: build_zip(&[(file(OTHER_ACCT).as_bytes(), b"%PDF-1.4 b", false, true)]),
+        content_type: "application/zip".into(),
+        location: None,
+    }));
+    let iban = test_iban();
+    let other = german_iban(TEST_BLZ, OTHER_ACCT).unwrap();
+    let accounts = [
+        LoginAccount::new(iban.clone(), &iban, TEST_ACCT),
+        LoginAccount::new(other.clone(), &other, OTHER_ACCT),
+    ];
+    let mut state = Some(PostfachState {
+        cookies: vec![("DeviceID".into(), "dev1".into())],
+        documents: Vec::new(),
+        sources: Default::default(),
+    });
+    let res = fetch_with_portal(
+        &test_ctx(None),
+        TEST_BLZ,
+        &portal,
+        &accounts,
+        &[iban.as_str()],
+        &mut state,
+    )
+    .await
+    .unwrap();
+    assert!(res.documents.is_empty(), "{:?}", res.warnings);
+
+    let (_dir, v, login, _) = vault_with_remembered_rows();
+    let db = v.db().unwrap();
+    // the file of another row with the same title and date is stored
+    crate::documents::insert_doc(
+        &db,
+        None,
+        None,
+        title,
+        "postbox",
+        "application/pdf",
+        "a.pdf",
+        b"%PDF-1.4 a",
+        &broker_documents::content_source_url("spk-postfach", "", b"%PDF-1.4 a"),
+        "2025-12-01",
+    )
+    .unwrap();
+    let state = SecretJson::from(serde_json::json!({ "postfach": state.unwrap() }));
+    let kept = forget_missing(&db, login, &state)
+        .unwrap()
+        .expect("the row is forgotten");
+    assert!(kept.with_value(|s| {
+        !s["postfach"]["documents"].as_array().is_some_and(|d| {
+            d.iter()
+                .any(|id| id.as_str().is_some_and(|id| id.starts_with(title)))
+        })
+    }));
+}

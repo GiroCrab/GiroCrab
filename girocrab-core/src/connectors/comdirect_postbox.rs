@@ -579,6 +579,31 @@ pub(crate) fn assign_account<'a>(
     }
 }
 
+/// Byte ranges of IBANs printed in blocks: „DE43 2004 … 00“, ended by a block shorter than four.
+fn iban_spans(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut spans: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut open = false;
+    let mut at = 0;
+    for block in text.split(' ') {
+        let bytes = block.as_bytes();
+        let starts = bytes.len() == 4
+            && bytes[..2].iter().all(u8::is_ascii_uppercase)
+            && bytes[2..].iter().all(u8::is_ascii_digit);
+        let goes_on = open
+            && (1..=4).contains(&bytes.len())
+            && bytes.iter().all(u8::is_ascii_alphanumeric)
+            && bytes.iter().any(u8::is_ascii_digit);
+        if starts {
+            spans.push(at..at + block.len());
+        } else if goes_on && let Some(span) = spans.last_mut() {
+            span.end = at + block.len();
+        }
+        open = starts || (goes_on && block.len() == 4);
+        at += block.len() + 1;
+    }
+    spans
+}
+
 /// The accounts `text` names by IBAN or account number; `true` = named by IBAN.
 pub(crate) fn named_accounts<'a>(
     text: &str,
@@ -595,7 +620,10 @@ pub(crate) fn named_accounts<'a>(
         .filter(|n| !n.is_empty())
         .map(str::to_string)
         .collect();
-    // a number split by one space, as in „Depotnr.: 1234567 00“, counts as one
+    // a number split by one space, as in „Depotnr.: 1234567 00“, counts as one; the blocks of a
+    // printed IBAN do not
+    let ibans = iban_spans(text);
+    let in_iban = |at: usize| ibans.iter().any(|s| s.contains(&at));
     let mut runs: Vec<(usize, usize)> = Vec::new();
     for (i, _) in text.match_indices(|c: char| c.is_ascii_digit()) {
         match runs.last_mut() {
@@ -605,7 +633,7 @@ pub(crate) fn named_accounts<'a>(
     }
     for pair in runs.windows(2) {
         let [(a, a_end), (b, b_end)] = [pair[0], pair[1]];
-        if b == a_end + 1 && text.as_bytes()[a_end] == b' ' {
+        if b == a_end + 1 && text.as_bytes()[a_end] == b' ' && !in_iban(a) && !in_iban(b) {
             let joined = format!("{}{}", &text[a..a_end], &text[b..b_end]);
             numbers.push(joined.trim_start_matches('0').to_string());
         }
@@ -1443,6 +1471,17 @@ mod tests {
             assign_documents(&mut again, accounts);
             assert_eq!(again[0].account_ref, "");
         }
+    }
+
+    #[test]
+    fn the_blocks_of_a_clearing_iban_are_no_depot_number() {
+        let depot = acc("depot", "", "011550100", AccountKind::Brokerage);
+        let refs = [&depot];
+        let text = "Verrechnungskonto IBAN DE43 2004 1155 0100 9876 00";
+        assert!(assign_account("Wertpapierabrechnung Kauf", text, &refs).is_none());
+        // a split depot number beside the IBAN still counts
+        let named = format!("{text} Depotnr.: 0115501 00");
+        assert!(assign_account("Wertpapierabrechnung Kauf", &named, &refs).is_some());
     }
 
     #[test]
