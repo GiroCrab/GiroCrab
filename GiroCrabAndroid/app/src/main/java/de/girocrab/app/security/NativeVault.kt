@@ -23,6 +23,7 @@ import de.girocrab.app.model.CryptoPositionRow
 import de.girocrab.app.model.SavingsPlanRow
 import de.girocrab.app.model.SecurityTransactionRow
 import de.girocrab.app.model.ValuePositionRow
+import de.girocrab.app.model.TangibleAsset
 import de.girocrab.app.model.DepotValuePoint
 import de.girocrab.app.model.WealthHistoryPointRow
 import de.girocrab.app.model.CurrencyWealthHistoryRow
@@ -118,6 +119,8 @@ import uniffi.girocrab_core.CryptoPriceRefresh as CoreCryptoPriceRefresh
 import uniffi.girocrab_core.WealthHistoryPoint as CoreWealthHistoryPoint
 import uniffi.girocrab_core.CurrencyWealthHistory as CoreCurrencyWealthHistory
 import uniffi.girocrab_core.InvestmentDashboard as CoreInvestmentDashboard
+import uniffi.girocrab_core.AssetItemSetup as CoreAssetItemSetup
+import uniffi.girocrab_core.AssetInterpolation as CoreAssetInterpolation
 
 /**
  * Handle on an open vault of `girocrab-core`, reached through the UniFFI bindings.
@@ -434,6 +437,28 @@ interface OwnVault : AutoCloseable {
     /** 4.7: recognized savings plans of one depot (`Vault::depot_savings_plans`). */
     fun depotSavingsPlans(accountId: Long, months: Int, endOffsetMonths: Int): List<SavingsPlanRow> =
         throw UnsupportedOperationException("depotSavingsPlans läuft hier nicht über den Kern")
+    /** 4.7: tangible asset accounts known to the core. */
+    fun listTangibleAccountIds(): List<Long> =
+        throw UnsupportedOperationException("listTangibleAccountIds läuft hier nicht über den Kern")
+
+    /** 4.7: creates a new tangible asset account and returns its id. */
+    fun createTangibleAccount(name: String): Long =
+        throw UnsupportedOperationException("createTangibleAccount läuft hier nicht über den Kern")
+
+    /** 4.7: dates of all stored quantity/value points for an asset (for acquisition-date checks). */
+    fun assetItemPointDates(itemId: Long): List<String> = emptyList()
+
+    /** 4.7: creates or updates a manual tangible asset (`Vault::save_asset_item`). */
+    fun saveAssetItem(asset: TangibleAsset): Long =
+        throw UnsupportedOperationException("saveAssetItem läuft hier nicht über den Kern")
+
+    /** 4.7: sets the manual value per piece for [date] (`Vault::set_asset_value`). */
+    fun setAssetValue(itemId: Long, date: String, valueCents: Long): Unit =
+        throw UnsupportedOperationException("setAssetValue läuft hier nicht über den Kern")
+
+    /** 4.7: deletes a tangible asset (`Vault::delete_asset_item`). */
+    fun deleteAssetItem(itemId: Long): Unit =
+        throw UnsupportedOperationException("deleteAssetItem läuft hier nicht über den Kern")
 
     /**
      * 4.8b: Setzt (`domain`) oder entfernt (`null`) die manuelle Logo-Domain eines Händlers
@@ -2306,6 +2331,55 @@ class NativeVaultOpener {
                     totalInvestedCents = plan.totalInvestedCents,
                 )
             }
+        }
+
+        override fun listTangibleAccountIds(): List<Long> {
+            val raw = callWith("listTangibleAccountIds") as? List<*> ?: return emptyList()
+            return raw.mapNotNull { (it as? Number)?.toLong() }
+        }
+
+        override fun createTangibleAccount(name: String): Long =
+            (callWith("createTangibleAccount", name) as? Number)?.toLong()
+                ?: throw IllegalStateException("createTangibleAccount did not return an id")
+
+        override fun assetItemPointDates(itemId: Long): List<String> {
+            val assets = callNoArgs("listAllAssetItems") as? List<CoreAssetItem> ?: return emptyList()
+            val item = assets.firstOrNull { it.id == itemId } ?: return emptyList()
+            return (item.quantities.map { it.date } + item.values.map { it.date }).distinct()
+        }
+
+        override fun saveAssetItem(asset: TangibleAsset): Long {
+            val accountId = asset.accountId.toLongOrNull()
+                ?: throw IllegalStateException("Sachwert hat kein gültiges Konto.")
+            val setup = CoreAssetItemSetup(
+                name = asset.name,
+                priceSource = asset.priceSource,
+                weightGrams = asset.weightGrams,
+                purityPermille = asset.purityPermille,
+                interpolation = if (asset.interpolation == "STEP") {
+                    CoreAssetInterpolation.STEP
+                } else {
+                    CoreAssetInterpolation.LINEAR
+                },
+                purchaseDate = asset.acquiredDate.toString(),
+                quantity = asset.quantity,
+                purchasePriceCents = asset.purchasePriceCents,
+                startValueCents = asset.startValueCents,
+                note = asset.note,
+                symbol = asset.symbol,
+            )
+            val itemId = asset.id.toLongOrNull()
+            val result = callWith("saveAssetItem", accountId, itemId, setup) as? Number
+                ?: throw IllegalStateException("saveAssetItem did not return an id")
+            return result.toLong()
+        }
+
+        override fun setAssetValue(itemId: Long, date: String, valueCents: Long) {
+            callWith("setAssetValue", itemId, date, valueCents)
+        }
+
+        override fun deleteAssetItem(itemId: Long) {
+            callWith("deleteAssetItem", itemId)
         }
 
         override suspend fun fetchLogo(domain: String): ByteArray? =

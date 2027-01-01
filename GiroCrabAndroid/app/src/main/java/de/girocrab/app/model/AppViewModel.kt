@@ -60,6 +60,7 @@ import java.time.LocalDate
 import java.time.YearMonth
 import java.time.temporal.ChronoUnit
 import kotlin.math.abs
+import kotlin.math.roundToLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import uniffi.girocrab_core.CoreException
@@ -8033,11 +8034,121 @@ class AppViewModel(
         v.deleteAccount(id)
     }
 
-    fun upsertAsset(asset: TangibleAsset) = editData { d ->
-        d.copy(assets = if (d.assets.any { it.id == asset.id }) d.assets.map { if (it.id == asset.id) asset else it } else d.assets + asset)
+    fun upsertAsset(asset: TangibleAsset, onResult: (String?) -> Unit = {}) {
+        val existing = asset.id.takeIf { it.isNotBlank() }
+            ?.let { id -> _state.value.data.assets.firstOrNull { it.id == id } }
+        val local: (VaultSnapshot) -> VaultSnapshot = { d ->
+            d.copy(
+                assets = if (d.assets.any { it.id == asset.id }) {
+                    d.assets.map { if (it.id == asset.id) asset else it }
+                } else {
+                    d.assets + asset
+                },
+            )
+        }
+        writeThrough(
+            "Sachwert speichern",
+            local,
+            reloadOnFailedWrite = true,
+            onResult = { ok ->
+                val saved = ok || _state.value.demoActive
+                onResult(if (saved) null else _state.value.error ?: "Sachwert konnte nicht gespeichert werden.")
+            },
+        ) { v ->
+            val itemId = asset.id.toLongOrNull()
+            val quantity = existing?.quantity?.takeIf { it > 0.0 }
+                ?: asset.quantity.takeIf { it > 0.0 } ?: 1.0
+            validateAssetSetup(asset, quantity)
+            var accountId = asset.accountId.toLongOrNull()
+            if (itemId == null) {
+                accountId = accountId
+                    ?: v.listTangibleAccountIds().firstOrNull { id ->
+                        _state.value.data.accounts.any { it.id == id.toString() && !it.archived }
+                    }
+                    ?: v.createTangibleAccount("Sachwerte")
+            }
+            if (accountId == null) throw IllegalStateException("Sachwert hat kein gültiges Konto.")
+            if (existing != null && itemId != null) {
+                val newDate = asset.acquiredDate.toString()
+                val oldPurchase = existing.acquiredDate.toString()
+                if (newDate != oldPurchase) {
+                    val overwritesLaterPoint = v.assetItemPointDates(itemId)
+                        .any { it > oldPurchase && it <= newDate }
+                    if (overwritesLaterPoint) {
+                        throw IllegalStateException(
+                            "Das neue Erwerbsdatum würde eine spätere Bestands- oder Wertänderung überschreiben. " +
+                                "Bitte ein Datum wählen, das davor liegt.",
+                        )
+                    }
+                }
+            }
+            // The stored purchase-date value is the value of one piece on that date, not today's
+            // total: keep it for metadata edits and use setAssetValue(today) for a value change.
+            val startValue = existing?.startValueCents
+                ?: unitCentsForTotal(asset.valueCents, quantity, "Der Kaufwert")
+            // Validate the explicit value change before committing the setup. With a rejected
+            // acquisition-date collision the post-save quantity is still currentQuantity.
+            val valueUnit = if (existing != null && asset.valueCents != existing.valueCents) {
+                val currentQuantity = asset.currentQuantity.takeIf { it > 0.0 }
+                    ?: throw IllegalStateException("Für den aktuellen Wert fehlt die Stückzahl.")
+                unitCentsForTotal(asset.valueCents, currentQuantity, "Der aktuelle Wert")
+            } else null
+            val savedId = v.saveAssetItem(
+                asset.copy(
+                    id = itemId?.toString() ?: "",
+                    accountId = accountId.toString(),
+                    quantity = quantity,
+                    startValueCents = startValue,
+                ),
+            )
+            if (valueUnit != null) {
+                v.setAssetValue(savedId, LocalDate.now().toString(), valueUnit)
+            }
+        }
     }
 
-    fun deleteAsset(id: String) = editData { d -> d.copy(assets = d.assets.filterNot { it.id == id }) }
+    /** Mirrors the core's manual-asset validation before creating a missing tangible account. */
+    private fun validateAssetSetup(asset: TangibleAsset, quantity: Double) {
+        val name = asset.name.trim()
+        if (name.isEmpty()) throw IllegalArgumentException("Bitte einen Namen angeben.")
+        if (name.codePointCount(0, name.length) > 100) {
+            throw IllegalArgumentException("Der Name ist zu lang (höchstens 100 Zeichen).")
+        }
+        if (asset.acquiredDate.isAfter(LocalDate.now())) {
+            throw IllegalArgumentException("Das Datum darf nicht in der Zukunft liegen.")
+        }
+        if (!(quantity.isFinite() && quantity > 0.0)) {
+            throw IllegalArgumentException("Die Anzahl muss größer als 0 sein.")
+        }
+        if (asset.valueCents < 0) throw IllegalArgumentException("Der Wert darf nicht negativ sein.")
+    }
+
+    /** Per-piece integer cents for a total; reject totals the core cannot reconstruct exactly. */
+    private fun unitCentsForTotal(totalCents: Long, quantity: Double, label: String): Long {
+        if (!(quantity.isFinite() && quantity > 0.0)) {
+            throw IllegalArgumentException("$label braucht eine Stückzahl größer 0.")
+        }
+        val unit = (totalCents / quantity).roundToLong()
+        if ((unit * quantity).roundToLong() != totalCents) {
+            throw IllegalArgumentException(
+                "$label lässt sich bei dieser Stückzahl nicht centgenau abbilden. " +
+                    "Bitte Stückzahl oder Wert anpassen.",
+            )
+        }
+        return unit
+    }
+
+    fun deleteAsset(id: String) {
+        val local: (VaultSnapshot) -> VaultSnapshot = { d ->
+            d.copy(assets = d.assets.filterNot { it.id == id })
+        }
+        val itemId = id.toLongOrNull()
+        if (itemId == null) {
+            editData(local)
+            return
+        }
+        writeThrough("Sachwert löschen", local) { v -> v.deleteAssetItem(itemId) }
+    }
 
     // ---- Settings ----
 
