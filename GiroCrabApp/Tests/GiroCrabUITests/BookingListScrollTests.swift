@@ -261,8 +261,109 @@ final class BookingListScrollTests: XCTestCase {
         try await checkCompactSelectionAfterResize(layoutHeight: nil)
     }
 
-    private func checkCompactSelectionAfterResize(layoutHeight: CGFloat?) async throws {
-        window.setContentSize(NSSize(width: 1240, height: 850))
+    /// The rows still in view after the resize kept their old place, and the list stopped at other ones (#4517).
+    /// One width and three heights at which it did.
+    func testCompactSelectionReturnsAfterResizeWithScrollBarsThatTakeUpWidth() async throws {
+        let restoreStyle = try alwaysShowScrollBars()
+        defer { restoreStyle() }
+        for height in [580, 600, 610] as [CGFloat] {
+            visibleIDs = []
+            try await checkCompactSelectionAfterResize(layoutHeight: nil, windowHeight: height, newWidth: 1340)
+        }
+    }
+
+    /// What the user does right after an arrow key counts: the tries for that key do not take the list back.
+    func testCompactTriesAfterAKeyLeaveTheListToTheUser() async throws {
+        window.setContentSize(NSSize(width: 1240, height: 640))
+        for (name, act) in [("click closes the row", { try self.clickSelectedRow() }), ("⌘A", { self.model.selectAllShownBookings() }),
+                            ("period", { self.model.period = .days(90) }), ("top", { self.model.streamTopRequest.all += 1 }),
+                            ("scope", { self.model.scope = .everyday })] as [(String, () throws -> Void)] {
+            window.contentView = nil
+            visibleIDs = []
+            try await openStream(density: .compact)
+            try await show(.allAccounts)
+            model.moveSelection(-.max)
+            for _ in 0..<7 {
+                _ = try await pathDuringAllTries()
+                model.moveSelection(1)
+            }
+            _ = try await pathDuringAllTries()
+            model.moveSelection(1)
+            try await Task.sleep(for: .milliseconds(250))
+            let start = try offset()
+            XCTAssertGreaterThan(start, 0, "control: the list has scrolled")
+            try act()
+            let path = try await pathDuringAllTries()
+            XCTAssertEqual(path.count, Set(path).count, "\(name): the list returns to an earlier position: \(path)")
+            XCTAssertEqual(path.last, ["click closes the row", "⌘A"].contains(name) ? start : 0, name)
+        }
+    }
+
+    /// A row the user has closed is in view too: ↑ on the first row moves nothing.
+    func testCompactKeyOnAClosedRowLeavesTheListInPlace() async throws {
+        window.setContentSize(NSSize(width: 1240, height: 640))
+        try await openStream(density: .compact)
+        try await show(.allAccounts)
+        model.moveSelection(-.max)
+        _ = try await pathDuringAllTries()
+        try clickSelectedRow()
+        try await scrollSettles()
+        let start = try offset()
+        model.moveSelection(-1)
+        let path = try await pathDuringAllTries()
+        XCTAssertEqual(path, [start])
+    }
+
+    /// The tries go on once the row is in view: a later layout can take it away again.
+    func testCompactSelectionReturnsWhenALaterLayoutTakesItAway() async throws {
+        window.setContentSize(NSSize(width: 1240, height: 640))
+        try await openStream(density: .compact)
+        try await show(.allAccounts)
+        model.moveSelection(-.max)
+        _ = try await pathDuringAllTries()
+        let first = try XCTUnwrap(model.selectedBookingID)
+        model.moveSelection(0)
+        try await Task.sleep(for: .milliseconds(200)) // the first try, after 150 ms, has found the row
+        XCTAssertTrue(visibleIDs.contains(first), "control: in view")
+        try list().contentView.scroll(to: NSPoint(x: 0, y: 1500)) // as if the stack had laid out once more
+        _ = try await pathDuringAllTries()
+        XCTAssertTrue(visibleIDs.contains(first))
+    }
+
+    /// The stack keeps views of rows it has taken away, hidden: they are not in view.
+    func testHiddenRowDoesNotCountAsInView() {
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 100, height: 100))
+        let row = NSView(frame: scroll.bounds), marker = ExpandedBookingMarker.Marker(frame: scroll.bounds)
+        marker.id = 1
+        row.addSubview(marker)
+        scroll.documentView = row
+        let stream = StreamScrollView()
+        stream.view = scroll
+        XCTAssertTrue(stream.showsExpanded(1))
+        XCTAssertFalse(stream.showsExpanded(2))
+        row.isHidden = true
+        XCTAssertFalse(stream.showsExpanded(1))
+    }
+
+    /// In the empty strip at the left end of the selected row.
+    private func clickSelectedRow() throws {
+        func marker(_ view: NSView) -> NSView? {
+            if view is ExpandedBookingMarker.Marker { return view.isHiddenOrHasHiddenAncestor ? nil : view }
+            return view.subviews.lazy.compactMap(marker).first
+        }
+        let row = try XCTUnwrap(marker(list().contentView))
+        let frame = row.convert(row.bounds, to: nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: NSPoint(x: frame.minX + 4, y: frame.maxY - 6), modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                eventNumber: 0, clickCount: 1, pressure: 1)))
+        }
+    }
+
+    private func checkCompactSelectionAfterResize(layoutHeight: CGFloat?, windowHeight: CGFloat = 850,
+                                                  newWidth: CGFloat = 1440) async throws {
+        window.setContentSize(NSSize(width: 1240, height: windowHeight))
         try await openStream(arguments: ["--view", "neu", "--pick", "REWE"], density: .compact, textSize: .larger,
                              layoutHeight: layoutHeight)
         let picked = try XCTUnwrap(model.selectedBookingID)
@@ -274,9 +375,10 @@ final class BookingListScrollTests: XCTestCase {
         let next = try XCTUnwrap(model.selectedBookingID)
         XCTAssertNotEqual(next, picked)
         XCTAssertTrue(visibleIDs.contains(next))
-        window.setContentSize(NSSize(width: 1440, height: 850))
+        window.setContentSize(NSSize(width: newWidth, height: windowHeight))
         try await scrollSettles()
         model.moveSelection(-1)
+        _ = try await pathDuringAllTries() // on a busy runner the list can stand still for 300 ms between two tries
         try await scrollSettles()
         XCTAssertEqual(model.selectedBookingID, picked)
         XCTAssertTrue(visibleIDs.contains(picked), "layout height \(layoutHeight ?? 0), content \(window.contentView?.frame.height ?? 0)")
@@ -345,6 +447,18 @@ final class BookingListScrollTests: XCTestCase {
             let scroller = try XCTUnwrap(scroll.verticalScroller)
             XCTAssertGreaterThanOrEqual(scroller.frame.minY - scroll.bounds.minY, 4)
             XCTAssertGreaterThanOrEqual(scroll.bounds.maxY - scroller.frame.maxY, 4)
+        }
+    }
+
+    /// SwiftUI takes the room away with every update of the list, also when the height of the rows stays the same.
+    func testNativeScrollbarKeepsItsRoomWhenABookingIsSelected() async throws {
+        try await openStream()
+        try await show(.allAccounts)
+        model.moveSelection(1)
+        _ = try await pathDuringAllTries()
+        try await wait(for: "room above and below the scroll bar") {
+            guard let insets = self.findList()?.scrollerInsets else { return false }
+            return insets.top == 4 && insets.bottom == 4
         }
     }
 
