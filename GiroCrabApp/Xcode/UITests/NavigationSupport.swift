@@ -68,3 +68,42 @@ extension XCTestCase {
         return (moved, false)
     }
 }
+
+extension XCTestCase {
+    func attachNavigationScreenshot(_ name: String) {
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    /// „Seitenleiste anpassen“ in der Fußzeile: öffnet „Ansicht anpassen“ › „Seitenleiste“.
+    func openSidebarOptions(in app: XCUIApplication) {
+        let entry = app.buttons["sidebar.options"].firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout: 5), "Fußzeile ohne „Seitenleiste anpassen“")
+        entry.tap()
+        XCTAssertTrue(app.navigationBars["Seitenleiste"].waitForExistence(timeout: 10), "Die Seite „Seitenleiste“ öffnet sich nicht")
+    }
+
+    func closeSidebarOptions(in app: XCUIApplication) {
+        app.navigationBars["Seitenleiste"].buttons["Fertig"].tap()
+        XCTAssertTrue(app.navigationBars["Seitenleiste"].waitForNonExistence(timeout: 5), "„Fertig“ schließt nicht")
+        XCTAssertTrue(app.buttons["sidebar.options"].firstMatch.waitForExistence(timeout: 10), "Die Seitenleiste kommt nicht zurück")
+    }
+
+    /// Der Schalter sitzt am Ende der Zeile, ein Tipp auf die Mitte träfe sonst nur den Text.
+    func setSwitch(_ title: String, to on: Bool, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let toggle = app.switches[title].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5), "kein Schalter „\(title)“", file: file, line: line)
+        let wanted = on ? "1" : "0"
+        // ein langsamer Rechner verschluckt manchmal einen Tipp, dann noch einmal
+        for _ in 0..<2 where toggle.value as? String != wanted {
+            let inner = toggle.switches.firstMatch
+            (inner.exists ? inner : toggle).tap()
+            // der neue Wert erscheint erst nach der Bewegung des Schalters
+            let switched = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", wanted), object: toggle)
+            _ = XCTWaiter().wait(for: [switched], timeout: 5)
+        }
+        XCTAssertEqual(toggle.value as? String, wanted, "„\(title)“ lässt sich nicht umschalten", file: file, line: line)
+    }
+}

@@ -47,7 +47,6 @@ class AppViewModelUserGroupTest {
         override val accountCount: Int get() = 0
         override val accountNames: List<String> get() = emptyList()
         override fun writeBackup(destPath: String, password: String) = Unit
-        override fun restoreBackup(backupPath: String, password: String) = Unit
         override fun createOfflineAccount(name: String, kind: String, currency: String, openingCents: Long) = 0L
         override fun beginTransfer(request: TransferRequest, secret: String, demo: Boolean): TransferRun =
             notWired()
@@ -140,6 +139,18 @@ class AppViewModelUserGroupTest {
             tagIds: List<Long>,
             untaggedOnly: Boolean,
         ): List<CoreCategory> = notWired()
+
+        override fun uncategorizedFilteredAmount(
+            dateFrom: String?,
+            dateTo: String?,
+            accountIds: List<Long>,
+            checked: Boolean?,
+            direction: CoreBookingDirection,
+            amountMinCents: Long?,
+            amountMaxCents: Long?,
+            tagIds: List<Long>,
+            untaggedOnly: Boolean,
+        ): Long = notWired()
 
         override fun listUserGroups(): List<UserGroup> = stored.userGroups
 

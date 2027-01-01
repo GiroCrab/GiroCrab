@@ -21,7 +21,7 @@ struct FileCommands: Commands {
             Button("Neue Überweisung …") { model.openTransfer() }
                 .keyboardShortcut("n", modifiers: .command)
                 // ⌘N in the tag sheet is „Neuer Tag …“ (TagManagerView's key monitor)
-                .disabled(!model.canTransfer || model.showTagManager)
+                .disabled(!model.canOpenNewTransfer || model.showTagManager)
             Button("Neue Kontogruppe …") { model.groupDialog = .create() }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
                 .disabled(!model.isUnlocked)
@@ -58,10 +58,10 @@ struct FileCommands: Commands {
         CommandMenu("Konten") {
             Button("Alle Konten abrufen") { model.requestSyncAll() }
                 .keyboardShortcut("r", modifiers: .command)
-                .disabled(!model.isUnlocked || model.bankingBlocksAll)
+                .disabled(!model.isUnlocked || model.bankingBlocksAll || model.showsOrderSheet)  // the reason would show behind the form
             Button("Ausgewähltes Konto abrufen") { model.requestSelectedAccountSync() }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
-                .disabled(model.selectedAccountForSync == nil)
+                .disabled(model.selectedAccountForSync == nil || model.showsOrderSheet)
             Divider()
             Button("Regeln …") { model.openRuleEditor() }
                 .keyboardShortcut("k", modifiers: [.command, .option])
@@ -170,7 +170,7 @@ struct AppCommands: Commands {
                     .disabled(!AppUpdates.shared.canCheckForUpdates)
                 Divider()
             }
-            Button("Tresor sperren") { model.lock() }
+            Button("Tresor sperren") { model.lock(freeingSpace: true) }
                 .keyboardShortcut("l", modifiers: [.command, .control])
                 .disabled(!model.hasOwnVault)
         }
@@ -207,19 +207,12 @@ struct AppCommands: Commands {
     }
 }
 
-/// Darstellung: panes, list and chart options, text size, account view.
+/// Darstellung: panes, privacy mode, text size. What the lists and bars show is in „Ansicht anpassen“.
 struct ViewCommands: Commands {
     let model: AppModel
     @AppStorage(ViewLayout.inspectorKey) private var showInspector = true
-    @AppStorage(ViewLayout.statisticsKey) private var showStatistics = true
-    @AppStorage(ViewLayout.budgetsKey) private var showBudgets = true
-    @AppStorage(ViewLayout.runningBalanceKey) private var showRunningBalance = false
-    @AppStorage(ViewLayout.lastFetchKey) private var showLastFetch = false
-    @AppStorage(ViewLayout.compactHeaderKey) private var diagramHidden = false
-    @AppStorage(BalanceChartStyle.defaultsKey) private var chartStyle: BalanceChartStyle = .line
     @AppStorage(AppTextSize.defaultsKey) private var textSize: AppTextSize = .standard
     @AppStorage(PrivacyMode.enabledKey) private var privacyMode = false
-    @AppStorage(ViewLayout.reduceTransparencyKey) private var reduceTransparency = false
 
     var body: some Commands {
         CommandGroup(after: .sidebar) {
@@ -228,25 +221,9 @@ struct ViewCommands: Commands {
             Button(showInspector ? "Informationen ausblenden" : "Informationen einblenden") { showInspector.toggle() }
                 .keyboardShortcut("i", modifiers: [.command, .option])
                 .disabled(!model.isUnlocked)
-            Toggle("Auswertungen anzeigen", isOn: $showStatistics)
-                .disabled(!model.isUnlocked)
-            Toggle("Budgets anzeigen", isOn: $showBudgets)
-                .disabled(!model.isUnlocked)
-            Toggle("Saldo anzeigen", isOn: $showRunningBalance)
-                .disabled(!model.isUnlocked)
-            Toggle("Letzten Abruf anzeigen", isOn: $showLastFetch)
-                .disabled(!model.isUnlocked)
-            // the charts of every view (#634, #1760), like „Diagramm“ in the toolbar
-            Toggle("Diagramm anzeigen", isOn: Binding(get: { !diagramHidden }, set: { diagramHidden = !$0 }))
-                .disabled(!model.hasDiagram)
-            Picker("Diagramm", selection: $chartStyle) {
-                ForEach(BalanceChartStyle.allCases) { Text($0.title).tag($0) }
-            }
-            .disabled(!model.isUnlocked)
             // Hides amounts (or all personal data, Einstellungen › Allgemein).
             Toggle("Privatmodus", isOn: $privacyMode)
                 .keyboardShortcut("h", modifiers: [.command, .shift])
-            Toggle("Transparenz reduzieren", isOn: $reduceTransparency)
             Divider()
             // Like Mail/Notes: text size of the whole app (#343).
             Button("Größer") { textSize = textSize.larger ?? textSize }
@@ -263,12 +240,6 @@ struct ViewCommands: Commands {
                 .keyboardShortcut("k", modifiers: .command)
                 .disabled(!model.isUnlocked)
             Divider()
-            Picker("Konten anzeigen", selection: Binding(get: { model.accountView }, set: { model.accountView = $0 })) {
-                ForEach(AccountSidebarMode.allCases) { mode in
-                    Text(mode.title).tag(mode)
-                }
-            }
-            .disabled(!model.isUnlocked)
             Button("Kontogruppen bearbeiten …") { model.openGroupManager() }
                 .disabled(!model.isUnlocked)
             Button("Kategorien bearbeiten …") { model.openCategoryManager() }

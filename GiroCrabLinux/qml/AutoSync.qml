@@ -90,7 +90,7 @@ QtObject {
         timer.interval = 60 * 1000
         timer.start()
     }
-    function stop() { timer.stop() }
+    function stop() { timer.stop(); catchingUp = false }
 
     /// Nothing else is going on: no sync, no TAN, no transfer, no prompt.
     function idle() {
@@ -100,10 +100,30 @@ QtObject {
             && !m.transferBusy && !m.orderEnding && m.pendingLogin === null && m.webLoginConnection === null
             && m.setupRequest === null && m.syncQueue.length === 0
     }
+    /// While the screen is locked (#3641) nothing starts, so no bank asks for an approval nobody
+    /// expects. The lock is asked at every tick, then once a minute: a missed fetch is caught up
+    /// shortly after the unlock, once and not per missed slot.
+    function tick() {
+        // busy after a lock: a missed fetch does not wait for the next quarter of an hour
+        if (!idle()) { keepCatchingUp(); return }
+        whenUnlocked(AppModel.vaultGeneration, startDue)
+    }
+    /// The screen was locked at a tick, and since then no fetch has started and none was found due.
+    property bool catchingUp: false
+    function askAgainSoon() { catchingUp = true; timer.interval = 60 * 1000; timer.restart() }
+    /// Something else began before the missed fetch could start: it stays due in a minute.
+    function keepCatchingUp() { if (catchingUp) askAgainSoon() }
+    /// `then` runs unless the screen is locked now; without an answer the schedule goes on.
+    function whenUnlocked(generation, then) {
+        AppModel.coreAsync("screen_locked", {}, locked => {
+            if (generation !== AppModel.vaultGeneration || !active) return
+            if (locked) askAgainSoon(); else then()
+        }, () => { if (generation === AppModel.vaultGeneration && active) then() })
+    }
     /// autoSyncTick: starts at most one quiet sync when nothing else is going on. The
     /// connection states are read off the GUI thread, the sync runs there as well.
-    function tick() {
-        if (!idle()) return
+    function startDue() {
+        if (!idle()) { keepCatchingUp(); return }
         // Sachwerte: missing gold prices (at most one request a day, none without gold items)
         if (inheritedHours > 0 || hasScheduled()) AppModel.refreshAssetPrices(false)
         const nowUnix = Math.floor(Date.now() / 1000)
@@ -120,7 +140,8 @@ QtObject {
     }
     /// The first candidate that needs no prompt, checked one after the other.
     function pick(candidates, i, generation, nowUnix) {
-        if (i >= candidates.length || generation !== AppModel.vaultGeneration) return
+        if (generation !== AppModel.vaultGeneration) return
+        if (i >= candidates.length) { catchingUp = false; return }
         const c = candidates[i]
         AppModel.coreAsync("connection_status", { connection_id: c.id }, st => {
             if (generation !== AppModel.vaultGeneration) return
@@ -137,14 +158,17 @@ QtObject {
     }
     function run(due, generation, nowUnix) {
         // Quiet as well: a blocked login is simply not synced (the banner explains why).
-        AppModel.withFreshBankingPolicy(() => {
+        // The screen may have been locked during the checks: asked once more right before the fetch.
+        // A lock in the moment between answer and start is not noticed.
+        AppModel.withFreshBankingPolicy(() => whenUnlocked(generation, () => {
             // switched off while a status check was pending: no fetch any more
-            if (generation !== AppModel.vaultGeneration || !idle()) return
+            if (generation !== AppModel.vaultGeneration) return
             const c = AppModel.connections.find(x => x.id === due.id)
-            if (!c || AppModel.bankingGate(c) !== null || schedule(c) <= 0) return
+            if (!idle() || !c || AppModel.bankingGate(c) !== null || schedule(c) <= 0) { keepCatchingUp(); return }
+            catchingUp = false
             AppModel.quietSyncConnectionID = c.id
             store.setValue(attemptKey(c.id), nowUnix)
             AppModel.startSync(c, "")
-        })
+        }))
     }
 }

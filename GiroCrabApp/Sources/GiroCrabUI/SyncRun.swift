@@ -27,8 +27,11 @@ struct SyncRunEntry: Identifiable, Equatable {
 /// until the user closes it.
 struct SyncRun: Equatable {
     private(set) var entries: [SyncRunEntry]
+    /// The `AppModel.vaultRevision` it began in. It outlives a swap of the vault, and ids repeat across vaults.
+    let vaultRevision: Int
 
-    init(logins: [(id: Int64, name: String)]) {
+    init(logins: [(id: Int64, name: String)], vaultRevision: Int) {
+        self.vaultRevision = vaultRevision
         var seen = Set<Int64>()
         entries = logins.filter { seen.insert($0.id).inserted }
             .map { SyncRunEntry(connectionID: $0.id, name: $0.name) }
@@ -57,6 +60,7 @@ struct SyncRun: Equatable {
     }
 
     func contains(_ id: Int64) -> Bool { entries.contains { $0.connectionID == id } }
+    func isOpen(_ id: Int64) -> Bool { entries.contains { $0.connectionID == id && $0.isOpen } }
     func status(of id: Int64) -> SyncRunEntry.Status? { entries.first { $0.connectionID == id }?.status }
 
     /// The login's fetch begins (also again after a prompt, or after a `retry`). An ended
@@ -80,6 +84,11 @@ struct SyncRun: Equatable {
         updateOpen(id) { $0 = .failed(message: message) }
     }
 
+    /// Given up while its finished fetch was being stored (#4114): it is fetched, not skipped.
+    mutating func storedAfterAll(_ id: Int64, imported: Int?, detail: String?) {
+        update(id) { if case .skipped = $0 { $0 = .done(imported: imported, detail: detail) } }
+    }
+
     /// "Erneut versuchen" of a failed or skipped login: it waits again.
     /// False when it is open, fetched or not in this run.
     @discardableResult
@@ -93,11 +102,24 @@ struct SyncRun: Equatable {
         }
     }
 
+    /// A login asked for by hand while the run goes on: it comes last, again after a failure or skip.
+    /// False when the run fetches or fetched it anyway.
+    mutating func add(_ id: Int64, name: String) -> Bool {
+        guard !contains(id) else { return retry(id) }
+        entries.append(SyncRunEntry(connectionID: id, name: name))
+        return true
+    }
+
     /// "Alle abbrechen" or a lock for all logins: whatever is still open is skipped.
     mutating func skipRemaining(reason: String) {
         for i in entries.indices where entries[i].isOpen {
             entries[i].status = .skipped(reason: reason)
         }
+    }
+
+    /// Stopped for an order: the login being fetched waits again.
+    mutating func pause() {
+        for i in entries.indices where entries[i].status == .running { entries[i].status = .waiting }
     }
 
     private mutating func updateOpen(_ id: Int64, _ change: (inout SyncRunEntry.Status) -> Void) {

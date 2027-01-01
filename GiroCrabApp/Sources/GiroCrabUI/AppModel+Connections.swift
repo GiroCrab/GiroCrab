@@ -151,7 +151,7 @@ extension AppModel {
             reloadAccounts()
             if let id = newID, let conn = connections.first(where: { $0.id == id }) {
                 toast = String(localized: "\(conn.displayName) hinzugefügt")
-                requestSync(conn)
+                requestSync(conn, by: .app)
             }
         }
     }
@@ -180,7 +180,7 @@ extension AppModel {
             reloadAccounts()
             if let id = newID, let conn = connections.first(where: { $0.id == id }) {
                 toast = String(localized: "\(conn.displayName) hinzugefügt")
-                requestSync(conn)
+                requestSync(conn, by: .app)
             }
         }
     }
@@ -208,7 +208,7 @@ extension AppModel {
         reloadAccounts()
         if let connection = connections.first(where: { $0.id == id }) {
             syncEnableBankingLogins(.force(id))
-            requestSync(connection)
+            requestSync(connection, by: .app)
         }
     }
 
@@ -245,7 +245,7 @@ extension AppModel {
             reloadAccounts()
             if let id = newID, let conn = connections.first(where: { $0.id == id }) {
                 toast = String(localized: "\(conn.displayName) hinzugefügt")
-                requestSync(conn)
+                requestSync(conn, by: .app)
             }
         }
     }
@@ -374,7 +374,7 @@ extension AppModel {
         return codes.contains(code) || codes.contains { message.contains($0) }
     }
 
-    func productIDAlternatives(for conn: BankConnection, error: Error, secret: String?) -> [(title: String, action: @MainActor () -> Void)] {
+    func productIDAlternatives(for conn: BankConnection, error: Error, secret: String?, targets: SyncTargets) -> [(title: String, action: @MainActor () -> Void)] {
         guard Self.isProductIDRejection(error),
               bankCatalog().first(where: { $0.kind == conn.connector })?.requiredSettings.contains("fints.product_id") == true
         else { return [] }
@@ -393,11 +393,11 @@ extension AppModel {
                 out.append((String(localized: "Mit GiroCrab-Registrierung erneut versuchen"), { [weak self] in
                     self?.setFintsProductIDMode("builtin")
                     guard let self, let c = self.connections.first(where: { $0.id == conn.id }) else { return }
-                    // Same login and PIN as the failed attempt: only the registration changes.
+                    // Same login, PIN and targets as the failed attempt: only the registration changes.
                     if let secret, !secret.isEmpty, self.bankingGate(for: c) == nil {
-                        self.startSync(c, secret: secret)
+                        self.startSync(c, secret: secret, targets: targets)
                     } else {
-                        self.requestSync(c)
+                        self.requestSync(c, by: .app, targets: targets)
                     }
                 }))
             }
@@ -437,7 +437,7 @@ extension AppModel {
         setupRequest = nil
         let still = missingSettings(for: request.connection)
         if still.isEmpty {
-            requestSync(request.connection)
+            requestSync(request.connection, by: .app)
         } else {
             setupRequest = SetupRequest(connection: request.connection, keys: still)
         }
@@ -487,6 +487,7 @@ extension AppModel {
             Task { await WebLoginSheet.clearAllTradeRepublicWebData() }
         }
         let portal = portalSignedOut(byRemoving: id)
+        let enableBankingLogin = enableBankingAssignment(of: id)
         var deleted = false
         runCore { try vault.deleteBankConnection(connectionId: id); deleted = true }
         // its own portal session (#3001): the core listed the store with the deletion
@@ -494,6 +495,9 @@ extension AppModel {
         // a sign-in still open in the main window would write the session back
         if deleted, webLoginConnection?.id == id { webLoginConnection = nil }
         if deleted, let portal { Task { await clearPortalSession(portal) } }
+        if deleted, let login = enableBankingLogin {
+            forgetEnableBankingLogin(syncKey: login.syncKey, applicationIDs: login.applicationIDs)
+        }
         reloadAll()
     }
 
@@ -501,8 +505,10 @@ extension AppModel {
     /// with a sheet of its own keeps one there, until its last login is removed. None in
     /// the demo: that store is the user's own.
     func portalSignedOut(byRemoving id: Int64) -> ConnectorKind? {
-        guard !isDemo, let kind = connections.first(where: { $0.id == id })?.connector, !kind.portalHosts.isEmpty,
-              !connections.contains(where: { $0.id != id && $0.connector == kind }) else { return nil }
+        // a login `demo` is simulated and never signs in to the portal
+        let real = connections.filter { !Self.isMagicDemoLogin($0.loginName) }
+        guard !isDemo, let kind = real.first(where: { $0.id == id })?.connector, !kind.portalHosts.isEmpty,
+              !real.contains(where: { $0.id != id && $0.connector == kind }) else { return nil }
         return kind
     }
 
@@ -547,7 +553,7 @@ extension AppModel {
 
     /// Whether a portal supports storing its username and password in the vault.
     nonisolated static func supportsStoredPortalLogin(_ connector: ConnectorKind) -> Bool {
-        [.americanExpress, .amazonVisa, .schwaebischHall, .airPlus].contains(connector)
+        [.americanExpress, .amazonVisa, .schwaebischHall, .airPlus, .commerzbankCards].contains(connector)
     }
 
     /// Vault setting with the portal user name; the password is the login's PIN
@@ -733,8 +739,7 @@ extension AppModel {
                 finishSync(error: error)
                 return
             }
-            resetSyncBatch()   // like any sync error: ends a single sync's batch state
-            showError(String(localized: "Anmeldung konnte nicht übernommen werden"), describe(error))
+            showSingleSyncError(String(localized: "Anmeldung konnte nicht übernommen werden"), describe(error))
         }
     }
 }

@@ -31,7 +31,7 @@ fn test_ctx(prompt: Option<FetchPrompt>) -> ConnectContext {
     }
 }
 
-fn build_zip(entries: &[(&[u8], &[u8], bool, bool)]) -> Vec<u8> {
+pub(crate) fn build_zip(entries: &[(&[u8], &[u8], bool, bool)]) -> Vec<u8> {
     // (name_bytes, data, deflate, utf8_flag)
     let mut zip = Vec::new();
     let mut central = Vec::new();
@@ -496,7 +496,7 @@ fn matching_disambiguates_same_month_rows_handles_high_numbers_nfd_and_doc_types
     ]);
 
     let (docs, covered) =
-        extract_documents(TEST_BLZ, &[acct], None, &zip, "application/zip", &refs).unwrap();
+        extract_documents(TEST_BLZ, &[acct], &zip, "application/zip", &refs).unwrap();
     assert_eq!(docs.len(), 4);
     assert_eq!(covered.len(), 4);
     // Steuerbescheinigung -> steuer, Zinsabrechnung -> abrechnung, Auszug 105 -> kontoauszug
@@ -509,8 +509,8 @@ fn matching_disambiguates_same_month_rows_handles_high_numbers_nfd_and_doc_types
     assert_eq!(docs[3].doc_type, "postbox");
     assert_eq!(docs[3].account_ref, "");
 
-    // Option B: when `default_account` is Some (sole Girokonto), general mailbox
-    // documents without "zu Konto ..." are assigned to it, and DD_MM_YYYY in
+    // General mailbox documents without "zu Konto ..." stay without an account,
+    // also in a login with a single Girokonto (#4112), and DD_MM_YYYY in
     // filenames still produces an ISO date. Non-PDF entries in the ZIP are skipped.
     let notice_zip = build_zip(&[
         (b"README.txt", b"not a pdf", false, true),
@@ -525,14 +525,13 @@ fn matching_disambiguates_same_month_rows_handles_high_numbers_nfd_and_doc_types
     let (notice_docs, _) = extract_documents(
         TEST_BLZ,
         &[LoginAccount::new(sole_iban.clone(), &sole_iban, TEST_ACCT)],
-        Some(sole_iban.as_str()),
         &notice_zip,
         "application/zip",
         &[],
     )
     .unwrap();
     assert_eq!(notice_docs.len(), 1);
-    assert_eq!(notice_docs[0].account_ref, sole_iban);
+    assert_eq!(notice_docs[0].account_ref, "");
     assert_eq!(notice_docs[0].date, "2025-12-01");
 
     // Multi-byte UTF-8 file name without ".pdf" must never panic in strip_pdf_ext.
@@ -574,15 +573,14 @@ fn matching_disambiguates_same_month_rows_handles_high_numbers_nfd_and_doc_types
     let (partial_docs, partial_covered) = extract_documents(
         TEST_BLZ,
         &[LoginAccount::new(sole_iban.clone(), &sole_iban, TEST_ACCT)],
-        None,
         &partial_zip,
         "application/zip",
         &[&bundle_row, &missing_row],
     )
     .unwrap();
     assert_eq!(partial_docs.len(), 2);
-    assert!(partial_covered.contains("bundle"));
-    assert!(!partial_covered.contains("missing"));
+    assert!(partial_covered.contains_key("bundle"));
+    assert!(!partial_covered.contains_key("missing"));
 
     // Weekly statement #15 must NOT produce fake month 15.
     assert_eq!(file_month_year("konto0012345678auszug20260015"), None);
@@ -595,7 +593,6 @@ fn matching_disambiguates_same_month_rows_handles_high_numbers_nfd_and_doc_types
     let (single, single_covered) = extract_documents(
         TEST_BLZ,
         &[LoginAccount::new(test_iban(), &test_iban(), TEST_ACCT)],
-        None,
         b"%PDF-1.4 single",
         "application/pdf",
         &[&rows[0]],
@@ -603,7 +600,7 @@ fn matching_disambiguates_same_month_rows_handles_high_numbers_nfd_and_doc_types
     .unwrap();
     assert_eq!(single.len(), 1);
     assert!(!single[0].file_name.contains('/'));
-    assert!(single_covered.contains("a"));
+    assert!(single_covered.contains_key("a"));
 }
 
 #[test]
@@ -768,6 +765,7 @@ async fn multi_page_trusted_fetch_posts_each_pages_checkboxes_to_its_own_form_an
     let mut state = Some(PostfachState {
         cookies: vec![("DeviceID".into(), "dev1".into())],
         documents: Vec::new(),
+        sources: Default::default(),
     });
     let res = fetch_with_portal(
         &test_ctx(None),
@@ -775,7 +773,6 @@ async fn multi_page_trusted_fetch_posts_each_pages_checkboxes_to_its_own_form_an
         &portal,
         &accounts,
         &[iban.as_str()],
-        None,
         &mut state,
     )
     .await
@@ -835,7 +832,6 @@ async fn quiet_sync_without_trust_cookie_skips_without_sending_requests() {
         &portal,
         &[],
         &[test_iban().as_str()],
-        None,
         &mut state,
     )
     .await
@@ -915,7 +911,6 @@ async fn push_tan_device_registration_preserves_trust_cookie_even_if_inbox_fails
         &portal,
         &[],
         &[test_iban().as_str()],
-        None,
         &mut state,
     )
     .await
@@ -996,13 +991,12 @@ async fn device_registration_with_active_pushtan_polls_before_posting_senden() {
         &portal,
         &[],
         &[test_iban().as_str()],
-        None,
         &mut state,
     )
     .await
     .unwrap();
     assert!(res.fetched);
-    assert_eq!(responder.await.unwrap(), 2);
+    assert_eq!(responder.await.unwrap(), 3); // two approval polls, one progress step
     // Ordered trace must prove SCA polls (Pending -> Approved) strictly precede
     // the single "Senden" POST to geraet-speichern.html.
     let events = portal.events.lock().unwrap();
@@ -1029,6 +1023,7 @@ async fn cancelled_context_stops_before_any_request() {
     let mut state = Some(PostfachState {
         cookies: vec![("DeviceID".into(), "dev".into())],
         documents: Vec::new(),
+        sources: Default::default(),
     });
     let err = fetch_with_portal(
         &ctx,
@@ -1036,7 +1031,6 @@ async fn cancelled_context_stops_before_any_request() {
         &portal,
         &[],
         &[test_iban().as_str()],
-        None,
         &mut state,
     )
     .await
@@ -1099,7 +1093,6 @@ async fn quiet_sync_clears_expired_trust_cookie_and_does_not_create_empty_state(
         &portal,
         &[],
         &[test_iban().as_str()],
-        None,
         &mut empty,
     )
     .await
@@ -1132,6 +1125,7 @@ async fn quiet_sync_clears_expired_trust_cookie_and_does_not_create_empty_state(
     let mut expired = Some(PostfachState {
         cookies: vec![("DeviceID".into(), "expired_id".into())],
         documents: vec!["existing|2026-01-01".into()],
+        sources: Default::default(),
     });
     let r2 = fetch_with_portal(
         &test_ctx(None),
@@ -1139,7 +1133,6 @@ async fn quiet_sync_clears_expired_trust_cookie_and_does_not_create_empty_state(
         &portal2,
         &[],
         &[test_iban().as_str()],
-        None,
         &mut expired,
     )
     .await
@@ -1156,16 +1149,18 @@ fn unresolved_named_account_never_falls_back_to_default_and_conflicts_score_zero
     let sole_iban = test_iban();
     let accounts = [LoginAccount::new(sole_iban.clone(), &sole_iban, TEST_ACCT)];
 
-    // Named account NOT in login -> must stay unassigned, NEVER fall back to default_account.
+    // One match: the named account of the login.
     assert_eq!(
-        resolve_doc_account(&accounts, TEST_BLZ, Some(OTHER_ACCT), Some(&sole_iban)),
-        ""
-    );
-    // General document without account number -> uses default_account.
-    assert_eq!(
-        resolve_doc_account(&accounts, TEST_BLZ, None, Some(&sole_iban)),
+        resolve_doc_account(&accounts, TEST_BLZ, Some(TEST_ACCT)),
         sole_iban
     );
+    // Named account NOT in login -> must stay unassigned, never the only account.
+    assert_eq!(
+        resolve_doc_account(&accounts, TEST_BLZ, Some(OTHER_ACCT)),
+        ""
+    );
+    // No account number -> no account, not the login's only Girokonto (#4112).
+    assert_eq!(resolve_doc_account(&accounts, TEST_BLZ, None), "");
 
     // Conflicting file_account vs row.account_number must score 0.
     let row_other = InboxRow {
@@ -1192,7 +1187,6 @@ fn unresolved_named_account_never_falls_back_to_default_and_conflicts_score_zero
         extract_documents(
             TEST_BLZ,
             &accounts,
-            Some(&sole_iban),
             b"%PDF-1.4 ambiguous",
             "application/pdf",
             &[&row_test, &row_other],
@@ -1306,6 +1300,7 @@ async fn interrupted_reopen_preserves_downloaded_docs_and_marks_incomplete() {
     let mut state = Some(PostfachState {
         cookies: vec![("DeviceID".into(), "dev1".into())],
         documents: Vec::new(),
+        sources: Default::default(),
     });
     let res = fetch_with_portal(
         &test_ctx(None),
@@ -1313,7 +1308,6 @@ async fn interrupted_reopen_preserves_downloaded_docs_and_marks_incomplete() {
         &portal,
         &accounts,
         &[iban.as_str()],
-        Some(iban.as_str()),
         &mut state,
     )
     .await
@@ -1462,6 +1456,7 @@ async fn cross_page_duplicate_same_day_rows_get_distinct_scan_wide_ids() {
     let mut state = Some(PostfachState {
         cookies: vec![("DeviceID".into(), "dev1".into())],
         documents: Vec::new(),
+        sources: Default::default(),
     });
     let res = fetch_with_portal(
         &test_ctx(None),
@@ -1469,7 +1464,6 @@ async fn cross_page_duplicate_same_day_rows_get_distinct_scan_wide_ids() {
         &portal,
         &accounts,
         &[iban.as_str()],
-        Some(iban.as_str()),
         &mut state,
     )
     .await
@@ -1512,12 +1506,7 @@ fn masked_card_number_resolves_to_matching_fints_card_account() {
     );
     // Non-matching card stays unassigned (never falls back to Girokonto).
     assert_eq!(
-        resolve_doc_account(
-            &accounts,
-            TEST_BLZ,
-            Some("1234********9999"),
-            Some(&giro_iban)
-        ),
+        resolve_doc_account(&accounts, TEST_BLZ, Some("1234********9999")),
         ""
     );
     // Ambiguous two cards with identical prefix/suffix stay unassigned.
@@ -1547,7 +1536,6 @@ fn masked_card_number_resolves_to_matching_fints_card_account() {
     let (docs, covered) = extract_documents(
         TEST_BLZ,
         &accounts,
-        Some(&giro_iban),
         b"%PDF-1.4 visa",
         "application/pdf",
         &row_refs,
@@ -1736,4 +1724,846 @@ fn deleting_another_document_leaves_the_remembered_rows() {
     .unwrap();
     v.delete_document(other).unwrap();
     assert_eq!(remembered_rows(&v, login).len(), 3);
+}
+
+#[tokio::test]
+async fn rows_with_byte_identical_pdfs_stay_remembered_until_the_document_is_deleted() {
+    // every file of this portal has the same bytes: one stored document for all rows
+    let portal = many_statements_portal(2);
+    let iban = test_iban();
+    let accounts = [LoginAccount::new(iban.clone(), &iban, TEST_ACCT)];
+    let mut state = Some(PostfachState {
+        cookies: vec![("DeviceID".into(), "dev1".into())],
+        documents: Vec::new(),
+        sources: Default::default(),
+    });
+    let res = fetch_with_portal(
+        &test_ctx(None),
+        TEST_BLZ,
+        &portal,
+        &accounts,
+        &[iban.as_str()],
+        &mut state,
+    )
+    .await
+    .unwrap();
+    let mut state = state.unwrap();
+    assert_eq!(state.documents.len(), 2);
+    assert_eq!(state.sources.len(), 2);
+    // and a second row with the same title and date
+    let first = state.documents[0].clone();
+    let urls = state.sources[&first].clone();
+    state.documents.push(format!("{first}#2"));
+    state.sources.insert(format!("{first}#2"), urls);
+
+    let (_dir, v, login, _) = vault_with_remembered_rows();
+    let db = v.db().unwrap();
+    let stored: Vec<i64> = res
+        .documents
+        .iter()
+        .filter_map(|d| {
+            crate::documents::insert_doc(
+                &db,
+                None,
+                None,
+                "Mitteilung",
+                "kontoauszug",
+                "application/pdf",
+                "m.pdf",
+                b"%PDF-1.4",
+                &d.source_url,
+                "2026-12-01",
+            )
+            .unwrap()
+        })
+        .collect();
+    assert_eq!(stored.len(), 1);
+    let state = SecretJson::from(serde_json::json!({ "postfach": &state }));
+    assert!(forget_missing(&db, login, &state).unwrap().is_none());
+    crate::vault::connections::store_state(&db, login, &state).unwrap();
+    drop(db);
+    v.delete_document(stored[0]).unwrap();
+    assert!(remembered_rows(&v, login).is_empty());
+}
+
+#[tokio::test]
+async fn a_pager_that_stays_on_a_later_page_marks_the_fetch_incomplete() {
+    let row = format!(
+        r##"<tr class="postbox-message-row"><td><input type="checkbox" name="cb" value="t2">
+<a class="postbox-message" href="/d2">Kontoauszug 2/2026 vom 01.12.2026 zu Konto {TEST_ACCT}</a></td></tr>"##
+    );
+    let pager = r#"<div class="pagerbuttons"><div><input type="submit" name="pg" value="1"></div><div class="active"><input type="submit" name="pg" disabled value="2"></div></div>"#;
+    let second = inbox_page("p2", &row, pager);
+    let page = |body: &str| {
+        Ok(Page {
+            body: body.into(),
+            location: None,
+        })
+    };
+    let portal = MockPortal::default();
+    portal.gets.lock().unwrap().push_back(page(&second));
+    portal
+        .posts
+        .lock()
+        .unwrap()
+        .extend([page(&second), page(SAMMEL_SEND)]);
+    let name = format!("Konto_00{TEST_ACCT}-Auszug_2026_0002.pdf");
+    portal.post_bins.lock().unwrap().push_back(Ok(Binary {
+        bytes: build_zip(&[(name.as_bytes(), b"%PDF-1.4", false, true)]),
+        content_type: "application/zip".into(),
+        location: None,
+    }));
+    let res = fetch_statements(&portal, None).await.unwrap();
+    assert!(res.incomplete);
+    assert!(!res.warnings.is_empty());
+    assert_eq!(res.documents.len(), 1, "{:?}", res.warnings);
+    let rewinds = portal
+        .posted
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, f)| f.contains(&("pg".into(), "1".into())))
+        .count();
+    assert_eq!(rewinds, 1);
+}
+
+#[test]
+fn a_statements_fetch_that_loaded_postfach_documents_says_so() {
+    let (_dir, v, login, _) = vault_with_remembered_rows();
+    let hints = |single_account: bool, bytes: &[u8]| {
+        let data = crate::connectors::FetchResult {
+            documents: vec![crate::documents::RemoteDocument {
+                account_ref: String::new(),
+                booking_external_id: None,
+                doc_type: "kontoauszug".into(),
+                title: "DMSSB".into(),
+                mime_type: "application/pdf".into(),
+                file_name: "DMSSB.pdf".into(),
+                bytes: bytes.to_vec(),
+                source_url: broker_documents::content_source_url("spk-postfach", "", bytes),
+                date: "2026-12-01".into(),
+                delivered: String::new(),
+            }],
+            single_account,
+            ..Default::default()
+        };
+        crate::connectors::persist::store_fetch(
+            &v,
+            crate::models::ConnectorKind::FinTsGeneric,
+            login,
+            data,
+        )
+        .unwrap()
+        .hints
+    };
+    assert_eq!(
+        hints(true, b"%PDF a"),
+        ["1 Dokument aus dem Postfach geladen."]
+    );
+    assert_eq!(
+        hints(true, b"%PDF a"),
+        ["1 Dokument geladen, es war schon vorhanden."]
+    );
+    // a regular sync stays quiet about new documents
+    assert!(hints(false, b"%PDF b").is_empty());
+    // nor about documents it already had
+    assert!(hints(false, b"%PDF b").is_empty());
+}
+
+// ------------------------------------------------------------------ chipTAN
+
+const FAKE_PNG: &[u8] = b"\x89PNG\r\n\x1a\nfake-qr";
+
+/// Synthetic chipTAN legitimation page (structure only, all values made up).
+fn chip_tan_page(active: &str) -> Page {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let tabs: String = ["chipTAN QR", "chipTAN optisch", "chipTAN manuell"]
+        .iter()
+        .map(|t| {
+            let class = if *t == active { "active" } else { "" };
+            format!(r##"<a href="#" title="{t}" class="{class}">{t}</a>"##)
+        })
+        .collect();
+    let qr = if active == "chipTAN QR" {
+        format!(
+            r#"<div class="phototan"><button type="button"><img src="data:image/png;base64,{}"></button></div>"#,
+            STANDARD.encode(FAKE_PNG)
+        )
+    } else {
+        String::new()
+    };
+    Page {
+        body: format!(
+            r#"<html><body data-wfid="DEVICE_REGISTRATION">
+<form action="/de/home/login-online-banking/sca-legitimation.html?sp:ac=tan1" method="post">
+  <input type="submit" name="rnd_send" value="Submit" aria-hidden="true">
+  <input type="text" name="rnd_guard" value="0" disabled="disabled">
+  <div class="mkp-tab-navigation">{tabs}</div>
+  <div class="nbf-tan-block">{qr}</div>
+  <ul class="ulist"><li>Bitte die angezeigte TAN eingeben. (Kartennummer ******0000)</li></ul>
+  <p>Sie möchten sich anmelden:</p>
+  <ul><li>Bitte bestätigen Sie den Startcode <strong>11112222</strong> mit der Taste OK.</li></ul>
+  <div class="nbf-tan"><input type="text" class="input format-tan" name="rnd_tan" maxlength="6" required></div>
+  <div class="buttonline"><input type="submit" name="rnd_send" value="Senden"></div>
+  <input type="hidden" name="rnd_flag" value="true">
+</form></body></html>"#
+        ),
+        location: None,
+    }
+}
+
+/// Portal whose login leads over the registration screen to the chipTAN page.
+fn chip_tan_portal(active: &str, after_tan: Option<Page>) -> MockPortal {
+    let registration = r#"<html><body data-wfid="DEVICE_REGISTRATION">
+<form action="/de/home/login-online-banking/geraet-speichern.html?sp:ac=dr1" method="post">
+  <input type="submit" name="s" value="Senden">
+</form></body></html>"#;
+    let page = |body: &str| Page {
+        body: body.into(),
+        location: None,
+    };
+    let portal = MockPortal::default();
+    portal
+        .cookies
+        .lock()
+        .unwrap()
+        .push(("DeviceID".into(), "dev1".into()));
+    portal.gets.lock().unwrap().push_back(Ok(page(NAME_STEP)));
+    portal.posts.lock().unwrap().extend(
+        [page(PIN_STEP), page(registration), chip_tan_page(active)]
+            .into_iter()
+            .chain(after_tan)
+            .map(Ok),
+    );
+    portal
+}
+
+/// Runs a fetch, answering every question with `answer`.
+async fn run_chip_tan(
+    portal: &MockPortal,
+    answer: fn() -> PromptAnswer,
+) -> (CoreResult<PostfachFetchResult>, Vec<Challenge>) {
+    let (prompt, mut rx) = FetchPrompt::channel();
+    let responder = tokio::spawn(async move {
+        let mut asked = Vec::new();
+        while let Some((phase, reply)) = rx.recv().await {
+            match phase {
+                Phase::Challenge(c) => {
+                    asked.push(c);
+                    let _ = reply.send(answer());
+                }
+                Phase::Pending(c) if c.kind == ChallengeKind::Progress => {
+                    asked.push(c);
+                    let _ = reply.send(PromptAnswer::Poll);
+                }
+                other => panic!("expected a challenge, got {other:?}"),
+            }
+        }
+        asked
+    });
+    let mut state = None;
+    let res = fetch_with_portal(
+        &test_ctx(Some(prompt)),
+        TEST_BLZ,
+        portal,
+        &[],
+        &[test_iban().as_str()],
+        &mut state,
+    )
+    .await;
+    (res, responder.await.unwrap())
+}
+
+fn typed_tan() -> PromptAnswer {
+    PromptAnswer::Code(SecretString::new(" 123456 ".into()))
+}
+
+fn tan_posts(portal: &MockPortal) -> Vec<Vec<(String, String)>> {
+    portal
+        .posted
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(path, _)| path.contains("sca-legitimation"))
+        .map(|(_, fields)| fields.clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn chip_tan_qr_is_shown_and_the_typed_tan_submitted_once() {
+    let inbox = Page {
+        body: inbox_page("p1", "", ""),
+        location: None,
+    };
+    let portal = chip_tan_portal("chipTAN QR", Some(inbox));
+    let (res, asked) = run_chip_tan(&portal, typed_tan).await;
+    assert!(!res.unwrap().approval_skipped);
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[0].kind, ChallengeKind::ImageCode);
+    assert_eq!(asked[1].kind, ChallengeKind::Progress);
+    assert_eq!(asked[0].image.as_deref(), Some(FAKE_PNG));
+    assert!(asked[0].message.contains("Startcode 11112222"));
+    assert!(asked[0].message.ends_with("******0000"));
+    assert!(!asked[0].message.contains("Sie möchten"));
+    let field = |k: &str, v: &str| (k.to_string(), v.to_string());
+    assert_eq!(
+        tan_posts(&portal),
+        vec![vec![
+            field("rnd_tan", "123456"),
+            field("rnd_flag", "true"),
+            field("rnd_send", "Senden"),
+        ]]
+    );
+}
+
+#[tokio::test]
+async fn chip_tan_leaves_an_interstitial_after_the_tan() {
+    let page = |body: String| Page {
+        body,
+        location: None,
+    };
+    let interstitial =
+        || page(r#"<body data-wfid="OTHER"><a class="nav-logout"></a></body>"#.into());
+    let portal = chip_tan_portal("chipTAN QR", Some(interstitial()));
+    portal.gets.lock().unwrap().extend([
+        Ok(interstitial()),
+        Ok(interstitial()),
+        Ok(page(inbox_page("p1", "", ""))),
+    ]);
+    let (res, _) = run_chip_tan(&portal, typed_tan).await;
+    assert!(!res.unwrap().approval_skipped);
+    assert_eq!(tan_posts(&portal).len(), 1);
+}
+
+#[tokio::test]
+async fn chip_tan_rejected_or_asked_again_fails_without_retry() {
+    let portal = chip_tan_portal("chipTAN QR", Some(chip_tan_page("chipTAN QR")));
+    let (res, asked) = run_chip_tan(&portal, typed_tan).await;
+    let err = res.unwrap_err();
+    assert!(matches!(err, CoreError::Authentication { .. }), "{err:?}");
+    assert_eq!(asked.len(), 1);
+    assert_eq!(tan_posts(&portal).len(), 1);
+}
+
+#[tokio::test]
+async fn chip_tan_manual_asks_for_a_code_and_optical_is_refused() {
+    let inbox = Page {
+        body: inbox_page("p1", "", ""),
+        location: None,
+    };
+    let portal = chip_tan_portal("chipTAN manuell", Some(inbox));
+    let (res, asked) = run_chip_tan(&portal, typed_tan).await;
+    res.unwrap();
+    assert_eq!(asked[0].kind, ChallengeKind::Code);
+    assert!(asked[0].image.is_none());
+    assert!(asked[0].message.contains("Startcode 11112222"));
+
+    let portal = chip_tan_portal("chipTAN optisch", None);
+    let (res, asked) = run_chip_tan(&portal, typed_tan).await;
+    let err = res.unwrap_err();
+    assert!(matches!(err, CoreError::Authentication { .. }), "{err:?}");
+    assert!(asked.is_empty());
+    assert!(tan_posts(&portal).is_empty());
+}
+
+#[tokio::test]
+async fn chip_tan_is_left_out_when_skipped_or_in_a_quiet_sync() {
+    let portal = chip_tan_portal("chipTAN QR", None);
+    let (res, _) = run_chip_tan(&portal, || PromptAnswer::Skip).await;
+    assert!(res.unwrap().approval_skipped);
+    assert!(tan_posts(&portal).is_empty());
+
+    // quiet sync with a stale trust cookie: no question, cookie dropped
+    let portal = chip_tan_portal("chipTAN QR", None);
+    // without the registration screen, which a quiet sync never submits
+    portal.posts.lock().unwrap().remove(1);
+    let mut state = Some(PostfachState {
+        cookies: vec![("DeviceID".into(), "stale".into())],
+        documents: Vec::new(),
+        sources: Default::default(),
+    });
+    let res = fetch_with_portal(
+        &test_ctx(None),
+        TEST_BLZ,
+        &portal,
+        &[],
+        &[test_iban().as_str()],
+        &mut state,
+    )
+    .await
+    .unwrap();
+    assert!(res.approval_skipped);
+    assert!(state.unwrap().cookies.is_empty());
+    assert!(tan_posts(&portal).is_empty());
+}
+
+/// Trusted login straight into a one-page inbox with `n` statements, and the
+/// Sammeldownload answers for the batches they are split into.
+fn many_statements_portal(n: usize) -> MockPortal {
+    many_statements_portal_without(n, &[])
+}
+
+/// Like [`many_statements_portal`], but the archives lack the PDFs of the rows in `absent`.
+fn many_statements_portal_without(n: usize, absent: &[usize]) -> MockPortal {
+    let rows: String = (1..=n)
+        .map(|i| {
+            format!(
+                r##"<tr class="postbox-message-row"><td><input type="checkbox" name="cb" value="t{i}">
+<a class="postbox-message" href="/d{i}">Kontoauszug {i}/2026 vom 01.12.2026 zu Konto {TEST_ACCT}</a></td></tr>"##
+            )
+        })
+        .collect();
+    let page = |body: String| {
+        Ok(Page {
+            body,
+            location: None,
+        })
+    };
+    let portal = MockPortal::default();
+    portal
+        .gets
+        .lock()
+        .unwrap()
+        .push_back(page(inbox_page("p1", &rows, "")));
+    for (batch, chunk) in (1..=n).collect::<Vec<_>>().chunks(10).enumerate() {
+        if batch > 0 {
+            portal
+                .gets
+                .lock()
+                .unwrap()
+                .push_back(page(inbox_page("p1", &rows, "")));
+        }
+        portal
+            .posts
+            .lock()
+            .unwrap()
+            .push_back(page(SAMMEL_SEND.into()));
+        let names: Vec<String> = chunk
+            .iter()
+            .filter(|i| !absent.contains(i))
+            .map(|i| format!("Konto_00{TEST_ACCT}-Auszug_2026_{i:04}.pdf"))
+            .collect();
+        let files: Vec<_> = names
+            .iter()
+            .map(|n| (n.as_bytes(), &b"%PDF-1.4"[..], false, true))
+            .collect();
+        portal.post_bins.lock().unwrap().push_back(Ok(Binary {
+            bytes: build_zip(&files),
+            content_type: "application/zip".into(),
+            location: None,
+        }));
+    }
+    portal
+}
+
+async fn fetch_statements(
+    portal: &MockPortal,
+    prompt: Option<FetchPrompt>,
+) -> CoreResult<PostfachFetchResult> {
+    let iban = test_iban();
+    let accounts = [LoginAccount::new(iban.clone(), &iban, TEST_ACCT)];
+    let mut state = Some(PostfachState {
+        cookies: vec![("DeviceID".into(), "dev1".into())],
+        documents: Vec::new(),
+        sources: Default::default(),
+    });
+    fetch_with_portal(
+        &test_ctx(prompt),
+        TEST_BLZ,
+        portal,
+        &accounts,
+        &[iban.as_str()],
+        &mut state,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn downloads_report_document_x_of_y_and_can_be_skipped() {
+    for skip_at in [None, Some(2)] {
+        let portal = many_statements_portal(23);
+        let (prompt, mut rx) = FetchPrompt::channel();
+        let responder = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            while let Some((Phase::Pending(c), reply)) = rx.recv().await {
+                let skip = skip_at == Some(seen.len());
+                seen.push(c.message);
+                let _ = reply.send(if skip {
+                    PromptAnswer::Skip
+                } else {
+                    PromptAnswer::Poll
+                });
+            }
+            seen
+        });
+        let res = fetch_statements(&portal, Some(prompt)).await.unwrap();
+        let seen = responder.await.unwrap();
+        let counts: &[&str] = match skip_at {
+            None => &["Postfach", "0 von 23", "10 von 23", "20 von 23"],
+            Some(_) => &["Postfach", "0 von 23", "10 von 23"],
+        };
+        assert_eq!(seen.len(), counts.len(), "{seen:?}");
+        for (message, count) in seen.iter().zip(counts) {
+            assert!(message.contains(count), "{message}");
+        }
+        let loaded = if skip_at.is_some() { 10 } else { 23 };
+        assert_eq!(res.documents.len(), loaded, "{:?}", res.warnings);
+        assert_eq!(res.incomplete, skip_at.is_some());
+    }
+}
+
+#[tokio::test]
+async fn progress_counts_only_the_rows_a_pdf_came_for() {
+    let portal = many_statements_portal_without(23, &[3, 4]);
+    let (prompt, mut rx) = FetchPrompt::channel();
+    let responder = tokio::spawn(async move {
+        let mut seen = Vec::new();
+        while let Some((Phase::Pending(c), reply)) = rx.recv().await {
+            seen.push(c.message);
+            let _ = reply.send(PromptAnswer::Poll);
+        }
+        seen
+    });
+    let res = fetch_statements(&portal, Some(prompt)).await.unwrap();
+    let seen = responder.await.unwrap();
+    assert_eq!(seen.len(), 4, "{seen:?}");
+    for (message, count) in seen[1..].iter().zip(["0 von 23", "8 von 23", "18 von 23"]) {
+        assert!(message.starts_with(count), "{seen:?}");
+    }
+    assert_eq!(res.documents.len(), 21, "{:?}", res.warnings);
+    assert!(res.incomplete);
+}
+
+#[tokio::test]
+async fn a_quiet_sync_downloads_without_progress_questions() {
+    let portal = many_statements_portal(12);
+    let res = fetch_statements(&portal, None).await.unwrap();
+    assert_eq!(res.documents.len(), 12, "{:?}", res.warnings);
+    assert!(!res.incomplete);
+}
+
+#[tokio::test]
+async fn an_empty_mailbox_says_that_there_is_nothing_new() {
+    let portal = many_statements_portal(0);
+    let res = fetch_statements(&portal, None).await.unwrap();
+    assert!(res.documents.is_empty());
+    assert_eq!(res.hints.len(), 1, "{:?}", res.warnings);
+}
+
+#[tokio::test]
+async fn a_cancel_at_the_progress_step_ends_the_fetch() {
+    let portal = many_statements_portal(12);
+    let (prompt, rx) = FetchPrompt::channel();
+    drop(rx);
+    let res = fetch_statements(&portal, Some(prompt)).await;
+    assert!(res.is_err(), "{res:?}");
+    assert!(
+        portal
+            .posted
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(p, _)| p.contains("logout"))
+    );
+}
+
+#[tokio::test]
+async fn progress_counts_all_pages_before_the_first_download() {
+    let row = |i: u32| {
+        format!(
+            r##"<tr class="postbox-message-row"><td><input type="checkbox" name="cb" value="t{i}">
+<a class="postbox-message" href="/d{i}">Kontoauszug {i}/2026 vom 01.12.2026 zu Konto {TEST_ACCT}</a></td></tr>"##
+        )
+    };
+    let pager = |active: u32| {
+        let button = |n: u32| {
+            let (class, disabled) = if n == active {
+                ("active", "disabled")
+            } else {
+                ("", "")
+            };
+            format!(
+                r#"<div class="{class}"><input type="submit" name="pg" {disabled} value="{n}"></div>"#
+            )
+        };
+        format!(
+            r#"<div class="pagerbuttons">{}{}</div>"#,
+            button(1),
+            button(2)
+        )
+    };
+    let page = |body: &str| {
+        Ok(Page {
+            body: body.into(),
+            location: None,
+        })
+    };
+    let first = inbox_page("p1", &row(1), &pager(1));
+    let second = inbox_page("p2", &row(2), &pager(2));
+    let portal = MockPortal::default();
+    portal
+        .gets
+        .lock()
+        .unwrap()
+        .extend([page(&first), page(&first), page(&first)]);
+    portal.posts.lock().unwrap().extend([
+        page(&second),
+        page(SAMMEL_SEND),
+        page(&second),
+        page(SAMMEL_SEND),
+    ]);
+    for i in 1..=2 {
+        let name = format!("Konto_00{TEST_ACCT}-Auszug_2026_000{i}.pdf");
+        portal.post_bins.lock().unwrap().push_back(Ok(Binary {
+            bytes: build_zip(&[(name.as_bytes(), b"%PDF-1.4", false, true)]),
+            content_type: "application/zip".into(),
+            location: None,
+        }));
+    }
+    let (prompt, mut rx) = FetchPrompt::channel();
+    let responder = tokio::spawn(async move {
+        let mut seen = Vec::new();
+        while let Some((Phase::Pending(c), reply)) = rx.recv().await {
+            seen.push(c.message);
+            let _ = reply.send(PromptAnswer::Poll);
+        }
+        seen
+    });
+    let res = fetch_statements(&portal, Some(prompt)).await.unwrap();
+    let seen = responder.await.unwrap();
+    assert_eq!(seen.len(), 3, "{seen:?}");
+    assert!(
+        seen[1].contains("0 von 2") && seen[2].contains("1 von 2"),
+        "{seen:?}"
+    );
+    assert_eq!(res.documents.len(), 2, "{:?}", res.warnings);
+    assert!(!res.incomplete, "{:?}", res.warnings);
+}
+
+#[test]
+fn a_full_scan_of_long_pages_keeps_its_first_row() {
+    let mut state = PostfachState::default();
+    for n in 0..MAX_PAGES * 100 {
+        state.insert_doc(format!("row-{n}"), Vec::new());
+    }
+    assert!(state.contains_doc("row-0"));
+}
+
+#[test]
+fn a_row_naming_no_account_takes_the_one_in_the_file_name() {
+    // #4112: two accounts in the login; the row names none, the file name one of them
+    let other_iban = german_iban(TEST_BLZ, OTHER_ACCT).unwrap();
+    let accounts = [
+        LoginAccount::new(test_iban(), &test_iban(), TEST_ACCT),
+        LoginAccount::new(other_iban.clone(), &other_iban, OTHER_ACCT),
+    ];
+    let row = |id: &str, title: &str| InboxRow {
+        id: id.into(),
+        title: title.into(),
+        date: "2026-12-01".into(),
+        account_number: None,
+        checkbox_name: "cb".into(),
+        checkbox_value: id.into(),
+    };
+    let named = row("r1", "Zinsabrechnung November 2026");
+    let foreign = row("r2", "Entgeltinformation November 2026");
+    let plain = row("r3", "Kundeninformation November 2026");
+    let zip = build_zip(&[
+        (
+            format!("Zinsabrechnung_November_2026_Konto_{TEST_ACCT}.pdf").as_bytes(),
+            b"%PDF-1.4 zins",
+            false,
+            true,
+        ),
+        (
+            b"Entgeltinformation_November_2026_Konto_7777777777.pdf",
+            b"%PDF-1.4 entgelt",
+            false,
+            true,
+        ),
+        (
+            b"Kundeninformation_November_2026.pdf",
+            b"%PDF-1.4 info",
+            false,
+            true,
+        ),
+    ]);
+    let (docs, _) = extract_documents(
+        TEST_BLZ,
+        &accounts,
+        &zip,
+        "application/zip",
+        &[&named, &foreign, &plain],
+    )
+    .unwrap();
+    let by_title = |t: &str| {
+        docs.iter()
+            .find(|d| d.title == t)
+            .map(|d| d.account_ref.as_str())
+    };
+    // one match: that account
+    assert_eq!(
+        by_title("Zinsabrechnung November 2026"),
+        Some(test_iban().as_str())
+    );
+    // a number of no account of the login, or none at all: no account
+    assert_eq!(by_title("Entgeltinformation November 2026"), Some(""));
+    assert_eq!(by_title("Kundeninformation November 2026"), Some(""));
+}
+
+#[tokio::test]
+async fn a_bundle_with_a_file_of_another_account_is_fetched_again_for_it() {
+    // #4112: a row naming no account whose bundle holds one file per account; only A is
+    // fetched, so B's file is dropped and the row must not count as fully fetched
+    let title = "Ihre Unterlagen zur Kontoeröffnung vom 01.12.2025";
+    let row = format!(
+        r##"<tr class="postbox-message-row"><td><input type="checkbox" name="cb" value="t1">
+<a class="postbox-message" href="/d1">{title}</a></td></tr>"##
+    );
+    let inbox = inbox_page("p1", &row, "");
+    let page = |body: &str| {
+        Ok(Page {
+            body: body.into(),
+            location: None,
+        })
+    };
+    let portal = MockPortal::default();
+    portal.gets.lock().unwrap().push_back(page(&inbox));
+    portal.posts.lock().unwrap().push_back(page(SAMMEL_SEND));
+    let file =
+        |acct: &str| format!("Ihre_Unterlagen_zur_Kontoeroeffnung_vom_01_12_2025_Konto_{acct}.pdf");
+    portal.post_bins.lock().unwrap().push_back(Ok(Binary {
+        bytes: build_zip(&[
+            (file(TEST_ACCT).as_bytes(), b"%PDF-1.4 a", false, true),
+            (file(OTHER_ACCT).as_bytes(), b"%PDF-1.4 b", false, true),
+        ]),
+        content_type: "application/zip".into(),
+        location: None,
+    }));
+    let iban = test_iban();
+    let other = german_iban(TEST_BLZ, OTHER_ACCT).unwrap();
+    let accounts = [
+        LoginAccount::new(iban.clone(), &iban, TEST_ACCT),
+        LoginAccount::new(other.clone(), &other, OTHER_ACCT),
+    ];
+    let mut state = Some(PostfachState {
+        cookies: vec![("DeviceID".into(), "dev1".into())],
+        documents: Vec::new(),
+        sources: Default::default(),
+    });
+    let res = fetch_with_portal(
+        &test_ctx(None),
+        TEST_BLZ,
+        &portal,
+        &accounts,
+        &[iban.as_str()],
+        &mut state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(res.documents.len(), 1, "{:?}", res.warnings);
+    assert_eq!(res.documents[0].account_ref, iban);
+
+    // A's file is stored, B's is not: the row is forgotten, so fetching B asks for it again
+    let (_dir, v, login, _) = vault_with_remembered_rows();
+    let db = v.db().unwrap();
+    crate::documents::insert_doc(
+        &db,
+        None,
+        None,
+        title,
+        "postbox",
+        "application/pdf",
+        "a.pdf",
+        b"%PDF-1.4 a",
+        &res.documents[0].source_url,
+        "2025-12-01",
+    )
+    .unwrap();
+    let state = SecretJson::from(serde_json::json!({ "postfach": state.unwrap() }));
+    let kept = forget_missing(&db, login, &state)
+        .unwrap()
+        .expect("the row is forgotten");
+    assert!(kept.with_value(|s| {
+        !s["postfach"]["documents"].as_array().is_some_and(|d| {
+            d.iter()
+                .any(|id| id.as_str().is_some_and(|id| id.starts_with(title)))
+        })
+    }));
+}
+
+#[tokio::test]
+async fn a_row_with_only_files_of_another_account_is_fetched_again_for_it() {
+    // every file of the row belongs to B while only A is fetched: the row must not stay known
+    let title = "Ihre Unterlagen zur Kontoeröffnung vom 01.12.2025";
+    let row = format!(
+        r##"<tr class="postbox-message-row"><td><input type="checkbox" name="cb" value="t1">
+<a class="postbox-message" href="/d1">{title}</a></td></tr>"##
+    );
+    let inbox = inbox_page("p1", &row, "");
+    let page = |body: &str| {
+        Ok(Page {
+            body: body.into(),
+            location: None,
+        })
+    };
+    let portal = MockPortal::default();
+    portal.gets.lock().unwrap().push_back(page(&inbox));
+    portal.posts.lock().unwrap().push_back(page(SAMMEL_SEND));
+    let file =
+        |acct: &str| format!("Ihre_Unterlagen_zur_Kontoeroeffnung_vom_01_12_2025_Konto_{acct}.pdf");
+    portal.post_bins.lock().unwrap().push_back(Ok(Binary {
+        bytes: build_zip(&[(file(OTHER_ACCT).as_bytes(), b"%PDF-1.4 b", false, true)]),
+        content_type: "application/zip".into(),
+        location: None,
+    }));
+    let iban = test_iban();
+    let other = german_iban(TEST_BLZ, OTHER_ACCT).unwrap();
+    let accounts = [
+        LoginAccount::new(iban.clone(), &iban, TEST_ACCT),
+        LoginAccount::new(other.clone(), &other, OTHER_ACCT),
+    ];
+    let mut state = Some(PostfachState {
+        cookies: vec![("DeviceID".into(), "dev1".into())],
+        documents: Vec::new(),
+        sources: Default::default(),
+    });
+    let res = fetch_with_portal(
+        &test_ctx(None),
+        TEST_BLZ,
+        &portal,
+        &accounts,
+        &[iban.as_str()],
+        &mut state,
+    )
+    .await
+    .unwrap();
+    assert!(res.documents.is_empty(), "{:?}", res.warnings);
+
+    let (_dir, v, login, _) = vault_with_remembered_rows();
+    let db = v.db().unwrap();
+    // the file of another row with the same title and date is stored
+    crate::documents::insert_doc(
+        &db,
+        None,
+        None,
+        title,
+        "postbox",
+        "application/pdf",
+        "a.pdf",
+        b"%PDF-1.4 a",
+        &broker_documents::content_source_url("spk-postfach", "", b"%PDF-1.4 a"),
+        "2025-12-01",
+    )
+    .unwrap();
+    let state = SecretJson::from(serde_json::json!({ "postfach": state.unwrap() }));
+    let kept = forget_missing(&db, login, &state)
+        .unwrap()
+        .expect("the row is forgotten");
+    assert!(kept.with_value(|s| {
+        !s["postfach"]["documents"].as_array().is_some_and(|d| {
+            d.iter()
+                .any(|id| id.as_str().is_some_and(|id| id.starts_with(title)))
+        })
+    }));
 }

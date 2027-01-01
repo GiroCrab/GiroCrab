@@ -252,6 +252,7 @@ struct UnionInvestmentWebSheet: View {
                 progress = String(localized: "Depot und Positionen abrufen …")
                 let snapshot = try await run("return await window.__gcUnion.collect();")
                 let summary = try await pin.run { try $0.importUnioninvestmentSnapshot(connectionId: connectionId, snapshotJson: snapshot) }
+                model.webLoginImportedInSyncRun(connection, summary)
                 var downloaded = 0
                 var failed = 0
                 if includeDocuments && documentsOn {

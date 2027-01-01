@@ -59,7 +59,6 @@ class AppViewModelRuleTest {
         override val accountNames: List<String> get() = emptyList()
         override fun writeBackup(destPath: String, password: String) = Unit
 
-        override fun restoreBackup(backupPath: String, password: String) = Unit
         override fun createOfflineAccount(name: String, kind: String, currency: String, openingCents: Long) = 0L
         override fun beginTransfer(request: TransferRequest, secret: String, demo: Boolean): TransferRun =
             throw UnsupportedOperationException("Überweisungen laufen hier nicht über den Kern")
@@ -86,7 +85,6 @@ class AppViewModelRuleTest {
 
         override fun beginAccountSync(accountId: Long, secret: String, demo: Boolean): SyncRun =
             throw UnsupportedOperationException("Konto-Abruf läuft hier nicht über den Kern")
-
 
         override fun checkpoint() = Unit
 
@@ -184,6 +182,18 @@ class AppViewModelRuleTest {
             tagIds: List<Long>,
             untaggedOnly: Boolean,
         ): List<CoreCategory> = notWired()
+
+        override fun uncategorizedFilteredAmount(
+            dateFrom: String?,
+            dateTo: String?,
+            accountIds: List<Long>,
+            checked: Boolean?,
+            direction: CoreBookingDirection,
+            amountMinCents: Long?,
+            amountMaxCents: Long?,
+            tagIds: List<Long>,
+            untaggedOnly: Boolean,
+        ): Long = notWired()
 
         override fun setCategoryBudget(categoryId: Long, budgetCents: Long?) = notWired()
 

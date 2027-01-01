@@ -35,6 +35,8 @@ function world() {
         reloadAll: () => w.reloads++, changed() {}, reloadStandingOrders() {}, pollTimer: { stop() {} },
         newTransferDraft: id => ({ account_id: id, name: "", pin: "" }), newStandingDraft: () => ({ name: "", pin: "" }),
         newBatchDraft: id => ({ account_id: id, pin: "" }), batchRow: () => ({ name: "" }), setBatchRows: r => { w.rows = r; }, copyDraft: d => ({ ...d }),
+        accountsByID: { 1: { id: 1, connector: "FinTsGeneric" } }, untick: (f, hint) => w.unticked.push([f.file_name, String(hint)]), unticked: [],
+        unclearHint: d => "unklar " + d, submittedHint: d => "eingereicht " + d, unclearText: "Ob die Bank den Einzug angenommen hat, ist unklar.",
         isUnlocked: true, vaultGeneration: 1, plannedVersion: 0, toast: "", error: "", transferError: "",
         waitingOrder: null, orderEnding: false, unclearOrder: null, noticeToldAt: 0, transferCancelNotice: null,
         activeTransfer: null, activeChallenge: null, payeeCheck: null, transferBusy: false, transferInstantDeclined: null, transferUnknown: null,
@@ -88,7 +90,7 @@ const kinds = {
         shown: w => w.showStandingSheet, filled: w => w.standingDraft.name === "Anna", pin: w => w.standingDraft.pin
     },
     "Lastschrift": {
-        fill: w => { w.collectionFiles = [{}]; w.debitRun = { pin: "123", remaining: [{}] }; w.showCollectionSheet = true; },
+        fill: w => { w.collectionFiles = [{ file_name: "a.xml" }]; w.debitRun = { pin: "123", due: "2027-02-01", remaining: w.collectionFiles.slice() }; w.showCollectionSheet = true; },
         go: (w, s) => { w.showCollectionSheet = false; w.runPaymentSession(s, { id: 9 }, "debit"); },
         shown: w => w.showCollectionSheet, filled: w => w.collectionFiles.length > 0, pin: w => w.debitRun === null ? "" : w.debitRun.pin
     }
@@ -157,8 +159,8 @@ for (const [name, k] of Object.entries(kinds)) {
             w.unlock();
             assert.equal(w.transferCancelShown, true);
             assert.equal(k.filled(w), false);
-            assert.equal(w.transferCancelNotice.session, null, "the session went with the vault");
-            assert.match(w.transferCancelMessage(w.transferCancelNotice), /Online-Banking Ihrer Bank/);
+            assert.deepEqual([w.transferCancelNotice.session, w.transferCancelNotice.order], [null, null], "the session went with the vault");
+            assert.match(w.transferCancelMessage(w.transferCancelNotice), k === kinds["Lastschrift"] ? /Einzug konnte nicht abgebrochen/ : /Online-Banking Ihrer Bank/);
         }
     });
 
@@ -255,8 +257,40 @@ test("the notice names the reference of an unclear transfer, whichever answer co
     }
 });
 
+test("only an order at bunq can be asked about again, and only then the notice names bunq", () => {
+    for (const [name, k] of Object.entries(kinds)) for (const connector of ["Bunq", "FinTsGeneric"]) {
+        const w = world();
+        w.accountsByID[1].connector = connector;
+        const session = approve(w, k);
+        w.cancelTransfer();
+        w.answer("session_cancel", { outcome: UNKNOWN });
+        const bunq = connector === "Bunq" && name === "Überweisung", text = w.transferCancelMessage(w.transferCancelNotice);
+        assert.equal(w.transferCancelNotice.session, bunq ? session : null, name);
+        assert.equal(/bunq/.test(text), bunq, name);
+        // the core stored it as a booking, also where its reference does not come
+        assert.equal(/Status unklar/.test(text), !bunq && k.booking === true, name);
+    }
+});
+
+test("a collection: its own words, its mandates not ticked, and what became of the files after it", () => {
+    for (const [outcome, hint, head] of [[UNKNOWN, "unklar 2027-02-01", /^Ob die Bank den Einzug/], [EXECUTED, "eingereicht 2027-02-01", /^Der Einzug konnte nicht abgebrochen/]]) for (const more of [false, true]) {
+        const w = world(), k = kinds["Lastschrift"];
+        const fill = k.fill;
+        approve(w, { ...k, fill: x => { fill(x); if (more) x.debitRun.remaining.push({ file_name: "b.xml" }); } });
+        w.cancelTransfer();
+        w.answer("session_cancel", { outcome });
+        const text = w.transferCancelMessage(w.transferCancelNotice);
+        assert.match(text, head);
+        assert.doesNotMatch(text, /Überweisung|bunq/);
+        assert.equal(/übrigen Dateien dieses Einzugs wurden nicht gesendet/.test(text), more);
+        assert.deepEqual(w.unticked, [["a.xml", hint]]);
+        assert.equal(w.error !== "", outcome === UNKNOWN, "the page warns as long as it is unclear");
+    }
+});
+
 test("checking again blocks until the answer", () => {
     const w = world();
+    w.accountsByID[1].connector = "Bunq";
     approve(w, kinds["Überweisung"]);
     w.cancelTransfer();
     w.answer("session_cancel", { outcome: { CancellationPending: { reason: "" } } });

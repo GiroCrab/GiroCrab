@@ -9,12 +9,69 @@ extension AppModel {
     static let tagPalette = ["#2E86DE", "#27AE60", "#E67E22", "#8E44AD", "#C0392B", "#16A085", "#D4AC0D", "#7F8C8D"]
 
     /// The tag list with booking counts: one indexed aggregate, cheap enough for the main thread.
+    /// Every write of tags calls it, so the sums in the sidebar are read again.
     func reloadTags() {
+        tagsRevision &+= 1
         guard let vault else { tags = []; return }
         runCore { tags = try vault.listTags() }
-        // a deleted or merged tag leaves the list filter
-        let live = tagFilter.tagIDs.intersection(tags.map(\.id))
-        if live != tagFilter.tagIDs { tagFilter.tagIDs = live }
+        // a deleted or merged tag leaves the list filters, first those that the next selection brings back
+        let live = Set(tags.map(\.id))
+        parkedAccountFilters.tags = parkedAccountFilters.tags.only(live)
+        globalCategoryFilters.tags = globalCategoryFilters.tags.only(live)
+        if let left = merchantFocusReturn?.tags { merchantFocusReturn?.tags = left.only(live) }
+        if tagFilter != tagFilter.only(live) { tagFilter = tagFilter.only(live) }
+        // and the sidebar's selection
+        if case .tag(let id) = sidebarSelection, !live.contains(id) {
+            showAllAccountsBeforeReload()  // should the reload below fail
+            sidebarSelection = .allAccounts
+        }
+    }
+
+    // MARK: - Tags in the sidebar
+
+    /// nil: the sidebar shows no tag.
+    var tagSumsRequest: TagSumsRequest? {
+        guard isUnlocked, !tags.isEmpty, !tagsCollapsed, showsInSidebar(.tags) else { return nil }
+        let query = tagSumsQuery
+        let filter = BookingFilter(
+            accountIds: query.filter.accounts, categoryId: nil, includeSubcategories: true, uncategorizedOnly: false,
+            search: nil, dateFrom: query.from, dateTo: query.to, limit: 0, offset: 0, scope: scope,
+            merchantKey: nil, direction: query.filter.direction, checked: query.filter.checked, wholeDays: false,
+            amountMinCents: query.filter.amount.minCents, amountMaxCents: query.filter.amount.maxCents)
+        return TagSumsRequest(filter: filter, tagsRevision: tagsRevision, revision: refundRevision, vaultRevision: vaultRevision,
+                              totalsVersion: totalsVersion)
+    }
+
+    /// Reads the sums off the main thread (one pass over the bookings); the old ones stay until then.
+    func loadTagSums() async {
+        guard let request = tagSumsRequest, request != tagSumsLoaded else { return }
+        await loadTagSums(request)
+    }
+
+    func loadTagSums(_ request: TagSumsRequest) async {
+        let read: [TagTotal]?
+        do { read = try await vaultOffMain { try $0.tagTotals(filter: request.filter) } } catch {
+            // no sums instead of the ones of other filters
+            if !Task.isCancelled, request == tagSumsRequest { (tagSums, tagSumsLoaded) = ([:], nil) }
+            return
+        }
+        guard let rows = read, !Task.isCancelled, request == tagSumsRequest else { return }
+        tagSumsLoaded = request
+        let sums = Dictionary(rows.compactMap { row in row.tagId.map { ($0, row) } }, uniquingKeysWith: { a, _ in a })
+        if sums != tagSums { tagSums = sums }
+        let currency = sumCurrency(forAccounts: request.filter.accountIds)
+        if currency != tagSumsCurrency { tagSumsCurrency = currency }
+    }
+
+    var isTagSelected: Bool { if case .tag = sidebarSelection { true } else { false } }
+
+    /// The list of a tag holds other bookings after the tags of one changed. What stays of a multiple selection stays
+    /// selected; a single booking that lost the tag stays in the inspector, where the next tag may follow.
+    private func reloadListOfTag() {
+        guard isTagSelected else { return }
+        // whether it leaves the list depends on every filter, for a split booking part by part
+        if !isMultiSelection, let b = selectedBooking { keepSticky(b) }
+        if selectionLoadTask != nil { startSelectionLoad() } else { reloadScopeBookings() }
     }
 
     // MARK: - Tag filter of the booking list (#228, part 3)
@@ -68,12 +125,16 @@ extension AppModel {
     }
 
     /// Bookings and sum per tag (`tagID` nil = untagged) for the list's current filter without its
-    /// tag choice: what ticking each tag would show. An aggregate over the whole filter (~80 ms on
+    /// tag choice: what ticking each tag would show, in the list of a tag among its bookings. An aggregate over the whole filter (~80 ms on
     /// 31k bookings), so off the main thread; nil when the vault is locked or was swapped.
-    func loadTagTotals() async -> [Int64?: TagTotal]? {
+    func loadTagTotals() async -> [Int64?: TagChoiceTotal]? {
         let filter = currentFilter
-        guard let rows = try? await vaultOffMain({ try $0.tagTotals(filter: filter) }) else { return nil }
-        return Dictionary(rows.map { ($0.tagId, $0) }, uniquingKeysWith: { a, _ in a })
+        let listed = sumCurrency(forAccounts: filter.accountIds), lead = tagSumCurrency(filter)
+        let within: Int64? = if case .tag(let id) = sidebarSelection { id } else { nil }
+        guard let rows = try? await vaultOffMain({ vault in
+            try within.map { try vault.tagTotalsWithin(filter: filter, tagId: $0) } ?? vault.tagTotals(filter: filter)
+        }) else { return nil }
+        return Dictionary(rows.map { ($0.tagId, TagChoiceTotal($0, listed: listed, lead: lead)) }, uniquingKeysWith: { a, _ in a })
     }
 
     /// „Tags verwalten“: the tag's bookings per account, most first (off the main thread).
@@ -86,12 +147,19 @@ extension AppModel {
     func showBookings(ofTag tagID: Int64, account accountID: Int64) {
         // (leaving a merchant list restores its filters, so that goes first)
         if merchantFocus != nil { leaveMerchantFocus() }
-        // filters before the selection: their reloads still run on the old one
-        tagFilter = BookingTagFilter(tagIDs: [tagID])
-        statusFilter = .all
-        directionFilter = .all
-        if !searchText.isEmpty { searchText = "" }
+        leaveOpenedGroups(of: .account(accountID))
+        let filter = {
+            self.tagFilter = BookingTagFilter(tagIDs: [tagID])
+            self.statusFilter = .all
+            self.directionFilter = .all
+            if !self.searchText.isEmpty { self.searchText = "" }
+        }
+        // filters before the selection: their reloads still run on the old one. Categories and tags have filters of
+        // their own, which would keep these; the account gets its own back when they are left.
+        let hasOwnFilters = Self.isCategoryView(sidebarSelection)
+        if !hasOwnFilters { filter() }
         interactiveSidebarSelection = .account(accountID)
+        if hasOwnFilters { filter() }
         if period != .all { interactivePeriod = .all }
         showTagManager = false
     }
@@ -151,12 +219,11 @@ extension AppModel {
 
     /// Tags that some or all of `bookings` carry, in tag list order.
     func tagUsage(of bookings: [Booking]) -> [(tag: BookingTag, all: Bool)] {
-        var count: [Int64: Int] = [:]
         var byID: [Int64: BookingTag] = [:]
-        for b in bookings { for t in b.tags { count[t.id, default: 0] += 1; byID[t.id] = t } }
+        for b in bookings { for t in b.tags { byID[t.id] = t } }
         return byID.values
             .sorted { tagRank($0) < tagRank($1) }
-            .map { ($0, count[$0.id] == bookings.count) }
+            .map { ($0, Self.carriesTag($0.id, bookings)) }
     }
 
     /// Adds the tag named `name` (created if new) to `bookings`. The core creates a new tag only
@@ -178,10 +245,20 @@ extension AppModel {
         changeTag(tagID, on: bookingIDs, adding: false)
     }
 
-    /// Context menu: removes the tag when every booking carries it, otherwise adds it to the rest.
+    /// Whether every one of `bookings` that can take a tag carries this one. A split booking's tags are
+    /// on its parts (#2773): it counts only when nothing but split bookings is there.
+    static func carriesTag(_ tagID: Int64, _ bookings: [Booking]) -> Bool {
+        let onlySplit = bookings.allSatisfy { $0.splitCount > 0 }
+        for b in bookings where onlySplit || b.splitCount == 0 {
+            guard b.tags.contains(where: { $0.id == tagID }) else { return false }
+        }
+        return !bookings.isEmpty
+    }
+
+    /// Context menu: removes the tag when `carriesTag`, otherwise adds it to the rest. Split bookings
+    /// stay in the request: the core leaves them out and the toast says so.
     func toggleTag(_ tagID: Int64, on bookings: [Booking]) {
-        let all = !bookings.isEmpty && bookings.allSatisfy { $0.tags.contains { $0.id == tagID } }
-        changeTag(tagID, on: bookings.map(\.id), adding: !all)
+        changeTag(tagID, on: bookings.map(\.id), adding: !Self.carriesTag(tagID, bookings))
     }
 
     /// Select the booking and put the cursor into the tag field of its inspector card
@@ -226,6 +303,7 @@ extension AppModel {
         // a tag the change created is in the list before the rows show it
         reloadTags()
         showTag(tagID, on: Set(changed), adding: adding)
+        reloadListOfTag()
         if let um = windowUndoManager {
             um.registerUndo(withTarget: self) { m in m.changeTag(tagID, on: changed, adding: !adding) }
             um.setActionName(adding ? String(localized: "Tag hinzufügen") : String(localized: "Tag entfernen"))
@@ -293,6 +371,7 @@ extension AppModel {
         }
         showPartTags(tagIDs, part: uuid, of: bookingID)
         reloadTags()
+        reloadListOfTag()
         if let um = windowUndoManager {
             um.registerUndo(withTarget: self) { m in m.changePartTag(tagID, part: uuid, of: bookingID, adding: !adding) }
             um.setActionName(adding ? String(localized: "Tag hinzufügen") : String(localized: "Tag entfernen"))
@@ -346,8 +425,10 @@ extension AppModel {
         return .rename(name)
     }
 
-    /// Tags without bookings („Ungenutzte entfernen“).
-    var unusedTags: [GiroCrabCore.Tag] { tags.filter { $0.bookingCount == 0 } }
+    /// Tags without bookings that no rule adds („Ungenutzte entfernen“, #4049).
+    var unusedTags: [GiroCrabCore.Tag] {
+        tags.filter { $0.bookingCount == 0 && rules(addingTag: $0.id).isEmpty }
+    }
 
     /// A new tag from the window; nil when the name is empty or taken (the sheet says so first).
     @discardableResult
@@ -491,12 +572,25 @@ extension AppModel {
     /// Every booking of `sources` carries `target` afterwards; the sources are gone.
     func mergeTags(_ sources: Set<Int64>, into target: Int64) {
         guard let vault else { return }
-        runCore { for s in sources where s != target { try vault.mergeTagInto(source: s, target: target) } }
+        runCore {
+            for s in sources where s != target {
+                try vault.mergeTagInto(source: s, target: target)
+                if sidebarSelection == .tag(s) {
+                    showBeforeReload(.tag(target))  // should the reload below fail
+                    sidebarSelection = .tag(target)
+                }
+            }
+        }
         afterTagEdit()
     }
 
-    func removeUnusedTags() {
-        deleteTags(Set(unusedTags.map(\.id)))
+    /// Deletes the tags the dialog showed, except those in use by now (#4049); returns these.
+    func removeUnusedTags(_ shown: [Int64]) -> Set<Int64> {
+        guard let vault, !shown.isEmpty else { return [] }
+        var kept: Set<Int64> = []
+        runCore { kept = Set(try vault.deleteUnusedTags(ids: shown)) }
+        afterTagEdit()
+        return kept
     }
 
     /// Names, colours and order show in the rows and the inspector: reload them (`reloadBookings`

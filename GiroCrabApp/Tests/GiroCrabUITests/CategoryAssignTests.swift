@@ -62,6 +62,196 @@ final class CategoryAssignTests: XCTestCase {
         XCTAssertEqual(derived(), want, "the background refresh did not publish", file: file, line: line)
     }
 
+    /// The tiles' figures for the list as it is filtered now, as the vault has them.
+    private func expectedTiles() throws -> [Int64] {
+        let vault = try XCTUnwrap(model.vault)
+        let (from, to) = model.periodRange
+        let filter = model.currentFilter
+        let flow = try model.kpiFollowsList
+            ? vault.listTransactions(filter: filter).flow
+            : filter.respectInTotal
+                ? vault.selectionFlowForTotals(accountIds: filter.accountIds, dateFrom: from, dateTo: to)
+                : vault.selectionFlow(accountIds: filter.accountIds, dateFrom: from, dateTo: to)
+        return [flow.consumptionCents, flow.investedCents, flow.incomeCents]
+    }
+
+    /// The bars of the category chart as the vault has them now; empty outside the category views.
+    private func expectedChart() throws -> [CategoryPeriodSum] {
+        guard let r = model.categoryHistoryRequest else { return [] }
+        return try XCTUnwrap(model.vault).categoryHistoryByUnit(
+            categoryId: r.id, accountIds: r.accounts, dateFrom: r.from, dateTo: r.to, keyLength: r.keyLength)
+    }
+
+    /// The bars above a category's bookings show an edit made in that list.
+    func testCategoryChartShowsTheEdit() async throws {
+        let (refresh, _) = try editInCategoryView()
+        let before = model.categoryHistory
+        XCTAssertFalse(before.isEmpty)
+        XCTAssertNotEqual(try expectedChart(), before, "the edit moves a bar")
+        await refresh.value
+        XCTAssertEqual(model.categoryHistory, try expectedChart())
+    }
+
+    /// The chart loaded newer figures while an edit's refresh had already read its own: the older ones are dropped.
+    func testRefreshAfterEditKeepsANewerCategoryChart() async throws {
+        let (refresh, other) = try editInCategoryView()
+        await Task.yield() // the refresh starts and reads off the main thread
+        usleep(500_000) // … to the end; it cannot publish while the main thread is held
+        let next = try XCTUnwrap(model.bookings.first { $0.splitCount == 0 && !$0.isPending && $0.categoryId != other.id })
+        let read = try expectedChart()
+        try XCTUnwrap(model.vault).setTransactionCategory(transactionId: next.id, categoryId: other.id)
+        model.reloadCategoryHistory()
+        XCTAssertNotEqual(model.categoryHistory, read, "the second change moves a bar")
+        await refresh.value
+        XCTAssertEqual(model.categoryHistory, try expectedChart())
+    }
+
+    /// An edit in "Alle Konten", a click on an account, and an edit before its list is in: the refresh of the first
+    /// edit has read the category sums without the second one and must not put them over the newer ones.
+    func testSecondEditDuringALoadKeepsItsCategorySums() async throws {
+        let account = try XCTUnwrap(model.allAccounts.first { $0.kind == .checking })
+        let category = try XCTUnwrap(model.categories.first { $0.depth > 0 })
+        let bookings = model.bookings.filter {
+            $0.splitCount == 0 && !$0.isPending && $0.amountCents < 0 && $0.categoryId != category.id && $0.flow == .consumption
+        }
+        let (one, two) = (try XCTUnwrap(bookings.first), try XCTUnwrap(bookings.last))
+        XCTAssertNotEqual(one.id, two.id)
+        model.setCategory(category.id, for: one)
+        let first = try XCTUnwrap(model.categoryRefreshTask)
+        await Task.yield() // the first refresh starts and reads off the main thread
+        usleep(500_000) // … to the end; it cannot publish while the main thread is held
+        let read = try expected()
+        model.interactiveSidebarSelection = .account(account.id)
+        XCTAssertNotNil(model.selectionLoadTask)
+        model.setCategory(category.id, for: two)
+        await first.value
+        XCTAssertNotEqual(try expected().totals, read.totals, "the second edit moves the sums")
+        XCTAssertEqual(derived(), try expected())
+        XCTAssertEqual(model.categoryTree, AppModel.buildTree(model.categories))
+    }
+
+    /// A booking added by hand while an edit's refresh had already read: balances, counters and category sums
+    /// from before must not come back.
+    func testRefreshAfterEditKeepsWhatAManualBookingChanged() async throws {
+        let cash = try XCTUnwrap(model.offlineAccounts.first { $0.currency == "EUR" }).id
+        let (booking, category) = try uncategorizedBooking()
+        model.setCategory(category.id, for: booking)
+        let refresh = try XCTUnwrap(model.categoryRefreshTask)
+        await Task.yield() // the refresh starts and reads off the main thread
+        usleep(500_000) // … to the end; it cannot publish while the main thread is held
+        let (before, balance) = (try expected(), try XCTUnwrap(model.account(for: cash)?.balanceCents))
+        try model.saveManualBooking(accountId: cash, bookingId: nil, setup: ManualBookingSetup(
+            bookingDate: DateText.iso(Date()), amountCents: -12_34, counterparty: "Kiosk", purpose: "", categoryId: category.id, note: ""))
+        XCTAssertNotEqual(try expected().totals, before.totals, "the booking moves the sums")
+        await refresh.value
+        XCTAssertEqual(derived(), try expected())
+        XCTAssertEqual(model.account(for: cash)?.balanceCents, balance - 12_34)
+        XCTAssertEqual(model.groups, try XCTUnwrap(model.vault).listAccountGroups())
+    }
+
+    /// Opens the category that spent most, gives one of its bookings another category and returns the refresh
+    /// under way (it cannot publish before the next `await`) with a category whose tiles show other figures.
+    private func editInCategoryView() throws -> (refresh: Task<Void, Never>, other: GiroCrabCore.Category) {
+        let shown = try XCTUnwrap(model.categories.filter { $0.depth > 0 }.min { $0.totalCents < $1.totalCents })
+        let other = try XCTUnwrap(model.categories.first { $0.depth > 0 && $0.parentId != shown.parentId && $0.totalCents < 0 })
+        model.sidebarSelection = .category(shown.id)
+        let booking = try XCTUnwrap(model.bookings.first { $0.splitCount == 0 && !$0.isPending && $0.amountCents < 0 })
+        model.setCategory(other.id, for: booking)
+        return (try XCTUnwrap(model.categoryRefreshTask), other)
+    }
+
+    /// A click on a slice of the category pie switches at once: the refresh of an edit in the category
+    /// left behind must not put that one's figures under the new title.
+    func testRefreshAfterEditKeepsTheTilesOfTheCategoryOpenedMeanwhile() async throws {
+        let (refresh, other) = try editInCategoryView()
+        let left = try expectedTiles()
+        model.sidebarSelection = .category(other.id)
+        XCTAssertNotEqual(try expectedTiles(), left, "the two views need different figures")
+
+        let chart = model.categoryHistory
+        await refresh.value
+        XCTAssertEqual(derived().flow, try expectedTiles())
+        XCTAssertEqual(model.categoryHistory, chart, "the chart of the category opened meanwhile stays, too")
+        XCTAssertEqual(model.bookings.map(\.id), try XCTUnwrap(model.vault).listTransactions(filter: model.currentFilter).transactions.map(\.id))
+    }
+
+    /// Whatever follows an edit before its refresh is through, the tiles end up with the figures after the edit.
+    func testTilesAreFreshWhateverFollowsAnEdit() async throws {
+        let account = try XCTUnwrap(model.allAccounts.first { $0.kind == .checking })
+        let inCategory: [(String, () -> Void)] = [
+            ("nothing", {}),
+            ("status", { self.model.interactiveStatusFilter = .new }),
+            ("period", { self.model.interactivePeriod = .days(90) }),
+            ("account", { self.model.interactiveSidebarSelection = .account(account.id) }),
+            ("planned and back", {
+                let shown = self.model.sidebarSelection
+                self.model.interactiveSidebarSelection = .planned
+                self.model.interactiveSidebarSelection = shown
+            })
+        ]
+        for (name, follow) in inCategory {
+            let (refresh, _) = try editInCategoryView()
+            follow()
+            try await assertFreshTiles(after: refresh, name)
+        }
+        let inAllAccounts: [(String, () -> Void)] = [
+            ("nothing", {}),
+            ("search", { self.model.searchText = "e"; self.model.reloadListInBackground() }),
+            ("scope", { self.model.scope = .everyday }),
+            ("status", { self.model.interactiveStatusFilter = .new })
+        ]
+        for (name, follow) in inAllAccounts {
+            model.sidebarSelection = .allAccounts
+            // an investment counts in another tile, so the edit moves the figures
+            let investments = model.categories.filter { $0.effectiveRole == .investment }.map(\.id)
+            let booking = try XCTUnwrap(model.bookings.first {
+                $0.splitCount == 0 && !$0.isPending && $0.flow == .consumption && !investments.contains($0.categoryId ?? 0)
+            })
+            let before = derived().flow
+            model.setCategory(try XCTUnwrap(investments.last), for: booking)
+            XCTAssertNotEqual(try expectedTiles(), before, "the edit moves the figures")
+            let refresh = try XCTUnwrap(model.categoryRefreshTask)
+            follow()
+            try await assertFreshTiles(after: refresh, "all accounts: " + name)
+        }
+    }
+
+    /// The tiles of a category view count the list, so a search narrows them, too.
+    func testASearchNarrowsTheTilesOfACategory() async throws {
+        let used = Array(Set(model.bookings.filter { $0.splitCount == 0 && $0.flow == .consumption }.compactMap(\.categoryId))).sorted()
+        XCTAssertGreaterThan(used.count, 1)
+        for selection in [SidebarItem.category(used[0]), .categories(Array(used.prefix(2)))] {
+            model.sidebarSelection = selection
+            let before = derived().flow
+            XCTAssertNotEqual(before, [0, 0, 0], "\(selection)")
+            model.searchText = "no such booking"
+            model.searchTask?.cancel() // its own reload after a pause would replace this one
+            model.reloadListInBackground()
+            await model.scopeLoadTask?.value
+            XCTAssertEqual(model.bookings, [])
+            XCTAssertEqual(derived().flow, [0, 0, 0], "\(selection)")
+            model.searchText = ""
+            model.searchTask?.cancel() // its own reload after a pause would replace this one
+            model.reloadListInBackground()
+            await model.scopeLoadTask?.value
+            XCTAssertEqual(derived().flow, before, "\(selection)")
+        }
+    }
+
+    private func assertFreshTiles(after refresh: Task<Void, Never>, _ name: String) async throws {
+        await refresh.value
+        await model.selectionLoadTask?.value
+        await model.scopeLoadTask?.value
+        XCTAssertFalse(model.selectionFiguresMissing, name)
+        XCTAssertEqual(derived().flow, try expectedTiles(), name)
+        XCTAssertEqual(model.categoryHistory, try expectedChart(), name)
+        model.searchText = ""
+        model.searchTask?.cancel()
+        model.scope = .all
+        model.statusFilter = .all
+        model.period = .all
+    }
+
     #if os(macOS)
     func testCategorizerArrowsAndReturnFollowVisibleChoices() {
         typealias Choice = CategorizerSheet.Choice
@@ -282,9 +472,10 @@ final class CategoryAssignTests: XCTestCase {
         let parent = try XCTUnwrap(model.categoryTree.first)
         model.selectedBookingIDs = Set(rows.map(\.id))
         let request = NewCategoryRequest(parent: nil, bookings: model.selectedBookings, name: "Haustier", choosesParent: true)
-        XCTAssertTrue(model.createCategory(name: request.name, parent: parent.id, symbol: "tag", color: "#123456",
-                                           assigning: request.bookings))
+        let id = model.createCategory(name: request.name, parent: parent.id, symbol: "tag", color: "#123456",
+                                      assigning: request.bookings)
         let new = try XCTUnwrap(model.categories.first { $0.editName == "Haustier" })
+        XCTAssertEqual(id, new.id)
         XCTAssertEqual(new.parentId, parent.id)
         for b in rows { XCTAssertEqual(model.bookings.first { $0.id == b.id }?.categoryId, new.id) }
         XCTAssertEqual(model.selectedBookingIDs, Set(rows.map(\.id)), "the selection stays")
@@ -292,10 +483,10 @@ final class CategoryAssignTests: XCTestCase {
         XCTAssertNil(model.errorMessage)
     }
 
-    /// A refused insert reports false, so the categorizer stays open (#3053), and assigns nothing.
-    func testFailedCategoryCreationReportsFalse() throws {
+    /// A refused insert reports nil, so the categorizer stays open (#3053), and assigns nothing.
+    func testFailedCategoryCreationReportsNil() throws {
         let row = try XCTUnwrap(model.bookings.first { $0.splitCount == 0 })
-        XCTAssertFalse(model.createCategory(name: " ", parent: nil, symbol: "tag", color: "#123456", assigning: [row]))
+        XCTAssertNil(model.createCategory(name: " ", parent: nil, symbol: "tag", color: "#123456", assigning: [row]))
         XCTAssertNotNil(model.errorMessage)
         XCTAssertEqual(model.bookings.first { $0.id == row.id }?.categoryId, row.categoryId)
     }

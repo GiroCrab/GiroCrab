@@ -191,7 +191,7 @@ Sheet {
     }
     function setExecutionMode(mode) { AppModel.setDraft({ instant: mode === "instant", scheduled: mode === "scheduled" }) }
     function goToReview() { AppModel.transferError = ""; confirming = true }
-    function goBack() { if (AppModel.cancelOrderStart()) AppModel.setDraft({ pin: "" }); confirming = false; giroCodeChosen = false }
+    function goBack() { AppModel.cancelOrderStart(); confirming = false; giroCodeChosen = false }
     /// Nothing typed or prefilled yet (template, link, booking and Umbuchung count as filled).
     function draftIsEmpty() {
         return !ownTransfer && [draft.name, draft.iban, draft.amountText, draft.purpose].every(f => f.trim() === "")

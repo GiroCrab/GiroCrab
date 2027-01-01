@@ -1,0 +1,71 @@
+{
+  "connector": "fints",
+  "description": "Standardfall Zahlung in Fremdwährung (#3042): Kartenzahlung in Dollar vom Eurokonto und ein Einkauf mit einer Dollar-Kreditkarte, alle per camt. Erwartet: Beide zählen mit dem gebuchten Betrag als Konsum. Die Zahlung an die Werkstatt über 44,00 EUR und der Ausgleich der Karte über 44,00 USD haben denselben Betrag, aber verschiedene Währungen: Die Werkstatt bleibt Konsum und wird nicht zur Gegenbuchung des Ausgleichs. Keine echten Daten.",
+  "fetches": [
+    {
+      "accounts": [
+        {
+          "external_ref": "GIRO",
+          "name": "Giro",
+          "currency": "EUR",
+          "kind": "checking",
+          "balance_cents": 91540,
+          "balance_date": "2026-12-15"
+        },
+        {
+          "external_ref": "CARD",
+          "name": "Dollarkarte",
+          "currency": "USD",
+          "kind": "credit_card",
+          "balance_cents": 0,
+          "balance_date": "2026-12-15"
+        }
+      ],
+      "transactions": [
+        {
+          "account_ref": "GIRO",
+          "external_id": "camt:FW-1",
+          "booking_date": "2026-12-10",
+          "value_date": "2026-12-10",
+          "amount_cents": -4060,
+          "currency": "EUR",
+          "counterparty": "Software Beispiel",
+          "purpose": "SAN FRANCISCO US Originalbetrag 44,00 USD Kurs 1,0837",
+          "booking_text": "KARTENZAHLUNG"
+        },
+        {
+          "account_ref": "GIRO",
+          "external_id": "camt:FW-2",
+          "booking_date": "2026-12-11",
+          "value_date": "2026-12-11",
+          "amount_cents": -4400,
+          "currency": "EUR",
+          "counterparty": "Beispiel Werkstatt",
+          "purpose": "Rechnung 4712",
+          "booking_text": "UEBERWEISUNG"
+        },
+        {
+          "account_ref": "CARD",
+          "external_id": "camt:FW-3",
+          "booking_date": "2026-12-08",
+          "value_date": "2026-12-08",
+          "amount_cents": -4400,
+          "currency": "USD",
+          "counterparty": "Software Beispiel",
+          "purpose": "SAN FRANCISCO US",
+          "booking_text": "KARTENZAHLUNG"
+        },
+        {
+          "account_ref": "CARD",
+          "external_id": "camt:FW-4",
+          "booking_date": "2026-12-10",
+          "value_date": "2026-12-10",
+          "amount_cents": 4400,
+          "currency": "USD",
+          "purpose": "Zahlung erhalten, vielen Dank",
+          "booking_text": "GUTSCHRIFT"
+        }
+      ]
+    }
+  ]
+}

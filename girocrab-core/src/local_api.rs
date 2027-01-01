@@ -15,6 +15,8 @@
 //!   credentials, keys or documents
 //!   (`accounts` uses `list_accounts`, which may refresh stale derived asset
 //!   values, as on every app reload).
+//! - A search finds only what the client may read: hidden fields and masked numbers
+//!   are not searched.
 //! - Only the accounts in the scope are visible, also through search, loan views
 //!   and sums: a payment linked to an unshared loan reads as `transfer`. A
 //!   booking to an unshared *own* account stays a `transfer` too (else savings
@@ -51,6 +53,8 @@ const SCOPE_SETTING: &str = "local_api.scope";
 
 const DEFAULT_PAGE: u32 = 100;
 const MAX_PAGE: u32 = 500;
+/// Most different words of a search over the shown texts: each is looked up in every booking.
+const MAX_SEARCH_TERMS: usize = 50;
 /// Longest `summary` range (three years).
 const MAX_SUMMARY_DAYS: i64 = 3 * 366;
 
@@ -138,6 +142,10 @@ pub struct ApiAccount {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub available_credit_cents: Option<i64>,
     pub archived: bool,
+    /// Takes bookings entered by hand, as in the app (`list_offline_account_ids`, #2771). Not every
+    /// account without a bank connection does: assets, wallets and loans not created as offline accounts do not. Also
+    /// `true` while `archived`, when the apps offer no new booking.
+    pub offline: bool,
     /// Last successful sync of the account (Unix seconds): the later of its bank
     /// connection's sync and its own single-account fetch (#1716).
     pub last_sync_unix: Option<i64>,
@@ -203,6 +211,10 @@ pub struct ApiTransaction {
     /// missing for other bookings (#1662).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<ApiPart>,
+    /// What the split looks like now; opaque, only on split bookings. `set_splits` needs it as
+    /// `expected_split_state` to change or remove the split (#4049).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub split_state: Option<String>,
 }
 
 /// One part of a split booking: it counts by its own category and flow (#1662).
@@ -307,6 +319,7 @@ enum ApiMethod {
     Categories,
     Tags,
     Rules,
+    AccountGroups,
     Transactions,
     Summary,
     SetCategory,
@@ -337,6 +350,7 @@ impl ApiMethod {
         Self::Categories,
         Self::Tags,
         Self::Rules,
+        Self::AccountGroups,
         Self::Transactions,
         Self::Summary,
         Self::SetCategory,
@@ -353,6 +367,7 @@ impl ApiMethod {
             Self::Categories => "categories",
             Self::Tags => "tags",
             Self::Rules => "rules",
+            Self::AccountGroups => "account_groups",
             Self::Transactions => "transactions",
             Self::Summary => "summary",
             Self::SetCategory => "set_category",
@@ -369,6 +384,7 @@ impl ApiMethod {
             "categories" => Ok(Self::Categories),
             "tags" => Ok(Self::Tags),
             "rules" => Ok(Self::Rules),
+            "account_groups" => Ok(Self::AccountGroups),
             "transactions" => Ok(Self::Transactions),
             "summary" => Ok(Self::Summary),
             "set_category" => Ok(Self::SetCategory),
@@ -389,6 +405,7 @@ impl ApiMethod {
             | Self::Categories
             | Self::Tags
             | Self::Rules
+            | Self::AccountGroups
             | Self::Transactions
             | Self::Summary => MethodAccess::Read,
             Self::SetCategory | Self::SetTags => MethodAccess::Write(WriteArea::CategoriesAndTags),
@@ -443,6 +460,8 @@ pub enum ApiErrorCode {
     UnknownMethod,
     InvalidParams,
     NotShared,
+    /// The edit is based on an outdated state; nothing was changed.
+    Conflict,
     /// A write method while the user has not allowed edits.
     ReadOnly,
     Internal,
@@ -459,6 +478,7 @@ impl ApiErrorCode {
             ApiErrorCode::UnknownMethod => "unknown_method",
             ApiErrorCode::InvalidParams => "invalid_params",
             ApiErrorCode::NotShared => "not_shared",
+            ApiErrorCode::Conflict => "conflict",
             ApiErrorCode::ReadOnly => "read_only",
             ApiErrorCode::Internal => "internal",
         }
@@ -636,6 +656,7 @@ impl Vault {
             ApiMethod::Categories => to_value(self.api_categories()?),
             ApiMethod::Tags => to_value(self.api_tags(&scope)?),
             ApiMethod::Rules => to_value(self.api_rules(&scope)?),
+            ApiMethod::AccountGroups => to_value(self.api_account_groups(&scope)?),
             // a new rule changes the app's rule list even when it categorised nothing
             ApiMethod::CreateRule => {
                 return Ok((
@@ -674,6 +695,7 @@ impl Vault {
             .into_iter()
             .map(|c| (c.id, c.last_sync_unix))
             .collect();
+        let offline: HashSet<i64> = self.list_offline_account_ids()?.into_iter().collect();
         let numbers = |s: String| Some(s).filter(|s| scope.share_account_numbers && !s.is_empty());
         Ok(self
             .list_accounts()?
@@ -688,6 +710,7 @@ impl Vault {
                 credit_limit_cents: a.credit_limit_cents,
                 available_credit_cents: a.available_credit_cents,
                 archived: a.archived_unix.is_some(),
+                offline: offline.contains(&a.id),
                 last_sync_unix: a
                     .connection_id
                     .and_then(|c| last_sync.get(&c).copied().flatten())
@@ -775,7 +798,13 @@ impl Vault {
         let db = self.db()?;
         let shared = shared_account_ids(&db, scope)?;
         let accounts = requested_accounts(&shared, &p.account_ids)?;
-        let search = check_search(scope, p.search)?;
+        let search = p.search.filter(|s| !s.trim().is_empty());
+        // The booking search reads every text, also hidden ones, so it runs only when all are shared.
+        // Otherwise the answers themselves are searched: a hit tells nothing the client cannot read.
+        let (search, shown_terms) = match search {
+            Some(q) if !shares_every_text(scope) => (None, Some(search_terms(&q)?)),
+            q => (q, None),
+        };
         let direction = match p.direction.as_deref() {
             None | Some("all") => BookingDirection::All,
             Some("income") => BookingDirection::Income,
@@ -797,14 +826,30 @@ impl Vault {
         let after = p.cursor.as_deref().map(parse_cursor).transpose()?;
         let limit = p.limit.unwrap_or(DEFAULT_PAGE).clamp(1, MAX_PAGE);
         // One extra row tells whether another page follows.
-        let mut rows = self.booking_page_after(
-            &db,
-            &filter,
-            &accounts,
-            &shared,
-            after.as_ref().map(|(d, id)| (d.as_str(), *id)),
-            limit + 1,
-        )?;
+        let page = |after: Option<&(String, i64)>, size: u32| {
+            let after = after.map(|(d, id)| (d.as_str(), *id));
+            self.booking_page_after(&db, &filter, &accounts, &shared, after, size)
+        };
+        let mut rows = match &shown_terms {
+            None => page(after.as_ref(), limit + 1)?,
+            Some(terms) => {
+                let own_numbers = own_numbers(&db)?;
+                let (mut hits, mut after) = (Vec::new(), after);
+                loop {
+                    let batch = page(after.as_ref(), MAX_PAGE)?;
+                    let more = batch.len() == MAX_PAGE as usize;
+                    after = batch.last().map(|t| (t.booking_date.clone(), t.id));
+                    hits.extend(
+                        batch
+                            .into_iter()
+                            .filter(|t| shown_match(scope, t, &own_numbers, terms)),
+                    );
+                    if !more || hits.len() > limit as usize {
+                        break hits;
+                    }
+                }
+            }
+        };
         let next_cursor = if rows.len() > limit as usize {
             rows.truncate(limit as usize);
             rows.last().map(|t| format!("{}:{}", t.booking_date, t.id))
@@ -812,10 +857,16 @@ impl Vault {
             None
         };
         let flows = self.entry_flows(&db, &rows, Some(&shared))?;
+        let split: Vec<i64> = rows
+            .iter()
+            .filter(|t| !t.parts.is_empty())
+            .map(|t| t.id)
+            .collect();
+        let mut states = crate::planning::split_state::load(&db, &split)?;
         Ok(ApiTransactionPage {
             transactions: rows
                 .iter()
-                .map(|t| api_transaction(scope, t, flows.get(&t.id)))
+                .map(|t| api_transaction(scope, t, flows.get(&t.id), states.remove(&t.id)))
                 .collect(),
             next_cursor,
         })
@@ -1053,25 +1104,86 @@ fn parse_cursor(cursor: &str) -> ApiResult<(String, i64)> {
     Ok((date.to_string(), id.parse().map_err(|_| bad())?))
 }
 
-/// The booking search also matches the fields the scope can hide (counterparty,
-/// purpose, own and counterparty IBANs and account numbers, also with
-/// letters-only terms such as a bank code, and the notes of a booking and of its
-/// parts), so it needs all of them shared.
-fn check_search(scope: &ShareScope, search: Option<String>) -> ApiResult<Option<String>> {
-    let Some(q) = search.filter(|s| !s.trim().is_empty()) else {
-        return Ok(None);
-    };
-    if !(scope.share_counterparty
+/// Whether the client sees everything the booking search reads: counterparty,
+/// purpose, own and counterparty IBANs and account numbers (also with
+/// letters-only terms such as a bank code), and the notes of a booking and of its parts.
+fn shares_every_text(scope: &ShareScope) -> bool {
+    scope.share_counterparty
         && scope.share_purpose
         && scope.share_account_numbers
-        && scope.share_notes)
-    {
-        return Err(ApiError::new(
-            ApiErrorCode::NotShared,
-            "search needs counterparty, purpose, account numbers and notes to be shared",
-        ));
+        && scope.share_notes
+}
+
+/// The different words of a search in lower case, each with the amount it can stand for.
+fn search_terms(search: &str) -> ApiResult<BTreeMap<String, Option<u64>>> {
+    let amount = |s: &str| {
+        let cents = crate::money::parse_cents(s).ok()?.unsigned_abs();
+        s.contains(|c: char| c.is_ascii_digit()).then_some(cents)
+    };
+    let terms: BTreeMap<_, _> = search
+        .split_whitespace()
+        .map(|s| (s.to_lowercase(), amount(s)))
+        .collect();
+    if terms.len() > MAX_SEARCH_TERMS {
+        return Err(ApiError::invalid(format!(
+            "at most {MAX_SEARCH_TERMS} words per search"
+        )));
     }
-    Ok(Some(q))
+    Ok(terms)
+}
+
+/// IBAN and account number of every account.
+fn own_numbers(db: &rusqlite::Connection) -> ApiResult<HashMap<i64, [String; 2]>> {
+    let mut stmt = db
+        .prepare("SELECT id, IFNULL(iban, ''), IFNULL(account_number, '') FROM accounts")
+        .map_err(CoreError::from)?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get(0)?, [r.get(1)?, r.get(2)?])))
+        .map_err(CoreError::from)?;
+    Ok(rows.collect::<Result<_, _>>().map_err(CoreError::from)?)
+}
+
+/// Whether every one of the lower-case `terms` is in a text of the booking as the client gets
+/// it, or is its amount. Only what [`api_transaction`] and `accounts` show may be looked at
+/// here: anything else could be read back by searching for it.
+fn shown_match(
+    scope: &ShareScope,
+    t: &Booking,
+    own_numbers: &HashMap<i64, [String; 2]>,
+    terms: &BTreeMap<String, Option<u64>>,
+) -> bool {
+    let shown = |on: bool, text: &str| shared_text(scope, on, text).unwrap_or_default();
+    let mut texts = vec![
+        shown(scope.share_counterparty, &t.counterparty),
+        shown(scope.share_purpose, &t.purpose),
+        shown(scope.share_purpose, &t.booking_text),
+        shown(
+            scope.share_counterparty && scope.share_purpose,
+            &t.merchant_name,
+        ),
+        shown(scope.share_notes, &t.note),
+        shown(true, &t.account_name),
+        t.category_name.clone(),
+    ];
+    if scope.share_account_numbers {
+        texts.push(t.counterparty_iban.clone());
+        texts.extend(
+            own_numbers
+                .get(&t.account_id)
+                .into_iter()
+                .flatten()
+                .cloned(),
+        );
+    }
+    for part in &t.parts {
+        texts.push(shown(scope.share_notes, &part.note));
+        texts.push(part.category_name.clone());
+    }
+    texts.iter_mut().for_each(|s| *s = s.to_lowercase());
+    terms.iter().all(|(term, amount)| {
+        texts.iter().any(|s| s.contains(term.as_str()))
+            || *amount == Some(t.amount_cents.unsigned_abs())
+    })
 }
 
 /// Text field as shared: `None` when switched off. Unless account numbers are
@@ -1116,6 +1228,7 @@ fn api_transaction(
     scope: &ShareScope,
     t: &Booking,
     part_flows: Option<&Vec<(Option<String>, FlowKind, i64)>>,
+    split_state: Option<String>,
 ) -> ApiTransaction {
     let part_flow = |uuid: &str| {
         let found = part_flows.and_then(|f| f.iter().find(|(u, _, _)| u.as_deref() == Some(uuid)));
@@ -1174,10 +1287,12 @@ fn api_transaction(
                 note: shared_text(scope, scope.share_notes, &p.note).filter(|n| !n.is_empty()),
             })
             .collect(),
+        split_state,
     }
 }
 
 mod edit;
+mod groups;
 mod rules;
 #[cfg(any(unix, windows))]
 pub mod server;

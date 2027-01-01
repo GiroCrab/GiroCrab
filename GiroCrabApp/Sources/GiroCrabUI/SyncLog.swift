@@ -33,6 +33,8 @@ extension AppModel {
         var parts = [s.transactionsImported == 0 ? String(localized: "Keine neuen Buchungen")
                      : String(localized: "\(Int(s.transactionsImported)) neue Buchungen")]
         if s.documentsImported > 0 { parts.append(String(localized: "\(Int(s.documentsImported)) neue Dokumente")) }
+        // content the vault already had under another name: not stored again (#4111)
+        if s.documentsDuplicate > 0 { parts.append(duplicatesText(s)) }
         if s.securityTransactions > 0 { parts.append(String(localized: "\(Int(s.securityTransactions)) Wertpapiergeschäfte")) }
         if s.holdings > 0 { parts.append(String(localized: "\(Int(s.holdings)) Positionen")) }
         // the log must show why no document came: the retrieval is switched off for this login
@@ -43,6 +45,16 @@ extension AppModel {
         }
         parts.append(contentsOf: s.warnings + s.hints)
         return parts.joined(separator: " · ")
+    }
+
+    /// The log text of a sync other than Trade Republic: skipped duplicates (#4111), then the
+    /// warnings and hints.
+    static func syncLogNotes(_ s: SyncSummary) -> String {
+        ((s.documentsDuplicate > 0 ? [duplicatesText(s)] : []) + s.warnings + s.hints).joined(separator: " / ")
+    }
+
+    private static func duplicatesText(_ s: SyncSummary) -> String {
+        String(localized: "\(Int(s.documentsDuplicate)) Dubletten übersprungen")
     }
 
     /// CSV of the rows the log window shows.
@@ -67,6 +79,7 @@ extension SyncLogOutcome {
         case .partial: String(localized: "Teilweise")
         case .error: String(localized: "Fehler")
         case .cancelled: String(localized: "Abgebrochen")
+        case .skipped: String(localized: "Übersprungen")
         }
     }
 
@@ -77,6 +90,7 @@ extension SyncLogOutcome {
         case .partial: "exclamationmark.circle.fill"
         case .error: "exclamationmark.triangle.fill"
         case .cancelled: "minus.circle.fill"
+        case .skipped: "forward.circle.fill"
         }
     }
 
@@ -85,7 +99,7 @@ extension SyncLogOutcome {
         case .ok: .green
         case .partial: .orange
         case .error: .red
-        case .cancelled: .secondary
+        case .cancelled, .skipped: .secondary
         }
     }
 }
@@ -107,8 +121,11 @@ extension SyncLogSource {
 /// and anything beyond 10 MB are dropped by the core; no logins, PINs or TANs are kept.
 struct SyncLogView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.reportRedaction) private var redaction
     @State private var entries: [SyncLogEntry] = []
     @State private var search = ""
+    /// The search `entries` were read with: still a subset of hits while the next read runs.
+    @State private var loadedSearch = ""
     @State private var onlyErrors = false
     @State private var connectionID: Int64?
     @State private var sortOrder = [KeyPathComparator(\SyncLogEntry.timestampMs, order: .reverse)]
@@ -122,7 +139,14 @@ struct SyncLogView: View {
                       search: search.isEmpty ? nil : search, limit: 0)
     }
 
-    private var sorted: [SyncLogEntry] { entries.sorted(using: sortOrder) }
+    /// Privacy mode covers names and messages, so a search must not tell which rows hold a text.
+    static func hidesSearchHits(_ search: String, loaded: String, _ redaction: ReportRedaction) -> Bool {
+        !(search.isEmpty && loaded.isEmpty) && redaction.effective.contains(.personal)
+    }
+
+    private var sorted: [SyncLogEntry] {
+        Self.hidesSearchHits(search, loaded: loadedSearch, redaction) ? [] : entries.sorted(using: sortOrder)
+    }
 
     var body: some View {
         Table(sorted, selection: $selection, sortOrder: $sortOrder) {
@@ -134,6 +158,7 @@ struct SyncLogView: View {
             .width(min: 150, ideal: 170)
             TableColumn("Konto", value: \.connectionName) { e in
                 Text(e.connectionName.isEmpty ? "–" : e.connectionName)
+                    .sensitive(e.connectionName.isEmpty ? [] : .personal)
             }
             .width(min: 100, ideal: 150)
             TableColumn("Ergebnis") { e in
@@ -142,15 +167,17 @@ struct SyncLogView: View {
             }
             .width(min: 110, ideal: 120)
             TableColumn("Meldung") { e in
+                // a stored message can name accounts; the booking count that stands in for none does not
                 Text(message(of: e)).lineLimit(3).textSelection(.enabled)
+                    .sensitive(e.message.isEmpty ? [] : .personal)
             }
         }
         .contextMenu(forSelectionType: SyncLogEntry.ID.self) { ids in
             Button("Meldung kopieren", systemImage: "doc.on.doc") { copy(ids) }
-                .disabled(ids.isEmpty)
+                .disabled(ids.isEmpty || !model.exportAllowed)
         }
         .overlay {
-            if entries.isEmpty {
+            if sorted.isEmpty {
                 if search.isEmpty && !onlyErrors && connectionID == nil {
                     ContentUnavailableView("Noch keine Abrufe", systemImage: "list.bullet.clipboard",
                                            description: Text("Hier erscheinen Abrufe der letzten sieben Tage – mit Ergebnis und Fehlertext."))
@@ -165,7 +192,7 @@ struct SyncLogView: View {
                 Picker("Konto", selection: $connectionID) {
                     Text("Alle Konten").tag(Int64?.none)
                     Divider()
-                    ForEach(model.connections) { c in Text(c.displayName).tag(Int64?.some(c.id)) }
+                    ForEach(model.connections) { c in Text(redaction.masking(c.displayName)).tag(Int64?.some(c.id)) }
                 }
                 .pickerStyle(.menu)
             }
@@ -176,12 +203,13 @@ struct SyncLogView: View {
             ToolbarItem {
                 Button { startExport() } label: { Label("Exportieren …", systemImage: "square.and.arrow.up") }
                     .help("Angezeigte Einträge als CSV exportieren")
-                    .disabled(entries.isEmpty)
+                    .disabled(sorted.isEmpty || !model.exportAllowed)
             }
             ToolbarItem {
                 Button { confirmClear = true } label: { Label("Protokoll leeren …", systemImage: "trash") }
                     .help("Alle Einträge löschen")
-                    .disabled(entries.isEmpty && search.isEmpty && !onlyErrors && connectionID == nil)
+                    .disabled(sorted.isEmpty && search.isEmpty && !onlyErrors && connectionID == nil
+                        && !Self.hidesSearchHits(search, loaded: loadedSearch, redaction))
             }
         }
         .confirmationDialog("Protokoll leeren?", isPresented: $confirmClear) {
@@ -196,6 +224,8 @@ struct SyncLogView: View {
         }
         .fileExporter(isPresented: $exporting, document: export, contentType: .commaSeparatedText,
                       defaultFilename: "GiroCrab-Abrufprotokoll") { _ in }
+        // privacy mode switched on while the save panel is open: nothing left to write
+        .onChange(of: model.exportAllowed) { if !model.exportAllowed { exporting = false; export = CSVFileDocument(data: Data()) } }
         .navigationTitle("Abruf-Protokoll")
         .desktopFrame(minWidth: 680, minHeight: 320)
         .task(id: model.syncLogVersion) { reload() }
@@ -217,19 +247,23 @@ struct SyncLogView: View {
         guard model.isUnlocked else { entries = []; return }
         let filter = filter
         Task {
-            guard let loaded = try? await model.vaultOffMain({ try $0.listSyncLog(filter: filter) }) else { return }
+            guard let loaded = try? await model.vaultOffMain({ try $0.listSyncLog(filter: filter) }),
+                  filter == self.filter else { return } // a later read may already have answered
             entries = loaded
+            loadedSearch = filter.search ?? ""
             selection = selection.filter { id in entries.contains { $0.id == id } }
         }
     }
 
     private func copy(_ ids: Set<SyncLogEntry.ID>) {
+        guard model.exportAllowed else { return }
         let text = sorted.filter { ids.contains($0.id) }.map(message(of:)).joined(separator: "\n")
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
     }
 
     private func startExport() {
+        guard model.exportAllowed else { return }
         export = CSVFileDocument(data: Data(AppModel.syncLogCSV(sorted).utf8))
         exporting = true
     }

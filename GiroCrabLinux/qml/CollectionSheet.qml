@@ -49,7 +49,7 @@ Sheet {
             DateField {
                 date: DirectDebits.collectionDue
                 minimum: sheet.today()
-                onPicked: d => { DirectDebits.collectionDue = d; DirectDebits.collectionFiles = [] }
+                onPicked: d => DirectDebits.setDue(d)
             }
         }
         Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border }
@@ -79,6 +79,7 @@ Sheet {
                 required property string amountText
                 required property string purpose
                 required property bool lastCollection
+                required property string hint
                 readonly property bool invalid: { void DirectDebits.linesRevision; return included && DirectDebits.lineCents({ amountText: amountText }) === null }
                 width: ListView.view.width
                 height: row.implicitHeight + 12
@@ -94,6 +95,8 @@ Sheet {
                         Text { Layout.fillWidth: true; elide: Text.ElideRight; text: line.name; font.pixelSize: Theme.body; font.weight: Font.Medium; color: Theme.text; Sensitive {} }
                         Text { Layout.fillWidth: true; elide: Text.ElideRight; text: line.reference + " · " + line.sequenceText
                                font.pixelSize: Theme.caption; color: Theme.secondary; Sensitive {} }
+                        Text { visible: line.hint !== ""; Layout.fillWidth: true; wrapMode: Text.WordWrap; text: line.hint
+                               font.pixelSize: Theme.caption; color: Theme.warning }
                     }
                     CheckBox {
                         visible: line.nextSequence === "RCUR"
@@ -156,6 +159,9 @@ Sheet {
                             }
                             Button { text: qsTr("Sichern …"); icon.name: SF.icon("square.and.arrow.down")
                                      onClicked: { sheet.exporting = modelData; saveDialog.open() } }
+                            Button { text: qsTr("Als eingezogen markieren"); enabled: !AppModel.transferBusy && !DirectDebits.marking
+                                     Accessible.name: text + ", " + modelData.file_name
+                                     onClicked: DirectDebits.markCollected([modelData], DirectDebits.collectionDue) }
                         }
                     }
                 }
@@ -224,14 +230,14 @@ Sheet {
                 onClicked: sheet.build()
             }
             Button {
-                visible: sheet.hasFiles
-                text: qsTr("Als eingezogen markieren")
+                visible: DirectDebits.collectionFiles.length > 1
+                text: qsTr("Alle als eingezogen markieren"); enabled: !AppModel.transferBusy && !DirectDebits.marking
                 onClicked: DirectDebits.markCollected(DirectDebits.collectionFiles, DirectDebits.collectionDue)
             }
             Button {
                 visible: sheet.hasFiles && DirectDebits.canSubmit
                 text: qsTr("Bei der Bank einreichen"); highlighted: true
-                enabled: !(sheet.hasB2b && !sheet.b2bConfirmed) && !AppModel.transferBusy
+                enabled: !(sheet.hasB2b && !sheet.b2bConfirmed) && !AppModel.transferBusy && !DirectDebits.marking
                 onClicked: sheet.submit()
             }
         }
@@ -241,7 +247,7 @@ Sheet {
     Shortcut {
         sequences: ["Return", "Enter"]
         enabled: sheet.visible
-        onActivated: { if (!sheet.hasFiles) sheet.build(); else if (DirectDebits.canSubmit && !AppModel.transferBusy) sheet.submit() }
+        onActivated: { if (!sheet.hasFiles) sheet.build(); else if (DirectDebits.canSubmit && !AppModel.transferBusy && !DirectDebits.marking) sheet.submit() }
     }
 
     // .fileExporter(document: XMLFileDocument(…), contentType: .xml, defaultFilename: exporting?.fileName)

@@ -116,13 +116,17 @@ final class OneOrderAtATimeTests: XCTestCase {
         }
     }
 
-    /// Fills and approves the order; its start is with the bank then.
-    private func run(_ order: Order) async throws -> ScriptedSession {
+    /// Fills and approves the order; its start is with the bank then. `bunq`: the only bank that can be asked again.
+    private func run(_ order: Order, bunq: Bool = false) async throws -> ScriptedSession {
         let before = sessions.count
         try await fill(order)
         approve(order)
         try await waitUntil("the start of \(order)") { sessions.count == before + 1 }
         XCTAssertTrue(model.activeTransfer === sessions[before], "control: it is the running order")
+        if bunq {
+            let id = try XCTUnwrap(model.transferDraft.accountID)
+            model.accountsByID[id]?.connector = .bunq
+        }
         return sessions[before]
     }
 
@@ -308,29 +312,76 @@ final class OneOrderAtATimeTests: XCTestCase {
         }
     }
 
+    /// The collection form belongs to „Lastschriften“: open there, it is not on screen on another page and must not
+    /// hold the notice back, nor take its text (#4307).
+    func testACollectionFormOnAnotherPageDoesNotHideTheNotice() async throws {
+        model.sidebarSelection = .directDebits
+        try await waitUntil("the page") { model.mainColumn == .directDebits }
+        try await fill(.collection)
+        model.showCollectionSheet = true
+        XCTAssertTrue(model.showsOrderSheet, "control: here the form is on screen")
+        model.sidebarSelection = .documents
+        try await waitUntil("the other page") { model.mainColumn == .documents }
+        let first = try await run(.transfer)
+        model.cancelSync()
+        try await answer(first, .unknown)
+        XCTAssertTrue(model.transferCancelNotice != nil && model.showCollectionSheet, "control")
+        XCTAssertFalse(model.showsOrderSheet, "the alert waits for no form that nobody sees")
+
+        try await fill(.transfer)
+        approve(.transfer)
+        try await settle()
+        XCTAssertEqual(sessions.count, 1, "nothing goes out")
+        XCTAssertTrue((model.transferError ?? "").contains("Ausgang unklar"), "told in the form on screen: \(told)")
+        XCTAssertNil(model.mandateError, "not in the one nobody sees")
+
+        // back on the page, both flags set: the clicked form is the one that tells it
+        clearMessages()
+        model.transferCancelNotice = UnconfirmedTransferCancel(outcome: .cancellationUnknown(reason: "Ausgang unklar"))
+        model.sidebarSelection = .directDebits
+        try await waitUntil("the page again") { model.mainColumn == .directDebits }
+        clock += 2
+        approve(.transfer)
+        try await settle()
+        XCTAssertEqual(sessions.count, 1, "nothing goes out")
+        XCTAssertTrue(model.transferError != nil && model.mandateError == nil, "\(told)")
+    }
+
     /// An unclear single or batch transfer: the notice names the reference and the booking „Status unklar“, whichever
-    /// answer comes first, also after a check. The other kinds have no such booking.
+    /// answer comes first, also after a check. The other kinds have no such booking. Only bunq can be asked again:
+    /// for any other bank the notice names neither its app nor a check.
     func testTheNoticeNamesTheReferenceOfAnUnclearTransfer() async throws {
-        for order in Order.allCases {
+        for (order, bunq) in [(Order.transfer, true), (.transfer, false), (.batch, false), (.standing, false)] {
             for startFirst in [true, false] {
-                let what = "\(order), start answered first: \(startFirst)"
+                let what = "\(order), bunq: \(bunq), start answered first: \(startFirst)"
                 try await reset()
-                let session = try await run(order)
+                let session = try await run(order, bunq: bunq)
                 model.cancelSync()
                 if startFirst { try await answer(session, .unknown, cancelToo: false) }
                 session.cancelled.open(.cancellationUnknown(reason: "Ausgang unklar"))
                 try await cancelEnded()
                 if !startFirst { try await answer(session, .unknown, cancelToo: false) }
-                let named = order == .transfer || order == .batch
-                for checked in [false, true] {
+                let named = order != .standing
+                for checked in bunq ? [false, true] : [false] {
                     if checked { model.recheckTransferCancel(); try await cancelEnded() }
                     let text = model.transferCancelNotice?.message ?? ""
-                    XCTAssertTrue(text.contains("Prüfen Sie den Status erneut"), "control (\(what)): \(text)")
+                    XCTAssertEqual(text.contains("Prüfen Sie den Status erneut"), bunq, "\(what): \(text)")
+                    XCTAssertEqual(text.contains("bunq"), bunq, "\(what): \(text)")
+                    XCTAssertEqual(text.contains("im Online-Banking Ihrer Bank"), !bunq, "\(what): \(text)")
+                    XCTAssertEqual(model.transferCancelNotice?.session != nil, bunq, "the button to check again (\(what))")
                     XCTAssertEqual(text.contains("Referenz (EndToEnd-ID): GC1"), named, "\(what): \(text)")
                     XCTAssertEqual(text.contains("„Status unklar“ vorgemerkt"), named, "\(what): \(text)")
                 }
             }
         }
+        // cancelled while the bank's app waited: the start was answered long before, no reference comes
+        try await reset()
+        let waiting = try await run(.transfer)
+        model.cancelSync()
+        waiting.cancelled.open(.cancellationUnknown(reason: "Ausgang unklar"))
+        try await cancelEnded()
+        let text = model.transferCancelNotice?.message ?? ""
+        XCTAssertTrue(text.contains("„Status unklar“ vorgemerkt") && !text.contains("Referenz"), text)
         // executed, and an unclear order before it: not that one's reference
         clearMessages()
         try await reset()
@@ -338,6 +389,56 @@ final class OneOrderAtATimeTests: XCTestCase {
         model.cancelSync()
         try await answer(session, .finished)
         XCTAssertEqual(model.transferCancelNotice?.message.contains("Referenz"), false, "\(told)")
+    }
+
+    /// A collection cancelled while the bank's app waited for the approval: its notice does not speak of a transfer,
+    /// offers no check that cannot tell more, and names the files that were not sent.
+    func testTheNoticeOfAnUnclearCollection() async throws {
+        let reason = "Der Einzug kann bei der Bank schon freigegeben sein."
+        for more in [false, true] {
+            try await reset()
+            let session = try await run(.collection)
+            if more { model.debitRun?.remaining.append(contentsOf: model.collectionFiles) }
+            model.cancelSync()
+            if more { try await answer(session, .unknown, cancelToo: false) }
+            session.cancelled.open(.cancellationUnknown(reason: reason))
+            try await cancelEnded()
+            let notice = try XCTUnwrap(model.transferCancelNotice)
+            for text in [notice.message, notice.formMessage] {
+                XCTAssertTrue(text.contains("Ob die Bank den Einzug angenommen hat, ist unklar") && text.contains(reason), text)
+                XCTAssertFalse(text.contains("Überweisung") || text.contains("bunq") || text.contains("Status erneut") || text.contains("GC1"), text)
+                XCTAssertEqual(text.contains("übrigen Dateien dieses Einzugs wurden nicht gesendet"), more, text)
+            }
+            XCTAssertNil(notice.session, "no button to check again")
+            XCTAssertTrue(model.collectionFiles.isEmpty && !model.showCollectionSheet)
+        }
+    }
+
+    /// The bank had accepted the collection before the cancel: that is certain, so neither the notice nor the page
+    /// calls it unclear, and no file of the run is left to submit.
+    func testTheNoticeOfACollectionThatWasExecuted() async throws {
+        let reason = "Die Bank hat den Einzug bereits angenommen."
+        for more in [false, true] {
+            try await reset()
+            let session = try await run(.collection)
+            if more { model.debitRun?.remaining.append(contentsOf: model.collectionFiles) }
+            model.cancelSync()
+            try await answer(session, .finished, cancelToo: false)
+            session.cancelled.open(.cancellationFailed(reason: reason))
+            try await cancelEnded()
+            let notice = try XCTUnwrap(model.transferCancelNotice)
+            for text in [notice.message, notice.formMessage] {
+                XCTAssertTrue(text.contains("Der Einzug konnte nicht abgebrochen werden") && text.contains(reason), text)
+                XCTAssertFalse(text.contains("Überweisung") || text.contains("bunq") || text.contains("unklar"), text)
+                XCTAssertEqual(text.contains("übrigen Dateien dieses Einzugs wurden nicht gesendet"), more, text)
+            }
+            XCTAssertNil(notice.session, "no button to check again")
+            XCTAssertNil(model.mandateError)
+            XCTAssertTrue(model.collectionFiles.isEmpty && !model.showCollectionSheet)
+            model.submitCollection(dueDate: due, b2bConfirmed: true, pin: "")
+            try await settle()
+            XCTAssertEqual(sessions.count, 1, "nothing goes out again")
+        }
     }
 
     /// After a lock, or in another vault (demo), the notice names no reference and no button that is gone.
@@ -365,6 +466,45 @@ final class OneOrderAtATimeTests: XCTestCase {
         }
     }
 
+    /// A running order of the demo is given up when another vault comes: its form does not come back there, and an
+    /// outcome that is not certain is told.
+    func testAnotherVaultEndsTheRunningOrderOfTheDemo() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("GiroCrab-Order-\(UUID().uuidString)")
+        addTeardownBlock { for s in ["", "-wal", "-shm", ".lock"] { try? FileManager.default.removeItem(atPath: url.path + s) } }
+        let own = try AppModel.openSeededDemoVault(at: url, key: Data(repeating: 9, count: 32))
+        for order in Order.allCases {
+            for late in Late.allCases {
+                let session = try await run(order)
+                model.useVault(own, demo: false)
+                model.stopAutoSync()
+                XCTAssertNil(model.activeTransfer, "\(order) \(late)")
+                try await answer(session, late)
+                XCTAssertEqual(session.cancels, 1, "\(order) \(late)")
+                XCTAssertFalse(Order.allCases.contains { sheet($0) || isFilled($0) }, "\(order) \(late)")
+                XCTAssertEqual(model.transferCancelNotice != nil, late != .error, "\(order) \(late)")
+                try await reset()
+            }
+        }
+    }
+
+    /// A running order of the own vault keeps its vault: neither the demo nor a restore takes its place.
+    func testTheOwnVaultStaysWhileItsOrderRuns() async throws {
+        model.demoActive = false
+        model.stopAutoSync()
+        try await fill(.transfer)
+        model.transferDraft.pin = "1"
+        model.startTransfer()
+        try await waitUntil("the start") { sessions.count == 1 }
+        let shown = model.vault
+        model.showDemo()
+        XCTAssertTrue(model.vault === shown && model.activeTransfer === sessions[0])
+        XCTAssertNotNil(model.toast)
+        model.toast = nil
+        let preview = await model.restorePreview()
+        XCTAssertNil(preview)
+        XCTAssertEqual(model.toast?.contains("Auftrag"), true)
+    }
+
     /// „Demo ansehen“ opens its vault on a way of its own: the own order's reference and button stay behind too.
     func testTheNoticeLeavesTheReferenceWhenTheDemoIsShown() async throws {
         let session = try await run(.transfer)
@@ -381,7 +521,7 @@ final class OneOrderAtATimeTests: XCTestCase {
 
     /// „Status erneut prüfen“ cancels again: the order is unanswered until that returns.
     func testCheckingAgainBlocksUntilTheAnswer() async throws {
-        let session = try await run(.transfer)
+        let session = try await run(.transfer, bunq: true)
         model.cancelSync()
         try await answer(session, .unknown)
         session.cancelled.close()
@@ -402,7 +542,7 @@ final class OneOrderAtATimeTests: XCTestCase {
     func testALockKeepsTheNoticeButNotItsSession() async throws {
         for checking in [false, true] {
             try await reset()
-            let session = try await run(.transfer)
+            let session = try await run(.transfer, bunq: true)
             model.cancelSync()
             try await answer(session, .unknown)
             XCTAssertTrue(model.transferCancelNotice?.session === session, "control")

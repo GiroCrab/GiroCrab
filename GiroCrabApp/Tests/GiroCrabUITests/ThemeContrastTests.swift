@@ -50,6 +50,25 @@ final class ThemeContrastTests: XCTestCase {
                 defaults.string(forKey: HeaderBandScheme.legacyDefaultsKey))
     }
 
+    /// `Color.readable` lightens category colours for `darkSurface`: a lighter row tint would undercut 4.5:1.
+    func testDarkRowTintKeepsCategoryNamesReadable() {
+        for style in AppSurfaceStyle.allCases {
+            XCTAssertLessThanOrEqual(ReadableColor.luminance(hex: Theme.surfaces(style).rowAlternate.dark),
+                                     ReadableColor.luminance(hex: ReadableColor.darkSurface), "\(style)")
+        }
+    }
+
+    /// A switched-on year chip has only its fill: it has to differ from the card below it.
+    func testPlatesStandOutFromTheCard() {
+        for style in AppSurfaceStyle.allCases {
+            let plate = Theme.surfaces(style).cardPlate
+            for (plate, card) in [(plate.light, Theme.cardSpec.light), (plate.dark, Theme.cardSpec.dark)] {
+                let (a, b) = (ReadableColor.luminance(hex: plate), ReadableColor.luminance(hex: card))
+                XCTAssertGreaterThan((max(a, b) + 0.05) / (min(a, b) + 0.05), 1.03, "\(style) \(plate)")
+            }
+        }
+    }
+
     /// One colour choice: Graphit = Neutral surfaces, Schiefer = tinted; the default is Schiefer + Akzent.
     func testColourLookCoversEveryCombinationAndDefaultsToSlateAccent() {
         XCTAssertEqual(AppColorLook.defaultValue, AppColorLook(surface: .tinted, emphasis: .accent))

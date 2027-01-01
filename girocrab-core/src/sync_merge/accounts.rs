@@ -63,6 +63,7 @@ fn recascade_account(
 pub(crate) fn merge_connections(conn: &Connection) -> CoreResult<HashMap<i64, i64>> {
     let plan = connection_ids::plan(conn)?;
     let mut imported = HashMap::new();
+    let mut renamed = HashSet::new();
 
     // includes soft-deleted rows: their stable keys travel with the tombstones
     let mut st = conn.prepare(
@@ -103,13 +104,15 @@ pub(crate) fn merge_connections(conn: &Connection) -> CoreResult<HashMap<i64, i6
                 )?;
             }
             if life.1.is_some() {
-                conn.execute(
-                    "UPDATE bank_connections SET state_json = '{}' WHERE id = ?1 AND state_json <> '{}'",
-                    [id],
-                )?;
+                super::drop_connection_state(conn, id)?;
                 crate::vault::Vault::purge_connection_secrets(conn, id)?;
             } else if merged_login != local_login {
                 crate::vault::connections::clear_session_inner(conn, id)?;
+                renamed.insert(id);
+                // the new login may be the one of that other access, not this one's
+                if planned.folded_elsewhere {
+                    crate::vault::connections::forget_former_login(conn, id, None)?;
+                }
             }
             id
         } else {
@@ -124,12 +127,13 @@ pub(crate) fn merge_connections(conn: &Connection) -> CoreResult<HashMap<i64, i6
                 ],
             )?;
             let id = conn.last_insert_rowid();
+            crate::vault::Vault::clear_reused_id(conn, id)?;
             imported.insert(key, id);
             id
         };
         map.insert(oid, id);
     }
-    connection_ids::fold_merged_logins(conn, &mut map)?;
+    connection_ids::fold_merged_logins(conn, &mut map, &renamed)?;
     Ok(map)
 }
 

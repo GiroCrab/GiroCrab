@@ -32,19 +32,20 @@ function world() {
             w.begun.push({ method, request: a.request, secret: a.secret });
             return w.begun.length;
         },
-        coreAsync: (method, a) => { if (method === "session_start") w.sent.push(a.session); },
-        waitingOrder: null, orderEnding: false, transferCancelNotice: null, noticeToldAt: 0, activeTransfer: null,
-        activeTransferIsBatch: false, activeTransferIsStanding: false, activeTransferIsDebit: false, transferBusy: false, transferError: "", showTransferSheet: true,
+        coreAsync: (method, a, done) => { if (method === "session_start") w.sent.push(a.session); if (method === "session_cancel") w.cancels.push(done); },
+        Payments: w, cancels: [], vaultGeneration: 1, orderEnding: false, noticeToldAt: 0, activeTransferIsBatch: false, activeTransferIsStanding: false, activeTransferIsDebit: false, transferCancelNotice: null, resumePaymentLink() {},
+        setDraft: p => { w.transferDraft = { ...w.transferDraft, ...p }; }, setBatch: p => { w.batchDraft = { ...w.batchDraft, ...p }; }, setStanding: p => { w.standingDraft = { ...w.standingDraft, ...p }; },
+        waitingOrder: null, activeTransfer: null, transferBusy: false, transferError: "", showTransferSheet: true,
         transferDraft: { account_id: 1, amountText: "12,34", bic: "", name: "Anna", iban: "DE1", purpose: "", pin: "" },
         batchDraft: { account_id: 1, pin: "", singleBookings: false }, rows: [{ name: "Anna", iban: "DE1", bic: "", purpose: "", amountText: "12,34" }],
         batchRowList: () => w.rows.map(r => ({ ...r })), copyDraft: d => ({ ...d }), showBatchSheet: true,
         standingDraft: { account_id: 1, pin: "", amountText: "12,34" }, showStandingSheet: true,
         standingRequest: d => ({ amount_cents: Math.round(Number(d.amountText.replace(",", ".")) * 100), recipient_iban: "DE1" }),
-        account: { id: 1 }, pinStored: true, debitRun: null, error: "", showCollectionSheet: true, collectionDue: new Date(0),
+        account: { id: 1 }, pinStored: true, debitRun: null, marking: false, error: "", showCollectionSheet: true, collectionDue: new Date(0),
         collectionFiles: [{ mandate_ids: [1], sequence: "RCUR" }], cents: 1234, collectionItems: () => [{ mandate_id: 1, amount_cents: w.cents }]
     });
     for (const [source, signatures] of [
-        [model, ["startOrder(approved, action, changed)", "cancelOrderStart()", "startTransfer()", "startTransferChecked(d)", "runPaymentSession(session, connection, kind, comparison)", "orderKind()", "sendOrder(session, connection)"]],
+        [model, ["startOrder(approved, action, changed)", "cancelOrderStart()", "orderKind()", "sendOrder(session, connection)", "startTransfer()", "startTransferChecked(d)", "runPaymentSession(session, connection, kind, comparison)"]],
         [payments, ["startBatch()", "startBatchChecked(d, rows, executionDate)", "sessionTarget(accountID, pin)", "startStandingOrder()", "startStandingOrderChecked(d)"]],
         [debits, ["submitCollection(due, b2bConfirmed, pin)", "startNextGroup()"]]
     ]) for (const s of signatures) vm.runInContext(fn(source, s), w);
@@ -90,10 +91,15 @@ for (const [name, d] of Object.entries(dialogs)) {
 
     test(`${name}: „Zurück“ ends the click, a later one is its own`, () => {
         const w = world();
+        for (const f of ["transferDraft", "batchDraft", "standingDraft"]) w[f].pin = "1234";
         d.start(w);
         const click = w.waitingOrder;
         assert.equal(w.cancelOrderStart(), true);
+        assert.deepEqual([w.transferDraft.pin, w.batchDraft.pin, w.standingDraft.pin], ["", "", ""], "the PIN typed for it goes too");
+        w.transferDraft.pin = "1234";
         assert.equal(w.cancelOrderStart(), false, "nothing waits any more");
+        assert.equal(w.transferDraft.pin, "1234", "without a waiting click the PIN stays");
+        w.transferDraft.pin = "";
         assert.equal(w.transferBusy, false);
         assert.deepEqual([click.approved, click.action], [null, null], "order and PIN are dropped at once");
         d.start(w);
@@ -132,17 +138,21 @@ test("closing a sheet, a lock and another vault end the click", () => {
 
 test("„Zurück“, Esc and a withdrawn confirmation reach the waiting click in every dialog", () => {
     const sheets = Object.fromEntries(["TransferSheet", "BatchTransferSheet", "StandingOrderSheet", "CollectionSheet"].map(f => [f, read(f + ".qml")]));
-    // the PIN typed for the cancelled click leaves the form; without one „Zurück“ keeps it
-    assert.match(fn(sheets.TransferSheet, "goBack()"), /if \(AppModel\.cancelOrderStart\(\)\) AppModel\.setDraft\(\{ pin: "" \}\)/);
+    assert.match(fn(sheets.TransferSheet, "goBack()"), /AppModel\.cancelOrderStart\(\)/);
     assert.match(sheets.TransferSheet, /text: qsTr\("Zurück"\); onClicked: sheet\.goBack\(\)/);
     assert.match(sheets.TransferSheet, /sequence: "Escape"\n\s*enabled: [^\n]*!AppModel\.orderRunning[^\n]*\n\s*onActivated: sheet\.goBack\(\)/);
-    for (const [f, set] of [["BatchTransferSheet", "setBatch"], ["StandingOrderSheet", "setStanding"]])
-        assert.ok(sheets[f].includes(`text: qsTr("Zurück"); onClicked: { if (AppModel.cancelOrderStart()) Payments.${set}({ pin: "" })`), f);
+    for (const f of ["BatchTransferSheet", "StandingOrderSheet"])
+        assert.ok(sheets[f].includes('text: qsTr("Zurück"); onClicked: { AppModel.cancelOrderStart(); '), f);
     // no „Zurück“ here: the confirmation can be taken back
     assert.match(sheets.CollectionSheet, /onB2bConfirmedChanged: AppModel\.cancelOrderStart\(\)/);
     // Esc closes the other dialogs while a click waits (closing ends it, see above), never a running order
     for (const f in sheets) {
-        assert.match(sheets[f], /closePolicy: AppModel\.orderRunning /, f);
+        const policy = sheets[f].match(/\n    closePolicy: (.+)/)[1];
+        const closes = state => vm.runInNewContext(policy, { AppModel: { orderRunning: false }, Popup: { NoAutoClose: false, CloseOnEscape: true }, suggestions: [], showsReview: false, ...state });
+        assert.equal(closes({}), true, f);
+        assert.equal(closes({ AppModel: { orderRunning: true } }), false, f + ": running order");
+        if (f === "TransferSheet" || f === "StandingOrderSheet") assert.equal(closes({ suggestions: ["Anna"] }), false, f + ": Esc closes the suggestions first");
+        if (f === "TransferSheet") assert.equal(closes({ showsReview: true }), false, f + ": Esc goes back to the form");
         assert.match(sheets[f], /onAboutToHide: AppModel\.cancelOrderStart\(\)/, f);
     }
 });

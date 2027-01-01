@@ -33,7 +33,7 @@ impl BankConnector for Accepting {
         if self.unknown {
             TransferResult::Unknown { reason: "x".into() }
         } else {
-            TransferResult::default()
+            TransferResult::Executed { instant: false }
         }
     }
 }
@@ -53,6 +53,28 @@ fn mandate(account_id: i64, reference: &str) -> MandateInput {
         note: String::new(),
         active: true,
     }
+}
+
+/// Another device may have given the mandate a new reference: then it is a new one here, still to be collected.
+#[test]
+fn marking_a_mandate_that_is_gone_is_refused_and_marks_no_other() {
+    let dir = TempDir::new("girocrab-debit-gone");
+    let path = dir.join("v.db").to_string_lossy().to_string();
+    let v = Vault::open(path, vec![6u8; 32]).unwrap();
+    v.seed_demo_data().unwrap();
+    let state = |m: crate::mandates::Mandate| (m.id, m.last_collected);
+    let states = || -> Vec<_> {
+        v.list_mandates(None)
+            .unwrap()
+            .into_iter()
+            .map(state)
+            .collect()
+    };
+    let ids: Vec<i64> = states().into_iter().map(|(id, _)| id).collect();
+    v.delete_mandate(ids[ids.len() - 1]).unwrap();
+    let before = states();
+    assert!(v.mark_collected(ids, "2027-01-01".into()).is_err());
+    assert_eq!(states(), before);
 }
 
 /// (planned rows, planned sum, active mandates, mandates with last_collected)
@@ -117,6 +139,7 @@ async fn run(batch_booking: bool, last: bool, unknown: bool) -> (i64, i64, i64, 
         ctx,
         OrderKind::Debit(DebitSubmission {
             job,
+            known: vault.collection_status(ids.iter().copied()).unwrap(),
             mandate_ids: ids,
         }),
         account_id,
@@ -153,6 +176,6 @@ async fn final_collection_switches_the_mandates_off() {
 }
 
 #[tokio::test]
-async fn unknown_outcome_records_nothing() {
+async fn unknown_outcome_plans_nothing_and_collects_nothing() {
     assert_eq!(run(true, false, true).await, (0, 0, 2, 0));
 }

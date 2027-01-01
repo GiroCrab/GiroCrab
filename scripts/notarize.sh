@@ -9,6 +9,8 @@
 #                   vX.Y.Z          stable release
 #                   vX.Y.Z-beta.N   beta (GitHub pre-release; bundle version X.Y.ZbN)
 #                   RELEASE_NOTE_PREFIX="…" adds a Markdown block above the notes (and the appcast).
+#                   Needs a passed iPhone/iPad check (ios-release-check.yml) for HEAD, see
+#                   scripts/check-ios-release.sh; emergency override: ALLOW_UNCHECKED_IOS=1
 #   --critical      mark this stable release as a critical (security) update in the
 #                   appcast: users can't skip/postpone it, but still confirm the install
 #   --critical-below X.Y.Z
@@ -293,6 +295,19 @@ if [ -n "$UPLOAD_TAG" ]; then
       exit 2
     fi
   done
+  if [ "$CHANNEL" = "stable" ] && [ -f README.md ]; then
+    # The release-notes headings must have been written for this version by hand.
+    if ! grep -q "^### ✨ Neu in v${CLEAN_VER}\$" README.md \
+      || ! grep -q "^### ✨ What's new in v${CLEAN_VER}\$" README.md; then
+      echo "error: README.md has no '### ✨ Neu in v${CLEAN_VER}' / '### ✨ What's new in v${CLEAN_VER}' section." \
+        "Update the highlights (DE + EN) for this release first." >&2
+      exit 2
+    fi
+  fi
+  # The full iPhone/iPad check must have passed on this very commit. Asked after everything above that
+  # can require another commit (which would need a new check), before anything is changed.
+  scripts/check-ios-release.sh
+  RELEASE_SHA="$(git rev-parse HEAD)"
   PBXPROJ="GiroCrabApp/Xcode/GiroCrab.xcodeproj/project.pbxproj"
   # One multiplatform target shares MARKETING_VERSION with iOS. With --ios the pbxproj value
   # is the iOS version: it is only rewritten when IOS_MARKETING_VERSION is passed explicitly
@@ -324,13 +339,6 @@ if [ -n "$UPLOAD_TAG" ]; then
   fi
   # README: keep the "current version" lines in step with the stable tag.
   if [ "$CHANNEL" = "stable" ] && [ -f README.md ]; then
-    # The release-notes headings must have been written for this version by hand.
-    if ! grep -q "^### ✨ Neu in v${CLEAN_VER}\$" README.md \
-      || ! grep -q "^### ✨ What's new in v${CLEAN_VER}\$" README.md; then
-      echo "error: README.md has no '### ✨ Neu in v${CLEAN_VER}' / '### ✨ What's new in v${CLEAN_VER}' section." \
-        "Update the highlights (DE + EN) for this release first." >&2
-      exit 2
-    fi
     echo "==> Setting README version to v${CLEAN_VER}"
     sed -i '' -E "s/(Aktuelle Version: \*\*)v[0-9][^*]*(\*\*)/\1v${CLEAN_VER}\2/; s/(Current version: \*\*)v[0-9][^*]*(\*\*)/\1v${CLEAN_VER}\2/" README.md
     if ! grep -q "Aktuelle Version: \*\*v${CLEAN_VER}\*\*" README.md \
@@ -407,6 +415,28 @@ else
   echo "warning: building WITHOUT GiroCrab's FinTS product ID ($CHANNEL): users must enter their own." >&2
 fi
 
+# Android alpha APK with the stable local key (#3159): builds beside the Apple builds (own
+# target and Gradle directories), joined before notarization. It writes outside dist/, which
+# package-macos-app.sh wipes.
+if [ "$BUILD_ANDROID" -eq 1 ]; then
+  echo "==> Android alpha APK (stable signing key) builds in the background"
+  ANDROID_TMP="$(mktemp -d)"
+  ANDROID_PID=""
+  cleanup_android() {
+    if [ -n "$ANDROID_PID" ]; then
+      kill -- "-$ANDROID_PID" 2>/dev/null || true
+      wait "$ANDROID_PID" 2>/dev/null || true
+    fi
+    rm -rf "$ANDROID_TMP"
+  }
+  trap cleanup_android EXIT
+  set -m  # own process group, so an abort also stops cargo and Gradle
+  GIROCRAB_ANDROID_APK="$ANDROID_TMP/GiroCrab-Android-alpha.apk" \
+    GiroCrabAndroid/scripts/signing.sh build </dev/null >"$ANDROID_TMP/build.log" 2>&1 &
+  ANDROID_PID=$!
+  set +m
+fi
+
 # iOS: bump the build number and make sure the XCFramework exists BEFORE either
 # job starts (no race on generated/ or project.pbxproj; package-macos-app.sh
 # then finds a current XCFramework and skips its own build).
@@ -430,15 +460,23 @@ fi
 echo "==> Build (xcframework + swift release + bundle) via package-macos-app.sh"
 ./package-macos-app.sh
 
-# Android alpha APK with the stable local key (#3159); fails before notarization, not after.
+# Fails before notarization, not after.
 if [ "$BUILD_ANDROID" -eq 1 ]; then
-  echo "==> Android alpha APK (stable signing key)"
-  GiroCrabAndroid/scripts/signing.sh build
+  echo "==> Waiting for the Android APK"
+  ANDROID_RC=0
+  wait "$ANDROID_PID" || ANDROID_RC=$?
+  ANDROID_PID=""
+  sed 's/^/[Android] /' "$ANDROID_TMP/build.log"
+  [ "$ANDROID_RC" -eq 0 ] || { echo "error: Android build FAILED (exit $ANDROID_RC)" >&2; exit 1; }
+  mkdir -p dist
+  cp "$ANDROID_TMP/GiroCrab-Android-alpha.apk" dist/GiroCrab-Android-alpha.apk
+  cleanup_android
+  trap - EXIT
 fi
 attach_android() { # <release tag>
   if [ "$BUILD_ANDROID" -ne 1 ]; then
     echo "warning: no --android: $1 gets NO Android APK (CI no longer attaches one, its debug key changed per build, #3159)." >&2
-    echo "         Add --android, or attach it later: GiroCrabAndroid/scripts/signing.sh build && gh release upload $1 dist/GiroCrab-Android-alpha.apk --clobber" >&2
+    echo "         Add --android, or attach it later: GIROCRAB_ANDROID_APK= GiroCrabAndroid/scripts/signing.sh build && gh release upload $1 dist/GiroCrab-Android-alpha.apk --clobber" >&2
     return 0
   fi
   gh release upload "$1" dist/GiroCrab-Android-alpha.apk --clobber
@@ -627,7 +665,7 @@ ${MAC_NOTES}"
 
   if ! git rev-parse "$UPLOAD_TAG" >/dev/null 2>&1; then
     echo "==> Creating and pushing git tag $UPLOAD_TAG"
-    git tag -a "$UPLOAD_TAG" -m "Release $UPLOAD_TAG"
+    git tag -a "$UPLOAD_TAG" -m "Release $UPLOAD_TAG" "$RELEASE_SHA"  # the checked commit, even if HEAD moved
     git push origin "$UPLOAD_TAG"
   fi
   if gh release view "$UPLOAD_TAG" >/dev/null 2>&1; then

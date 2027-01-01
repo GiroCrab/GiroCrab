@@ -267,17 +267,6 @@ struct WealthSlice: Identifiable, Equatable {
     let cents: Int64
     let color: Color
     var personal = false
-
-    /// Charts returns a value on the cumulative positive-value scale, not a sector index.
-    static func id(at value: Double, in slices: [Self]) -> String? {
-        guard value.isFinite, value >= 0 else { return nil }
-        var end = 0.0
-        for slice in slices where slice.cents > 0 {
-            end += Double(slice.cents)
-            if value < end { return slice.id }
-        }
-        return nil
-    }
 }
 
 enum WealthPalette {
@@ -305,7 +294,7 @@ struct WealthScopePicker: View {
         Picker("Ansicht", selection: selection) {
             ForEach(WealthScope.allCases) { Text($0.title).tag($0) }
         }
-        .pickerStyle(.segmented)
+        .modifier(ToolbarPickerStyle())
         .labelsHidden()
         .fixedSize()
         #endif
@@ -362,6 +351,8 @@ struct WealthView: View {
     @Environment(\.chartAreaFits) private var chartAreaFits
     private var showsDiagrams: Bool { !diagramHidden && chartAreaFits }
     @State private var history: [DailyBalance] = []
+    /// The accounts `history` belongs to: another owner drops it at once.
+    @State private var historyLoadedFor: [Int64] = []
     /// The Gesamtverlauf of "Alles" and the Sachwerte history of its tab (`Vault.wealthHistory`, `assetItemsHistory`).
     /// nil until the first load ends (a spinner, not "Keine Daten").
     @State private var wealthHistory: [WealthHistoryPoint]?
@@ -448,7 +439,7 @@ struct WealthView: View {
         activeSnapshot?.lacksAllGrossData(summary, assets: assets, owner: owner, scope: scope, tangibleIds: tangibleAccountIds) ?? false
     }
     @State private var coverageShown = false
-    /// Year of the distributions page (nil: every year); its own, not the depot period.
+    /// Year of the distributions page (nil: every year), at first the running one; its own, not the depot period.
     @State private var distributionYear: Int? = DistributionData.year(of: Date())
     @State private var distributionState = DistributionsState()
 
@@ -551,11 +542,11 @@ struct WealthView: View {
         }
     }
 
-    /// The chart filters only while visible and its selected class still exists.
+    /// The class filter in effect: the chart filters only while it is visible and draws a slice for the class.
     private func activeFilter(_ d: Derived) -> String {
-        guard showsDiagrams, scope != .tangibles,
-              d.classRows.contains(where: { $0.group(by: grouping).key == classFilter }) else { return "all" }
-        return classFilter
+        guard showsDiagrams, classMode, classFilter != "all" else { return "all" }
+        return DepotComposition.effective(classFilter, among: sharedHoldingsScope
+            ? DepotComposition.groups(heldAssets(d), mode: compositionMode.wrappedValue) : compositionSlices(d.summary, d))
     }
 
     var body: some View {
@@ -638,9 +629,9 @@ struct WealthView: View {
         #if os(macOS)
         .onDisappear { unwatchEscapeKey() }
         #endif
-        .onChange(of: scope) { classFilter = "all" }
-        .onChange(of: ownerFilter) { classFilter = "all" }
-        .onChange(of: storedGrouping) { classFilter = "all" }
+        .onChange(of: scope) { (classFilter, compositionFilter) = ("all", nil) }
+        .onChange(of: ownerFilter) { (classFilter, compositionFilter) = ("all", nil) }
+        .onChange(of: storedGrouping) { (classFilter, compositionFilter) = ("all", nil) }
         .onChange(of: cashGrouping) { classFilter = "all" }
         .onChange(of: hideDirectProperty) { classFilter = "all" }
         // "Nur Summe" has no series to pick: a picked one is lifted
@@ -712,7 +703,7 @@ struct WealthView: View {
                     .opacity(staleOpacity)
             }
             if showsBreakdown, scope == .tangibles {
-                tangiblesTable(s, totalInBand: bandTotal(s, d))
+                tangiblesTable(s, d, totalInBand: bandTotal(s, d))
                     .opacity(staleOpacity)
             }
         }
@@ -761,7 +752,7 @@ struct WealthView: View {
         case .securities: securitiesHistoryCard(d)
         case .all where !d.historyIds.isEmpty && showsDiagrams: wealthHistoryCard(s, d)
         case .tangibles where !d.historyIds.items.isEmpty && showsDiagrams: tangiblesHistoryCard
-        case .cash where !d.cashHistory.isEmpty && showsDiagrams: cashHistoryCard(s, showsPie: displayMode.showsBreakdown)
+        case .cash where !d.cashHistory.isEmpty && showsDiagrams: cashHistoryCard(d.cashHistory.map(\.id))
         default: EmptyView()
         }
     }
@@ -1299,7 +1290,7 @@ struct WealthView: View {
     /// The band, chart and filters share half the viewport. The view switches keep their own space.
     @ViewBuilder
     private func headDiagram(_ s: WealthSummary, _ d: Derived) -> some View {
-        if displayMode.showsBreakdown && showsDiagrams && !showsDistributions && scope != .tangibles {
+        if displayMode.showsBreakdown && showsDiagrams && !showsDistributions {
             let inset = ViewLayout.sectionSpacing
             let available = max(0, (viewportHeight / 2).rounded(.down) - bandHeight - filterHeight - inset)
             let maximum = chartAreaHeight
@@ -1324,7 +1315,8 @@ struct WealthView: View {
         let offerDebtSwitch = displayMode.showsBreakdown && !showsDistributions && s.liabilitiesCents < 0
         let offerPeriod = scope == .securities && !showsDistributions
         let offerOwners = displayMode.showsBreakdown && !d.ownerOptions.isEmpty
-        let offerGrouping = displayMode.showsBreakdown && scope == .tangibles
+        // with the diagram, the composition card above brings the grouping; without it, the Sachwerte keep it here
+        let offerGrouping = displayMode.showsBreakdown && scope == .tangibles && !showsDiagrams
         if offerOwners || offerDebtSwitch || offerPropertySwitch || offerPeriod || offerGrouping {
             #if os(iOS)
             VStack(alignment: .leading, spacing: 0) {
@@ -1504,24 +1496,28 @@ struct WealthView: View {
         return out
     }
 
+    /// What the card of "Alles" and "Cash" draws.
+    private func compositionSlices(_ s: WealthSummary, _ d: Derived) -> [DepotSlice] {
+        // Only the cash tab "Nach Konto" names single accounts, and account names are personal.
+        // The names of account kinds are not (Cash never has a class view, so `classMode` is no factor).
+        let personal = scope == .cash && grouping == .account
+        return slices(s, d).slices.filter { $0.cents > 0 && !(classMode && hideUnclassifiedInChart && $0.id == Self.unclassifiedKey) }.map {
+            DepotSlice(id: $0.id, label: $0.label, cents: $0.cents, count: 1, color: $0.color,
+                       unclassified: classMode && $0.id == Self.unclassifiedKey, personal: personal, memberKeys: [$0.id])
+        }
+    }
+
     /// "Alles" and "Cash": the same card as the depot and Sachwerte, drawn from the tab's slices. A click
     /// on a slice is the tab's filter (`classFilter`).
     private func compositionCard(_ s: WealthSummary, _ d: Derived) -> some View {
         let (title, allParts) = slices(s, d)
-        let parts = classMode && hideUnclassifiedInChart ? allParts.filter { $0.id != Self.unclassifiedKey } : allParts
-        // Only the cash tab "Nach Konto" names single accounts, and account names are personal.
-        // The names of account kinds are not (Cash never has a class view, so `classMode` is no factor).
-        let personal = scope == .cash && grouping == .account
-        let depotSlices = parts.filter { $0.cents > 0 }.map {
-            DepotSlice(id: $0.id, label: $0.label, cents: $0.cents, count: 1, color: $0.color,
-                       unclassified: classMode && $0.id == Self.unclassifiedKey, personal: personal, memberKeys: [$0.id])
-        }
+        let depotSlices = compositionSlices(s, d)
         let filter = Binding<Set<String>?>(
-            get: { parts.contains { $0.id == classFilter } ? [classFilter] : nil },
+            get: { depotSlices.contains { $0.id == classFilter } ? [classFilter] : nil },
             set: { classFilter = $0?.first ?? "all" })
         return SliceCompositionCard(
             slices: depotSlices, currency: "EUR", foldsRing: !classMode, filter: filter,
-            expandedKey: "wealth.\(scope)CompositionExpanded", displayKey: "wealth.\(scope)CompositionDisplay",
+            expandedKey: ViewLayout.wealthCompositionKey(scope), displayKey: "wealth.\(scope)CompositionDisplay",
             note: classMode || scope == .all ? nil : LocalizedStringKey(title), emptyText: "Keine Daten",
             grouping: { groupingPicker(compact: $0) },
             footer: {
@@ -1596,8 +1592,7 @@ struct WealthView: View {
                                 .foregroundStyle(Theme.tertiary)
                         }
                         .padding(.vertical, 5).padding(.horizontal, 6)
-                        // alternating row tints of the colour style, like the booking list
-                        .background(i % 2 == 1 ? Theme.rowAlternate : Theme.row, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .modifier(TableRowGround(index: i, cornerRadius: 6))
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -1794,6 +1789,11 @@ struct WealthView: View {
         }
     }
 
+    /// What the tables show of the card's filter; by class the cards below them filter instead.
+    private func tableFilter(_ d: Derived) -> Set<String>? {
+        showsDiagrams && !classMode ? DepotComposition.effective(compositionFilter, in: heldAssets(d)) : nil
+    }
+
     /// The click filter of the composition card. By position it filters the table (`compositionFilter`); by class or
     /// instrument the class cards below read `classFilter`, so the click is translated to that class and back.
     private func compositionFilterBinding(_ d: Derived) -> Binding<Set<String>?> {
@@ -1814,7 +1814,7 @@ struct WealthView: View {
                 assets: heldAssets(d), currency: "EUR",
                 modes: scope == .securities ? [.position, .assetClass, .instrument] : [.position, .assetClass],
                 mode: compositionMode, filter: compositionFilterBinding(d),
-                expandedKey: scope == .securities ? "wealthSecuritiesCompositionExpanded" : "wealthTangiblesCompositionExpanded",
+                expandedKey: scope == .securities ? ViewLayout.wealthSecuritiesCompositionKey : ViewLayout.wealthTangiblesCompositionKey,
                 displayKey: scope == .securities ? "wealthSecuritiesCompositionDisplay" : "wealthTangiblesCompositionDisplay")
         } else {
             compositionCard(s, d)
@@ -1844,12 +1844,12 @@ struct WealthView: View {
         WealthSecuritiesTable(
             positions: WealthSnapshotViewData.securitiesPositions(depots: d.summary.depots, assets: d.selection.assets, snapshot: activeSnapshot),
             depots: d.summary.depots, assets: d.selection.assets, sort: $positionsSort,
-            historical: activeSnapshot != nil, compositionFilter: showsDiagrams ? compositionFilter : nil, wide: wide, onClassify: { editingClassification = $0 })
+            historical: activeSnapshot != nil, compositionFilter: tableFilter(d), wide: wide, onClassify: { editingClassification = $0 })
     }
 
     /// Held Sachwerte in the same table; a click opens the account with the item selected, a double click the editor.
     @ViewBuilder
-    private func tangiblesTable(_ s: WealthSummary, totalInBand: Int64?) -> some View {
+    private func tangiblesTable(_ s: WealthSummary, _ d: Derived, totalInBand: Int64?) -> some View {
         let items = tangibleRows(s).map(\.item)
         let positions = TangiblePositions.positions(items: items, classified: effectiveClassified.values.flatMap { $0 },
                                                     unvalued: activeSnapshot?.unvaluedTangibleItemIds ?? [])
@@ -1857,7 +1857,7 @@ struct WealthView: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Positionen der Sachwerte").appFont(.headline)
                 DepotPositionsTable(
-                    positions: DepotPosition.sorted(DepotPosition.filtered(positions, keys: compositionFilter), by: positionsSort), totalCount: positions.count, sort: $positionsSort,
+                    positions: DepotPosition.sorted(DepotPosition.filtered(positions, keys: tableFilter(d)), by: positionsSort), totalCount: positions.count, sort: $positionsSort,
                     wide: wide, currency: "EUR", onClassify: { editingClassification = $0 },
                     copyAll: { model.copyHoldings(positions.map(\.clipboardLine).joined(separator: "\n")) },
                     notesCalculatedGain: false, countInBand: items.count, totalValueInBand: totalInBand,
@@ -2057,35 +2057,32 @@ struct WealthView: View {
         if !Task.isCancelled, let loaded { depotHistory = loaded }
     }
 
-    private func cashHistoryCard(_ s: WealthSummary, showsPie: Bool = true) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+    private func cashHistoryCard(_ ids: [Int64]) -> some View {
+        // before the reload of another owner starts, `history` still holds the previous one
+        let history = historyLoadedFor == ids ? history : []
+        return VStack(alignment: .leading, spacing: 10) {
             historyHead("Cash-Verlauf")
             Text("Aus den Buchungen zurückgerechnet; Depots sind nicht enthalten.")
                 .appFont(.caption).foregroundStyle(Theme.secondary)
             Group {
-                if cashChartStyle == .pie {
-                    if showsPie {
-                        HeaderPieChart(slices: HeaderPieSlices.fold(
-                            s.cash.map { HeaderPieSlices.Part(id: $0.id.description, label: $0.name, cents: $0.balanceCents, personal: true) }.filter { $0.cents > 0 },
-                            limit: HeaderPieSlices.limit), emptyText: "Keine Daten")
-                    } else {
-                        ProgressView().controlSize(.small).frame(maxWidth: .infinity, alignment: .center)
-                    }
-                } else if history.count < 2 {
+                if history.count < 2 {
                     Text("Keine Daten").foregroundStyle(Theme.secondary).frame(maxWidth: .infinity, alignment: .leading)
                 } else {
                     BalanceChart(
                         points: history,
+                        styles: BalanceChartStyle.historyStyles,
                         onSelectRange: { selectSnapshotRange($0, $1) },
                         selectedDate: selectedDate,
                         selectAccessibilityHint: Self.stichtagAccessibilityHint,
                         selectAccessibilityAction: "Diesen Tag als Stichtag wählen",
                         onEscape: hasSelection ? { resetSnapshot() } : nil
                     )
+                    // also covers the chart's accessibility value, which holds balances
+                    .sensitive(.amounts)
                 }
             }
             .frame(height: historyChartHeight)
-            HeaderChartControls { barUnitMenu(dayCount: history.count) }
+            HeaderChartControls(styles: BalanceChartStyle.historyStyles) { barUnitMenu(dayCount: history.count) }
         }
         .chartArea()
         .card(padding: 18)
@@ -2161,13 +2158,13 @@ struct WealthView: View {
         VStack(alignment: .leading, spacing: 10) {
             historyHead("Sachwerte-Verlauf")
             historyBody(tangiblesHistory?.count) {
-                BalanceChart(points: tangiblesHistory ?? [], onSelectRange: { selectSnapshotRange($0, $1) }, selectedDate: selectedDate,
+                BalanceChart(points: tangiblesHistory ?? [], styles: BalanceChartStyle.historyStyles, onSelectRange: { selectSnapshotRange($0, $1) }, selectedDate: selectedDate,
                              selectAccessibilityHint: Self.stichtagAccessibilityHint, selectAccessibilityAction: "Diesen Tag als Stichtag wählen",
                              onEscape: hasSelection ? { resetSnapshot() } : nil)
                     .frame(height: historyChartHeight)
                     .sensitive(.amounts)
             }
-            HeaderChartControls { barUnitMenu(dayCount: tangiblesHistory?.count ?? 0) }
+            HeaderChartControls(styles: BalanceChartStyle.historyStyles) { barUnitMenu(dayCount: tangiblesHistory?.count ?? 0) }
         }
         .chartArea()
         .card(padding: 18)
@@ -2203,6 +2200,7 @@ struct WealthView: View {
     }
 
     private func loadHistory(_ ids: [Int64]) async {
+        if historyLoadedFor != ids { history = []; historyLoadedFor = ids }
         guard !ids.isEmpty else { history = []; return }
         let days = UInt32(historyDays)
         let loaded = try? await model.vaultOffMain { vault in try vault.balanceHistoryAggregate(accountIds: ids, days: days) }

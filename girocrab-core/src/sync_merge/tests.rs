@@ -1601,6 +1601,73 @@ fn pending_booking_removed_by_fetch_is_soft_deleted() {
     );
 }
 
+/// The holds of a card count into its earlier balances only with the balance they were fetched
+/// with (#4439): not after a merge that brings another hold or the balance of another device.
+#[test]
+fn a_merge_ends_the_note_that_a_balance_has_its_holds_in_it() {
+    for other in ["", "hold", "balance"] {
+        let dir = temp_dir("holds-in-balance");
+        let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+        let kind = ConnectorKind::EnableBanking;
+        let c = a
+            .add_bank_connection(kind, String::new(), "login".into())
+            .unwrap();
+        let day = |back: i64| crate::dates::iso(crate::dates::today() - crate::dates::days(back));
+        let fetch = |v: &Vault, conn: i64, noted: bool| {
+            let mut card = remote_account("CARD");
+            card.kind = crate::models::AccountKind::CreditCard;
+            (card.balance_cents, card.balance_date) = (-10_000, day(0));
+            let mut booked = remote_tx("CARD", "b1");
+            let mut hold = remote_tx("CARD", "pending-hold-eb-h1");
+            (booked.booking_date, booked.amount_cents) = (day(0), -8_000);
+            (hold.booking_date, hold.amount_cents) = (day(0), -2_000);
+            let data = crate::connectors::FetchResult {
+                accounts: vec![card],
+                transactions: vec![booked, hold],
+                hold_prefix: Some("pending-hold-eb-".into()),
+                holds_in_balance: if noted {
+                    vec!["CARD".into()]
+                } else {
+                    Vec::new()
+                },
+                ..Default::default()
+            };
+            crate::connectors::store_fetch(v, kind, conn, data).unwrap();
+        };
+        fetch(&a, c, true);
+        merge(&b, &a);
+        let noted = |v: &Vault| {
+            n(
+                v,
+                "SELECT count(*) FROM settings WHERE key LIKE 'balance.holds_in.%'",
+            )
+        };
+        assert_eq!((noted(&a), noted(&b)), (1, 0), "device-local");
+        match other {
+            "hold" => exec(
+                &b,
+                &format!(
+                    "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, currency)
+                     SELECT id, 'pending-hold-eb-h2', '{}', -500, 'EUR' FROM accounts",
+                    day(0)
+                ),
+            ),
+            "balance" => {
+                let cb = n(&b, "SELECT id FROM bank_connections");
+                fetch(&b, cb, false);
+                exec(
+                    &b,
+                    "UPDATE bank_balance_observations SET fetched_ms = fetched_ms + 60000",
+                );
+            }
+            _ => {}
+        }
+        merge(&a, &b);
+        let kept = i64::from(other.is_empty());
+        assert_eq!(noted(&a), kept, "after a merge with another {other:?}");
+    }
+}
+
 #[test]
 fn twin_merge_soft_deletes_the_bank_copy() {
     let v = open(&temp_dir("twin"), "a.db");
@@ -3448,6 +3515,72 @@ fn edited_text_syncs() {
                 ),
                 "Kiosk 2/x"
             );
+        },
+    );
+}
+
+/// Saving the text or note a booking already has is no edit: the other device's stays.
+#[test]
+fn text_and_note_saved_unchanged_are_no_edit() {
+    each_order(
+        "bk-text-unchanged",
+        |a, b| {
+            let old = "SELECT counterparty || '/' || purpose || '/' || note FROM transactions WHERE id = 1";
+            let old = text(b, old);
+            let [counterparty, purpose, note]: [String; 3] = old
+                .splitn(3, '/')
+                .map(String::from)
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap();
+            a.update_transaction_text(1, "Alpha".into(), "neu".into())
+                .unwrap();
+            a.update_transaction_note(1, "Notiz".into()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            b.update_transaction_text(1, counterparty, purpose).unwrap();
+            b.update_transaction_note(1, note).unwrap();
+        },
+        |v| {
+            let sql = "SELECT counterparty || '/' || purpose || '/' || note FROM transactions WHERE id = 1";
+            assert_eq!(text(v, sql), "Alpha/neu/Notiz");
+        },
+    );
+}
+
+/// Saving the parts a booking already has is no edit: the other device's stay.
+#[test]
+fn parts_saved_unchanged_are_no_edit() {
+    each_order(
+        "bk-splits-unchanged",
+        |a, b| {
+            a.set_transaction_splits(1, vec![split(None, -200), split(None, -300)])
+                .unwrap();
+            merge(b, a);
+            let stored = |v: &Vault| -> Vec<_> {
+                v.list_transaction_splits(1)
+                    .unwrap()
+                    .into_iter()
+                    .map(|p| crate::models::TransactionSplitInput {
+                        uuid: Some(p.uuid),
+                        category_id: p.category_id,
+                        amount_cents: p.amount_cents,
+                        note: p.note,
+                    })
+                    .collect()
+            };
+            let mut parts = stored(a);
+            (parts[0].amount_cents, parts[1].amount_cents) = (-100, -400);
+            a.set_transaction_splits(1, parts).unwrap();
+            // booking 2 was never split; a form that saves "no parts" changes nothing
+            a.set_transaction_splits(2, vec![split(None, -100), split(None, -200)])
+                .unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            b.set_transaction_splits(1, stored(b)).unwrap();
+            b.set_transaction_splits(2, vec![]).unwrap();
+        },
+        |v| {
+            assert_eq!(splits_of(v, 1), ["-:-100", "-:-400"]);
+            assert_eq!(splits_of(v, 2), ["-:-100", "-:-200"]);
         },
     );
 }
@@ -5582,6 +5715,38 @@ fn note_on_an_already_folded_twin_reaches_the_bank_account() {
     );
 }
 
+/// #4314: an unclear standing order sent from the twin goes to the bank account with it, on the
+/// device that folds it and from one that hadn't folded it yet.
+#[test]
+fn an_unclear_standing_order_of_a_twin_goes_to_the_bank_account() {
+    let dir = temp_dir("twin-standing-order");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    let (ca, cb) = (comdirect(&a), comdirect(&b));
+    let twin_a = giro(&a, ca, MM_GIRO, &["mm-1", "mm-2"]);
+    let bank = giro(&a, ca, "API1", &["mm-1", "mm-2", "b1"]);
+    let twin_b = giro(&b, cb, MM_GIRO, &["mm-1", "mm-2"]);
+    for (v, twin, id) in [(&a, twin_a, "a"), (&b, twin_b, "b")] {
+        exec(v, "UPDATE bank_connections SET created_ms = 1");
+        exec(v, "UPDATE accounts SET created_ms = 1");
+        let note = r#"{"state":"open","order":{"sent_ms":1,"recipient_name":"Muster","recipient_iban":"DE89370400440532013000","amount_cents":100,"purpose":"Miete","first_date":"2099-01-01","last_date":null,"time_unit":"M","interval":1,"exec_day":1}}"#;
+        v.set_setting(format!("standing_order.unclear.{twin}.{id}"), note.into())
+            .unwrap();
+    }
+    drop(a);
+    let a = open(&dir, "a.db");
+    let unclear = |v: &Vault| -> Vec<(i64, String)> {
+        let open = v.list_unclear_standing_orders(vec![]).unwrap();
+        open.into_iter().map(|o| (o.account_id, o.id)).collect()
+    };
+    assert_eq!(unclear(&a), [(bank, "a".into())], "folded here");
+    merge(&a, &b);
+    let both = |account: i64| [(account, "a".to_string()), (account, "b".to_string())];
+    assert_eq!(unclear(&a), both(bank));
+    merge(&b, &a);
+    let live = n(&b, "SELECT id FROM accounts WHERE deleted_ms IS NULL");
+    assert_eq!(unclear(&b), both(live));
+}
+
 /// #1467 review: like the note, a bank label set on the twin by a device that
 /// hadn't folded it yet reaches the bank account the twin was folded into.
 #[test]
@@ -5750,6 +5915,49 @@ fn an_edit_on_a_folded_twin_reaches_the_bank_account_after_a_kind_change() {
         text(&a, &format!("SELECT owner FROM accounts WHERE id = {bank}")),
         "Anna"
     );
+}
+
+/// As above, but the bank changed the kind: the folded twin follows here too.
+#[test]
+fn an_edit_on_a_folded_twin_reaches_the_bank_account_after_the_bank_changed_its_kind() {
+    let dir = temp_dir("twin-kind-bank");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    let ca = comdirect(&a);
+    let cb = comdirect(&b);
+    giro(&a, ca, MM_GIRO, &["mm-1", "mm-2"]);
+    let bank = giro(&a, ca, "API1", &["mm-1", "mm-2", "b1"]);
+    let twin = giro(&b, cb, MM_GIRO, &["mm-1", "mm-2"]);
+    for v in [&a, &b] {
+        exec(v, "UPDATE bank_connections SET created_ms = 1");
+        exec(v, "UPDATE accounts SET created_ms = 1, iban = ''");
+    }
+    drop(a);
+    let a = open(&dir, "a.db");
+    let data = crate::connectors::FetchResult {
+        accounts: vec![crate::connectors::RemoteAccount {
+            external_ref: "API1".into(),
+            name: "Girokonto".into(),
+            owner: String::new(),
+            iban: String::new(),
+            account_number: "102211000".into(),
+            currency: "EUR".into(),
+            kind: crate::models::AccountKind::Savings,
+            balance_cents: 0,
+            balance_date: "2026-01-02".into(),
+        }],
+        ..Default::default()
+    };
+    crate::connectors::store_fetch(&a, ConnectorKind::Comdirect, ca, data).unwrap();
+    let of_bank = |column: &str| {
+        text(
+            &a,
+            &format!("SELECT {column} FROM accounts WHERE id = {bank}"),
+        )
+    };
+    assert_eq!(of_bank("kind"), "savings");
+    b.set_account_owner(twin, "Anna".into()).unwrap();
+    merge(&a, &b);
+    assert_eq!(of_bank("owner"), "Anna");
 }
 
 /// #2164 review: a depot „Abrufweg umstellen“ marked matches its bank depot by
@@ -6389,6 +6597,10 @@ fn folded_twin_preserves_split_uuids() {
         .into_iter()
         .map(|p| p.uuid)
         .collect();
+    exec(
+        &v,
+        &format!("INSERT INTO hidden_part_tags VALUES ({id}, 'old', 5, '[]')"),
+    );
     drop(v);
     let v = open(&dir, "a.db");
     let id = n(
@@ -6404,6 +6616,16 @@ fn folded_twin_preserves_split_uuids() {
         expected
     );
     assert_eq!(n(&v, "SELECT COUNT(*) FROM transaction_splits"), 2);
+    assert_eq!(
+        n(
+            &v,
+            &format!(
+                "SELECT COUNT(*) FROM hidden_part_tags WHERE transaction_id={id} AND part_uuid='old'"
+            ),
+        ),
+        1,
+        "the tags of a part it had before come along (#3974)"
+    );
 }
 
 #[test]
@@ -7936,6 +8158,25 @@ fn deleting_a_login_hands_its_portal_store_to_the_app() {
     );
 }
 
+/// What the app still has to remove belongs to this device: a restore neither drops the
+/// list nor brings in the one of the backup.
+#[test]
+fn a_restore_keeps_the_stores_this_device_still_has_to_remove() {
+    let dir = temp_dir("portalrestore");
+    let key = || "web.portal_store.removed".to_string();
+    let v = open(&dir, "a.db");
+    v.set_setting(key(), "store-of-the-backup".into()).unwrap();
+    let backup = dir.join("a.bak").to_string_lossy().to_string();
+    v.write_backup(backup.clone(), "password-123".into())
+        .unwrap();
+    v.set_setting(key(), "store-of-this-device".into()).unwrap();
+    v.restore_backup(backup, "password-123".into()).unwrap();
+    assert_eq!(
+        v.get_setting(key()).unwrap().as_deref(),
+        Some("store-of-this-device")
+    );
+}
+
 /// Queueing and forgetting app-removed stores are single core calls on the same
 /// list the purge writes, so neither path overwrites an entry of the other.
 #[test]
@@ -8440,6 +8681,85 @@ fn concurrent_login_edits_converge_and_a_later_edit_wins() {
     }
 }
 
+/// SQLite gives a new login the id of a removed one: nothing stored under that id may
+/// reach it, whether it is added here, with a TAN medium of its own, or by a merge.
+#[test]
+fn a_new_login_starts_without_settings_left_under_its_id() {
+    let dir = temp_dir("left-settings");
+    let peer = open(&dir, "peer.db");
+    add_login_with_booking(&peer, "neu", "N");
+    for way in ["added", "with TAN medium", "merged"] {
+        let v = open(&dir, &format!("{way}.db"));
+        let first = add_login_with_booking(&v, "erste", "E");
+        v.set_connection_pin(first, Some("pin-erste".into()))
+            .unwrap();
+        let id = first + 1;
+        for key in [
+            "pin.conn.{}",
+            "pin.conn.{}.login",
+            "fints.tan_medium.{}",
+            "fints.tan_function.{}",
+            "fints.customer_id.{}",
+            "fints.rah10.private.{}",
+            "fints.rah10.counter.{}",
+            "fints.rah10.bank_keys.{}",
+            "paypal.client_id.conn.{}",
+            "paypal.client_secret.conn.{}",
+            "enablebanking.application_id.{}",
+            "enablebanking.private_key_pem.{}",
+            "web.secret_cookies.{}",
+            "web.portal_store.{}",
+            "documents.fetch.{}",
+            "documents.fetch.off_since.{}",
+            "documents.fetch.catchup.{}",
+            "sharinbox.rights.{}",
+            "sync.history.{}",
+            "comdirect.postbox.{}",
+            "comdirect.postbox.last.{}",
+            "comdirect.postbox.failed.{}",
+            "sync.schedule.{}",
+            "sync.all_excluded.{}",
+            "sync.all_includes_portal.{}",
+            "autoSync.attempt.{}",
+            "autoSync.sca_block.{}",
+        ] {
+            let key = key.replace("{}", &id.to_string());
+            v.set_setting(key, "rest".into()).unwrap();
+        }
+        match way {
+            "added" => {
+                add_login_with_booking(&v, "neu", "N");
+            }
+            "merged" => {
+                merge(&v, &peer);
+            }
+            _ => {
+                let url = "https://fints.example.com/fints".to_string();
+                v.add_fints_connection(
+                    "33020000".into(),
+                    url,
+                    "Bank".into(),
+                    "neu".into(),
+                    "Handy".into(),
+                )
+                .unwrap();
+            }
+        }
+        let new = n(
+            &v,
+            "SELECT id FROM bank_connections WHERE login_name = 'neu'",
+        );
+        assert_eq!(new, id, "{way}: the id is used again");
+        let left = uuids(&v, "SELECT key FROM settings WHERE value = 'rest'");
+        // the browser data of the removed login is listed for the app to delete (#3001)
+        assert_eq!(left, ["web.portal_store.removed"], "{way}");
+        let own = v.get_setting(format!("fints.tan_medium.{id}")).unwrap();
+        assert_eq!(own.is_some(), way == "with TAN medium");
+        let pin = v.get_setting(format!("pin.conn.{first}")).unwrap();
+        assert_eq!(pin.as_deref(), Some("pin-erste"), "{way}");
+    }
+}
+
 #[test]
 fn reusing_a_login_after_an_edit_creates_a_distinct_connection_on_both_devices() {
     let dir = temp_dir("reused-login");
@@ -8889,6 +9209,104 @@ fn login_fold_review_rename_into_older_row_survives_a_stale_peer() {
     }
 }
 
+/// Another device renamed "z" to "a", which this one has too: the PIN stored here for "z"
+/// is not sent for "a", and the one stored for "a" stays.
+#[test]
+fn a_rename_from_another_device_leaves_the_pin_of_the_former_login_behind() {
+    // `both_known`: the other device had "a" as well and has already folded the two
+    for both_known in [false, true] {
+        for z_first in [false, true] {
+            for own_pin in [None, Some("pin-a")] {
+                let dir = temp_dir("fold-pin");
+                let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+                if !z_first {
+                    add_login_with_booking(&b, "a", "A");
+                }
+                let z = add_login_with_booking(&a, "z", "Z");
+                merge(&b, &a);
+                if z_first {
+                    add_login_with_booking(&b, "a", "A");
+                }
+                if both_known {
+                    merge(&a, &b);
+                }
+                for (login, pin) in [("a", own_pin), ("z", Some("pin-z"))] {
+                    let id = n(
+                        &b,
+                        &format!("SELECT id FROM bank_connections WHERE login_name = '{login}'"),
+                    );
+                    b.set_connection_pin(id, pin.map(str::to_owned)).unwrap();
+                }
+                a.update_bank_connection(z, "Bank".into(), "a".into())
+                    .unwrap();
+                merge(&b, &a);
+                let case = format!("{both_known} {z_first} {own_pin:?}");
+                assert_eq!(live_login_accounts(&b), ["a/A", "a/Z"], "{case}");
+                assert_eq!(pins_of(&b), Vec::from_iter(own_pin), "{case}");
+            }
+        }
+    }
+}
+
+fn pins_of(v: &Vault) -> Vec<String> {
+    uuids(
+        v,
+        "SELECT value FROM settings WHERE key LIKE 'pin.conn.%' ORDER BY value",
+    )
+}
+
+/// The other device folded "z" into "a", but "a" is not here (any more) or the result has
+/// a third name since: nothing tells whose PIN it is, so none is kept.
+#[test]
+fn a_folded_login_without_its_owner_here_keeps_no_pin() {
+    for [owner, former] in [["a", "z"], ["z", "a"]] {
+        for case in ["third name", "owner unknown", "owner deleted"] {
+            let dir = temp_dir("fold-pin-owner");
+            let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+            let renamed = add_login_with_booking(&a, former, "F");
+            if case == "owner unknown" {
+                merge(&b, &a);
+            }
+            let kept = add_login_with_booking(&a, owner, "O");
+            if case != "owner unknown" {
+                merge(&b, &a);
+            }
+            for id in b.list_bank_connections().unwrap().iter().map(|c| c.id) {
+                b.set_connection_pin(id, Some("pin".into())).unwrap();
+            }
+            if case == "owner deleted" {
+                let id = format!("SELECT id FROM bank_connections WHERE login_name = '{owner}'");
+                b.delete_bank_connection(n(&b, &id)).unwrap();
+            }
+            let rename = |id: i64, to: &str| a.update_bank_connection(id, "Bank".into(), to.into());
+            rename(renamed, owner).unwrap();
+            if case == "third name" {
+                rename(renamed.min(kept), "m").unwrap();
+            }
+            merge(&b, &a);
+            assert_eq!(b.list_bank_connections().unwrap().len(), 1, "{case}");
+            assert_eq!(pins_of(&b), Vec::<String>::new(), "{owner} {case}");
+        }
+    }
+}
+
+/// The same login set up on both devices, and one simply renamed: the PIN stays.
+#[test]
+fn ordinary_merges_keep_the_pin() {
+    let dir = temp_dir("merge-pin");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    let id = add_login_with_booking(&a, "a", "A");
+    let here = add_login_with_booking(&b, "a", "A");
+    b.set_connection_pin(here, Some("pin".into())).unwrap();
+    both_ways(&a, &b);
+    assert_eq!(pins_of(&b), ["pin"]);
+    a.update_bank_connection(id, "Bank".into(), "b".into())
+        .unwrap();
+    both_ways(&a, &b);
+    assert_eq!(live_login_accounts(&b), ["b/A"]);
+    assert_eq!(pins_of(&b), ["pin"]);
+}
+
 #[test]
 fn sync_bank_code_change_keeps_accounts_and_bookings_in_their_bank() {
     for reverse in [false, true] {
@@ -8949,4 +9367,118 @@ fn sync_bank_code_change_keeps_accounts_and_bookings_in_their_bank() {
             2
         );
     }
+}
+
+#[test]
+fn dab_creation_key_is_independent_even_for_demo_label() {
+    let dir = temp_dir("dab-creation-demo-key");
+    let v = open(&dir, "a.db");
+    let db = v.db().unwrap();
+    for label in ["demo", " Demo ", "DAB"] {
+        let a = new_connection_key(&db, "dab", label, "70120400").unwrap();
+        let b = new_connection_key(&db, "dab", label, "70120400").unwrap();
+        assert_ne!(a, b);
+    }
+}
+
+#[test]
+fn dab_independent_accesses_with_same_label_stay_separate() {
+    // Includes legacy experimental rows with identical label-derived keys,
+    // and both blank and nonempty labels. A copied origin still matches.
+    for (tag, label) in [
+        ("named", "Same label"),
+        ("blank", ""),
+        ("magic", "demo"),
+        ("magic-spaced", " Demo "),
+    ] {
+        let dir = temp_dir(&format!("dab-label-{tag}"));
+        let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+        let add = |v: &Vault, reference: &str| {
+            let db = v.db().unwrap();
+            let key = key_of_connection("dab", label, "70120400");
+            db.execute(
+                "INSERT INTO bank_connections(connector,display_name,login_name,bank_code,created_ms,sync_key,sync_origins)
+                 VALUES ('dab','DAB',?1,'70120400',1,?2,json_array(lower(hex(randomblob(16)))))",
+                params![label,key],
+            ).unwrap();
+            let id = db.last_insert_rowid();
+            db.execute(
+                "INSERT OR IGNORE INTO account_groups(id,name) VALUES (1,'G')",
+                [],
+            )
+            .unwrap();
+            db.execute("INSERT INTO accounts(connection_id,group_id,external_ref,name) VALUES (?1,1,?2,?2)", params![id,reference]).unwrap();
+        };
+        add(&a, "cash:1234567890");
+        add(&b, "cash:2345678901");
+        both_ways(&a, &b);
+        let count = |v: &Vault| {
+            n(
+                v,
+                "SELECT COUNT(*) FROM bank_connections WHERE connector='dab' AND deleted_ms IS NULL",
+            )
+        };
+        assert_eq!(count(&a), 2);
+        assert_eq!(count(&b), 2);
+        assert_eq!(
+            n(
+                &a,
+                "SELECT COUNT(DISTINCT connection_id) FROM accounts WHERE deleted_ms IS NULL"
+            ),
+            2
+        );
+        assert_eq!(
+            crate::vault::connections::deduplicate(&a.db().unwrap()).unwrap(),
+            0
+        );
+        both_ways(&a, &b);
+        assert_eq!(count(&a), 2);
+        assert_eq!(count(&b), 2);
+    }
+}
+
+#[test]
+fn dab_same_label_after_sync_can_edit_display_name() {
+    let dir = temp_dir("dab-rename-same-label");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    for v in [&a, &b] {
+        let id = v
+            .add_bank_connection(
+                crate::models::ConnectorKind::Dab,
+                "DAB".into(),
+                "demo".into(),
+            )
+            .unwrap();
+        v.update_bank_connection(id, "DAB".into(), "Übung".into())
+            .unwrap();
+    }
+    both_ways(&a, &b);
+    let connections = a.list_bank_connections().unwrap();
+    assert_eq!(connections.len(), 2);
+    let first = connections[0].id;
+    let second = connections[1].id;
+    a.update_bank_connection(first, "Renamed".into(), "Übung".into())
+        .unwrap();
+    a.update_bank_connection(first, "Renamed again".into(), " üBUNG ".into())
+        .unwrap();
+    let connections = a.list_bank_connections().unwrap();
+    assert_eq!(connections.len(), 2);
+    assert_eq!(connections[0].display_name, "Renamed again");
+    assert_eq!(connections[0].login_name, "üBUNG");
+    assert_eq!(connections[1].display_name, "DAB");
+    assert_eq!(connections[1].login_name, "Übung");
+
+    a.update_bank_connection(second, "Other".into(), "Other label".into())
+        .unwrap();
+    assert!(
+        a.update_bank_connection(second, "Rejected".into(), " ÜBUNG ".into())
+            .is_err()
+    );
+    let connections = a.list_bank_connections().unwrap();
+    assert_eq!(connections.len(), 2);
+    assert_eq!(connections[1].display_name, "Other");
+    assert_eq!(connections[1].login_name, "Other label");
+    both_ways(&a, &b);
+    assert_eq!(a.list_bank_connections().unwrap().len(), 2);
+    assert_eq!(b.list_bank_connections().unwrap().len(), 2);
 }

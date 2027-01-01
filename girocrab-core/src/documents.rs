@@ -59,6 +59,18 @@ CREATE INDEX IF NOT EXISTS booking_documents_info ON booking_documents(
 pub(crate) const DOCUMENT_EXISTS_SQL: &str =
     "SELECT EXISTS (SELECT 1 FROM booking_documents WHERE source_url = ?1 AND source_url != '')";
 
+/// Step 85 (#4111): further bank names of a stored document, for the fetch of #4212 (nothing
+/// writes them yet): a fetch that finds a document's content already in the vault is to store no
+/// second copy and note the bank's `source_url` here, so the connector knows that document and
+/// does not download it again. Deleting the document
+/// deletes its names, so it comes back once (#3020). Kept on this device only, not merged.
+pub(crate) const SOURCES_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS document_sources (
+    source_url  TEXT    NOT NULL PRIMARY KEY,
+    document_id INTEGER NOT NULL REFERENCES booking_documents(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS document_sources_document ON document_sources(document_id);";
+
 /// Is a document stored under `source_url`?
 pub(crate) fn source_known(conn: &Connection, source_url: &str) -> CoreResult<bool> {
     Ok(conn.query_row(DOCUMENT_EXISTS_SQL, [source_url], |r| r.get(0))?)
@@ -245,9 +257,9 @@ pub(crate) fn mark_seen(conn: &Connection, ids: &[i64], seen: bool) -> CoreResul
     for id in ids {
         changed += conn.execute(
             "UPDATE booking_documents SET seen_at = CASE WHEN ?2 THEN strftime('%s','now') ELSE NULL END,
-                    seen_ms = MAX(seen_ms + 1, ?3)
+                    seen_ms = next_version_stamp(seen_ms)
               WHERE id = ?1 AND (seen_at IS NOT NULL) != ?2",
-            params![id, seen, crate::dates::now_ms()],
+            params![id, seen],
         )? as u32;
     }
     Ok(changed)
@@ -1094,11 +1106,11 @@ impl Vault {
         let db = self.db()?;
         Ok(db.execute(
             "UPDATE booking_documents SET seen_at = strftime('%s','now'),
-                    seen_ms = MAX(seen_ms + 1, ?2)
+                    seen_ms = next_version_stamp(seen_ms)
               WHERE seen_at IS NULL
                 AND (?1 IS NULL OR account_id = ?1
                      OR booking_id IN (SELECT id FROM transactions WHERE account_id = ?1))",
-            params![account_id, crate::dates::now_ms()],
+            [account_id],
         )? as u32)
     }
 
@@ -1242,8 +1254,8 @@ impl Vault {
         let changed = tx.execute(
             "UPDATE booking_documents SET booking_id = ?1,
                 account_id = COALESCE((SELECT account_id FROM transactions WHERE id = ?1), account_id),
-                updated_ms = MAX(updated_ms + 1, ?3) WHERE id = ?2",
-            params![booking_id, doc_id, crate::dates::now_ms()],
+                updated_ms = next_version_stamp(updated_ms) WHERE id = ?2",
+            params![booking_id, doc_id],
         )?;
         if changed > 0 {
             let key = format!("doc.unlinked.{doc_id}");
@@ -1303,9 +1315,9 @@ impl Vault {
                 booking_id = CASE WHEN ?1 IS NOT NULL AND
                     (SELECT account_id FROM transactions WHERE id = booking_id) = ?1
                     THEN booking_id ELSE NULL END,
-                updated_ms = MAX(updated_ms + 1, ?3)
+                updated_ms = next_version_stamp(updated_ms)
               WHERE id = ?2",
-            params![account_id, doc_id, crate::dates::now_ms()],
+            params![account_id, doc_id],
         )?;
         if previous != account_id {
             tx.execute(
@@ -3145,5 +3157,60 @@ mod mirror_tests {
         ids.sort_unstable();
         assert_eq!(ids, vec![archived, booked]);
         assert!(!ids.contains(&deleted));
+    }
+}
+
+#[cfg(test)]
+mod sources_tests {
+    use super::*;
+
+    #[test]
+    fn further_bank_names_go_with_their_document() {
+        let dir = crate::test_support::TempDir::new("girocrab-document-sources");
+        let v = crate::vault::Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![7u8; 32],
+        )
+        .unwrap();
+        let id = {
+            let db = v.db().unwrap();
+            let id = insert_doc(
+                &db,
+                None,
+                None,
+                "Kontoauszug",
+                "kontoauszug",
+                "application/pdf",
+                "a.pdf",
+                b"%PDF-1.4 a",
+                "import:1",
+                "2026-11-30",
+            )
+            .unwrap()
+            .unwrap();
+            db.execute(
+                "INSERT INTO document_sources(source_url, document_id) VALUES ('bank:1', ?1)",
+                [id],
+            )
+            .unwrap();
+            id
+        };
+        // a name belongs to one document
+        assert!(
+            v.db()
+                .unwrap()
+                .execute(
+                    "INSERT INTO document_sources(source_url, document_id) VALUES ('bank:1', ?1)",
+                    [id],
+                )
+                .is_err()
+        );
+        v.delete_document(id).unwrap();
+        let left: i64 = v
+            .db()
+            .unwrap()
+            .query_row("SELECT count(*) FROM document_sources", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 0, "deleted with the document (#3020)");
     }
 }

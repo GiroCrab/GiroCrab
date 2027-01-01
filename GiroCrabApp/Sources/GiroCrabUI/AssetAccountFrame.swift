@@ -152,6 +152,8 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
     @Environment(AppModel.self) private var model
     @Environment(\.reportRedaction) private var redaction
     @AppStorage(ViewLayout.compactHeaderKey) private var diagramHidden = false
+    @AppStorage(ViewLayout.lastFetchKey) private var showLastFetch = true
+    private var identity = AccountIdentity()
     @Environment(\.chartAreaFits) private var chartAreaFits
     @State private var showDocuments = false
 
@@ -159,8 +161,10 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
     let title: String
     let valueCents: Int64
     let valueLabel: String
-    /// The band's one more line (macOS): unrealised gain or item count.
+    /// The band's one more line (macOS): item count.
     var bandExtra: String?
+    /// A depot: bank, number and holder in the band's line like an account's, the item count after them.
+    var showsIdentity = false
     /// A securities depot has no pay cycle, so its period menu hides "since last salary".
     var periodForDepot = false
     var valueHelp: LocalizedStringKey?
@@ -179,6 +183,7 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
         valueCents: Int64,
         valueLabel: String,
         bandExtra: String? = nil,
+        showsIdentity: Bool = false,
         periodForDepot: Bool = false,
         valueHelp: LocalizedStringKey? = nil,
         plain: Bool = false,
@@ -192,6 +197,7 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
         self.valueCents = valueCents
         self.valueLabel = valueLabel
         self.bandExtra = bandExtra
+        self.showsIdentity = showsIdentity
         self.periodForDepot = periodForDepot
         self.valueHelp = valueHelp
         self.plain = plain
@@ -204,12 +210,20 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
     private var currency: String { account.currency.isEmpty ? "EUR" : account.currency }
 
     private var showsChart: Bool { !plain && !diagramHidden && chartAreaFits && model.hasDiagram }
+    private var details: [(id: AccountIdentity.Detail, text: String)] {
+        showsIdentity ? identity.depotDetails(account, positions: bandExtra ?? "") : []
+    }
+    private var fetch: BandFetch? {
+        guard showLastFetch, !redaction.contains(.personal) else { return nil }
+        return BandFetch(model.lastFetchText(for: account, absolute: true), title: title,
+                         follows: showsIdentity ? !details.isEmpty : bandExtra != nil, wraps: showsIdentity && identity.wraps)
+    }
     private var allowsCopy: Bool { model.exportAllowed && redaction.allowsWholeBookingCopy }
 
     var body: some View {
         @Bindable var model = model
         VStack(alignment: .leading, spacing: 9) {
-            ViewBand {
+            ViewBand(fetch: fetch) {
                 Text(title).sensitive().contextMenu {
                     if allowsCopy { AccountCopyMenu(account: account) }
                 }
@@ -225,7 +239,9 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
             } caption: {
                 Text(valueLabel).help(valueHelp ?? "")
             } extra: {
-                if let bandExtra { Text(bandExtra).sensitive(.amounts) }
+                if showsIdentity {
+                    AccountIdentityLine(account: account, details: details, wraps: identity.wraps)
+                } else if let bandExtra { Text(bandExtra).sensitive(.amounts) }
             }
             VStack(alignment: .leading, spacing: 9) {
                 VStack(alignment: .leading, spacing: 3) {

@@ -1,0 +1,35 @@
+name: Mac runner watch
+
+# Moves CI runs to GitHub's runner when the own Mac does not take their Swift job
+# (scripts/ci-mac-runner/watch.sh). One short run on a schedule, not one per CI run: a waiting
+# watcher would hold one of the few job slots. GitHub may start scheduled runs late.
+# The same for the own Linux servers (scripts/ci-linux-runner/watch.sh); no request while they are off.
+on:
+  schedule:
+    - cron: '3-59/10 * * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: write # gh run cancel / rerun
+  contents: read
+
+concurrency:
+  group: mac-runner-watch
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Restart runs the Mac did not take
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: scripts/ci-mac-runner/watch.sh
+      - name: Restart runs no own Linux server took
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: scripts/ci-linux-runner/watch.sh

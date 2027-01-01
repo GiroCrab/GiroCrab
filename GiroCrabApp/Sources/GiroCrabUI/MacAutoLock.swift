@@ -29,15 +29,15 @@ final class MacAutoLock {
         guard shared == nil, !AppModel.runningUnitTests else { return }
         let autoLock = MacAutoLock(
             isArmed: { [weak model] in model.map(armed) ?? false },
-            lock: { [weak model] _ in model?.lock() }
+            lock: { [weak model] _ in model?.lock(freeingSpace: true) }
         )
         autoLock.start()
         shared = autoLock
     }
 
-    /// The vault the auto lock may close: the own one, open, behind Touch ID.
+    /// The vault the auto lock may close: the own one, open or opening after Touch ID.
     static func armed(_ model: AppModel) -> Bool {
-        model.holdsRealData && model.vaultState == .open && VaultKeyManager.shared.requireBiometrics
+        (model.holdsRealData || model.isOpeningOwnVault) && VaultKeyManager.shared.requireBiometrics
     }
 
     /// The stored minutes, clamped to `idleMinutesRange` (unset: the default).

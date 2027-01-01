@@ -311,6 +311,9 @@ final class ConnectionAutoSyncTests: XCTestCase {
         model.quietSyncConnectionID = id
         model.handle(.needsChallenge(challenge: challenge), connection: connection)
         XCTAssertFalse(AutoSync.scaBackOffActive(connectionID: id, defaults: AppDefaults.store, now: now))
+        // nobody cancelled it (#4114)
+        let filter = SyncLogFilter(connectionId: id, onlyErrors: false, search: nil, limit: 0)
+        XCTAssertEqual(try vault.listSyncLog(filter: filter).map(\.outcome), [.skipped])
 
         // A manual sync that went through ends the back-off: the bank allowed
         // the fetch again, the user saw and answered what the bank wanted.
@@ -375,9 +378,17 @@ final class ConnectionAutoSyncTests: XCTestCase {
         XCTAssertEqual(AppDefaults.store.double(forKey: attemptKey), now.timeIntervalSince1970)
     }
 
-    /// More logins due than the 15-minute ticks of one interval allow (#1997): each one
-    /// gets its turn, whether its fetch succeeds or fails, and none runs before its interval.
-    func testEveryDueLoginGetsItsTurnWhenThereAreMoreThanOneIntervalHolds() throws {
+    /// One tick fetches every due login (#1997), whether the fetches succeed or fail, and none
+    /// runs before its interval.
+    func testEveryDueLoginGetsItsTurn() throws {
+        // eight logins in an app that stays open
+        try assertEveryLoginGetsItsTurn(logins: 8, secondsBetweenTicks: 15 * 60, turns: 4)
+        // a tick now and then: all that short sessions leave, as every unlock starts the schedule anew
+        try assertEveryLoginGetsItsTurn(logins: 3, secondsBetweenTicks: 2 * 3600, turns: 4)
+    }
+
+    private func assertEveryLoginGetsItsTurn(logins: Int, secondsBetweenTicks: Double, turns: Int,
+                                             line: UInt = #line) throws {
         for succeeds in [true, false] {
             let model = AppModel(options: LaunchOptions(arguments: [], environment: [:]))
             model.bankingPolicy = BankingPolicy(publicKeys: [], store: MemoryBankingPolicyStore(),
@@ -391,8 +402,10 @@ final class ConnectionAutoSyncTests: XCTestCase {
             // one login per connector: the demo login routes each to the simulated one
             let kinds: [ConnectorKind] = [.volkswagenBank, .opelDirektbank, .fordMoney, .hanseaticBank,
                                           .trading212, .kontist, .bunq, .bhw]
-            let ids = try kinds.map { try vault.addBankConnection(connector: $0, displayName: "", loginName: "demo") }
-            XCTAssertEqual(Set(ids).count, kinds.count)
+            let ids = try kinds.prefix(logins).map {
+                try vault.addBankConnection(connector: $0, displayName: "", loginName: "demo")
+            }
+            XCTAssertEqual(Set(ids).count, logins, line: line)
             let keys = ids.map(AutoSync.attemptKey)
             let oldAttempts = keys.map { AppDefaults.store.object(forKey: $0) }
             defer {
@@ -407,24 +420,33 @@ final class ConnectionAutoSyncTests: XCTestCase {
                 XCTAssertTrue(model.setSyncSchedule(id, 1))
             }
 
-            var fetched: [Int64: [TimeInterval]] = [:]
-            for tick in 0..<32 {  // eight hours of 15-minute ticks
-                let now = Date(timeIntervalSince1970: 1_800_000_000 + Double(tick) * 900)
+            var fetched: [Int64: [Double]] = [:]
+            let done = SyncSummary(accountsUpdated: 1, transactionsImported: 0, transactionsCategorized: 0,
+                                   transactionsSkippedArchived: 0, newAccounts: [], revokedAccounts: [],
+                                   postboxDocuments: nil, warnings: [], hints: [])
+            let ticksPerTurn = max(1, Int(3600 / secondsBetweenTicks))
+            for tick in 0..<(ticksPerTurn * turns) {
+                let now = Date(timeIntervalSince1970: 1_800_000_000 + Double(tick) * secondsBetweenTicks)
                 model.autoSyncTick(now: now)
-                let id = try XCTUnwrap(model.quietSyncConnectionID)
-                fetched[id, default: []].append(now.timeIntervalSince1970)
-                // end the fetch before its task runs: the clock here is simulated
-                model.cancelSync()
-                model.quietSyncConnectionID = nil
-                if succeeds, let i = model.connections.firstIndex(where: { $0.id == id }) {
-                    model.connections[i].lastSyncUnix = Int64(now.timeIntervalSince1970) + 5
+                var ended = 0
+                while let id = model.quietSyncConnectionID, ended <= logins {
+                    ended += 1
+                    fetched[id, default: []].append(now.timeIntervalSince1970)
+                    // the fetch ends before its task runs: the clock here is simulated
+                    if succeeds {
+                        let i = try XCTUnwrap(model.connections.firstIndex { $0.id == id })
+                        model.handle(.finished(summary: done), connection: model.connections[i])
+                    } else {
+                        model.finishSync(error: CoreError.Network(message: "offline"))
+                    }
                 }
+                XCTAssertEqual(ended, tick % ticksPerTurn == 0 ? logins : 0, "tick \(tick)", line: line)
             }
 
             for id in ids {
                 let times = fetched[id] ?? []
-                XCTAssertEqual(times.count, 4, "login \(id), succeeds: \(succeeds)")
-                for (a, b) in zip(times, times.dropFirst()) { XCTAssertGreaterThanOrEqual(b - a, 3600) }
+                XCTAssertEqual(times.count, turns, "login \(id) of \(logins), succeeds: \(succeeds)", line: line)
+                for (a, b) in zip(times, times.dropFirst()) { XCTAssertGreaterThanOrEqual(b - a, 3600, line: line) }
             }
         }
     }

@@ -25,7 +25,7 @@ final class BookingListScrollTests: XCTestCase {
         window.alphaValue = 0 // nothing flashes up on the developer's screen
     }
 
-    private func openStream(arguments: [String] = [], density: BookingDensity = .spacious,
+    private func openStream(arguments: [String] = [], density: BookingDensity = .spacious, roomy: Bool = false,
                             textSize: AppTextSize = .standard, layoutHeight: CGFloat? = nil) async throws {
         model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"] + arguments, environment: [:]))
         window.contentView = NSHostingView(rootView: MainSplitView()
@@ -34,6 +34,7 @@ final class BookingListScrollTests: XCTestCase {
             .environment(model)
             .modifier(ChartHeightFromWindow()) // as in RootView: a low window keeps the filters on one line
             .environment(\.bookingDensity, density)
+            .environment(\.roomyBookingRows, roomy)
             .environment(\.bookingVisibilityObserver, BookingVisibilityObserver { [weak self] id, visible in
                 if visible { self?.visibleIDs.insert(id) }
                 else { self?.visibleIDs.remove(id) }
@@ -78,16 +79,41 @@ final class BookingListScrollTests: XCTestCase {
         try await scrollSettles()
     }
 
-    /// Waits until the list has stood still for 300 ms.
-    private func scrollSettles(file: StaticString = #filePath, line: UInt = #line) async throws {
-        var last = try offset(), unchanged = 0
-        for _ in 0..<500 where unchanged < 30 {
+    /// Waits until the list has stood still for 300 ms and returns where it was on the way. By the clock: a sleep of
+    /// 10 ms takes several times that on the CI runner. At least ten looks, so a busy main thread is no standstill.
+    @discardableResult
+    private func scrollSettles(file: StaticString = #filePath, line: UInt = #line) async throws -> [CGFloat] {
+        let clock = ContinuousClock(), deadline = clock.now + .seconds(20)
+        var path = [try offset()], unchanged = 0, since = clock.now
+        while unchanged < 10 || clock.now - since < .milliseconds(300) {
+            guard clock.now < deadline else {
+                XCTFail("the list does not stand still", file: file, line: line)
+                break
+            }
             try await Task.sleep(for: .milliseconds(10))
             let now = try offset()
-            unchanged = now == last ? unchanged + 1 : 0
-            last = now
+            unchanged += 1
+            if now != path.last { (unchanged, since) = (0, clock.now); path.append(now) }
         }
-        XCTAssertEqual(unchanged, 30, "the list does not stand still", file: file, line: line)
+        return path
+    }
+
+    /// Where the list is until all tries of `SelectionScroller` after a key are over. Sleeps in the same steps, so it
+    /// takes longer where they do; the last step is for the time until the first try is set up.
+    private func pathDuringAllTries() async throws -> [CGFloat] {
+        var over = false
+        let tries = Task { @MainActor in
+            for delay in [150, 100, 100, 100, 100, 150] { try? await Task.sleep(for: .milliseconds(delay)) }
+            over = true
+        }
+        defer { tries.cancel() }
+        var path = [try offset()]
+        while !over {
+            try await Task.sleep(for: .milliseconds(10))
+            let now = try offset()
+            if now != path.last { path.append(now) }
+        }
+        return path
     }
 
     /// The main column's list is the leftmost one that scrolls vertically, whatever the window and
@@ -136,6 +162,74 @@ final class BookingListScrollTests: XCTestCase {
         XCTAssertTrue(visibleIDs.contains(try XCTUnwrap(model.selectedBookingID)))
     }
 
+    /// With „Mehr Abstand zwischen den Zeilen“, past the last re-aim of `SelectionScroller`. The layout is as tall as
+    /// four rows need, whatever the screen allows the window (CI: too low).
+    func testCompactArrowKeysLeaveTheListInPlaceWithRoomyRows() async throws {
+        window.setContentSize(NSSize(width: 1440, height: 850))
+        for size in [AppTextSize.standard, .larger] {
+            window.contentView = nil
+            visibleIDs = []
+            try await openStream(density: .compact, roomy: true, textSize: size, layoutHeight: 1100)
+            try await show(.allAccounts)
+            let ids = model.visibleBookings.map(\.id)
+            model.moveSelection(-.max)
+            try await scrollSettles()
+            let start = try offset()
+            for index in [1, 2, 3, 2] {
+                model.moveSelection(index - (ids.firstIndex(of: try XCTUnwrap(model.selectedBookingID)) ?? 0))
+                try await Task.sleep(for: .milliseconds(700))
+                XCTAssertEqual(model.selectedBookingID, ids[index])
+                XCTAssertEqual(try offset(), start, accuracy: 1, "\(size), row \(index)")
+            }
+            model.moveSelectionToEnd()
+            try await wait(for: "last row") { // the rest of the list loads first
+                guard !self.model.hasMoreBookings, let last = self.model.visibleBookings.last?.id else { return false }
+                return self.model.selectedBookingID == last && self.visibleIDs.contains(last)
+            }
+            model.moveSelection(-.max)
+            try await wait(for: "first row") { self.visibleIDs.contains(ids[0]) }
+        }
+    }
+
+    /// In a window opened again the expanded row was taken for hidden, and every key press swung the list.
+    func testCompactArrowKeysDoNotSwingAListOpenedAgain() async throws {
+        for (height, roomy) in [(520, true), (674, true), (674, false)] as [(CGFloat, Bool)] {
+            window.setContentSize(NSSize(width: 1024, height: height))
+            window.contentView = nil
+            visibleIDs = []
+            try await openStream(density: .compact, roomy: roomy, layoutHeight: 850) // four rows fit
+            try await show(.allAccounts)
+            model.moveSelection(-.max)
+            for step in [0, 1, 1, 1, -1] {
+                if step != 0 { model.moveSelection(step) }
+                let path = try await pathDuringAllTries()
+                XCTAssertEqual(path, [0], "height \(height), roomy \(roomy), step \(step)")
+            }
+        }
+    }
+
+    /// „Einfach“: the inspector shows the details, so the selected row stays on one line.
+    func testSimpleViewArrowKeysLeaveTheListInPlace() async throws {
+        defer { (ViewOption.all.map(\.key) + [ViewSets.activeKey, ViewSets.setsKey]).forEach(AppDefaults.store.removeObject) }
+        window.setContentSize(NSSize(width: 1440, height: 850))
+        try await openStream(density: .compact, roomy: true, layoutHeight: 850)
+        model.switchView(to: .simple)
+        try await show(.allAccounts)
+        model.moveSelection(-.max)
+        try await scrollSettles()
+        for step in [1, 1, 1, -1] {
+            let start = try offset()
+            model.moveSelection(step)
+            let path = try await pathDuringAllTries()
+            XCTAssertEqual(path, [start], "step \(step)")
+        }
+        model.moveSelectionToEnd()
+        try await wait(for: "last row") { // the rest of the list loads first
+            guard !self.model.hasMoreBookings, let last = self.model.visibleBookings.last?.id else { return false }
+            return self.model.selectedBookingID == last && self.visibleIDs.contains(last)
+        }
+    }
+
     func testCompactSelectionReturnsToExpandedBookingAfterResize() async throws {
         // as tall as on a common Mac, whatever the screen allows the window (CI: 674 pt)
         try await checkCompactSelectionAfterResize(layoutHeight: 800)
@@ -157,12 +251,7 @@ final class BookingListScrollTests: XCTestCase {
         for (name, move) in [("End", { self.model.moveSelectionToEnd() }), ("Home", { self.model.moveSelection(-.max) }),
                              ("Page Down", { self.model.moveSelection(10) })] as [(String, () -> Void)] {
             move()
-            var path = [try offset()]
-            for _ in 0..<100 { // longer than all tries together
-                try await Task.sleep(for: .milliseconds(8))
-                let now = try offset()
-                if now != path.last { path.append(now) }
-            }
+            let path = try await pathDuringAllTries()
             XCTAssertEqual(path.count, Set(path).count, "\(name) returns to an earlier position: \(path)")
             XCTAssertTrue(visibleIDs.contains(try XCTUnwrap(model.selectedBookingID)), name)
         }
@@ -304,21 +393,16 @@ final class BookingListScrollTests: XCTestCase {
     /// A click on a day in the balance chart: the list goes there at once instead of building every
     /// row on the way, the day ends at the top edge, and the pointer over the chart moves nothing.
     func testChartJumpPutsTheDayAtTheTopAndHoverLeavesItThere() async throws {
-        for density in BookingDensity.allCases {
+        for (density, roomy) in BookingDensity.allCases.map({ ($0, false) }) + [(.compact, true)] {
             window.contentView = nil
             visibleIDs = []
-            try await openStream(density: density)
+            try await openStream(density: density, roomy: roomy)
             try await show(.allAccounts)
             let groups = model.dayGroups
             let target = groups[groups.count / 2]
-            var positions: Set<CGFloat> = []
             model.jumpToDay(try XCTUnwrap(DateText.date(target.date)))
-            for _ in 0..<60 {
-                try await Task.sleep(for: .milliseconds(10))
-                positions.insert(try offset())
-            }
+            let positions = Set(try await scrollSettles().dropFirst()) // without the one before the jump
             XCTAssertLessThanOrEqual(positions.count, 5, "\(density): the list scrolls through the rows")
-            try await scrollSettles()
             let first = try XCTUnwrap(target.bookings.first?.id)
             XCTAssertEqual(model.selectedBookingID, first)
             XCTAssertEqual(model.visibleBookings.first { visibleIDs.contains($0.id) }?.id, first, "\(density)")

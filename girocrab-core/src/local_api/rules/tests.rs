@@ -1,5 +1,7 @@
 use super::super::*;
+use super::spares_masked_numbers;
 use crate::models::{MatchKind, Rule, RuleField};
+use crate::rules::{CompiledRule, RuleInput};
 use crate::test_support::TempDir;
 use std::sync::Arc;
 
@@ -328,12 +330,6 @@ fn a_new_rule_stays_on_shared_accounts_and_shared_fields() {
         ),
         "not_shared"
     );
-    // texts hide long numbers, which a pattern on the raw text could read back
-    assert_eq!(err_code(&v, "create_rule", rule(json!({}))), "not_shared");
-    assert_eq!(
-        err_code(&v, "create_rule", rule(json!({ "field": "purpose" }))),
-        "not_shared"
-    );
     // a search expression can read every field
     assert_eq!(
         err_code(
@@ -466,5 +462,485 @@ fn the_count_does_not_depend_on_an_unshared_account() {
                     "account_ids": [giro], "apply": "uncategorized" }),
         );
         assert_eq!(made["changed_transactions"], 1, "{counter_booking}");
+    }
+}
+
+/// `share` with rule edits allowed, but account numbers not shared.
+fn share_without_numbers(v: &Vault, accounts: &[i64]) -> ShareScope {
+    let scope = ShareScope {
+        share_account_numbers: false,
+        ..share(v, accounts, true)
+    };
+    v.set_local_api_scope(scope.clone()).unwrap();
+    assert_eq!(ok(v, "info", Value::Null)["shares_account_numbers"], false);
+    scope
+}
+
+/// Rewrites bookings of `account` to these (purpose, amount) pairs, without a category.
+fn bookings(v: &Vault, account: i64, rows: &[(&str, i64)]) -> Vec<i64> {
+    let db = v.db().unwrap();
+    let ids: Vec<i64> = db
+        .prepare(
+            "SELECT t.id FROM transactions t WHERE t.deleted_ms IS NULL AND t.account_id = ?1
+               AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id)
+              ORDER BY t.id LIMIT ?2",
+        )
+        .unwrap()
+        .query_map([account, rows.len() as i64], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(ids.len(), rows.len());
+    for (id, (purpose, amount)) in ids.iter().zip(rows) {
+        db.execute(
+            "UPDATE transactions SET purpose = ?2, amount_cents = ?3, counterparty = 'Musterdepot',
+                    booking_text = '', category_id = NULL, rule_id = NULL, category_source = 'none'
+              WHERE id = ?1",
+            rusqlite::params![id, purpose, amount],
+        )
+        .unwrap();
+    }
+    ids
+}
+
+/// A booking as a client reads it.
+fn booking(v: &Vault, id: i64) -> Value {
+    let mut params = json!({ "limit": 500 });
+    loop {
+        let page = ok(v, "transactions", params.clone());
+        if let Some(t) = page["transactions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == id)
+        {
+            return t.clone();
+        }
+        params["cursor"] = json!(page["next_cursor"].as_str().expect("booking not listed"));
+    }
+}
+
+#[test]
+fn without_account_numbers_a_keyword_rule_without_digits_is_created_and_applies() {
+    let (_d, v) = demo();
+    let (giro, _) = accounts(&v);
+    v.create_tag("Kinder".into(), "#336699".into()).unwrap();
+    let ids = bookings(
+        &v,
+        giro,
+        &[
+            ("WP-ABRECHNUNG Depot 12345678", -20000),
+            ("Sparplan ISIN Musterfonds", -20000),
+            ("WP-ABRECHNUNG Depot 12345678", -15000),
+            ("Dauerauftrag Miete", -20000),
+        ],
+    );
+    share_without_numbers(&v, &[giro]);
+
+    let created = ok(
+        &v,
+        "create_rule",
+        json!({ "name": "Sparplan Kinder", "field": "purpose", "match_kind": "keyword",
+                "pattern": "Sparplan ISIN|WP-ABRECHNUNG", "min_amount_cents": -20000,
+                "max_amount_cents": -20000, "category_id": null, "tags": ["Kinder"],
+                "account_ids": [giro], "apply": "uncategorized" }),
+    );
+    assert_eq!(created["changed_transactions"], 2);
+    let tagged: Vec<bool> = ids
+        .iter()
+        .map(|id| booking(&v, *id)["tags"] == json!(["Kinder"]))
+        .collect();
+    assert_eq!(
+        tagged,
+        [true, true, false, false],
+        "not the other amount, not the other text"
+    );
+    assert_eq!(
+        booking(&v, ids[0])["purpose"],
+        "WP-ABRECHNUNG Depot [number]",
+        "the number stays masked"
+    );
+    let r = listed(&v, created["id"].as_i64().unwrap()).unwrap();
+    assert_eq!(r["pattern"], "Sparplan ISIN|WP-ABRECHNUNG");
+    assert_eq!(r["field"], "purpose");
+    assert_eq!(r["match_count"], 0, "a rule without a category counts none");
+}
+
+#[test]
+fn without_account_numbers_a_pattern_that_could_read_a_number_is_refused() {
+    let (_d, v) = demo();
+    let (giro, _) = accounts(&v);
+    let cat = first_category(&v);
+    let rule = |extra: &Value| {
+        let mut r = json!({ "name": "Test", "pattern": "Miete", "category_id": cat, "account_ids": [giro] });
+        r.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        r
+    };
+    let probes = [
+        json!({ "match_kind": "regex", "pattern": "^Vertrag 1" }),
+        json!({ "match_kind": "regex", "pattern": r"^Vertrag \d" }),
+        // a regex is not looked into: also one that is a plain word
+        json!({ "match_kind": "regex" }),
+        json!({ "match_kind": "expression" }),
+        json!({ "pattern": "Vertrag 1" }),
+        // digits of other scripts are masked too; the rest is numeric as well
+        json!({ "pattern": "Vertrag ٣" }),
+        json!({ "pattern": "Vertrag ３" }),
+        json!({ "pattern": "Fläche m²" }),
+        json!({ "pattern": "Teil Ⅷ" }),
+        json!({ "pattern": "½ Miete" }),
+        // a word that is only a separator matches between two digits of a number
+        json!({ "pattern": "Miete|-" }),
+        json!({ "pattern": "Miete,/" }),
+        json!({ "pattern": "Miete\n." }),
+        json!({ "field": "counterparty_iban", "pattern": "DE" }),
+    ];
+    let scope = share_without_numbers(&v, &[giro]);
+    let before = v.list_rules().unwrap().len();
+    for probe in &probes {
+        let error = call(&v, "create_rule", rule(probe))["error"].clone();
+        assert_eq!(error["code"], "not_shared", "{probe}");
+        let message = error["message"].as_str().unwrap();
+        assert!(
+            message.contains("only keyword rules") && message.contains("no digit"),
+            "{probe}: {message}"
+        );
+    }
+    assert_eq!(v.list_rules().unwrap().len(), before, "nothing was stored");
+    // control: words with letters and without digits
+    for pattern in ["Miete", "Miete|Neben-Kosten", "Müller, Hans\nGmbH & Co."] {
+        ok(&v, "create_rule", rule(&json!({ "pattern": pattern })));
+    }
+
+    // with account numbers shared, each of them is a rule as before
+    v.set_local_api_scope(ShareScope {
+        share_account_numbers: true,
+        ..scope
+    })
+    .unwrap();
+    for probe in &probes {
+        ok(&v, "create_rule", rule(probe));
+    }
+}
+
+#[test]
+fn without_account_numbers_the_other_limits_of_a_new_rule_stay() {
+    let (_d, v) = demo();
+    let (giro, other) = accounts(&v);
+    let cat = first_category(&v);
+    let rule = |extra: Value| {
+        let mut r = json!({ "name": "Test", "pattern": "Miete", "category_id": cat, "account_ids": [giro] });
+        r.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        r
+    };
+    let scope = share_without_numbers(&v, &[giro]);
+    let message = |params: Value| {
+        let error = call(&v, "create_rule", params)["error"].clone();
+        assert_eq!(error["code"], "not_shared");
+        error["message"].as_str().unwrap().to_string()
+    };
+
+    // an account that is not shared
+    assert_eq!(
+        message(rule(json!({ "account_ids": [giro, other] }))),
+        format!("account {other} is not shared")
+    );
+    // a field that is not shared
+    v.set_local_api_scope(ShareScope {
+        share_purpose: false,
+        ..scope.clone()
+    })
+    .unwrap();
+    for field in ["any", "purpose", "booking_text"] {
+        assert_eq!(
+            message(rule(json!({ "field": field }))),
+            "the rule would read fields that are not shared"
+        );
+    }
+    ok(&v, "create_rule", rule(json!({ "field": "counterparty" })));
+    // rule edits switched off
+    v.set_local_api_scope(ShareScope {
+        allow_rule_edits: false,
+        ..scope.clone()
+    })
+    .unwrap();
+    assert_eq!(err_code(&v, "create_rule", rule(json!({}))), "read_only");
+    // control: the same request with the switch on
+    v.set_local_api_scope(scope).unwrap();
+    ok(&v, "create_rule", rule(json!({})));
+}
+
+/// Decided, not missed (module comment, "Accepted rest"): a keyword without
+/// digits reaches the letters of a masked IBAN, never its digits.
+#[test]
+fn without_account_numbers_a_letter_run_inside_an_iban_still_matches() {
+    let (_d, v) = demo();
+    let (giro, _) = accounts(&v);
+    let cat = first_category(&v);
+    let ids = bookings(
+        &v,
+        giro,
+        &[
+            ("Miete an NL91 ABNA 0417 1643 00", -90000),
+            ("Miete an Max Mustermann", -90000),
+        ],
+    );
+    share_without_numbers(&v, &[giro]);
+    assert_eq!(booking(&v, ids[0])["purpose"], "Miete an [IBAN]");
+    let hits = |pattern: &str| {
+        ok(
+            &v,
+            "create_rule",
+            json!({ "name": "Test", "field": "purpose", "pattern": pattern, "category_id": cat,
+                    "account_ids": [giro], "apply": "uncategorized" }),
+        )["changed_transactions"]
+            .clone()
+    };
+
+    // control: a bank code that is not in the IBAN
+    assert_eq!(hits("INGB"), 0);
+    assert!(booking(&v, ids[0])["category_id"].is_null());
+    // the bank code
+    assert_eq!(hits("ABNA"), 1);
+    assert_eq!(booking(&v, ids[0])["category_id"], cat);
+    assert!(booking(&v, ids[1])["category_id"].is_null());
+    // a digit of it cannot be asked for
+    assert_eq!(
+        err_code(
+            &v,
+            "create_rule",
+            json!({ "name": "Test", "field": "purpose", "pattern": "NL9", "category_id": cat,
+                    "account_ids": [giro] })
+        ),
+        "not_shared"
+    );
+}
+
+/// Decided, not missed (module comment, "Accepted rest"): the IBAN mask can take
+/// the words after an IBAN-like token with it, and a keyword still reads them.
+#[test]
+fn without_account_numbers_words_the_iban_mask_swallows_still_match() {
+    let (_d, v) = demo();
+    let (giro, _) = accounts(&v);
+    let cat = first_category(&v);
+    let ids = bookings(
+        &v,
+        giro,
+        &[
+            ("Rechnung AB12 vom Kunden Hans Meier 2024 0815", -100),
+            ("Rechnung AB12 vom Kunden Erika Muster 2024 0815", -100),
+        ],
+    );
+    share_without_numbers(&v, &[giro]);
+    for id in &ids {
+        assert_eq!(booking(&v, *id)["purpose"], "Rechnung [IBAN]");
+    }
+    let created = ok(
+        &v,
+        "create_rule",
+        json!({ "name": "Test", "field": "purpose", "pattern": "Hans Meier", "category_id": cat,
+                "account_ids": [giro], "apply": "uncategorized" }),
+    );
+    assert_eq!(created["changed_transactions"], 1);
+    assert_eq!(booking(&v, ids[0])["category_id"], cat);
+    assert!(booking(&v, ids[1])["category_id"].is_null());
+}
+
+/// A keyword is matched literally (`regex::escape` in the engine): what would
+/// read digits as a regular expression is a text like any other.
+#[test]
+fn without_account_numbers_a_keyword_that_reads_like_a_regex_is_matched_literally() {
+    let (_d, v) = demo();
+    let (giro, _) = accounts(&v);
+    let patterns = [r"\d", r"Vertrag \d", "[[:digit:]]", r"\pN", "g .", "g .*R"];
+    let own: Vec<String> = patterns
+        .iter()
+        .map(|p| format!("Muster {p} Ende"))
+        .collect();
+    let mut rows = vec![("Vertrag 12345678 Rate", -100)];
+    rows.extend(own.iter().map(|text| (text.as_str(), -100)));
+    let ids = bookings(&v, giro, &rows);
+    share_without_numbers(&v, &[giro]);
+    for (n, pattern) in patterns.iter().enumerate() {
+        let tag = format!("Muster {n}");
+        v.create_tag(tag.clone(), "#336699".into()).unwrap();
+        ok(
+            &v,
+            "create_rule",
+            json!({ "name": "Test", "field": "purpose", "pattern": pattern, "tags": [tag],
+                    "account_ids": [giro], "apply": "uncategorized" }),
+        );
+        let tagged = |id: i64| {
+            booking(&v, id)["tags"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(tag))
+        };
+        assert!(!tagged(ids[0]), "{pattern:?} reads the masked number");
+        assert!(tagged(ids[n + 1]), "{pattern:?} is in its own text");
+    }
+}
+
+/// Whether a keyword rule with this pattern matches a purpose, through the rule engine.
+fn keyword_hits(pattern: &str) -> impl Fn(&str) -> bool + use<> {
+    let rule = CompiledRule::compile(Rule {
+        id: 0,
+        name: "Test".into(),
+        category_id: 1,
+        field: RuleField::Purpose,
+        match_kind: MatchKind::Keyword,
+        pattern: pattern.into(),
+        case_sensitive: false,
+        min_amount_cents: None,
+        max_amount_cents: None,
+        account_ids: Vec::new(),
+        priority: 0,
+        enabled: true,
+        match_count: 0,
+        tag_ids: Vec::new(),
+    })
+    .unwrap();
+    move |text| {
+        rule.matches(&RuleInput {
+            id: 0,
+            account_id: 1,
+            amount_cents: 0,
+            counterparty: "",
+            counterparty_iban: "",
+            purpose: text,
+            booking_text: "",
+            note: "",
+            currency: "EUR",
+            account_iban: "",
+        })
+    }
+}
+
+/// The check judges the words the engine matches. Should the engine ever split a
+/// pattern where the check does not, a word that is only a separator would pass
+/// behind that character (`Qq;-`) and match between two digits.
+#[test]
+fn the_engine_splits_a_keyword_pattern_nowhere_the_check_does_not() {
+    // every character below U+3100 and of the compatibility forms (small and
+    // fullwidth punctuation), a sample of the rest
+    let chars = (0..=char::MAX as u32)
+        .filter(|u| *u < 0x3100 || (0xFE00..0x1_0000).contains(u) || u % 37 == 0)
+        .filter_map(char::from_u32)
+        .filter(|c| !c.is_numeric());
+    let (mut words, mut split_at) = (Vec::new(), Vec::new());
+    for c in chars {
+        let word = format!("Qq{c}-");
+        if spares_masked_numbers(&word) {
+            words.push(word);
+        } else {
+            split_at.push(c);
+        }
+    }
+    // control: the walk came past the separators, where the check sees the word `-`
+    assert!(
+        split_at.contains(&'|') && split_at.contains(&','),
+        "{split_at:?}"
+    );
+    // many words per rule: a compiled rule per character takes ten seconds
+    for chunk in words.chunks(200) {
+        let pattern = chunk.join("|");
+        assert!(spares_masked_numbers(&pattern));
+        if keyword_hits(&pattern)("1-2") {
+            let word = chunk.iter().find(|word| keyword_hits(word)("1-2"));
+            panic!("the engine splits {word:?} where the check does not");
+        }
+    }
+}
+
+/// What the pattern check rests on: a keyword it accepts tells a text with a
+/// masked number from no other text that reads the same to the client. Every
+/// substring of the raw text is tried as a pattern, alone and with a second
+/// keyword before and after it, through the rule engine.
+#[test]
+fn an_accepted_keyword_never_matches_through_a_masked_number() {
+    let masked = ShareScope::default();
+    assert!(!masked.share_account_numbers);
+    // (raw text, as the client reads it, a refused pattern that would tell them apart)
+    let texts = [
+        ("Vertrag 12345678 Rate", "Vertrag [number] Rate", "g 1"),
+        ("Kto 1234 5678 90 alt", "Kto [number] alt", "4 5"),
+        ("Karte 4111-1111-1111 neu", "Karte [number] neu", "-"),
+        ("Az 12/345/678 Mahnung", "Az [number] Mahnung", "/"),
+        ("Kd 123.456.789 Abschlag", "Kd [number] Abschlag", "."),
+        (
+            "Nr 12\u{a0}345\u{a0}678 Beleg",
+            "Nr [number] Beleg",
+            "2\u{a0}3",
+        ),
+        (
+            "Nr 12\u{202f}345\u{202f}678 Beleg",
+            "Nr [number] Beleg",
+            "345",
+        ),
+        ("Tab 123\t456 Ende", "Tab [number] Ende", "3\t4"),
+        (
+            "Nr 12345678 am 15.11.2026",
+            "Nr [number] am 15.11.2026",
+            "r 1234",
+        ),
+        (
+            "Nr 12345678 am 2026-11-15",
+            "Nr [number] am 2026-11-15",
+            "678",
+        ),
+        ("Kto ١٢٣٤٥٦٧٨ Miete", "Kto [number] Miete", "o ١"),
+        ("Kto １２３４５６７８ Miete", "Kto [number] Miete", "８ M"),
+        ("Ref 12-٣٤/５６.78 A|B,C", "Ref [number] A|B,C", "/"),
+    ];
+    for (raw, shown, probe) in texts {
+        assert_eq!(shared_text(&masked, true, raw).as_deref(), Some(shown));
+        let starts: Vec<usize> = raw
+            .char_indices()
+            .map(|(i, _)| i)
+            .chain([raw.len()])
+            .collect();
+        let (mut accepted, mut refused_probes) = (0, Vec::new());
+        for (n, from) in starts.iter().enumerate() {
+            for to in &starts[n + 1..] {
+                let part = &raw[*from..*to];
+                // `Qqq` is in no text
+                for pattern in [part.into(), format!("Qqq|{part}"), format!("{part}\nQqq")] {
+                    let hits = keyword_hits(&pattern);
+                    let only_raw = hits(raw) && !hits(shown);
+                    if spares_masked_numbers(&pattern) {
+                        assert!(!only_raw, "{pattern:?} reads the number in {raw:?}");
+                        accepted += usize::from(hits(raw));
+                    } else if only_raw {
+                        refused_probes.push(pattern);
+                    }
+                }
+            }
+        }
+        // control: the walk came past both kinds, accepted keywords that are in
+        // the text and a refused one that reads the number
+        assert!(accepted >= 10, "{raw:?}: {accepted}");
+        assert!(
+            refused_probes.iter().any(|p| p == probe),
+            "{raw:?}: {probe:?}"
+        );
+    }
+
+    // The mask's digits (`\d` of the regex crate) are all numeric for the check:
+    // behind a letter, so that the digit alone decides (a lone digit is refused
+    // already for having no letter).
+    let all: String = (0..=char::MAX as u32).filter_map(char::from_u32).collect();
+    let digits = regex::Regex::new(r"\d").unwrap();
+    assert!(digits.find_iter(&all).count() > 600);
+    assert!(spares_masked_numbers("Q"));
+    for digit in digits.find_iter(&all) {
+        assert!(
+            !spares_masked_numbers(&format!("Q{}", digit.as_str())),
+            "{:?}",
+            digit.as_str()
+        );
     }
 }

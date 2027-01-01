@@ -323,20 +323,20 @@ pub(crate) fn find_or_create(
 }
 
 /// Puts an account at the end of a group (`None` = "Ohne Gruppe").
-/// `stamp` = 0 for automatic placements, so an explicit user choice wins on sync.
+/// Automatic placements (`chosen` = false) get stamp 0, so an explicit user choice wins on sync.
 pub(crate) fn assign(
     conn: &Connection,
     account_id: i64,
     uuid: Option<&str>,
-    stamp: i64,
+    chosen: bool,
 ) -> CoreResult<()> {
     conn.execute(
         "UPDATE accounts SET user_group_uuid = ?1,
                 user_sort_order = (SELECT IFNULL(MAX(user_sort_order), -1) + 1 FROM accounts
                                    WHERE user_group_uuid IS ?1 AND id != ?2),
-                placement_ms = ?3
+                placement_ms = CASE WHEN ?3 THEN next_version_stamp(placement_ms) ELSE 0 END
          WHERE id = ?2",
-        params![uuid, account_id, stamp],
+        params![uuid, account_id, chosen],
     )?;
     Ok(())
 }
@@ -357,7 +357,7 @@ pub(crate) fn place_new_account(conn: &Connection, account_id: i64) -> CoreResul
         )
         .optional()?;
     if let Some(uuid) = target {
-        assign(conn, account_id, Some(&uuid), 0)?;
+        assign(conn, account_id, Some(&uuid), false)?;
     }
     Ok(())
 }
@@ -666,21 +666,31 @@ pub(crate) fn merge_attached(
         let fresh = inserted.contains(&id);
         changed += tx.execute(
             "UPDATE accounts SET user_group_uuid = ?2, user_sort_order = ?3, placement_ms = ?4
-             WHERE id = ?1 AND (?5 OR placement_ms < ?4)",
+             WHERE id = ?1 AND (?5 OR placement_ms < ?4 OR (placement_ms = ?4 AND ?4 > 0
+                   AND (IFNULL(user_group_uuid, ''), user_sort_order) < (IFNULL(?2, ''), ?3)
+                   -- a group combined into another since: `follow_merges` would only move it back
+                   AND NOT EXISTS (SELECT 1 FROM user_groups g
+                                    WHERE g.uuid = ?2 AND g.merged_into IS NOT NULL)))",
             params![id, uuid, order, placed, fresh],
         )? as u32;
-        // counted like the other fields: a merge that only renames reloads the app
+        // counted like the other fields: a merge that only renames reloads the app.
+        // Name, colour and symbol: two edits after the same stamp get the same one
+        // (`next_version_stamp`); then the larger value wins, so every device ends up alike.
         changed += tx.execute(
-            "UPDATE accounts SET name = ?2, name_ms = ?3 WHERE id = ?1 AND (?4 OR name_ms < ?3)",
+            "UPDATE accounts SET name = ?2, name_ms = ?3
+              WHERE id = ?1 AND (?4 OR name_ms < ?3 OR (name_ms = ?3 AND ?3 > 0 AND name < ?2))",
             params![id, name, named, fresh],
         )? as u32;
         changed += tx.execute(
-            "UPDATE accounts SET color_hex = ?2, color_ms = ?3 WHERE id = ?1 AND (?4 OR color_ms < ?3)",
+            "UPDATE accounts SET color_hex = ?2, color_ms = ?3
+              WHERE id = ?1 AND (?4 OR color_ms < ?3
+                    OR (color_ms = ?3 AND ?3 > 0 AND IFNULL(color_hex, '') < IFNULL(?2, '')))",
             params![id, color, colored, fresh],
         )? as u32;
         // the #998 mark "state unknown" (`archive_unknown`) is part of the archive state and
         // goes with it (`ARCHIVE_WINS`). Chosen on a twin folded here, it goes on to the
         // bank account, like the note (#1691).
+        let c24 = archived_c24_connection(tx, id)?;
         let archive_rows = tx.execute(
             &format!(
                 "UPDATE accounts SET archived_unix = ?2, archived_ms = ?3, archive_unknown = ?4
@@ -690,6 +700,11 @@ pub(crate) fn merge_attached(
         )?;
         if archive_rows > 0 {
             archive_changed.push(id);
+            if archived.is_none()
+                && let Some(connection) = c24
+            {
+                crate::connectors::reset_c24_window(tx, connection)?;
+            }
         }
         changed += archive_rows as u32;
         // total switch (#337): the one field merge of value and stamp — newer
@@ -725,7 +740,8 @@ pub(crate) fn merge_attached(
         }
         // only a user's choice travels; the type's default stays local
         changed += tx.execute(
-            "UPDATE accounts SET sf_symbol = ?2, symbol_ms = ?3 WHERE id = ?1 AND symbol_ms < ?3",
+            "UPDATE accounts SET sf_symbol = ?2, symbol_ms = ?3
+              WHERE id = ?1 AND (symbol_ms < ?3 OR (symbol_ms = ?3 AND ?3 > 0 AND sf_symbol < ?2))",
             params![id, symbol, symbol_ms],
         )? as u32;
         let note_rows = merge_note_from(
@@ -1045,17 +1061,13 @@ fn subtree(parents: &HashMap<String, Option<String>>, uuid: &str) -> HashSet<Str
         .collect()
 }
 
-/// Makes `uuid` a subgroup of `parent` (`None` = top level).
-pub(crate) fn set_parent(
-    conn: &Connection,
-    uuid: &str,
-    parent: Option<&str>,
-    stamp: i64,
-) -> CoreResult<()> {
+/// Makes `uuid` a subgroup of `parent` (`None` = top level), stamped as an edit.
+pub(crate) fn set_parent(conn: &Connection, uuid: &str, parent: Option<&str>) -> CoreResult<()> {
     conn.execute(
-        "UPDATE user_groups SET parent_uuid = ?2, parent_ms = ?3, updated_ms = max(updated_ms, ?3)
-         WHERE uuid = ?1 AND (parent_uuid IS NOT ?2 OR parent_ms < ?3)",
-        params![uuid, parent, stamp],
+        "UPDATE user_groups SET parent_uuid = ?2, parent_ms = next_version_stamp(parent_ms),
+                updated_ms = next_version_stamp(updated_ms)
+         WHERE uuid = ?1",
+        params![uuid, parent],
     )?;
     Ok(())
 }
@@ -1073,15 +1085,15 @@ impl Vault {
     /// "Ohne Gruppe" entry (`is_ungrouped`, empty uuid). `balance_cents`
     /// includes the subgroups; `accounts` are the group's own.
     pub fn list_user_groups(&self) -> Result<Vec<UserGroup>, CoreError> {
-        let accounts = self.list_accounts()?;
+        // one guard for all reads: a group deleted in between would take its accounts out of the list
+        let db = self.db()?;
+        let accounts = Self::list_accounts_locked(&db)?;
         let order: HashMap<i64, i64> = {
-            let db = self.db()?;
             let mut stmt = db.prepare("SELECT id, user_sort_order FROM accounts")?;
             let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
             rows.collect::<Result<_, _>>()?
         };
         let groups: Vec<(String, String, String, i32, bool, Option<String>)> = {
-            let db = self.db()?;
             let mut stmt = db.prepare(
                 "SELECT uuid, name, sf_symbol, sort_order, include_in_total, color_hex FROM user_groups
                  WHERE deleted_ms IS NULL ORDER BY sort_order, name COLLATE NOCASE",
@@ -1192,10 +1204,8 @@ impl Vault {
             }));
             v
         };
-        let (parents, excluded) = {
-            let db = self.db()?;
-            (effective_parents(&db)?, excluded_from_total(&db)?)
-        };
+        let (parents, excluded) = (effective_parents(&db)?, excluded_from_total(&db)?);
+        drop(db);
         // children in list order (`groups` is sorted), then depth-first
         let mut children: HashMap<Option<&str>, Vec<usize>> = HashMap::new();
         for (i, g) in groups.iter().enumerate() {
@@ -1375,14 +1385,14 @@ impl Vault {
         // edit of another field on another device survives the merge
         db.execute(
             "UPDATE user_groups SET
-                name_ms   = CASE WHEN name IS NOT ?2 THEN ?5 ELSE name_ms END,
-                symbol_ms = CASE WHEN sf_symbol IS NOT ?3 THEN ?5 ELSE symbol_ms END,
-                total_ms  = CASE WHEN include_in_total IS NOT ?4 THEN ?5 ELSE total_ms END,
+                name_ms   = CASE WHEN name IS NOT ?2 THEN next_version_stamp(name_ms) ELSE name_ms END,
+                symbol_ms = CASE WHEN sf_symbol IS NOT ?3 THEN next_version_stamp(symbol_ms) ELSE symbol_ms END,
+                total_ms  = CASE WHEN include_in_total IS NOT ?4 THEN next_version_stamp(total_ms) ELSE total_ms END,
                 updated_ms = CASE WHEN name IS NOT ?2 OR sf_symbol IS NOT ?3 OR include_in_total IS NOT ?4
-                                  THEN ?5 ELSE updated_ms END,
+                                  THEN next_version_stamp(updated_ms) ELSE updated_ms END,
                 name = ?2, sf_symbol = ?3, include_in_total = ?4
              WHERE uuid = ?1",
-            params![uuid, name, sf_symbol, include_in_total, now_ms()],
+            params![uuid, name, sf_symbol, include_in_total],
         )?;
         Ok(())
     }
@@ -1412,7 +1422,7 @@ impl Vault {
         // now, must not end up next to a group of its name (#2627 review)
         let before = same_name_sets(&db)?;
         let tx = db.unchecked_transaction()?;
-        set_parent(&tx, &uuid, parent_uuid.as_deref(), now_ms())?;
+        set_parent(&tx, &uuid, parent_uuid.as_deref())?;
         if let Some((_, dups)) = same_name_sets(&tx)?
             .into_iter()
             .find(|(k, _)| !before.contains_key(k))
@@ -1448,10 +1458,10 @@ impl Vault {
             .iter()
             .filter(|(_, p)| p.as_deref() == Some(uuid.as_str()))
         {
-            set_parent(&tx, child, parent.as_deref(), now)?;
+            set_parent(&tx, child, parent.as_deref())?;
         }
         tx.execute(
-            "UPDATE user_groups SET deleted_ms = ?2, updated_ms = ?2 WHERE uuid = ?1",
+            "UPDATE user_groups SET deleted_ms = ?2, updated_ms = next_version_stamp(updated_ms) WHERE uuid = ?1",
             params![uuid, now],
         )?;
         let ids: Vec<i64> = tx
@@ -1462,7 +1472,7 @@ impl Vault {
             .query_map([&uuid], |r| r.get(0))?
             .collect::<Result<_, _>>()?;
         for id in ids {
-            assign(&tx, id, parent.as_deref(), now)?;
+            assign(&tx, id, parent.as_deref(), true)?;
         }
         // what every device's next merge would combine anyway. Like the merge it
         // looks at the whole vault, but only pairs this change made are left: creating,
@@ -1493,13 +1503,13 @@ impl Vault {
         // `into` inside `from`: it takes the place of `from`
         if subtree(&parents, &from_uuid).contains(&into_uuid) {
             let up = parents.get(&from_uuid).cloned().flatten();
-            set_parent(&tx, &into_uuid, up.as_deref(), now)?;
+            set_parent(&tx, &into_uuid, up.as_deref())?;
         }
         for (child, _) in parents
             .iter()
             .filter(|(c, p)| p.as_deref() == Some(from_uuid.as_str()) && **c != into_uuid)
         {
-            set_parent(&tx, child, Some(&into_uuid), now)?;
+            set_parent(&tx, child, Some(&into_uuid))?;
         }
         retire_into(&tx, &from_uuid, &into_uuid, now)?;
         // as in `delete_user_group`
@@ -1553,12 +1563,8 @@ impl Vault {
     /// rule runs skip their bookings and they leave the overall total. The
     /// state syncs like the account's name (newest change wins).
     pub fn set_account_archived(&self, account_id: i64, archived: bool) -> Result<(), CoreError> {
-        if set_archived_inner(&*self.db()?, account_id, archived)? == 0 {
-            return Err(CoreError::NotFound {
-                what: trf("Konto {0}", &[&account_id]),
-            });
-        }
-        Ok(())
+        let db = self.db()?;
+        set_account_archived_checked(&db, account_id, archived)
     }
 
     /// Sets an account's SF Symbol (chosen by the user instead of the one
@@ -1569,8 +1575,8 @@ impl Vault {
             return Err(CoreError::invalid(tr("Kein Symbol angegeben")));
         }
         let n = self.db()?.execute(
-            "UPDATE accounts SET sf_symbol = ?2, symbol_ms = ?3 WHERE id = ?1",
-            params![account_id, symbol, now_ms()],
+            "UPDATE accounts SET sf_symbol = ?2, symbol_ms = next_version_stamp(symbol_ms) WHERE id = ?1",
+            params![account_id, symbol],
         )?;
         if n == 0 {
             return Err(CoreError::NotFound {
@@ -1597,11 +1603,10 @@ impl Vault {
             });
         };
         db.execute(
-            "UPDATE accounts SET sf_symbol = ?2, symbol_ms = ?3 WHERE id = ?1",
+            "UPDATE accounts SET sf_symbol = ?2, symbol_ms = next_version_stamp(symbol_ms) WHERE id = ?1",
             params![
                 account_id,
-                crate::models::AccountKind::from_str(&kind).sf_symbol(),
-                now_ms()
+                crate::models::AccountKind::from_str(&kind).sf_symbol()
             ],
         )?;
         Ok(())
@@ -1619,10 +1624,10 @@ impl Vault {
         if !group_exists(&db, &uuid)? {
             return Err(not_found(&uuid));
         }
-        let now = now_ms();
         db.execute(
-            "UPDATE user_groups SET color_hex = ?2, color_ms = ?3, updated_ms = ?3 WHERE uuid = ?1",
-            params![uuid, hex, now],
+            "UPDATE user_groups SET color_hex = ?2, color_ms = next_version_stamp(color_ms),
+                    updated_ms = next_version_stamp(updated_ms) WHERE uuid = ?1",
+            params![uuid, hex],
         )?;
         Ok(())
     }
@@ -1635,8 +1640,8 @@ impl Vault {
     ) -> Result<(), CoreError> {
         let hex = valid_color(color_hex)?;
         let n = self.db()?.execute(
-            "UPDATE accounts SET color_hex = ?2, color_ms = ?3 WHERE id = ?1",
-            params![account_id, hex, now_ms()],
+            "UPDATE accounts SET color_hex = ?2, color_ms = next_version_stamp(color_ms) WHERE id = ?1",
+            params![account_id, hex],
         )?;
         if n == 0 {
             return Err(CoreError::NotFound {
@@ -1649,13 +1654,13 @@ impl Vault {
     /// Sets the order of all groups (uuids in the new order).
     pub fn reorder_user_groups(&self, uuids: Vec<String>) -> Result<(), CoreError> {
         let db = self.db()?;
-        let now = now_ms();
         let tx = db.unchecked_transaction()?;
         for (i, u) in uuids.iter().enumerate() {
             tx.execute(
-                "UPDATE user_groups SET sort_order = ?2, order_ms = ?3, updated_ms = ?3
+                "UPDATE user_groups SET sort_order = ?2, order_ms = next_version_stamp(order_ms),
+                        updated_ms = next_version_stamp(updated_ms)
                  WHERE uuid = ?1 AND (sort_order != ?2)",
-                params![u, i as i64, now],
+                params![u, i as i64],
             )?;
         }
         tx.commit()?;
@@ -1687,18 +1692,51 @@ impl Vault {
 
 /// Gives `ids` the sort orders 0, 1, 2 … and stamps changed placements.
 fn renumber(tx: &Connection, ids: &[i64]) -> CoreResult<()> {
-    let now = now_ms();
     for (i, id) in ids.iter().enumerate() {
         tx.execute(
-            "UPDATE accounts SET user_sort_order = ?2, placement_ms = ?3 WHERE id = ?1",
-            params![id, i as i64, now],
+            "UPDATE accounts SET user_sort_order = ?2, placement_ms = next_version_stamp(placement_ms) WHERE id = ?1",
+            params![id, i as i64],
         )?;
     }
     Ok(())
 }
 
+/// The C24 connection of an account that is archived right now.
+fn archived_c24_connection(conn: &Connection, account_id: i64) -> CoreResult<Option<i64>> {
+    Ok(conn
+        .query_row(
+            "SELECT c.id FROM accounts a JOIN bank_connections c ON c.id = a.connection_id
+             WHERE a.id = ?1 AND c.connector = ?2 AND a.archived_unix IS NOT NULL",
+            params![account_id, crate::connectors::c24_postbox::C24_KEY],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// The user-facing archive check on an already held connection or transaction.
+pub(crate) fn set_account_archived_checked(
+    conn: &Connection,
+    account_id: i64,
+    archived: bool,
+) -> CoreResult<()> {
+    if !archived {
+        crate::connectors::dab::check_archived_restore(conn, account_id)?;
+        let c24 = archived_c24_connection(conn, account_id)?;
+        if let Some(id) = c24 {
+            crate::connectors::reset_c24_window(conn, id)?;
+        }
+    }
+    if set_archived_inner(conn, account_id, archived)? == 0 {
+        return Err(CoreError::NotFound {
+            what: trf("Konto {0}", &[&account_id]),
+        });
+    }
+    Ok(())
+}
+
 /// [`Vault::set_account_archived`] on a held connection; the number of accounts
-/// changed (0: no such account). Time and stamp come from the same second, and
+/// changed (0: no such account). Time and stamp come from the same second (the stamp is later
+/// when it follows one of a device whose clock is ahead), and
 /// archiving an archived account keeps both: the #998 repair (schema step 38)
 /// tells the old MoneyMoney import's archives by a gap between them. Confirming
 /// such an archive renews both, so neither the repair nor an import undoes it.
@@ -1709,15 +1747,20 @@ pub(crate) fn set_archived_inner(
     account_id: i64,
     archived: bool,
 ) -> CoreResult<usize> {
-    let now = now_ms();
+    let keep = format!(
+        "(archived_unix IS NOT NULL AND NOT {})",
+        crate::schema::WRONGLY_ARCHIVED
+    );
     Ok(conn.execute(
-        "UPDATE accounts SET archived_unix = CASE WHEN ?2 THEN CASE WHEN archived_unix IS NOT NULL
-                                 AND archived_unix * 1000 >= archived_ms - ?5 THEN archived_unix ELSE ?3 END END,
-                             archived_ms = CASE WHEN ?2 AND archived_unix IS NOT NULL
-                                 AND archived_unix * 1000 >= archived_ms - ?5 THEN archived_ms ELSE ?4 END,
-                             archive_unknown = 0
-         WHERE id = ?1",
-        params![account_id, archived, now / 1000, now, crate::schema::ARCHIVE_STAMP_GAP_MS],
+        &format!(
+            "UPDATE accounts SET
+                archived_unix = CASE WHEN NOT ?2 THEN NULL WHEN {keep} THEN archived_unix ELSE ?3 END,
+                archived_ms = CASE WHEN ?2 AND {keep} THEN archived_ms
+                                   ELSE next_version_stamp(archived_ms) END,
+                archive_unknown = 0
+              WHERE id = ?1"
+        ),
+        params![account_id, archived, now_ms() / 1000],
     )?)
 }
 

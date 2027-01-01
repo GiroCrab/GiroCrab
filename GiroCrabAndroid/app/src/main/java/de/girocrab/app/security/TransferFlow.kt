@@ -112,7 +112,7 @@ data class DebitFile(
     val count: Int,
     val totalCents: Long,
     val xml: String,
-    /** Mandates in this file (`mark_collected` / `begin_direct_debit` scope). */
+    /** Mandates in this file (`mark_files_collected` / `begin_direct_debit` scope). */
     val mandateIds: List<Long>,
 )
 

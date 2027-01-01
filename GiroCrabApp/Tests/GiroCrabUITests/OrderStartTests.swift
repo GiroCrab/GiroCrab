@@ -1,5 +1,6 @@
 import CryptoKit
 import Observation
+import SwiftUI
 import XCTest
 import GiroCrabCore
 @testable import GiroCrabUI
@@ -222,6 +223,25 @@ final class OrderStartTests: XCTestCase {
         XCTAssertTrue(sessions.isEmpty)
     }
 
+    /// The same for a collection, whose due date passed in the open form: its files are not left there to be saved.
+    func testAPublishedBlockDoesNotKeepFilesForAPassedDueDate() async throws {
+        let json = Data(#"{"schema":1,"sequence":2,"rules":[{"distribution":["developer-id"],"minimumVersion":"0.7.2"}]}"#.utf8)
+        fetcher.result = .success((json, try key.signature(for: json)))
+        let due = try await prepareCollection()
+        model.submitCollection(dueDate: due, b2bConfirmed: true, pin: "")
+        try await releaseDownload()
+        XCTAssertNotNil(model.mandateError)
+        XCTAssertFalse(model.collectionFiles.isEmpty, "control: the day has not passed")
+
+        model.collectionDue = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: -1, to: Date()))
+        model.submitCollection(dueDate: model.collectionDue, b2bConfirmed: true, pin: "")
+        try await waitUntil("the form without the files") { model.collectionFiles.isEmpty }
+        XCTAssertNotNil(model.mandateError)
+        XCTAssertNil(model.debitRun)
+        XCTAssertEqual(DateText.iso(model.collectionDue), DateText.iso(Date()))
+        XCTAssertTrue(sessions.isEmpty)
+    }
+
     /// The form's own checks refuse the click (here: no amount): an error, and the button works again.
     func testAStartTheFormRefusesIsNotBusyAnyMore() async throws {
         model.transferDraft.amountText = ""
@@ -342,6 +362,396 @@ final class OrderStartTests: XCTestCase {
         XCTAssertEqual(model.debitRun?.items.map(\.amountCents), amounts)
     }
 
+    /// A collection of several files, each with its own TAN: the bank accepts the first one, the second one ends in
+    /// any other way. The form comes back without what the bank has or may have, and files built anew do not contain
+    /// it either. One more click must not collect the same debits twice.
+    func testWhatTheBankAcceptedIsNotOfferedAgain() async throws {
+        fetcher.release()
+        await model.bankingPolicy.refresh()  // the policy is applied: the core lets orders through
+        for end in ["cancelled", "failed", "unclear", "no connection", "not started"] {  // the last one deletes a mandate
+            let due = try await prepareCollection()
+            let files = model.collectionFiles
+            XCTAssertEqual(files.count, 3, "control")
+            let account = try XCTUnwrap(model.effectiveMandateAccount)
+            let connection = try XCTUnwrap(model.connections.first { $0.id == account.connectionId })
+            model.submitCollection(dueDate: due, b2bConfirmed: true, pin: "")
+            try await waitUntil("the first file") { model.activeTransfer != nil }
+            XCTAssertFalse(model.showCollectionSheet, "control")
+            if end == "not started" { try XCTUnwrap(model.vault).deleteMandate(id: files[1].mandateIds[0]) }
+
+            let connections = model.connections
+            if end == "no connection" { model.connections = [] }
+
+            model.finishDebitGroup(connection: connection)  // the bank accepted the first file; the second one starts
+            XCTAssertEqual(model.activeTransfer == nil, ["no connection", "not started"].contains(end), "control: \(model.mandateError ?? "")")
+            model.connections = connections
+            switch end {
+            case "cancelled": model.cancelSync()
+            case "failed": model.finishTransfer(error: CocoaError(.userCancelled))
+            case "unclear": model.debitOutcomeUnknown(reason: "")
+            default: break
+            }
+
+            try await waitUntil("the form (\(end))") { model.showCollectionSheet }
+            XCTAssertNotNil(model.mandateError, end)
+            let left = end == "not started" ? [] : Array(files.dropFirst(end == "unclear" ? 2 : 1))
+            XCTAssertEqual(model.collectionFiles.map(\.fileName), left.map(\.fileName), end)
+            XCTAssertEqual(model.droppedFilesMayBeHandedIn, left.isEmpty, "\(end): the third file, never sent")
+            let ticked = Set(model.collectionLines.filter(\.included).map(\.mandate.id))
+            XCTAssertEqual(ticked, Set(files.dropFirst(["unclear", "not started"].contains(end) ? 2 : 1).flatMap(\.mandateIds)), end)
+            if end != "not started" {
+                model.collectionFiles = []  // as a new due date does
+                model.buildCollection(dueDate: due)
+                try await waitUntil("the files built anew") { !model.collectionFiles.isEmpty }
+                XCTAssertEqual(Set(model.collectionFiles.flatMap(\.mandateIds)), ticked, end)
+            }
+            model.showCollectionSheet = false
+        }
+    }
+
+    /// The files after an unclear one stay (#4390), but nothing goes out before another click, and then only they do.
+    func testTheFilesAfterAnUnclearOneWaitForAnotherClick() async throws {
+        fetcher.release()
+        await model.bankingPolicy.refresh()
+        let due = try await prepareCollection()
+        let files = model.collectionFiles
+        XCTAssertEqual(files.count, 3, "control")
+        model.submitCollection(dueDate: due, b2bConfirmed: true, pin: "")
+        try await waitUntil("the first file") { model.activeTransfer != nil }
+        model.debitOutcomeUnknown(reason: "R")
+        let told = try XCTUnwrap(model.mandateError)
+        XCTAssertTrue(told.contains(UnconfirmedTransferCancel.debitUnclear) && told.contains(files[0].fileName), told)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertTrue(sessions.count == 1 && model.activeTransfer == nil && model.debitRun == nil, "not by itself")
+
+        // locked and unlocked: the unclear file does not come back
+        let again = Vault(unsafeFromHandle: try XCTUnwrap(model.vault).uniffiCloneHandle())
+        model.releaseVaultState()
+        model.useVault(again, demo: true)
+        try await waitUntil("the accounts") { model.accountsLoaded && model.canSubmitDebits }
+        await model.reloadMandates()
+        XCTAssertEqual(model.collectionFiles, Array(files.dropFirst()))
+        let sent = { Set(self.model.debitRun?.items.map(\.mandateId) ?? []) }
+
+        model.submitCollection(dueDate: due, b2bConfirmed: true, pin: "")
+        try await waitUntil("the second file (\(model.mandateError ?? ""))") { model.activeTransfer != nil }
+        XCTAssertEqual(model.debitRun?.remaining, Array(files.dropFirst()))
+        XCTAssertEqual(sent(), Set(files.dropFirst().flatMap(\.mandateIds)), "nothing of the unclear file")
+
+        // refused by the core because a mandate changed: all of them go
+        model.finishTransfer(error: CoreError.BankingBlocked(message: "Status"))
+        XCTAssertTrue(model.collectionFiles.isEmpty && model.droppedFilesMayBeHandedIn)
+    }
+
+    /// Another device collected from a mandate (its entry arrives with the iCloud merge) while the form is open here.
+    /// `seen`: the page has loaded it already. Else only the last look before sending can notice it.
+    func testAMandateCollectedElsewhereLeavesTheOpenForm() async throws {
+        fetcher.release()
+        await model.bankingPolicy.refresh()
+        for seen in [true, false] {
+            let due = try await prepareCollection()
+            XCTAssertGreaterThan(model.collectionFiles.count, 1, "control: not one file goes out, not even another one")
+            // the first pass leaves its mandate collected, which the form then knows
+            let i = try XCTUnwrap(model.collectionLines.firstIndex { $0.included && $0.mandate.openCollectionHint == nil })
+            let id = model.collectionLines[i].id, before = Set(model.collectionLines.filter(\.included).map(\.id))
+            model.collectionLines[i].amountText = "7,00"
+            try XCTUnwrap(model.vault).markCollected(mandateIds: [id], dueDate: DateText.iso(due))
+            if seen {
+                await model.reloadMandates()
+            } else {
+                XCTAssertFalse(model.collectionFiles.isEmpty, "control")
+                model.submitCollection(dueDate: due, b2bConfirmed: true, pin: "")
+                try await waitUntil("the answer to the click") { model.mandateError != nil || model.activeTransfer != nil }
+            }
+            XCTAssertNil(model.activeTransfer, "seen: \(seen)")
+            XCTAssertNil(model.debitRun)
+            XCTAssertTrue(model.showCollectionSheet)
+            XCTAssertTrue(model.collectionFiles.isEmpty, "they contain the mandate")
+            // files the form had offered can be at the bank already
+            XCTAssertEqual(model.mandateError, AppModel.collectionStatusChanged)
+            XCTAssertTrue(model.droppedFilesMayBeHandedIn, "seen: \(seen)")
+            XCTAssertEqual(Set(model.collectionLines.filter(\.included).map(\.id)), before.subtracting([id]))
+            XCTAssertEqual(model.collectionLines[i].amountText, "7,00")
+            XCTAssertNotNil(model.collectionLines[i].mandate.openCollectionHint)
+
+            // the user knows now and wants it all the same
+            for j in model.collectionLines.indices { model.collectionLines[j].included = j == i }
+            await model.reloadMandates()
+            XCTAssertTrue(model.collectionLines[i].included, "nothing new happened")
+            model.buildCollection(dueDate: due)
+            try await waitUntil("the files") { !model.collectionFiles.isEmpty }
+            model.submitCollection(dueDate: due, b2bConfirmed: true, pin: "")
+            try await waitUntil("the order (\(model.mandateError ?? ""))") { model.activeTransfer != nil }
+            model.cancelSync()
+            try await waitUntil("the form") { model.showCollectionSheet }
+            model.showCollectionSheet = false
+        }
+    }
+
+    /// Another device changed the IBAN and the page has not loaded it: the last look before sending notices it.
+    func testAMandateChangedElsewhereIsNotSubmittedUnseen() async throws {
+        fetcher.release()
+        await model.bankingPolicy.refresh()
+        let due = try await prepareCollection()
+        let old = try XCTUnwrap(model.collectionLines.first(where: \.included)).mandate
+        var draft = MandateDraft(old)
+        draft.iban = "DE89370400440532013000"
+        XCTAssertNotEqual(old.debtorIban, draft.iban, "control")
+        _ = try XCTUnwrap(model.vault).saveMandate(id: old.id, input: draft.input)
+        model.submitCollection(dueDate: due, b2bConfirmed: true, pin: "")
+        try await waitUntil("the answer") { model.mandateError != nil || model.activeTransfer != nil }
+        XCTAssertNil(model.activeTransfer)
+        XCTAssertTrue(model.showCollectionSheet)
+        XCTAssertTrue(model.collectionFiles.isEmpty, "they have the old IBAN")
+        XCTAssertEqual(model.mandateError, AppModel.collectionFilesOutdated)
+        XCTAssertTrue(model.droppedFilesMayBeHandedIn)
+        XCTAssertEqual(model.collectionLines.first { $0.id == old.id }?.mandate.debtorIban, draft.iban, "the form shows the new one")
+
+        // built again it goes out
+        model.buildCollection(dueDate: due)
+        try await waitUntil("the files") { !model.collectionFiles.isEmpty }
+        model.submitCollection(dueDate: due, b2bConfirmed: true, pin: "")
+        try await waitUntil("the order (\(model.mandateError ?? ""))") { model.activeTransfer != nil }
+        model.cancelSync()
+        try await waitUntil("the form") { model.showCollectionSheet }
+    }
+
+    /// What the row says stays the same, or is nothing: the tick goes all the same.
+    func testACollectionTheHintDoesNotShowUnticksToo() async throws {
+        fetcher.release()
+        await model.bankingPolicy.refresh()
+        let day = { (n: Int) in DateText.iso(Calendar.current.date(byAdding: .day, value: n, to: Date())!) }
+        // the bank had one that was due yesterday
+        var due = try await prepareCollection()
+        var id = try XCTUnwrap(model.collectionLines.first { $0.included && $0.mandate.openCollectionHint == nil }).id
+        model.mandateError = "Eine ältere Meldung."
+        try XCTUnwrap(model.vault).markCollected(mandateIds: [id], dueDate: day(-1))
+        model.submitCollection(dueDate: due, b2bConfirmed: true, pin: "")
+        try await waitUntil("the answer") { model.mandateError == AppModel.collectionStatusChanged || model.activeTransfer != nil }
+        XCTAssertNil(model.activeTransfer)
+        let line = try XCTUnwrap(model.collectionLines.first { $0.id == id })
+        XCTAssertFalse(line.included)
+        XCTAssertNil(line.mandate.openCollectionHint, "control")
+        model.showCollectionSheet = false
+
+        // ticked although unclear, and then another one is certain
+        due = try await prepareCollection()
+        let i = try XCTUnwrap(model.collectionLines.firstIndex { $0.included && $0.mandate.openCollectionHint == nil })
+        id = model.collectionLines[i].id
+        for j in model.collectionLines.indices { model.collectionLines[j].included = j == i }
+        model.collectionLines[i].mandate.unclearDue = day(20)
+        let hint = model.collectionLines[i].mandate.openCollectionHint
+        XCTAssertNotNil(hint, "control")
+        var elsewhere = model.collectionLines[i].mandate
+        elsewhere.lastCollected = day(5)
+        XCTAssertEqual(elsewhere.openCollectionHint, hint, "control")
+        model.mandateError = "Eine ältere Meldung."
+        model.refreshCollectionLines(from: model.mandates.map { $0.id == elsewhere.id ? elsewhere : $0 }, of: elsewhere.accountId)
+        XCTAssertFalse(model.collectionLines[i].included)
+        let told = "Eine ältere Meldung. \(AppModel.collectionStatusChanged)"
+        XCTAssertTrue(model.droppedFilesMayBeHandedIn)
+        XCTAssertEqual(model.mandateError, told)
+        model.refreshCollectionLines(from: model.mandates.map { $0.id == elsewhere.id ? elsewhere : $0 }, of: elsewhere.accountId)
+        XCTAssertEqual(model.mandateError, told, "once")
+    }
+
+    /// Ticked although one is unclear, and then another device reports a second one. The row names only the latest.
+    func testASecondUnclearCollectionUnticksWhicheverIsDueFirst() async throws {
+        await model.reloadMandates()
+        let day = { (n: Int) in DateText.iso(Calendar.current.date(byAdding: .day, value: n, to: Date())!) }
+        let id = try XCTUnwrap(model.mandates.first { $0.active }).id
+        let store = { [vault = try XCTUnwrap(model.vault)] (dues: [Int]) in
+            try vault.setSetting(key: "mandate.unclear.\(id)", value: dues.map { "\(day($0)) 1 open" }.joined(separator: ","))
+        }
+        for (second, unticks) in [(8, true), (25, true), (nil, false)] as [(Int?, Bool)] {
+            try store([20])
+            await model.reloadMandates()
+            model.openCollection()
+            let i = try XCTUnwrap(model.collectionLines.firstIndex { $0.id == id })
+            XCTAssertFalse(model.collectionLines[i].included, "control: known when the form opened")
+            model.collectionLines[i].included = true
+            try store([second, 20].compactMap { $0 })
+            await model.reloadMandates()
+            XCTAssertEqual(model.collectionLines[i].included, !unticks, "due in \(second ?? 0) days")
+            XCTAssertEqual(model.mandateError, unticks ? AppModel.collectionStatusChanged : nil)
+            // one of them is over or settled: nothing the user has to hear
+            model.collectionLines[i].included = true
+            try store([20])
+            await model.reloadMandates()
+            XCTAssertTrue(model.collectionLines[i].included)
+            model.showCollectionSheet = false
+        }
+    }
+
+    /// The change arrives while the files are being built.
+    func testFilesBuiltFromTheOldSelectionAreNotOffered() async throws {
+        _ = await model.reloadMandates()
+        model.openCollection()
+        let line = try XCTUnwrap(model.collectionLines.first { $0.included })
+        let due = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: 5, to: Date()))
+        model.buildCollection(dueDate: due)
+        var elsewhere = line.mandate
+        elsewhere.lastCollected = DateText.iso(due)
+        model.refreshCollectionLines(from: model.mandates.map { $0.id == elsewhere.id ? elsewhere : $0 }, of: elsewhere.accountId)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertTrue(model.collectionFiles.isEmpty)
+        model.buildCollection(dueDate: due)
+        try await waitUntil("control: the new selection") { !model.collectionFiles.isEmpty }
+    }
+
+    /// The same while the first file waits for its TAN: `end` ends that file. The form must not offer the others as
+    /// they are.
+    private func collectElsewhereDuringARun(_ end: (BankConnection) -> Void) async throws -> (files: [DebitFile], ticked: Set<Int64>) {
+        fetcher.release()
+        await model.bankingPolicy.refresh()
+        let due = try await prepareCollection()
+        let files = model.collectionFiles
+        XCTAssertEqual(files.count, 3, "control")
+        let account = try XCTUnwrap(model.effectiveMandateAccount)
+        let connection = try XCTUnwrap(model.connections.first { $0.id == account.connectionId })
+        model.submitCollection(dueDate: due, b2bConfirmed: true, pin: "")
+        try await waitUntil("the first file") { model.activeTransfer != nil }
+        try XCTUnwrap(model.vault).markCollected(mandateIds: files[1].mandateIds, dueDate: DateText.iso(due))
+        await model.reloadMandates()
+        XCTAssertNotNil(model.activeTransfer, "the running file goes on")
+        end(connection)
+        try await waitUntil("the form") { model.showCollectionSheet }
+        XCTAssertNil(model.activeTransfer)
+        XCTAssertTrue(model.collectionFiles.isEmpty)
+        return (files, Set(model.collectionLines.filter(\.included).map(\.id)))
+    }
+
+    func testAMandateCollectedElsewhereDuringTheRunIsNotSent() async throws {
+        let r = try await collectElsewhereDuringARun { model.finishDebitGroup(connection: $0) }
+        XCTAssertEqual(model.mandateError, AppModel.collectionStatusChanged)
+        XCTAssertEqual(r.ticked, Set(r.files[2].mandateIds))
+    }
+
+    func testAMandateCollectedElsewhereIsNotOfferedAfterACancel() async throws {
+        let r = try await collectElsewhereDuringARun { _ in model.cancelSync() }
+        XCTAssertEqual(r.ticked.intersection(r.files[1].mandateIds), [])
+        let message = try XCTUnwrap(model.mandateError)
+        XCTAssertTrue(message.hasPrefix("Einzug abgebrochen") && message.hasSuffix(AppModel.collectionStatusChanged), message)
+        XCTAssertTrue(r.ticked.isSuperset(of: r.files[2].mandateIds))
+    }
+
+    /// The sheet closes for the TAN. After a cancel it is a new view over the same files: it must show, and submit with,
+    /// the due date these files were built for.
+    func testACancelledCollectionKeepsItsDueDate() async throws {
+        fetcher.release()
+        await model.bankingPolicy.refresh()  // the policy is applied: the core lets orders through
+        _ = try await prepareCollection()
+        let due = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: 12, to: Date()))
+        model.collectionDue = due
+        model.collectionFiles = []  // as the sheet does for a new date
+        model.buildCollection(dueDate: model.collectionDue)
+        try await waitUntil("the files for the new date") { !model.collectionFiles.isEmpty }
+        model.submitCollection(dueDate: model.collectionDue, b2bConfirmed: true, pin: "")
+        try await waitUntil("the order") { model.activeTransfer != nil }
+        XCTAssertFalse(model.showCollectionSheet, "control")
+
+        model.cancelSync()
+        try await waitUntil("the form") { model.showCollectionSheet }
+        #if os(macOS)
+        let host = NSHostingView(rootView: CollectionSheet().environment(model))
+        host.frame = NSRect(x: 0, y: 0, width: 820, height: 560)
+        host.layoutSubtreeIfNeeded()
+        func picker(_ view: NSView) -> NSDatePicker? {
+            view as? NSDatePicker ?? view.subviews.lazy.compactMap(picker).first
+        }
+        let shown = try XCTUnwrap(picker(host)).dateValue
+        XCTAssertEqual(DateText.iso(shown), DateText.iso(due))
+        #endif
+        XCTAssertEqual(DateText.iso(model.collectionDue), DateText.iso(due))
+        XCTAssertTrue(model.collectionFiles.allSatisfy { $0.fileName.contains(DateText.iso(due)) }, "control")
+        model.showCollectionSheet = false
+        model.openCollection()
+        XCTAssertNotEqual(DateText.iso(model.collectionDue), DateText.iso(due), "a new collection starts with the default date")
+    }
+
+    /// The day passed while the bank waited for the TAN: the picker cannot show it, so it is not submitted unseen either.
+    func testACancelledCollectionDropsADueDateThatHasPassed() async throws {
+        fetcher.release()
+        await model.bankingPolicy.refresh()
+        let due = try await prepareCollection()
+        model.submitCollection(dueDate: due, b2bConfirmed: true, pin: "")
+        try await waitUntil("the order") { model.activeTransfer != nil }
+        model.collectionDue = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: -1, to: Date()))
+        model.cancelSync()
+        try await waitUntil("the form") { model.showCollectionSheet }
+        XCTAssertEqual(DateText.iso(model.collectionDue), DateText.iso(Date()))
+        XCTAssertTrue(model.collectionFiles.isEmpty)
+        XCTAssertFalse(model.collectionLines.filter(\.included).isEmpty, "they can be built anew")
+
+        // the form stays open past midnight
+        model.buildCollection(dueDate: model.collectionDue)
+        try await waitUntil("the files built anew") { !model.collectionFiles.isEmpty }
+        model.collectionDue = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: -1, to: Date()))
+        model.submitCollection(dueDate: model.collectionDue, b2bConfirmed: true, pin: "")
+        try await waitUntil("the form without the files") { model.collectionFiles.isEmpty }
+        XCTAssertNil(model.activeTransfer)
+        XCTAssertNotNil(model.mandateError)
+        XCTAssertEqual(DateText.iso(model.collectionDue), DateText.iso(Date()))
+    }
+
+    /// Midnight passes between two files: the next one is not sent for a day that is over.
+    func testNoFurtherFileIsSentForADueDateThatHasPassed() async throws {
+        fetcher.release()
+        await model.bankingPolicy.refresh()
+        let due = try await prepareCollection()
+        let files = model.collectionFiles
+        let account = try XCTUnwrap(model.effectiveMandateAccount)
+        let connection = try XCTUnwrap(model.connections.first { $0.id == account.connectionId })
+        model.submitCollection(dueDate: due, b2bConfirmed: true, pin: "")
+        try await waitUntil("the first file") { model.activeTransfer != nil }
+        let yesterday = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: -1, to: Date()))
+        let run = try XCTUnwrap(model.debitRun)
+        model.collectionDue = yesterday
+        model.debitRun = DebitRun(accountID: run.accountID, items: run.items, due: DateText.iso(yesterday), remaining: run.remaining,
+                                  total: run.total, batchBooking: run.batchBooking, b2bConfirmed: run.b2bConfirmed, pin: run.pin)
+
+        model.finishDebitGroup(connection: connection)
+        XCTAssertNil(model.activeTransfer)
+        XCTAssertTrue(model.showCollectionSheet)
+        XCTAssertNotNil(model.mandateError)
+        XCTAssertTrue(model.collectionFiles.isEmpty)
+        XCTAssertEqual(Set(model.collectionLines.filter(\.included).map(\.mandate.id)), Set(files.dropFirst().flatMap(\.mandateIds)))
+    }
+
+    /// Files whose build started before the form changed (another date, or the bank accepted one of them) come too late.
+    func testALateBuildDoesNotReplaceTheNewerFiles() async throws {
+        _ = try await prepareCollection()
+        let left = Array(model.collectionFiles.dropFirst())
+        let names = left.map(\.fileName)
+        let other = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: 9, to: Date()))
+        model.buildCollection(dueDate: other)
+        model.collectionFiles = left  // as after an accepted file
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(model.collectionFiles.map(\.fileName), names)
+
+        model.buildCollection(dueDate: other)
+        try await waitUntil("control: a build arrives within that time") { model.collectionFiles.map(\.fileName) != names }
+    }
+
+    /// The running collection still takes its files and date from the form's draft: no other one replaces it meanwhile.
+    func testNoNewCollectionWhileOneIsRunning() async throws {
+        fetcher.release()
+        await model.bankingPolicy.refresh()
+        let due = try await prepareCollection()
+        let files = model.collectionFiles.map(\.fileName)
+        model.submitCollection(dueDate: due, b2bConfirmed: true, pin: "")
+        try await waitUntil("the order") { model.activeTransfer != nil }
+        model.openCollection()
+        XCTAssertFalse(model.showCollectionSheet)
+        XCTAssertEqual(model.collectionFiles.map(\.fileName), files)
+
+        model.cancelSync()
+        try await waitUntil("the form") { model.showCollectionSheet }
+        model.showCollectionSheet = false
+        model.openCollection()
+        XCTAssertTrue(model.showCollectionSheet, "possible again afterwards")
+    }
+
     // MARK: what ends a waiting click
 
     /// Cancel and Back stay usable during the wait: they end the click, and the next one starts its own order.
@@ -424,20 +834,21 @@ final class OrderStartTests: XCTestCase {
         XCTAssertTrue(sessions.isEmpty)
     }
 
-    /// "Neue Überweisung …" (⌘N) during the wait empties the form: the click on the old one is over.
-    func testANewFormEndsAWaitingClick() async throws {
+    /// "Neue Überweisung …" (⌘N) during the wait changes nothing: the form keeps the order, the click sends it once.
+    func testNewTransferLeavesAWaitingClickAlone() async throws {
         model.showTransferSheet = true
         model.startTransfer()
         try await waitUntil("the policy download") { fetcher.calls == 1 }
         model.openTransfer()
-        XCTAssertEqual(model.transferDraft.amountText, "", "a new form")
-        XCTAssertFalse(model.transferBusy)
+        XCTAssertEqual(model.transferDraft.amountText, "12,34")
+        XCTAssertNotNil(model.waitingOrderStart)
         try await releaseDownload()
-        XCTAssertTrue(sessions.isEmpty)
-        XCTAssertFalse(model.transferBusy)
+        let orders = try await executedOrders()
+        XCTAssertEqual(orders.map(\.amountCents), [-1234])
+        XCTAssertEqual(sessions.count, 1)
     }
 
-    /// So does a new standing order form that takes the place of the one the click was made in.
+    /// A new standing order form ends the click when it takes the place of the one the click was made in.
     func testANewStandingOrderFormEndsAWaitingClick() async throws {
         model.newStandingOrder()
         XCTAssertTrue(model.showStandingSheet)
@@ -497,6 +908,22 @@ final class OrderStartTests: XCTestCase {
         XCTAssertFalse(model.transferBusy)
     }
 
+    /// The collection form goes off the screen with its page: what it approved is not sent unseen.
+    func testLeavingThePageEndsAWaitingCollection() async throws {
+        model.sidebarSelection = .directDebits
+        try await waitUntil("the page") { model.mainColumn == .directDebits }
+        let due = try await prepareCollection()
+        model.submitCollection(dueDate: due, b2bConfirmed: true, pin: "")
+        try await waitUntil("the policy download") { fetcher.calls == 1 }
+        XCTAssertTrue(model.transferBusy)
+        model.sidebarSelection = .documents
+        try await waitUntil("the other page") { model.mainColumn == .documents }
+        XCTAssertFalse(model.transferBusy)
+        try await releaseDownload()
+        XCTAssertTrue(sessions.isEmpty)
+        XCTAssertFalse(model.collectionFiles.isEmpty, "the prepared files stay")
+    }
+
     /// Another vault is shown during the wait (demo ↔ own, a lock and an unlock): the click does
     /// not count there, although its account ids may exist in both.
     func testAStartNeverRunsInAVaultSwitchedToMeanwhile() async throws {
@@ -504,12 +931,13 @@ final class OrderStartTests: XCTestCase {
         addTeardownBlock { for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + suffix) } }
         let other = try Vault.open(path: url.path, key: Data(repeating: 7, count: 32))
         _ = try other.seedDemoData()
+        let account = model.transferDraft.accountID
         model.startTransfer()
         try await waitUntil("the policy download") { fetcher.calls == 1 }
         model.useVault(other, demo: true)
         XCTAssertNil(model.waitingOrderStart, "over at the switch, not when the download returns")
         XCTAssertFalse(model.transferBusy)
-        XCTAssertTrue(model.canSendTransfer(from: model.transferDraft.accountID), "the account id exists there too")
+        XCTAssertTrue(model.canSendTransfer(from: account), "the account id exists there too")
         try await releaseDownload()
         XCTAssertTrue(sessions.isEmpty)
         XCTAssertFalse(model.transferBusy)
@@ -536,7 +964,7 @@ final class OrderStartTests: XCTestCase {
         var kept: Kept? = Kept()
         var ran = false
         let order = WeakReference(kept), vault = WeakReference(model.vault)
-        model.startOrder { [kept] in _ = kept; ran = true }  // what a start hands over: the values of the click
+        model.startOrder(errorIn: \.transferError) { [kept] in _ = kept; ran = true }  // what a start hands over: the values of the click
         kept = nil
         try await waitUntil("the policy download") { fetcher.calls == 1 }
         XCTAssertNotNil(order.object, "control: kept while the click waits")
@@ -556,7 +984,7 @@ final class OrderStartTests: XCTestCase {
         var kept: Kept? = Kept()
         var ran = false
         let order = WeakReference(kept)
-        model.startOrder { [kept] in _ = kept; ran = true }
+        model.startOrder(errorIn: \.transferError) { [kept] in _ = kept; ran = true }
         kept = nil
         try await waitUntil("the policy download") { fetcher.calls == 1 }
         XCTAssertNotNil(order.object, "control: kept while the click waits")

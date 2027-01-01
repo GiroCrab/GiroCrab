@@ -30,6 +30,22 @@ struct TagFilterButton: View {
     }
 }
 
+/// What ticking a tag would list: how many bookings, and their sum per currency, each with its own.
+struct TagChoiceTotal: Equatable {
+    let bookingCount: UInt32
+    /// Never empty and without zeros, unless there is nothing else: „0,00 €“ beside a real amount would mislead.
+    let amounts: [CurrencyAmount]
+
+    /// `listed`: the currency of `netCents`. `lead` goes first if anything is booked in it: the core puts a loan's own
+    /// currency first, though its rates are booked on other accounts, mostly in euros.
+    init(_ total: TagTotal, listed: String, lead: String) {
+        bookingCount = total.bookingCount
+        let all = ([CurrencyAmount(currency: listed, cents: total.netCents)] + total.netOtherCurrencies).filter { $0.cents != 0 }
+        amounts = all.isEmpty ? [CurrencyAmount(currency: lead, cents: 0)]
+            : all.filter { $0.currency == lead } + all.filter { $0.currency != lead }
+    }
+}
+
 /// Tick tags (several = bookings carrying all of them) or „Ohne Tag“. Each row shows what
 /// ticking it alone would list: its bookings and their sum under the other filters.
 struct TagFilterPopover: View {
@@ -39,7 +55,7 @@ struct TagFilterPopover: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     #endif
     /// nil while loading (or when the vault is locked).
-    @State private var totals: [Int64?: TagTotal]?
+    @State private var totals: [Int64?: TagChoiceTotal]?
 
     var body: some View {
         #if os(macOS)
@@ -131,7 +147,7 @@ struct TagFilterPopover: View {
                         .fill(tag.colorHex.isEmpty ? Theme.secondary : Color(hex: tag.colorHex))
                         .frame(width: 8, height: 8)
                         .frame(width: 16 * textScale)
-                    Text(tag.name).appFont(.body).lineLimit(stacksFigures ? nil : 1).truncationMode(.tail).sensitive(.tagNames)
+                    Text(tag.name).appFont(.body).lineLimit(stacksFigures ? nil : 2).truncationMode(.tail).sensitive(.tagNames)
                 } toggle: {
                     model.toggleTagFilter(tag.id)
                 }
@@ -149,7 +165,7 @@ struct TagFilterPopover: View {
     }
 
     /// One tickable line: box, label, bookings and sum.
-    private func row<Label: View>(checked: Bool, total: TagTotal?,
+    private func row<Label: View>(checked: Bool, total: TagChoiceTotal?,
                                   @ViewBuilder label: () -> Label,
                                   toggle: @escaping () -> Void) -> some View {
         Button(action: toggle) {
@@ -180,8 +196,23 @@ struct TagFilterPopover: View {
         .accessibilityAddTraits(checked ? .isSelected : [])
     }
 
+    private func figures(_ total: TagChoiceTotal?) -> some View {
+        VStack(alignment: stacksFigures ? .leading : .trailing, spacing: 2) {
+            mainFigures(total)
+            if let others = total?.amounts.dropFirst(), !others.isEmpty {
+                let extra = others.map { Money.format($0.cents, currency: $0.currency) }.joined(separator: " · ")
+                Text("Zusätzlich: \(extra)")
+                    .appFont(.caption, monospacedDigit: true)
+                    .foregroundStyle(Theme.secondary)
+                    .multilineTextAlignment(stacksFigures ? .leading : .trailing)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .sensitive(.amounts)
+            }
+        }
+    }
+
     @ViewBuilder
-    private func figures(_ total: TagTotal?) -> some View {
+    private func mainFigures(_ total: TagChoiceTotal?) -> some View {
         if totals == nil {
             ProgressView().controlSize(.mini)
         } else {
@@ -189,7 +220,7 @@ struct TagFilterPopover: View {
             let number = Text(count, format: .number)
                 .appFont(.callout, monospacedDigit: true)
                 .foregroundStyle(count == 0 ? Theme.tertiary : Theme.secondary)
-            let sum = Text(total.map { Money.format($0.sumCents) } ?? "–")
+            let sum = Text(total?.amounts.first.map { Money.format($0.cents, currency: $0.currency) } ?? "–")
                 .appFont(.callout, monospacedDigit: true)
                 .foregroundStyle(count == 0 ? Theme.tertiary : Theme.text)
             if stacksFigures {

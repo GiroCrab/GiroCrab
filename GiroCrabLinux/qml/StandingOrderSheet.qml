@@ -484,7 +484,7 @@ Sheet {
             spacing: 8
             Button { text: qsTr("Abbrechen"); onClicked: Payments.cancelStandingSheet() }
             Item { Layout.fillWidth: true }
-            Button { visible: sheet.reviewing && !sheet.isDelete; text: qsTr("Zurück"); onClicked: { if (AppModel.cancelOrderStart()) Payments.setStanding({ pin: "" }); sheet.reviewing = false; AppModel.transferError = "" } }
+            Button { visible: sheet.reviewing && !sheet.isDelete; text: qsTr("Zurück"); onClicked: { AppModel.cancelOrderStart(); sheet.reviewing = false; AppModel.transferError = "" } }
             // HIG: a destructive action is never the default button (Return does nothing here)
             Button {
                 visible: sheet.isDelete
