@@ -13002,6 +13002,17 @@
         }
       }
     },
+    "Das Darlehen wurde seitdem noch einmal geändert, hier oder auf einem anderen Gerät. Damit nichts verloren geht, bleibt es, wie es ist." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The loan was changed again since then, here or on another device. It stays as it is so that nothing is lost."
+          }
+        }
+      }
+    },
     "Das FinTS-Produkt von GiroCrab ist eingebaut. Eigene API-Anwendungen (zum Beispiel für comdirect oder PayPal) registrieren Sie selbst; die Werte liegen nur in Ihrem verschlüsselten Tresor." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -50074,6 +50085,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Changes text size in GiroCrab. Shortcuts: ⌘+, ⌘− and ⌘0."
+          }
+        }
+      }
+    },
+    "Änderung nicht übernommen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Change not applied"
           }
         }
       }

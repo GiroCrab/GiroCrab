@@ -167,7 +167,9 @@ public final class AppModel {
     var tags: [GiroCrabCore.Tag] = []
     /// Counts the writes of tags (`reloadTags`): their number of bookings can stay the same.
     var tagsRevision = 0
-    var categoryTree: [CategoryNode] = []
+    var categoryTree: [CategoryNode] = [] {
+        didSet { if oldValue.isEmpty != categoryTree.isEmpty { settleGrouping() } }
+    }
     var bookings: [Booking] = [] {
         didSet {
             advanziaHoldRevision &+= 1
