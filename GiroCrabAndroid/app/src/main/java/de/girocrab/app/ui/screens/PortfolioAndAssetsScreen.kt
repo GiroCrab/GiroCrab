@@ -501,7 +501,10 @@ private fun WealthHistoryCard(
                         Text(money(last, masked = masked), style = MaterialTheme.typography.titleLarge)
                         Text(
                             if (first > 0L) pct(diff * 100.0 / first, masked) else if (masked) pct(0.0, true) else "—",
-                            color = if (diff >= 0) LocalGiroColors.current.positive else LocalGiroColors.current.negative,
+                            // In privacy mode the masked text must not leak the trend direction
+                            // via its color, so both cases use a neutral color.
+                            color = if (masked) MaterialTheme.colorScheme.onSurfaceVariant
+                            else if (diff >= 0) LocalGiroColors.current.positive else LocalGiroColors.current.negative,
                             style = MaterialTheme.typography.labelLarge,
                         )
                     }

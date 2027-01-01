@@ -4287,9 +4287,9 @@ class AppViewModel(
             val mainOutcome = runCatching {
                 owner.wealthHistory(cashIds, depotIds, itemIds, liabilityIds, days.coerceAtLeast(0))
             }
-            val other = runCatching {
+            val otherOutcome = runCatching {
                 owner.wealthHistoryOtherCurrencies(cashIds, depotIds, itemIds, liabilityIds, days.coerceAtLeast(0))
-            }.getOrDefault(emptyList())
+            }
             synchronized(recipientLock) {
                 if (cleared || gen != wealthHistoryGen || ownVault !== owner ||
                     _state.value.vaultState != VaultState.Own
@@ -4298,12 +4298,18 @@ class AppViewModel(
                 }
                 mainOutcome.fold(
                     onSuccess = { rows ->
+                        // A failure of the foreign-currency query must not be swallowed: the
+                        // EUR series stays, but the error is surfaced. A genuine empty
+                        // success remains successful (no error).
+                        val otherError = otherOutcome.exceptionOrNull()?.let {
+                            errorText("Gesamtverlauf (Fremdwährungen)", it)
+                        }
                         _state.update {
                             it.copy(
                                 wealthHistory = rows,
-                                wealthHistoryOther = other,
+                                wealthHistoryOther = otherOutcome.getOrElse { emptyList() },
                                 wealthHistoryLoading = false,
-                                wealthHistoryError = null,
+                                wealthHistoryError = otherError,
                             )
                         }
                     },
@@ -4623,11 +4629,7 @@ class AppViewModel(
                 }
                 outcome.fold(
                     onSuccess = { rows ->
-                        val row = rows.firstOrNull {
-                            holding.isin.isNotBlank() && it.holdingIsin == holding.isin
-                        } ?: rows.firstOrNull {
-                            holding.wkn.isNotBlank() && it.holdingWkn == holding.wkn
-                        } ?: rows.firstOrNull { it.holdingName == holding.name }
+                        val row = matchHoldingClassification(rows, holding)
                         if (row?.securityKey == null) {
                             _state.update {
                                 it.copy(

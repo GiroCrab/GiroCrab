@@ -873,6 +873,40 @@ data class HoldingClassificationRow(
     val instrumentSource: String,
 )
 
+/**
+ * 4.7: unambiguous identity match of [holding] within the account's classification rows.
+ * Match by ISIN first, then WKN, each only when the row set agrees with the holding's other
+ * identifier. A name match is accepted only when the holding has no identifiers at all and
+ * exactly one row shares the name; with identifiers present, an unmatched identifier never
+ * falls back to the name (that could pick a different same-name holding).
+ */
+fun matchHoldingClassification(
+    rows: List<HoldingClassificationRow>,
+    holding: Holding,
+): HoldingClassificationRow? {
+    if (holding.isin.isNotBlank()) {
+        val byIsin = rows.filter { it.holdingIsin == holding.isin }
+        if (byIsin.size == 1) return byIsin[0]
+        if (byIsin.size > 1) return null
+    }
+    if (holding.wkn.isNotBlank()) {
+        val byWkn = rows.filter {
+            it.holdingWkn == holding.wkn &&
+                (holding.isin.isBlank() || it.holdingIsin.isBlank() || it.holdingIsin == holding.isin)
+        }
+        if (byWkn.size == 1) return byWkn[0]
+        if (byWkn.size > 1) return null
+    }
+    if (holding.isin.isBlank() && holding.wkn.isBlank()) {
+        val byName = rows.filter {
+            it.holdingName == holding.name &&
+                it.holdingIsin.isBlank() && it.holdingWkn.isBlank()
+        }
+        if (byName.size == 1) return byName[0]
+    }
+    return null
+}
+
 /** One day of the depot value history (`Vault::depot_value_history_aggregate`, #3927). */
 data class DepotValuePoint(
     val date: String,
