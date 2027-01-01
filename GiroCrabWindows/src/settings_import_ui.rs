@@ -65,6 +65,9 @@ thread_local! {
     /// `spawn` jobs still running: `busy` clears only when the last one is done (the menu's
     /// "Einstellungen …" starts the dialog's load and the tab's load together).
     static PENDING: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// A restore completed while its vault was locked: show this notice after that
+    /// vault is unlocked. The path prevents it from appearing on another vault.
+    static PENDING_RESTORE_NOTICE: RefCell<Option<(String, String)>> = const { RefCell::new(None) };
 }
 
 fn with_ui<R>(f: impl FnOnce(&mut Ui) -> R) -> R {
@@ -146,6 +149,35 @@ fn set_status(win: &MainWindow, text: impl Into<SharedString>) {
     gs.set_status(text.into());
 }
 
+fn restored_status(notice: &str) -> String {
+    if notice.is_empty() {
+        "Sicherung wiederhergestellt.".into()
+    } else {
+        format!("Sicherung wiederhergestellt.\n{notice}")
+    }
+}
+
+fn queue_restore_notice(path: String, notice: String) {
+    if !notice.is_empty() {
+        PENDING_RESTORE_NOTICE.with(|p| *p.borrow_mut() = Some((path, notice)));
+    }
+}
+
+/// Shows a notice that could not be shown when its restore finished because the
+/// restored vault was locked meanwhile. Must run after that vault is unlocked.
+pub fn show_pending_restore_notice(win: &MainWindow, vault: &Arc<Vault>) {
+    let notice = PENDING_RESTORE_NOTICE.with(|p| {
+        let mut pending = p.borrow_mut();
+        let matches = pending
+            .as_ref()
+            .is_some_and(|(path, _)| path == &vault.file_path());
+        matches.then(|| pending.take()).flatten().map(|(_, notice)| notice)
+    });
+    if let Some(notice) = notice {
+        win.set_sync_status(restored_status(&notice).into());
+    }
+}
+
 fn begin_job(win: &MainWindow, busy_text: &'static str) {
     PENDING.with(|p| p.set(p.get() + 1));
     win.global::<SettingsImportState>().set_busy(true);
@@ -212,8 +244,22 @@ fn restore(
         "Sicherung wird eingespielt …",
         work,
         move |win, stop| {
-            // locked meanwhile: the figures of a locked vault stay hidden
-            if !vault_now().is_some_and(|now| Arc::ptr_eq(&now, &vault)) {
+            let current = vault_now();
+            if !current.as_ref().is_some_and(|now| Arc::ptr_eq(now, &vault)) {
+                if let Some(restore::Stop::Done { notice }) = stop.as_ref()
+                    && !notice.is_empty()
+                {
+                    // The restore finished after a lock. Show the notice on the same
+                    // vault once it is unlocked again, never on another vault.
+                    if current
+                        .as_ref()
+                        .is_some_and(|now| now.file_path() == vault.file_path())
+                    {
+                        win.set_sync_status(restored_status(notice).into());
+                    } else {
+                        queue_restore_notice(vault.file_path(), notice.clone());
+                    }
+                }
                 return;
             }
             let gs = win.global::<SettingsImportState>();
@@ -261,15 +307,12 @@ fn restore(
                 Some(restore::Stop::Done { notice }) => {
                     gs.set_backup_password(SharedString::new());
                     refresh_main(win, &vault);
-                    set_status(
-                        win,
-                        &format!("Sicherung wiederhergestellt.\n{notice}"),
-                    );
+                    set_status(win, &restored_status(&notice));
                 }
                 None => {
                     gs.set_backup_password(SharedString::new());
                     refresh_main(win, &vault);
-                    set_status(win, "Sicherung wiederhergestellt.");
+                    set_status(win, &restored_status(""));
                 }
             }
         },
@@ -1936,6 +1979,26 @@ pub(super) mod tests {
         assert_eq!(gs.get_log().row_count(), 0);
         assert_eq!(gs.get_log_masked().row_count(), 0);
         assert!(gs.get_log_masked_summary().is_empty());
+    }
+
+    #[test]
+    fn pending_restore_notice_waits_for_its_own_vault_and_is_shown_once() {
+        let win = test_window();
+        let dir = temp_dir("restore-notice");
+        let path = dir.join("v.db").display().to_string();
+        let v = girocrab_core::Vault::open(path, vec![7; 32]).unwrap();
+        super::queue_restore_notice(v.file_path(), "Hinweis zur Schlüsseleinrichtung".into());
+        win.set_sync_status("vorher".into());
+        super::show_pending_restore_notice(&win, &v);
+        assert_eq!(
+            win.get_sync_status(),
+            "Sicherung wiederhergestellt.\nHinweis zur Schlüsseleinrichtung"
+        );
+        win.set_sync_status("vorher".into());
+        super::show_pending_restore_notice(&win, &v);
+        assert_eq!(win.get_sync_status(), "vorher");
+        drop(v);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

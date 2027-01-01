@@ -1451,6 +1451,48 @@ fn same_keyfile_keeps_the_higher_counter_on_legacy_restore() {
     }
 }
 
+/// A case-only login difference is the same login for counter matching too:
+/// the backup's higher counter must survive instead of being ignored.
+#[test]
+fn same_keyfile_keeps_the_higher_counter_across_case_variant_logins() {
+    let (src, _) = filled(1);
+    src.set_setting("fints.product_id".into(), "TEST".into())
+        .unwrap();
+    let there = add_rah10_login(&src, "28040000", "max", "500");
+    let backup = temp_path("bak");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+    {
+        let c = Connection::open(&backup).unwrap();
+        c.pragma_update(None, "key", PASSWORD).unwrap();
+        for (part, value) in [("private", "shared-key"), ("counter", "500")] {
+            c.execute(
+                "INSERT INTO settings(key, value, is_secret) VALUES (?1, ?2, 0)",
+                rusqlite::params![format!("fints.rah10.{part}.{there}"), value],
+            )
+            .unwrap();
+        }
+    }
+
+    let (dst, _) = filled(2);
+    dst.set_setting("fints.product_id".into(), "TEST".into())
+        .unwrap();
+    for n in 1..=3 {
+        add_login(&dst, &format!("9999999{n}"), "filler");
+    }
+    let here = add_rah10_login(&dst, "28040000", "Max", "100");
+    dst.set_setting(format!("fints.rah10.private.{here}"), "shared-key".into())
+        .unwrap();
+
+    dst.restore_backup(path(&backup), PASSWORD.into()).unwrap();
+    assert_eq!(
+        dst.get_setting(format!("fints.rah10.counter.{there}"))
+            .unwrap()
+            .as_deref(),
+        Some("500"),
+        "the backup's higher counter must survive case-variant login mapping"
+    );
+}
+
 /// The matching key file can sit under a different backup login of the same
 /// identity when that identity is duplicated (CodeRabbit #3907 Minor).
 #[test]

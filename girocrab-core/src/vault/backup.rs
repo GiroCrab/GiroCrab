@@ -861,7 +861,9 @@ impl Vault {
             };
             let mut best: Option<(u64, String)> = None;
             for (backup_id, identity) in &there {
-                if identity != dest_identity || legacy_private(*backup_id) != Some(v.as_str()) {
+                if !identity.eq_ignore_ascii_case(dest_identity)
+                    || legacy_private(*backup_id) != Some(v.as_str())
+                {
                     continue;
                 }
                 let Some((_, counter, _)) = legacy_rah10
