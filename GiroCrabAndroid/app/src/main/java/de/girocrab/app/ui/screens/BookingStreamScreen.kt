@@ -229,8 +229,13 @@ fun BookingStreamScreen(
     onSetCategory: (bookingIds: List<String>, categoryId: String?) -> Unit = { _, _ -> },
     onClearScope: () -> Unit = {},
     onBackToAccounts: (() -> Unit)? = null,
+    onSearchAndFilter: ((String, BookingFilter) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
+    // Suche und Filter zusammen anwenden, damit ein aus der Suche aufgelöster Kategorie-Filter
+    // nicht vom veralteten Dialog-Filter überschrieben wird (CodeRabbit review).
+    val applySearchAndFilter: (String, BookingFilter) -> Unit =
+        onSearchAndFilter ?: { text, filter -> onFilter(filter); onSearch(text) }
     val masked = state.privacyMode
     val selectionActive = selectedIds.isNotEmpty()
     val listState = rememberLazyListState()
@@ -443,7 +448,7 @@ fun BookingStreamScreen(
                 onOpenDetails = { showFilterDialog = true },
                 categories = data.categories,
                 categoryId = state.filter.categoryId,
-                onCategory = { onFilter(state.filter.copy(categoryId = it)) },
+                onCategory = { onFilter(state.filter.copy(categoryId = it, uncategorizedOnly = false)) },
                 tags = filterTags,
                 tagId = state.filter.tagId,
                 onTag = { onFilter(state.filter.copy(tagId = it)) },
@@ -630,8 +635,7 @@ fun BookingStreamScreen(
                 statusFilter = draft.statusFilter
                 docsOnly = draft.docsOnly
                 transferOnly = draft.transferOnly
-                onSearch(draft.search)
-                onFilter(draft.filter)
+                applySearchAndFilter(draft.search, draft.filter)
                 onScope(draft.scope)
                 onClearSelection()
                 showFilterDialog = false

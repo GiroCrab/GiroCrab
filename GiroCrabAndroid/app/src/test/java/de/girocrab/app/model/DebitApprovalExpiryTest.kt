@@ -434,7 +434,7 @@ class DebitApprovalExpiryTest {
         ) {
             override fun snapshot(): VaultSnapshot {
                 enteredSnapshot.countDown()
-                releaseSnapshot.await(3, TimeUnit.SECONDS)
+                releaseSnapshot.await()
                 return super.snapshot()
             }
         }
@@ -570,6 +570,39 @@ class DebitApprovalExpiryTest {
             "Status unklar, bitte bei der Bank prüfen (fällig am ${dateFmt.format(due)})",
             lines.single().holdReason,
         )
+    }
+
+    @Test
+    fun latePollAnswerAfterCancelledDebitDoesNotReopenTheApproval() {
+        val pollEntered = CountDownLatch(1)
+        val releasePoll = CountDownLatch(1)
+        val vault = FakeDebitVault(
+            current = snapshot(),
+            buildResult = listOf(file),
+            startStep = { push(expiresInSeconds = null) },
+            pollStep = {
+                pollEntered.countDown()
+                releasePoll.await(3, TimeUnit.SECONDS)
+                waiting(expiresInSeconds = null)
+            },
+            cancelOutcome = TransferCancel.Unknown(unclearReason),
+        )
+        val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+        vm.adoptOwnVault(snapshot(), vault)
+        try {
+            submit(vm, vault)
+            assertTrue("poll was reached", pollEntered.await(3, TimeUnit.SECONDS))
+            vm.cancelTransfer()
+            awaitUntil { vm.state.value.transferDone != null }
+            assertNull("the approval closes on cancellation", vm.state.value.transferChallenge)
+        } finally {
+            releasePoll.countDown()
+        }
+        // The in-flight poll resumes after the run retired; it must not publish its challenge.
+        Thread.sleep(250)
+        val st = vm.state.value
+        assertNull("late poll answer must not reopen the approval sheet", st.transferChallenge)
+        assertFalse("no approval is busy any more", st.transferBusy)
     }
 
     @Test

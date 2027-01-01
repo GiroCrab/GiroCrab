@@ -527,7 +527,25 @@ fun GiroCrabRoot(
             restore = { names -> names.mapNotNull { runCatching { MainTab.valueOf(it) }.getOrNull() } },
         ),
     ) { mutableStateOf(emptyList<MainTab>()) }
-    var bookingScopeBeforePortfolio by remember { mutableStateOf<Scope?>(null) }
+    // Der gemerkte Buchungs-Scope muss die Activity-Neuerstellung überstehen, sonst wäre nach
+    // der Rückkehr aus dem Vermögen der vorher gewählte Scope weg (CodeRabbit review).
+    val bookingScopeSaver = androidx.compose.runtime.saveable.Saver<Scope?, String>(
+        save = { scope -> when (scope) {
+            null -> ""
+            Scope.All -> "all"
+            is Scope.Group -> "group:${scope.groupId}"
+            is Scope.OneAccount -> "account:${scope.accountId}"
+        } },
+        restore = { saved -> when {
+            saved == "all" -> Scope.All
+            saved.startsWith("group:") -> Scope.Group(saved.removePrefix("group:"))
+            saved.startsWith("account:") -> Scope.OneAccount(saved.removePrefix("account:"))
+            else -> null
+        } },
+    )
+    var bookingScopeBeforePortfolio by rememberSaveable(stateSaver = bookingScopeSaver) {
+        mutableStateOf<Scope?>(null)
+    }
     val restoreBookingScope: () -> Unit = {
         bookingScopeBeforePortfolio?.let { scope ->
             when (scope) {
@@ -1010,6 +1028,7 @@ fun GiroCrabRoot(
                             bookings = visible,
                             onSearch = vm::setSearch,
                             onFilter = vm::setFilter,
+                            onSearchAndFilter = vm::setSearchAndFilter,
                             onFetch = {
                                 val accountId = (state.scope as? Scope.OneAccount)?.accountId
                                 if (accountId != null) vm.startAccountSync(accountId) else vm.requestSyncAll()

@@ -3172,6 +3172,30 @@ class AppViewModel(
         }
     }
 
+    /**
+     * Setzt Suchtext und Filter in einem Schritt. Eine explizite Kategorie oder „ohne Kategorie“
+     * gewinnt; sonst wird die Kategorie aus dem Suchtext neu aufgelöst und bei leerer Suche
+     * wieder entfernt (CodeRabbit review).
+     */
+    fun setSearchAndFilter(text: String, filter: BookingFilter) {
+        val state = _state.value
+        val derived = SearchQueryParser.analyze(text, state.data.categories).categoryId
+        val explicit = filter.categoryId != null || filter.uncategorizedOnly
+        val nextCategory = if (explicit) filter.categoryId else derived
+        val applied = if (!explicit && nextCategory != null && nextCategory == derived) derived else null
+        _state.update { s ->
+            s.copy(
+                search = text,
+                filter = filter.copy(categoryId = nextCategory),
+                searchAppliedCategoryId = applied,
+                selectedBookingIds = emptySet(),
+            )
+        }
+        refreshSelectionKpi()
+        reloadFlowTotals()
+        reloadSplitShownCents()
+    }
+
     fun setRecoveryKey(key: String?) = _state.update { it.copy(recoveryKey = key) }
 
     /** Wie iOS: selection_flow hängt an Konten und Zeitraum, nicht an der lokalen Suche. */
@@ -6582,9 +6606,10 @@ class AppViewModel(
                         _state.update { it.copy(transferBusy = false) }
                         return
                     }
-                    step = pollUntilAnswered(run, current.challenge)
+                    step = pollUntilAnswered(run, current.challenge, generation) ?: return
                 }
-                is TransferStep.StillWaiting -> step = pollUntilAnswered(run, current.challenge)
+                is TransferStep.StillWaiting ->
+                    step = pollUntilAnswered(run, current.challenge, generation) ?: return
                 is TransferStep.NeedsPayeeConfirmation -> {
                     _state.update {
                         it.copy(transferBusy = false, transferChallenge = null, transferPayee = current.check)
@@ -6660,15 +6685,23 @@ class AppViewModel(
     }
 
     /** Waits the interval the bank asked for, then polls until the answer is not "still waiting". */
-    private suspend fun pollUntilAnswered(run: TransferRun, challenge: TransferChallenge): TransferStep {
+    private suspend fun pollUntilAnswered(
+        run: TransferRun,
+        challenge: TransferChallenge,
+        generation: Int,
+    ): TransferStep? {
         val interval = challenge.pollIntervalSeconds.coerceIn(1, 30) * 1_000L
         val expiresAt = challenge.expiresInSeconds?.let { System.currentTimeMillis() + it * 1_000L }
         while (true) {
             delay(interval)
+            // A newer run (or a retired one) owns the state now: this old answer must stay out,
+            // even when the poll was already in flight while the run was retired.
+            if (generation != transferGeneration) return null
             // Ask before looking at the clock (#2311 review): the core's last poll is where an
             // approval becomes Finished, InstantDeclined or OutcomeUnknown. Expiring before it would
             // tell the user to start again although the bank may have taken the order.
             val step = withContext(Dispatchers.IO) { run.poll() }
+            if (generation != transferGeneration) return null
             if (step !is TransferStep.StillWaiting) return step
             if (expiresAt != null && System.currentTimeMillis() > expiresAt) {
                 // Not a success and not a failure of the app: the bank stopped waiting.
