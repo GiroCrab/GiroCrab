@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.fillMaxSize
 import de.girocrab.app.ui.theme.GiroColors
@@ -50,6 +51,7 @@ import de.girocrab.app.ui.theme.LocalGiroColors
 import de.girocrab.app.ui.theme.amountTextStyle
 import de.girocrab.app.ui.theme.tabular
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.SegmentedButton
@@ -130,6 +132,14 @@ private fun shortEur(cents: Long): String {
     return if (v >= 1000) String.format(Locale.GERMANY, "%.1fk", v / 1000.0) else v.toString()
 }
 
+/**
+ * Der Kern wertet Budgets mit `list_category_budget_progress` pro Kalendermonat aus und
+ * zählt jede Buchung vollständig in den Monat ihres Buchungsdatums. Eine anteilige
+ * 1/12-Umlegung existiert weder im Kern noch im Referenzclient — deshalb zeigt die
+ * Oberfläche keinen wirkungslosen Schalter, sondern diesen Hinweis.
+ */
+internal fun budgetPeriodNote(): String =
+    "Jahreszahlungen zählen vollständig in den Monat der Buchung (keine anteilige 1/12-Umlegung)."
 private fun parseColor(hex: Long) = Color(hex)
 private fun paletteColor(i: Int, darkTheme: Boolean) =
     (if (darkTheme) GiroColors.ChartPaletteDark else GiroColors.ChartPaletteLight)[i % GiroColors.ChartPaletteLight.size]
@@ -355,12 +365,12 @@ fun AnalyticsScreen(
             }
         }
         item {
-            var prorate by rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
             var editing by remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
             var addingBudget by remember { androidx.compose.runtime.mutableStateOf(false) }
             var selectedCategoryId by remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
             var categoryMissing by remember { androidx.compose.runtime.mutableStateOf(false) }
             var editText by remember { androidx.compose.runtime.mutableStateOf("") }
+            var amountInvalid by remember { androidx.compose.runtime.mutableStateOf(false) }
             val income = monthly.lastOrNull()?.incomeCents ?: 0L
             val expense = monthly.lastOrNull()?.expenseCents ?: 0L
             Card(
@@ -404,6 +414,11 @@ fun AnalyticsScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                    Text(
+                        budgetPeriodNote(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     budgetRows.forEach { row ->
                         val limit = row.budgetCents
                         val used = row.spentCents
@@ -411,7 +426,7 @@ fun AnalyticsScreen(
                         val col = if (frac > 1f) NegativeColor else if (frac > 0.85f) WarningColor else IncomeColor
                         Column(Modifier.clickable {
                             editing = row.id; addingBudget = false; selectedCategoryId = row.id
-                            categoryMissing = false; editText = (limit / 100).toString()
+                            categoryMissing = false; amountInvalid = false; editText = centsInput(limit)
                         }) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text(
@@ -433,13 +448,9 @@ fun AnalyticsScreen(
                     }
                     androidx.compose.material3.TextButton(onClick = {
                         addingBudget = true; editing = null; selectedCategoryId = null
-                        categoryMissing = false; editText = "100"
+                        categoryMissing = false; amountInvalid = false; editText = "100"
                     }) {
                         Text("Budget hinzufügen / ändern")
-                    }
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Jahreszahlungen anteilig umlegen (1/12)", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                        androidx.compose.material3.Switch(prorate, { prorate = it })
                     }
                 }
             }
@@ -488,18 +499,26 @@ fun AnalyticsScreen(
                                 }
                             }
                             androidx.compose.material3.OutlinedTextField(
-                                value = editText, onValueChange = { editText = it }, label = { Text("Limit pro Monat (€)") }, singleLine = true,
+                                value = editText, onValueChange = { editText = it; amountInvalid = false },
+                                label = { Text("Limit pro Monat (€)") }, singleLine = true,
+                                isError = amountInvalid,
+                                supportingText = if (amountInvalid) {
+                                    { Text("Bitte einen Betrag über 0 eingeben, z. B. 45,50") }
+                                } else null,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             )
                         }
                     },
                     confirmButton = {
                         androidx.compose.material3.TextButton(onClick = {
-                            val v = editText.replace(',', '.').toDoubleOrNull()
+                            val cents = parseCents(editText)
                             val categoryId = selectedCategoryId
                             if (categoryId == null) {
                                 categoryMissing = true
-                            } else if (v != null) {
-                                vm.setCategoryBudget(categoryId, (v * 100).toLong())
+                            } else if (cents == null) {
+                                amountInvalid = true
+                            } else {
+                                vm.setCategoryBudget(categoryId, cents)
                                 editing = null; addingBudget = false
                                 selectedCategoryId = null; categoryMissing = false
                             }

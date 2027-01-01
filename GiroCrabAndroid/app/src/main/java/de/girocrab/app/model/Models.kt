@@ -174,6 +174,8 @@ data class Account(
     val includeInTotal: Boolean = true,
     /** Das wirksame `inTotal` aus Kern: eigener Schalter, Gruppe und Archiv. */
     val effectiveInTotal: Boolean = true,
+    /** Das wirksame `inHistory` aus Kern: wie `inTotal`, aber archivierte Konten bleiben drin. */
+    val inHistory: Boolean = effectiveInTotal,
     /** False = die IBAN kommt von der Bank und laesst sich nicht aendern (`iban_editable`). */
     val ibanEditable: Boolean = true,
     /** Account holder (#587). */
@@ -768,7 +770,11 @@ data class StandingOrderRun(
 )
 
 /** SEPA scheme of a mandate, as the core stores it (`MandateScheme`). */
-enum class MandateScheme(val label: String) { Core("CORE"), Cor1("COR1"), B2b("B2B") }
+enum class MandateScheme(val label: String, val uiLabel: String) {
+    Core("CORE", "Basislastschrift"),
+    Cor1("COR1", "Basislastschrift (COR1)"),
+    B2b("B2B", "Firmenlastschrift"),
+}
 
 /**
  * A SEPA direct-debit mandate. The fields are the core's `Mandate`: the debtor is the counterpart
@@ -791,6 +797,11 @@ data class DirectDebitMandate(
     val lastCollected: LocalDate?,
     /** `FRST`, `RCUR` or `OOFF` — what the next collection gets. */
     val nextSequence: String,
+    /**
+     * Due date of a collection whose outcome is unknown (the bank may have it), or null once
+     * settled or past. Maps the core's `Mandate.unclear_due` (#4041 / #4055).
+     */
+    val unclearDue: LocalDate? = null,
 )
 
 /** 4.7: result of refreshing crypto prices (`Vault::refresh_crypto_prices`). */
@@ -804,6 +815,64 @@ data class CryptoPositionRow(
     val purchasePriceEur: Double?,
     val priceEur: Double?,
     val valueCents: Long,
+)
+
+/** 4.7 / #3927: one day of the total wealth history (`Vault::wealth_history`). */
+data class WealthHistoryPointRow(
+    val date: String,
+    val grossCents: Long,
+    val netCents: Long,
+)
+
+/** #3927: one foreign-currency total wealth history series. */
+data class CurrencyWealthHistoryRow(
+    val currency: String,
+    val points: List<WealthHistoryPointRow>,
+)
+/** One day of the value history of one tangible asset (`Vault::asset_item_history`). */
+data class AssetHistoryPoint(val date: String, val valueCents: Long)
+/** 4.7: one securities activity of the selected depot (`Vault::list_security_transactions`). */
+data class SecurityTransactionRow(
+    val id: String,
+    val date: String,
+    val name: String,
+    val direction: String,
+    val quantity: Double,
+    val valueCents: Long,
+    val currency: String,
+)
+
+/** 4.7: one position of the selected depot's value history (`Vault::depot_value_positions`). */
+data class ValuePositionRow(
+    val id: String,
+    val name: String,
+    val currency: String,
+    val firstDate: String,
+    val lastDate: String,
+    val lastValueCents: Long,
+    val held: Boolean,
+)
+
+/** 4.7: one recognized savings plan (`Vault::depot_savings_plans`). */
+data class SavingsPlanRow(
+    val id: String,
+    val merchant: String,
+    val monthlyCents: Long,
+    val active: Boolean,
+    val lastDate: String,
+    val totalInvestedCents: Long,
+)
+
+/** 4.7: classification of one depot holding including the core override key. */
+data class HoldingClassificationRow(
+    val holdingIsin: String,
+    val holdingWkn: String,
+    val holdingName: String,
+    val securityKey: String?,
+    val assetClass: String,
+    val assetClassSource: String,
+    val instrument: String,
+    val instrumentSource: String,
 )
 
 /** One day of the depot value history (`Vault::depot_value_history_aggregate`, #3927). */
@@ -919,6 +988,25 @@ data class TangibleAsset(
     val note: String = "",
     /** The account the asset sits in — its balance already contains the value. */
     val accountId: String = "",
+    /** `"manual"` or a metal price symbol; manual items are editable on Android. */
+    val priceSource: String = "manual",
+    val quantity: Double = 1.0,
+    /** Current holding quantity (after partial sales/purchases); [quantity] stays the initial amount. */
+    val currentQuantity: Double = quantity,
+    val weightGrams: Double = 0.0,
+    val purityPermille: Double = 1000.0,
+    val interpolation: String = "LINEAR",
+    val purchasePriceCents: Long? = null,
+    val startValueCents: Long? = null,
+    val symbol: String = "",
+    val acquiredDateRaw: String = "",
+)
+
+/** Result of a metal/asset-price refresh (`Vault::refresh_asset_prices`). */
+data class AssetPriceRefresh(
+    val requested: Boolean,
+    val pricesStored: Int,
+    val error: String?,
 )
 
 data class Announcement(

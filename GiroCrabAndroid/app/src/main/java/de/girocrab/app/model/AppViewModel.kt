@@ -60,8 +60,10 @@ import java.time.LocalDate
 import java.time.YearMonth
 import java.time.temporal.ChronoUnit
 import kotlin.math.abs
+import kotlin.math.roundToLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.girocrab_core.CoreException
 import uniffi.girocrab_core.CategoryRole as CoreCategoryRole
 import uniffi.girocrab_core.fintsBuiltinProductIdAvailable
@@ -167,6 +169,8 @@ data class AppUiState(
     val loading: Boolean = false,
     /** A write through the core plus the reload behind it is running (#1430). */
     val saving: Boolean = false,
+    /** A user-initiated metal/asset price refresh is running. */
+    val assetPriceRefreshing: Boolean = false,
     val privacyMode: Boolean = false,
     /**
      * #1428 (2.5): the app left the foreground. The vault stays open and the data stays loaded —
@@ -394,6 +398,35 @@ data class AppUiState(
     val cryptoLoading: Boolean = false,
     val cryptoRefreshing: Boolean = false,
     val cryptoError: String? = null,
+    /** #3927: total wealth history across all counted accounts/items. */
+    val wealthHistory: List<WealthHistoryPointRow> = emptyList(),
+    val wealthHistoryOther: List<CurrencyWealthHistoryRow> = emptyList(),
+    val wealthHistoryLoading: Boolean = false,
+    val wealthHistoryError: String? = null,
+    /** Open tangible-asset history dialog (4.7). */
+    val assetHistoryItemId: String? = null,
+    val assetHistoryName: String = "",
+    val assetHistoryPoints: List<AssetHistoryPoint> = emptyList(),
+    val assetHistoryLoading: Boolean = false,
+    val assetHistoryError: String? = null,
+    /** 4.7: per-depot detail lists for the currently selected single depot. */
+    val depotDetailsAccountId: String? = null,
+    val depotSecurityTransactions: List<SecurityTransactionRow> = emptyList(),
+    val depotValuePositions: List<ValuePositionRow> = emptyList(),
+    val depotSavingsPlans: List<SavingsPlanRow> = emptyList(),
+    /** 4.7: lookback in months for the depot savings-plan recognition. */
+    val depotSavingsMonths: Int = 12,
+    val depotDetailsLoading: Boolean = false,
+    val depotDetailsError: String? = null,
+    /** 4.7: classification override dialog for one holding. */
+    val classificationHoldingId: String? = null,
+    val classificationKey: String? = null,
+    val classificationAssetClass: String = "",
+    val classificationAssetClassSource: String = "",
+    val classificationInstrument: String = "",
+    val classificationInstrumentSource: String = "",
+    val classificationLoading: Boolean = false,
+    val classificationError: String? = null,
     /** What the last `apply_rule` from the editor changed; null until one ran. */
     val ruleApplied: Int? = null,
     /** Why that apply left matching bookings alone ("3 gesplittet, …", #2376); null = nothing or not asked. */
@@ -490,6 +523,8 @@ data class AppUiState(
      * different vault; a temporary demo visit keeps the markers for the retained vault session.
      */
     val collectionUncertainAccountIds: Set<String> = emptySet(),
+    /** True only after the persisted uncertain-collection locks loaded for this vault. */
+    val collectionLocksLoaded: Boolean = false,
 ) {
     val demoActive get() = vaultState == VaultState.Demo
     val isUnlocked get() = vaultState != VaultState.Locked
@@ -882,12 +917,17 @@ class AppViewModel(
     var streamTotalsLoad: Job? = null
     @Volatile private var analyticsGen = 0
     @Volatile private var selectionKpiGen = 0
+    private var selectionKpiDebounce: Job? = null
     /** Zählt die Händler-Historie-Reads: eine späte Antwort darf keine neuere Buchung überschreiben. */
     @Volatile private var merchantHistoryGen = 0
     /** #3927: Zählt die Depotverlauf-Reads; eine späte Antwort gehört nicht in den neuen Tresor. */
     @Volatile private var depotHistoryGen = 0
     @Volatile private var cryptoPositionsGen = 0
     @Volatile private var cryptoRefreshGen = 0
+    @Volatile private var wealthHistoryGen = 0
+    @Volatile private var assetHistoryGen = 0
+    @Volatile private var depotDetailsGen = 0
+    @Volatile private var classificationGen = 0
     /** 4.1a: Generation der Dokumentliste; ein älterer Filter darf keinen neueren Stand überschreiben. */
     @Volatile private var documentsGen = 0
     /** 4.1a: zuletzt angeforderter Filter, mit dem auch nach einem Write neu gelesen wird. */
@@ -929,6 +969,7 @@ class AppViewModel(
         private set
     /** 4.8b: Generationszähler des Logo-Ladens; späte Antworten verfallen. */
     @Volatile private var merchantLogoGen = 0
+    @Volatile private var assetPriceRefreshGen = 0
     /**
      * 4.8b: Sitzungs-Cache je Domain; begrenzt auf 64 Einträge und 8 MiB rohe Bytes, damit lange
      * Lesesitzungen keinen Speicher füllen (#974, #1004). Der Byte-Stand wird inkrementell geführt
@@ -983,6 +1024,9 @@ class AppViewModel(
 
     /** The last write queued through the core; tests wait on it instead of guessing at timing. */
     var lastWrite: Job? = null
+        private set
+    /** The last asset-history read; kept separate so opening history never hides an in-flight write. */
+    var assetHistoryJob: Job? = null
         private set
     /** The preview call in flight; a newer keystroke drops it instead of racing it (#1880). */
     private var previewJob: Job? = null
@@ -1043,6 +1087,7 @@ class AppViewModel(
             ++merchantHistoryGen
             ++depotHistoryGen
             ++cryptoRefreshGen
+            ++assetHistoryGen
             // 4.8b: dasselbe für das Händler-Logo.
             invalidateMerchantLogoLocked()
             // Ein anderer Tresor heißt: der alte Abruf gehört niemandem mehr (#2660 review). Ohne
@@ -1069,8 +1114,6 @@ class AppViewModel(
             ++collectionGen
             // Bankzugänge führt der Kern in einer eigenen Tabelle; sie kommen nicht mit dem Snapshot.
             if (vault != null) reloadBankConnections(vault)
-            // Die Einstellungen liegen ebenfalls im Tresor (#1430) und werden frisch gelesen.
-            if (vault != null) reloadSettings(vault)
             // Two ways a lock arrives here: it was waiting for the vault (import in the background)
             // or it is already set (`showOwnVault` hands back the cached snapshot). Both have to
             // survive — only a successful prompt clears it.
@@ -1122,9 +1165,18 @@ class AppViewModel(
                     streamCoreTotals = null, streamCoreTotalsLoading = false,
                     merchantHistory = null,
                     depotHistory = emptyList(),
+                    wealthHistory = emptyList(),
+                    wealthHistoryOther = emptyList(),
+                    wealthHistoryLoading = false,
+                    wealthHistoryError = null,
                     depotHistoryDays = null,
                     depotHistoryScopeKey = null,
                     depotHistoryCurrency = "EUR",
+                    assetHistoryItemId = null,
+                    assetHistoryName = "",
+                    assetHistoryPoints = emptyList(),
+                    assetHistoryLoading = false,
+                    assetHistoryError = null,
                     merchantLogo = null,
                     splitShownCents = null,
                     categorySuggestions = emptyMap(),
@@ -1138,6 +1190,7 @@ class AppViewModel(
                     collectionUncertainAccountIds = if (sameHandle || uncertainMarksAfterLock) {
                         it.collectionUncertainAccountIds
                     } else emptySet(),
+                    collectionLocksLoaded = false,
                 )
             }
             uncertainMarksAfterLock = false
@@ -1145,12 +1198,15 @@ class AppViewModel(
             // nicht wieder füllen (auch wenn derselbe Handle erneut adoptiert wird).
             ++selectionKpiGen
         }
+        // Read settings after the state update above so persisted uncertain-collection locks
+        // cannot be overwritten by the adoption's state reset (#4098 review).
+        if (vault != null) reloadSettings(vault)
         autoSyncStart()
         reloadFlowTotals()
         reloadSplitShownCents()
         reloadCategorySuggestions()
         loadKnownRecipients(vault)
-        loadDepotHistory()
+        loadDepotHistory(); loadWealthHistory()
         if (vault != null) reloadOfflineAccountIds(vault)
         else _state.update { it.copy(offlineAccountIds = emptySet()) }
     }
@@ -1476,6 +1532,7 @@ class AppViewModel(
                 ++merchantHistoryGen
                 ++depotHistoryGen
                 ++cryptoRefreshGen
+                ++assetHistoryGen
                 ++documentsGen
                 clearPreviewFilesLocked()
                 ++splitShownGen
@@ -1542,6 +1599,15 @@ class AppViewModel(
                     cryptoLoading = false,
                     cryptoRefreshing = false,
                     cryptoError = null,
+                    wealthHistory = emptyList(),
+                    wealthHistoryOther = emptyList(),
+                    wealthHistoryLoading = false,
+                    wealthHistoryError = null,
+                    assetHistoryItemId = null,
+                    assetHistoryName = "",
+                    assetHistoryPoints = emptyList(),
+                    assetHistoryLoading = false,
+                    assetHistoryError = null,
                     splitShownCents = null,
                     categorySuggestions = demoSuggestions,
                     scope = Scope.All, filter = BookingFilter(), search = "", searchAppliedCategoryId = null, error = null,
@@ -1553,6 +1619,7 @@ class AppViewModel(
                     collectionDue = null, creditorId = null, collectionError = null, collectionBusy = false,
                     debitProgress = null, batchDraft = null, collectionLines = null,
                     collectionDraftDue = null,
+                    collectionLocksLoaded = true,
                     // `collectionUncertainAccountIds` bleibt auch im Demo-Modus erhalten, damit
                     // showOwnVault() denselben Tresor nicht ohne Bestätigung wieder freigibt.
                 )
@@ -2844,7 +2911,7 @@ class AppViewModel(
                     pruneSelection()
                     reloadOfflineAccountIds(vault)
                     loadKnownRecipients(vault)
-                    loadDepotHistory()
+                    loadDepotHistory(); loadWealthHistory()
                     if (_state.value.analyticsCashflow.isNotEmpty() && _state.value.vaultState == VaultState.Own) {
                         reloadAnalytics(_state.value.analyticsMonths)
                     }
@@ -3003,6 +3070,10 @@ class AppViewModel(
                     knownRecipients = emptyList(),
                     merchantHistory = null,
                     depotHistory = emptyList(),
+                    wealthHistory = emptyList(),
+                    wealthHistoryOther = emptyList(),
+                    wealthHistoryLoading = false,
+                    wealthHistoryError = null,
                     depotHistoryDays = null,
                     merchantLogo = null,
                     recurring = emptyList(),
@@ -3131,7 +3202,7 @@ class AppViewModel(
         refreshSelectionKpi()
         reloadFlowTotals()
         reloadSplitShownCents()
-        loadDepotHistory()
+        loadDepotHistory(); loadWealthHistory()
     }
 
     fun selectGroup(groupId: String) {
@@ -3139,7 +3210,7 @@ class AppViewModel(
         refreshSelectionKpi()
         reloadFlowTotals()
         reloadSplitShownCents()
-        loadDepotHistory()
+        loadDepotHistory(); loadWealthHistory()
     }
 
     fun selectAccount(accountId: String) {
@@ -3147,11 +3218,12 @@ class AppViewModel(
         refreshSelectionKpi()
         reloadFlowTotals()
         reloadSplitShownCents()
-        loadDepotHistory()
+        loadDepotHistory(); loadWealthHistory()
     }
 
     /** Long-Press/erkannter Tap: die Buchung kommt zur Auswahl hinzu oder fällt heraus. */
     fun toggleBookingSelection(id: String) {
+        selectionKpiDebounce?.cancel()
         _state.update { s ->
             val next = if (id in s.selectedBookingIds) s.selectedBookingIds - id else s.selectedBookingIds + id
             s.copy(selectedBookingIds = next)
@@ -3159,13 +3231,30 @@ class AppViewModel(
         refreshSelectionKpi()
     }
 
+    /** Auswahl um eine Buchung erweitern, ohne eine bereits markierte abzuwählen. */
+    fun addBookingSelection(id: String) {
+        if (id in _state.value.selectedBookingIds) return
+        _state.update { s ->
+            if (id in s.selectedBookingIds) s
+            else s.copy(selectedBookingIds = s.selectedBookingIds + id)
+        }
+        // Drag selection adds many rows per second; coalesce the KPI read to the final set.
+        selectionKpiDebounce?.cancel()
+        selectionKpiDebounce = viewModelScope.launch {
+            delay(150)
+            refreshSelectionKpi()
+        }
+    }
+
     /** Auswahl auf genau diese Buchung setzen (iOS `selectBooking`). */
     fun selectBooking(id: String) {
+        selectionKpiDebounce?.cancel()
         _state.update { it.copy(selectedBookingIds = setOf(id)) }
         refreshSelectionKpi()
     }
 
     fun clearSelection() {
+        selectionKpiDebounce?.cancel()
         _state.update { it.copy(selectedBookingIds = emptySet()) }
         refreshSelectionKpi()
     }
@@ -4124,7 +4213,97 @@ class AppViewModel(
                 }
             }
         }
-        if (changed && days != null) loadDepotHistory()
+        if (changed && days != null) {
+            loadDepotHistory(); loadWealthHistory()
+        }
+    }
+
+    /**
+     * #3927: total wealth history from the core (`Vault::wealth_history`) for the visible
+     * window, using every counted account bucket and all tangible asset items.
+     */
+    fun loadWealthHistory() {
+        var gen = 0
+        var current: OwnVault? = null
+        val state = synchronized(recipientLock) {
+            val s = _state.value
+            val own = ownVault != null && s.vaultState == VaultState.Own
+            gen = ++wealthHistoryGen
+            current = ownVault.takeIf { own }
+            s
+        }
+        val days = state.depotHistoryDays
+        if (current == null || days == null) {
+            _state.update {
+                it.copy(
+                    wealthHistory = emptyList(), wealthHistoryOther = emptyList(),
+                    wealthHistoryLoading = false, wealthHistoryError = null,
+                )
+            }
+            return
+        }
+        val cashKinds = setOf(
+            AccountKind.Giro, AccountKind.Savings, AccountKind.TimeDeposit,
+            AccountKind.BuildingSavings, AccountKind.Wallet, AccountKind.Cash, AccountKind.Order,
+        )
+        // History keeps archived accounts until their archive cutoff; inHistory encodes the
+        // user/group switch without inTotal's archived exclusion.
+        val historyEligible = state.data.accounts.filterNot { it.hidden || !it.inHistory }
+        // The core filters both series by currency; pass every eligible account so USD (or other)
+        // accounts survive in wealthHistoryOtherCurrencies and EUR accounts when EUR is primary.
+        val tangibleAccountIds = state.data.assets.map { it.accountId }.filter { it.isNotBlank() }.toSet()
+        val plain = historyEligible.filter { it.id !in tangibleAccountIds }
+        val cashIds = plain.filter { it.kind in cashKinds }.mapNotNull { it.id.toLongOrNull() }
+        val depotIds = plain.filter { it.kind == AccountKind.Depot }.mapNotNull { it.id.toLongOrNull() }
+        val liabilityIds = plain
+            .filter { it.kind == AccountKind.CreditCard || it.kind == AccountKind.Loan }
+            .mapNotNull { it.id.toLongOrNull() }
+        val itemAccountIds = historyEligible
+            .filter { it.currency.ifBlank { "EUR" } == "EUR" }
+            .map { it.id }
+            .toSet()
+        val itemIds = state.data.assets
+            .filter { it.accountId.isBlank() || it.accountId in itemAccountIds }
+            .mapNotNull { it.id.toLongOrNull() }
+        _state.update { it.copy(wealthHistoryLoading = true, wealthHistoryError = null) }
+        val owner = current ?: return
+        viewModelScope.launch(ioDispatcher) {
+            val mainOutcome = runCatching {
+                owner.wealthHistory(cashIds, depotIds, itemIds, liabilityIds, days.coerceAtLeast(0))
+            }
+            val other = runCatching {
+                owner.wealthHistoryOtherCurrencies(cashIds, depotIds, itemIds, liabilityIds, days.coerceAtLeast(0))
+            }.getOrDefault(emptyList())
+            synchronized(recipientLock) {
+                if (cleared || gen != wealthHistoryGen || ownVault !== owner ||
+                    _state.value.vaultState != VaultState.Own
+                ) {
+                    return@launch
+                }
+                mainOutcome.fold(
+                    onSuccess = { rows ->
+                        _state.update {
+                            it.copy(
+                                wealthHistory = rows,
+                                wealthHistoryOther = other,
+                                wealthHistoryLoading = false,
+                                wealthHistoryError = null,
+                            )
+                        }
+                    },
+                    onFailure = { e ->
+                        _state.update {
+                            it.copy(
+                                wealthHistory = emptyList(),
+                                wealthHistoryOther = emptyList(),
+                                wealthHistoryLoading = false,
+                                wealthHistoryError = errorText("Gesamtverlauf", e),
+                            )
+                        }
+                    },
+                )
+            }
+        }
     }
 
     /** 4.7: loads all crypto positions from the core's crypto accounts. */
@@ -4255,6 +4434,266 @@ class AppViewModel(
         }
     }
 
+    /** 4.7: loads the value history of one tangible asset for the history dialog. */
+    fun openAssetItemHistory(asset: TangibleAsset) {
+        val id = asset.id.toLongOrNull()
+        if (id == null) {
+            _state.update { it.copy(notice = "Sachwertverlauf gibt es nur für Werte aus dem Kern.") }
+            return
+        }
+        val vault = ownVault?.takeIf { _state.value.vaultState == VaultState.Own } ?: return
+        val gen = synchronized(recipientLock) {
+            ++assetHistoryGen
+            assetHistoryGen
+        }
+        _state.update {
+            it.copy(
+                assetHistoryItemId = asset.id,
+                assetHistoryName = asset.name,
+                assetHistoryPoints = emptyList(),
+                assetHistoryLoading = true,
+                assetHistoryError = null,
+            )
+        }
+        assetHistoryJob = viewModelScope.launch(ioDispatcher) {
+            val outcome = runCatching { vault.assetItemHistory(id) }
+            synchronized(recipientLock) {
+                if (cleared || gen != assetHistoryGen || ownVault !== vault ||
+                    _state.value.vaultState != VaultState.Own
+                ) {
+                    return@launch
+                }
+                outcome.fold(
+                    onSuccess = { points ->
+                        _state.update { it.copy(assetHistoryPoints = points, assetHistoryLoading = false) }
+                    },
+                    onFailure = { e ->
+                        _state.update {
+                            it.copy(
+                                assetHistoryPoints = emptyList(),
+                                assetHistoryLoading = false,
+                                assetHistoryError = errorText("Sachwertverlauf", e),
+                            )
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    /** Closes the tangible-asset history dialog and drops late results. */
+    fun closeAssetItemHistory() {
+        synchronized(recipientLock) { ++assetHistoryGen }
+        _state.update {
+            it.copy(
+                assetHistoryItemId = null,
+                assetHistoryName = "",
+                assetHistoryPoints = emptyList(),
+                assetHistoryLoading = false,
+                assetHistoryError = null,
+            )
+        }
+    }
+
+    /** 4.7: changes the savings-plan lookback and reloads the selected depot detail. */
+    fun setDepotSavingsMonths(months: Int) {
+        val bounded = months.coerceIn(1, 60)
+        _state.update { it.copy(depotSavingsMonths = bounded) }
+        setDepotDetailsAccount(_state.value.depotDetailsAccountId)
+    }
+
+    /** 4.7: loads activities, value positions and savings plans of one selected depot. */
+    fun setDepotDetailsAccount(accountId: String?) {
+        val gen = synchronized(recipientLock) {
+            ++depotDetailsGen
+            depotDetailsGen
+        }
+        if (accountId == null) {
+            _state.update {
+                it.copy(
+                    depotDetailsAccountId = null,
+                    depotSecurityTransactions = emptyList(),
+                    depotValuePositions = emptyList(),
+                    depotSavingsPlans = emptyList(),
+                    depotDetailsLoading = false,
+                    depotDetailsError = null,
+                )
+            }
+            return
+        }
+        val id = accountId.toLongOrNull()
+        val vault = ownVault?.takeIf {
+            _state.value.vaultState == VaultState.Own && id != null
+        }
+        _state.update {
+            it.copy(
+                depotDetailsAccountId = accountId,
+                depotSecurityTransactions = emptyList(),
+                depotValuePositions = emptyList(),
+                depotSavingsPlans = emptyList(),
+                depotDetailsLoading = vault != null,
+                depotDetailsError = null,
+            )
+        }
+        if (vault == null || id == null) return
+        lastWrite = viewModelScope.launch(ioDispatcher) {
+            val outcome = runCatching {
+                val txs = vault.listSecurityTransactions(id)
+                val positions = vault.depotValuePositions(id)
+                val plans = vault.depotSavingsPlans(id, _state.value.depotSavingsMonths, 0)
+                Triple(txs, positions, plans)
+            }
+            synchronized(recipientLock) {
+                if (cleared || gen != depotDetailsGen || ownVault !== vault ||
+                    _state.value.vaultState != VaultState.Own
+                ) {
+                    return@launch
+                }
+                outcome.fold(
+                    onSuccess = { (txs, positions, plans) ->
+                        _state.update {
+                            it.copy(
+                                depotSecurityTransactions = txs,
+                                depotValuePositions = positions,
+                                depotSavingsPlans = plans,
+                                depotDetailsLoading = false,
+                            )
+                        }
+                    },
+                    onFailure = { e ->
+                        _state.update {
+                            it.copy(
+                                depotSecurityTransactions = emptyList(),
+                                depotValuePositions = emptyList(),
+                                depotSavingsPlans = emptyList(),
+                                depotDetailsLoading = false,
+                                depotDetailsError = errorText("Depot-Details", e),
+                            )
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    /** 4.7: loads the core classification and override key for one holding. */
+    fun openHoldingClassification(holding: Holding) {
+        val vault = ownVault?.takeIf { _state.value.vaultState == VaultState.Own } ?: return
+        val accountId = holding.accountId.toLongOrNull() ?: return
+        val gen = synchronized(recipientLock) {
+            ++classificationGen
+            classificationGen
+        }
+        _state.update {
+            it.copy(
+                classificationHoldingId = holding.id,
+                classificationKey = null,
+                classificationAssetClass = "",
+                classificationAssetClassSource = "",
+                classificationInstrument = "",
+                classificationInstrumentSource = "",
+                classificationLoading = true,
+                classificationError = null,
+            )
+        }
+        lastWrite = viewModelScope.launch(ioDispatcher) {
+            val outcome = runCatching { vault.classifiedAssets(accountId) }
+            synchronized(recipientLock) {
+                if (cleared || gen != classificationGen || ownVault !== vault ||
+                    _state.value.vaultState != VaultState.Own
+                ) {
+                    return@launch
+                }
+                outcome.fold(
+                    onSuccess = { rows ->
+                        val row = rows.firstOrNull {
+                            holding.isin.isNotBlank() && it.holdingIsin == holding.isin
+                        } ?: rows.firstOrNull {
+                            holding.wkn.isNotBlank() && it.holdingWkn == holding.wkn
+                        } ?: rows.firstOrNull { it.holdingName == holding.name }
+                        if (row?.securityKey == null) {
+                            _state.update {
+                                it.copy(
+                                    classificationHoldingId = null,
+                                    classificationLoading = false,
+                                    notice = "Für diese Position ist keine Klassifikation verfügbar.",
+                                )
+                            }
+                        } else {
+                            _state.update {
+                                it.copy(
+                                    classificationKey = row.securityKey,
+                                    classificationAssetClass = row.assetClass,
+                                    classificationAssetClassSource = row.assetClassSource,
+                                    classificationInstrument = row.instrument,
+                                    classificationInstrumentSource = row.instrumentSource,
+                                    classificationLoading = false,
+                                )
+                            }
+                        }
+                    },
+                    onFailure = { e ->
+                        _state.update {
+                            it.copy(
+                                classificationHoldingId = null,
+                                classificationLoading = false,
+                                notice = errorText("Klassifikation", e),
+                            )
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    /** 4.7: saves the chosen overrides (`null` = automatic) and closes the dialog. */
+    fun saveHoldingClassification(assetClass: String?, instrument: String?) {
+        val key = _state.value.classificationKey ?: return
+        val gen = synchronized(recipientLock) { classificationGen }
+        writeThrough(
+            "Klassifikation speichern",
+            { it },
+            onResult = { success ->
+                synchronized(recipientLock) {
+                    if (classificationGen == gen) {
+                        if (success) {
+                            _state.update {
+                                it.copy(
+                                    classificationHoldingId = null,
+                                    classificationKey = null,
+                                    classificationError = null,
+                                )
+                            }
+                        } else {
+                            val message = _state.value.error ?: "Klassifikation konnte nicht gespeichert werden."
+                            _state.update { it.copy(classificationError = message) }
+                        }
+                    }
+                }
+            },
+        ) { v ->
+            v.setAssetClassOverride(key, assetClass)
+            v.setInstrumentOverride(key, instrument)
+        }
+    }
+
+    /** Closes the classification dialog without writing. */
+    fun closeHoldingClassification() {
+        synchronized(recipientLock) { ++classificationGen }
+        _state.update {
+            it.copy(
+                classificationHoldingId = null,
+                classificationKey = null,
+                classificationAssetClass = "",
+                classificationAssetClassSource = "",
+                classificationInstrument = "",
+                classificationInstrumentSource = "",
+                classificationLoading = false,
+                classificationError = null,
+            )
+        }
+    }
+
     /**
      * #3927: echter Depotwertverlauf aus dem Kern (`Vault::depot_value_history_aggregate`).
      * Nur für das sichtbare Zeitfenster der Depotkarte; ohne ausdrücklichen Konto-Scope zählt
@@ -4320,6 +4759,74 @@ class AppViewModel(
                     onSuccess = { rows -> _state.update { it.copy(depotHistory = rows, depotHistoryScopeKey = scopeKey, depotHistoryCurrency = currency) } },
                     onFailure = { e -> _state.update { it.copy(depotHistory = emptyList(), depotHistoryScopeKey = null, error = errorText("Depotverlauf", e)) } },
                 )
+            }
+        }
+    }
+
+    /**
+     * 4.7: user-initiated refresh of missing metal/asset prices. Only automatic items contact the
+     * API; the core keeps the last known prices on network errors. A change reloads the snapshot.
+     */
+    private fun sameAssetPriceHandle(vault: OwnVault, gen: Int): Boolean =
+        gen == assetPriceRefreshGen && ownVault === vault
+
+    private fun sameAssetPriceOwner(vault: OwnVault, gen: Int): Boolean =
+        sameAssetPriceHandle(vault, gen) && _state.value.vaultState == VaultState.Own
+
+    fun refreshAssetPrices(force: Boolean = true) {
+        val current = _state.value
+        if (current.vaultState != VaultState.Own) {
+            _state.update { it.copy(notice = "Metallkurse lassen sich nur im eigenen Tresor aktualisieren.") }
+            return
+        }
+        if (current.assetPriceRefreshing) return
+        val vault = ownVault ?: return
+        val gen = synchronized(recipientLock) {
+            val g = ++assetPriceRefreshGen
+            _state.update { it.copy(assetPriceRefreshing = true) }
+            g
+        }
+        lastWrite = viewModelScope.launch {
+            try {
+                val result = withContext(ioDispatcher) { vault.refreshAssetPrices(force) }
+                val outcome = if (sameAssetPriceHandle(vault, gen) && result.requested) {
+                    runWrite("Metallkurse aktualisieren", vault) {}
+                } else null
+                if (outcome == WriteOutcome.Dropped) return@launch
+                if (!sameAssetPriceOwner(vault, gen)) return@launch
+                val message = when {
+                    result.error != null -> "Metallkurse konnten nicht geladen werden: ${result.error}"
+                    result.requested && outcome == WriteOutcome.Written -> "Metallkurse aktualisiert"
+                    result.requested -> null
+                    else -> "Keine automatischen Metallkurse vorhanden."
+                }
+                if (message != null) _state.update { it.copy(notice = message) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (ownVault === vault) {
+                    writeLock.withLock {
+                        if (ownVault !== vault) return@withLock
+                        val refreshed = withContext(ioDispatcher) {
+                            runCatching { vault.snapshot() }.getOrNull()
+                        }
+                        synchronized(recipientLock) {
+                            if (refreshed != null && !cleared && ownVault === vault) ownSnapshot = refreshed
+                            if (!cleared && ownVault === vault && _state.value.vaultState == VaultState.Own) {
+                                _state.update {
+                                    it.copy(
+                                        notice = errorText("Metallkurse aktualisieren", e),
+                                        data = refreshed ?: it.data,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } finally {
+                if (gen == assetPriceRefreshGen) {
+                    _state.update { it.copy(assetPriceRefreshing = false) }
+                }
             }
         }
     }
@@ -4751,7 +5258,7 @@ class AppViewModel(
                     },
                     onFailure = { e ->
                         _state.update {
-                            it.copy(selectionKpi = null, error = errorText("KPI", e))
+                            it.copy(selectionKpi = null, error = errorText("Auswahl-Summen", e))
                         }
                     },
                 )
@@ -4919,7 +5426,7 @@ class AppViewModel(
                         reloadFlowTotals()
                         reloadSplitShownCents()
                         reloadCategorySuggestions()
-                        loadDepotHistory()
+                        loadDepotHistory(); loadWealthHistory()
                         WriteOutcome.Written
                     },
                     onFailure = { e ->
@@ -4962,7 +5469,7 @@ class AppViewModel(
                                     // mit dem neuen Snapshot nachziehen, ohne den ursprünglichen
                                     // Schreibfehler zu überschreiben (#4102 review).
                                     reloadStreamTotals()
-                                    loadDepotHistory()
+                                    loadDepotHistory(); loadWealthHistory()
                                 } else {
                                     _state.update { it.copy(error = errorText(what, e)) }
                                 }
@@ -4997,7 +5504,7 @@ class AppViewModel(
 
     /** Core ids are numeric; a demo id here would write to the wrong row, so it fails loudly. */
     private fun coreId(id: String): Long =
-        id.toLongOrNull() ?: throw IllegalStateException("„$id“ ist keine Kern-Id")
+        id.toLongOrNull() ?: throw IllegalStateException("Dieser Eintrag kann nicht verwendet werden.")
 
     private fun errorText(what: String, e: Throwable): String =
         "$what fehlgeschlagen: " + (e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName)
@@ -5487,7 +5994,7 @@ class AppViewModel(
         val coreIds = ids.mapNotNull { it.toLongOrNull() }
         if (coreIds.isEmpty()) return
         queueWriteWithAfter(
-            "Alle als gelesen",
+            "Alle als geprüft",
             write = { v -> v.setCheckedForIds(coreIds, true) },
             after = { _ -> _state.update { it.copy(undoCheckedIds = ids) } },
         )
@@ -5508,7 +6015,7 @@ class AppViewModel(
         val coreIds = ids.mapNotNull { it.toLongOrNull() }
         if (coreIds.isEmpty()) return
         queueWriteWithAfter(
-            "Alle als gelesen zurücknehmen",
+            "Alle als geprüft zurücknehmen",
             write = { v -> v.setCheckedForIds(coreIds, false) },
             after = { _ -> _state.update { it.copy(undoCheckedIds = emptyList()) } },
         )
@@ -5568,6 +6075,7 @@ class AppViewModel(
         val batchBooking: Boolean,
         val b2bConfirmed: Boolean,
         val pin: String,
+        var saveFailed: Boolean = false,
     )
 
     private var debitRun: PendingDebitRun? = null
@@ -6011,12 +6519,18 @@ class AppViewModel(
                             }
                         }
                     }
-                    else -> if (outcome is TransferCancel.Unknown && _state.value.transferPayee != null) {
-                        // Only FinTS checks the name. With the approval already open in the bank's app
-                        // the order may be out, and asking again tells no more (#4464).
-                        endUnclearOrder(outcome.reason, "", ownVault)
-                    } else {
-                        _state.update {
+                    else -> when {
+                        kind == ActiveTransferKind.Debit -> {
+                            // An unconfirmed cancellation of a collection may still have been approved
+                            // at the bank: retire the run, drop the files, reload the mandates.
+                            debitApprovalUnclear(outcome, ownVault, generation)
+                        }
+                        outcome is TransferCancel.Unknown && _state.value.transferPayee != null -> {
+                            // Only FinTS checks the name. With the approval already open in the bank's app
+                            // the order may be out, and asking again tells no more (#4464).
+                            endUnclearOrder(outcome.reason, "", ownVault)
+                        }
+                        else -> _state.update {
                             it.copy(transferBusy = false, transferCancelNotice = outcome, transferChallenge = null)
                         }
                     }
@@ -6158,6 +6672,17 @@ class AppViewModel(
             if (step !is TransferStep.StillWaiting) return step
             if (expiresAt != null && System.currentTimeMillis() > expiresAt) {
                 // Not a success and not a failure of the app: the bank stopped waiting.
+                // A submitted collection may still have been taken: let the core remember its
+                // mandates as unclear (as it does for a cancellation during an open approval),
+                // and never offer the same files again.
+                if (activeTransferKind == ActiveTransferKind.Debit) {
+                    // Evaluate the answer: expiring a login approval asks the core to cancel a
+                    // session that never submitted an order, so `Cancelled` means nothing was sent.
+                    val cancellation = withTimeoutOrNull(2_000) {
+                        runCatching { withContext(Dispatchers.IO) { run.cancel() } }.getOrNull()
+                    }
+                    throw DebitApprovalExpired(cancellation)
+                }
                 val what = if (_state.value.transferIsStanding) "den Dauerauftrag" else "die Überweisung"
                 throw IllegalStateException("Die Freigabe ist abgelaufen. Bitte $what neu starten.")
             }
@@ -6262,6 +6787,9 @@ class AppViewModel(
 
     private fun paymentMessage(e: Throwable, fallback: String): String =
         e.message?.takeIf { it.isNotBlank() } ?: fallback
+
+    private fun collectionLocksPendingMessage(): String =
+        "Die gespeicherten Einzugssperren werden noch geladen. Bitte kurz warten."
 
     private fun collectionUncertainMessage(): String =
         "Der vorige Einzug ist beim Abgleich mit der Bank noch ungeklärt. Bitte im Online-Banking " +
@@ -6427,7 +6955,11 @@ class AppViewModel(
                 it.copy(
                     collectionOpen = true, collectionAccountId = chosen.id, collectionFiles = emptyList(),
                     collectionDue = null, creditorId = null,
-                    collectionError = if (chosen.id in it.collectionUncertainAccountIds) collectionUncertainMessage() else null,
+                    collectionError = when {
+                        !it.collectionLocksLoaded -> collectionLocksPendingMessage()
+                        chosen.id in it.collectionUncertainAccountIds -> collectionUncertainMessage()
+                        else -> null
+                    },
                     collectionBusy = false, debitProgress = null, collectionLines = null, collectionDraftDue = null,
                 )
             }
@@ -6483,22 +7015,76 @@ class AppViewModel(
             _state.update { it.copy(collectionError = "Im Datenschutzmodus lässt sich der Einzug nicht freigeben.") }
             return
         }
-        val gen = synchronized(recipientLock) {
-            if (accountId !in _state.value.collectionUncertainAccountIds) return
-            collectionGen++
-            builtCollection = null
-            _state.update {
-                it.copy(
-                    collectionUncertainAccountIds = it.collectionUncertainAccountIds - accountId,
-                    collectionFiles = emptyList(), collectionDue = null,
-                    collectionLines = null, collectionDraftDue = null, collectionError = null,
-                )
+        if (accountId !in _state.value.collectionUncertainAccountIds) return
+        val vault = ownVault
+        viewModelScope.launch {
+            // Persist the release first and under the write lock, so a later uncertain lock for
+            // the same account cannot be overwritten by an older, unawaited clear (#4098 review).
+            val persisted = vault != null && updatePersistedUncertain(vault, accountId, add = false)
+            if (!persisted) {
+                synchronized(recipientLock) {
+                    if (!cleared && ownVault === vault && _state.value.vaultState == VaultState.Own &&
+                        _state.value.collectionAccountId == accountId
+                    ) {
+                        _state.update {
+                            it.copy(
+                                collectionError = "Die Freigabe konnte nicht gespeichert werden. " +
+                                    "Der Einzug bleibt für dieses Konto gesperrt.",
+                            )
+                        }
+                    }
+                }
+                return@launch
             }
-            collectionGen
+            var restartGen: Int? = null
+            synchronized(recipientLock) {
+                if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) return@launch
+                if (accountId !in _state.value.collectionUncertainAccountIds) return@launch
+                _state.update {
+                    it.copy(collectionUncertainAccountIds = it.collectionUncertainAccountIds - accountId)
+                }
+                // Only the sheet still showing this account owns the reset and a new creditor read;
+                // a user who switched to B keeps B's draft, files and in-flight read.
+                if (_state.value.collectionOpen && _state.value.collectionAccountId == accountId) {
+                    collectionGen++
+                    builtCollection = null
+                    _state.update {
+                        it.copy(
+                            collectionFiles = emptyList(), collectionDue = null,
+                            collectionLines = null, collectionDraftDue = null, collectionError = null,
+                        )
+                    }
+                    restartGen = collectionGen
+                }
+            }
+            restartGen?.let { gen -> accountId.toLongOrNull()?.let { loadCreditorId(it, gen) } }
         }
-        // The generation bump discards the creditor-ID read started by `openCollection`; restart it
-        // under the new generation so acknowledging does not leave `creditorId` null.
-        accountId.toLongOrNull()?.let { loadCreditorId(it, gen) }
+    }
+
+    /** Adds or removes one account from the persisted uncertain-collection set, serialised by writeLock. */
+    private suspend fun updatePersistedUncertain(
+        vault: OwnVault,
+        accountId: String,
+        add: Boolean,
+    ): Boolean = try {
+        writeLock.withLock {
+            if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) {
+                false
+            } else withContext(ioDispatcher) {
+                val stored = vault.getSetting(COLLECTION_UNCERTAIN_KEY).orEmpty()
+                val ids = stored.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toMutableSet()
+                if (add) ids += accountId else ids -= accountId
+                vault.setSetting(
+                    COLLECTION_UNCERTAIN_KEY,
+                    if (ids.isEmpty()) "" else ids.joinToString(","),
+                )
+                true
+            }
+        }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        false
     }
 
     fun selectCollectionAccount(accountId: String) {
@@ -6514,7 +7100,11 @@ class AppViewModel(
                 it.copy(
                     collectionAccountId = account.id, collectionFiles = emptyList(), collectionDue = null,
                     creditorId = null,
-                    collectionError = if (account.id in it.collectionUncertainAccountIds) collectionUncertainMessage() else null,
+                    collectionError = when {
+                        !it.collectionLocksLoaded -> collectionLocksPendingMessage()
+                        account.id in it.collectionUncertainAccountIds -> collectionUncertainMessage()
+                        else -> null
+                    },
                     debitProgress = null, collectionLines = null, collectionDraftDue = null,
                 )
             }
@@ -6640,6 +7230,10 @@ class AppViewModel(
             _state.update { it.copy(collectionError = "Im Datenschutzmodus lassen sich keine Lastschriftdateien erzeugen.") }
             return
         }
+        if (!_state.value.collectionLocksLoaded) {
+            _state.update { it.copy(collectionOpen = true, collectionError = collectionLocksPendingMessage()) }
+            return
+        }
         if (accountId.toString() in _state.value.collectionUncertainAccountIds) {
             _state.update {
                 it.copy(collectionOpen = true, collectionError = collectionUncertainMessage())
@@ -6732,6 +7326,10 @@ class AppViewModel(
         }
         if (_state.value.privacyMode) {
             _state.update { it.copy(collectionOpen = true, collectionError = "Im Datenschutzmodus lassen sich keine Lastschriften einreichen.") }
+            return
+        }
+        if (!_state.value.collectionLocksLoaded) {
+            _state.update { it.copy(collectionOpen = true, collectionError = collectionLocksPendingMessage()) }
             return
         }
         if (accountId.toString() in _state.value.collectionUncertainAccountIds) {
@@ -6838,6 +7436,7 @@ class AppViewModel(
         val remaining = run.remaining.drop(1)
         val done = run.total - remaining.size
         if (outcome.recordError != null) {
+            run.saveFailed = true
             _state.update {
                 it.copy(transferSentNotBooked = "Ausgeführt, aber nicht gespeichert: ${outcome.recordError}")
             }
@@ -6852,13 +7451,19 @@ class AppViewModel(
                     debitProgress = null, collectionOpen = false, collectionFiles = emptyList(),
                     collectionDue = null, collectionError = null,
                     collectionLines = null, collectionDraftDue = null,
-                    transferDone = if (outcome.recordError == null && it.transferSentNotBooked == null) {
+                    transferDone = if (!run.saveFailed && it.transferSentNotBooked == null) {
                         "Lastschriften eingereicht und unter „Geplant“ vorgemerkt"
                     } else null,
                     transferDoneKind = null,
                 )
             }
-            if (vault != null) runWrite("Lastschriften laden", vault) { }
+            if (vault != null) {
+                reloadDebitMandates(
+                    vault,
+                    run.accountId.toString(),
+                    saveWarning = run.saveFailed,
+                )
+            }
             return null
         }
         run.remaining = remaining
@@ -6923,33 +7528,213 @@ class AppViewModel(
         if (generation != transferGeneration || cleared || vault == null || ownVault !== vault ||
             _state.value.vaultState != VaultState.Own
         ) return
+        // Capture before closeTransfer(): the progress tells us which files went through.
         val progress = _state.value.debitProgress
         val done = progress?.done ?: 0
         val total = progress?.total ?: 0
+        val accountId = debitRun?.accountId?.toString() ?: _state.value.collectionAccountId
+        val message = paymentMessage(e, "Der Einzug ist fehlgeschlagen: ${e.javaClass.simpleName}")
+        // Limit the safeguard to the refused file's mandates: an earlier successful file's
+        // `lastCollected` must not mask a missing unclear marker on the refused file (#4098 review).
+        val expectedUnclear = if (message.contains("Die Bank kann den Einzug trotzdem angenommen haben")) {
+            debitRun?.let { run ->
+                run.remaining.firstOrNull()?.let { file ->
+                    runCatching { LocalDate.parse(run.due) }.getOrNull()?.let { due ->
+                        due to file.mandateIds.toSet()
+                    }
+                }
+            }
+        } else null
+        val expired = e is DebitApprovalExpired
+        val cancelOutcome = (e as? DebitApprovalExpired)?.cancelOutcome
+        // Keep an earlier file's failed record when this terminal path clears the run (#4098 review).
+        val runSaveFailed = debitRun?.saveFailed == true
+        // `Cancelled` confirms that no order was sent, for any `done` value (#4098 review).
+        val nothingSent = expired && cancelOutcome is TransferCancel.Cancelled
+        // A bank refusal that may still have been accepted is uncertain like an expired approval:
+        // never reopen the form with the same files, and count that file as submitted with unclear
+        // status instead of "not sent" (fzwo review).
+        val uncertain = !nothingSent && (expired || expectedUnclear != null)
+        val notice = when {
+            !uncertain -> null
+            expectedUnclear != null -> debitApprovalNotice(
+                expired = false,
+                outcome = cancelOutcome,
+                done = done,
+                total = total,
+                refusalMessage = message,
+            )
+            else -> debitApprovalNotice(expired = true, outcome = cancelOutcome, done = done, total = total)
+        }
         closeTransfer()
         debitRun = null
         activeTransferKind = ActiveTransferKind.Single
-        if (done > 0) builtCollection = null
+        if (done > 0 || uncertain) builtCollection = null
         _state.update {
             it.copy(
                 transferBusy = false, transferChallenge = null, transferPayee = null,
                 transferCancelNotice = null,
                 debitProgress = null,
-                collectionOpen = done == 0,
-                collectionFiles = if (done == 0) it.collectionFiles else emptyList(),
-                collectionDue = if (done == 0) it.collectionDue else null,
-                collectionError = if (done == 0) {
-                    paymentMessage(e, "Der Einzug ist fehlgeschlagen: ${e.javaClass.simpleName}")
-                } else null,
-                transferDone = if (done > 0) {
-                    "Lastschriften teilweise eingereicht ($done von $total) — die weiteren Dateien " +
-                        "wurden nicht gesendet. Grund: ${paymentMessage(e, e.javaClass.simpleName)}"
-                } else null,
+                // An expired approval or a refusal that may have been accepted must not reopen
+                // the form with the same files; clear the draft so a rebuild starts from mandates.
+                // Only a confirmed `Cancelled` means nothing was sent.
+                collectionOpen = !uncertain && done == 0,
+                collectionFiles = if (!uncertain && done == 0) it.collectionFiles else emptyList(),
+                collectionDue = if (!uncertain && done == 0) it.collectionDue else null,
+                collectionLines = if (uncertain) null else it.collectionLines,
+                collectionDraftDue = if (uncertain) null else it.collectionDraftDue,
+                collectionError = when {
+                    nothingSent && done == 0 -> "Die Freigabe des Einzugs ist abgelaufen; es wurde nichts gesendet."
+                    uncertain -> notice
+                    done == 0 -> message
+                    else -> null
+                },
+                transferDone = when {
+                    uncertain -> notice
+                    done > 0 -> {
+                        val unsent = total - done
+                        val unsentText = when {
+                            unsent == 1 -> "Die letzte Datei wurde nicht gesendet."
+                            unsent > 1 -> "Die übrigen $unsent Dateien wurden nicht gesendet."
+                            else -> ""
+                        }
+                        "$done von $total Dateien wurden bereits eingereicht. $unsentText Grund: $message"
+                    }
+                    else -> null
+                },
+                transferDoneSeq = it.transferDoneSeq + (if (uncertain) 1 else 0),
                 transferDoneKind = null,
             )
         }
-        if (done > 0) runWrite("Lastschriften laden", vault) { }
+        // Always reload: the core also sets `unclear_due` on some rejections, even when done == 0,
+        // so the mandates must not be preselected again on the next open (fzwo review #4080).
+        // If saving the marker or reloading failed, lock the account like `debitOutcomeUnknown`.
+        reloadDebitMandates(
+            vault,
+            accountId,
+            saveWarning = runSaveFailed || (expired && cancelOutcome == null) ||
+                debitMarkerSaveFailed(message, cancelOutcomeReason(cancelOutcome)),
+            expectedUnclear = expectedUnclear,
+        )
     }
+
+    /**
+     * Cancellation of a submitted collection was not confirmed by the bank (or the bank already
+     * accepted it). Retire the run, drop the files, show a debit-specific notice and reload the
+     * mandates so `unclearDue` / `lastCollected` is shown instead of re-offering the same files.
+     */
+    private suspend fun debitApprovalUnclear(
+        outcome: TransferCancel,
+        vault: OwnVault?,
+        generation: Int,
+    ) {
+        if (generation != transferGeneration || cleared || vault == null || ownVault !== vault ||
+            _state.value.vaultState != VaultState.Own
+        ) return
+        // Capture before ++transferGeneration / closeTransfer(), which retire the run and clear
+        // its progress (Kodus review: AppViewModel.kt:6532).
+        val progress = _state.value.debitProgress
+        val done = progress?.done ?: 0
+        val total = progress?.total ?: 0
+        val accountId = debitRun?.accountId?.toString() ?: _state.value.collectionAccountId
+        // Capture before closeTransfer() clears the run (#4098 review).
+        val runSaveFailed = debitRun?.saveFailed == true
+        ++transferGeneration
+        closeTransfer()
+        debitRun = null
+        activeTransferKind = ActiveTransferKind.Single
+        builtCollection = null
+        val notice = debitApprovalNotice(expired = false, outcome = outcome, done = done, total = total)
+        _state.update {
+            it.copy(
+                transferBusy = false, transferChallenge = null, transferPayee = null,
+                transferCancelNotice = null,
+                debitProgress = null,
+                collectionOpen = false,
+                collectionFiles = emptyList(),
+                collectionDue = null,
+                collectionLines = null,
+                collectionDraftDue = null,
+                collectionError = notice,
+                transferDone = notice,
+                transferDoneSeq = it.transferDoneSeq + 1,
+                transferDoneKind = null,
+            )
+        }
+        reloadDebitMandates(
+            vault,
+            accountId,
+            saveWarning = runSaveFailed || debitMarkerSaveFailed(cancelOutcomeReason(outcome)),
+        )
+    }
+
+    /**
+     * Reloads the mandates after an uncertain debit. If the core could not save its `unclear_due`
+     * marker or the reload failed, the visible list may still preselect the mandates: lock the
+     * account like [debitOutcomeUnknown] and add its warning until the user confirms checking.
+     */
+    private suspend fun reloadDebitMandates(
+        vault: OwnVault,
+        accountId: String?,
+        saveWarning: Boolean = false,
+        expectedUnclear: Pair<LocalDate, Set<Long>>? = null,
+    ) {
+        val outcome = runWrite("Lastschriften laden", vault) { }
+        val reloadFailed = outcome == WriteOutcome.Failed || outcome == WriteOutcome.WrittenStaleSnapshot
+        if (accountId == null) return
+        // A stale reload from a replaced vault must neither read the new vault's snapshot
+        // nor write the old account lock into the new vault's state (#4098 review). Holding
+        // `recipientLock` across the ownership check and `_state.update` keeps an adoption
+        // from intervening in between. Sheet invalidation (collectionGen) must not drop the
+        // account safeguard: reopening the sheet while the reload runs still locks the account.
+        var locked = false
+        synchronized(recipientLock) {
+            if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) return
+            val markerLost = expectedUnclear != null && ownSnapshot?.let {
+                debitUnclearMarkerMissing(it, expectedUnclear.first, expectedUnclear.second)
+            } == true
+            if (saveWarning || reloadFailed || markerLost) {
+                locked = true
+                _state.update {
+                    it.copy(
+                        collectionUncertainAccountIds = it.collectionUncertainAccountIds + accountId,
+                        // Keep the account lock independent of the sheet, but only warn the
+                        // sheet that is actually showing this account (#4098 review).
+                        collectionError = if (it.collectionAccountId == accountId) {
+                            listOfNotNull(it.collectionError, collectionUncertainMessage()).joinToString(" ")
+                        } else it.collectionError,
+                    )
+                }
+            }
+        }
+        // Survive a process restart: the in-memory lock alone is gone if Android kills the app
+        // before the core could store `unclear_due` (hacktron GCI-FD-8 on #4098).
+        if (locked) updatePersistedUncertain(vault, accountId, add = true)
+    }
+
+    /** On a refusal that may have been executed the core only logs a failed `unclear_due` save. */
+    private fun debitUnclearMarkerMissing(
+        snapshot: VaultSnapshot,
+        due: LocalDate,
+        mandateIds: Set<Long>,
+    ): Boolean {
+        if (due < LocalDate.now() || mandateIds.isEmpty()) return false
+        val affected = snapshot.mandates.filter { it.id.toLongOrNull() in mandateIds }
+        return affected.isNotEmpty() && affected.none {
+            it.unclearDue == due || (it.lastCollected != null && it.lastCollected!! >= due)
+        }
+    }
+
+    private fun cancelOutcomeReason(outcome: TransferCancel?): String? = when (outcome) {
+        is TransferCancel.Pending -> outcome.reason
+        is TransferCancel.Unknown -> outcome.reason
+        is TransferCancel.Failed -> outcome.reason
+        else -> null
+    }
+
+    /** The core appends this warning when `record_unclear_debit` failed (#4080 review point 4). */
+    private fun debitMarkerSaveFailed(vararg reasons: String?): Boolean =
+        reasons.any { it?.contains("konnte sich diesen Einzug nicht merken") == true }
 
     /** Confirmed cancellation of the file in flight. Files already accepted stay recorded. */
     private suspend fun abortDebitRun(vault: OwnVault?, generation: Int) {
@@ -6964,6 +7749,9 @@ class AppViewModel(
         val progress = _state.value.debitProgress
         val done = progress?.done ?: 0
         val total = progress?.total ?: 0
+        val accountId = debitRun?.accountId?.toString() ?: _state.value.collectionAccountId
+        // Capture before closeTransfer() clears the run (#4098 review).
+        val runSaveFailed = debitRun?.saveFailed == true
         closeTransfer()
         debitRun = null
         activeTransferKind = ActiveTransferKind.Single
@@ -6985,7 +7773,7 @@ class AppViewModel(
                 transferDoneKind = null,
             )
         }
-        if (done > 0) runWrite("Lastschriften laden", vault) { }
+        if (done > 0) reloadDebitMandates(vault, accountId, saveWarning = runSaveFailed)
     }
 
     private suspend fun debitOutcomeUnknown(reason: String, endToEndId: String, vault: OwnVault?) {
@@ -7022,7 +7810,10 @@ class AppViewModel(
                 },
             )
         }
-        if (vault != null) runWrite("Lastschriften laden", vault) { }
+        if (vault != null) {
+            if (accountId != null) updatePersistedUncertain(vault, accountId, add = true)
+            runWrite("Lastschriften laden", vault) { }
+        }
     }
 
     /** Marks the built files' mandates as collected after an external submission (`mark_files_collected`). */
@@ -7661,11 +8452,121 @@ class AppViewModel(
         v.deleteAccount(id)
     }
 
-    fun upsertAsset(asset: TangibleAsset) = editData { d ->
-        d.copy(assets = if (d.assets.any { it.id == asset.id }) d.assets.map { if (it.id == asset.id) asset else it } else d.assets + asset)
+    fun upsertAsset(asset: TangibleAsset, onResult: (String?) -> Unit = {}) {
+        val existing = asset.id.takeIf { it.isNotBlank() }
+            ?.let { id -> _state.value.data.assets.firstOrNull { it.id == id } }
+        val local: (VaultSnapshot) -> VaultSnapshot = { d ->
+            d.copy(
+                assets = if (d.assets.any { it.id == asset.id }) {
+                    d.assets.map { if (it.id == asset.id) asset else it }
+                } else {
+                    d.assets + asset
+                },
+            )
+        }
+        writeThrough(
+            "Sachwert speichern",
+            local,
+            reloadOnFailedWrite = true,
+            onResult = { ok ->
+                val saved = ok || _state.value.demoActive
+                onResult(if (saved) null else _state.value.error ?: "Sachwert konnte nicht gespeichert werden.")
+            },
+        ) { v ->
+            val itemId = asset.id.toLongOrNull()
+            val quantity = existing?.quantity?.takeIf { it > 0.0 }
+                ?: asset.quantity.takeIf { it > 0.0 } ?: 1.0
+            validateAssetSetup(asset, quantity)
+            var accountId = asset.accountId.toLongOrNull()
+            if (itemId == null) {
+                accountId = accountId
+                    ?: v.listTangibleAccountIds().firstOrNull { id ->
+                        _state.value.data.accounts.any { it.id == id.toString() && !it.archived }
+                    }
+                    ?: v.createTangibleAccount("Sachwerte")
+            }
+            if (accountId == null) throw IllegalStateException("Sachwert hat kein gültiges Konto.")
+            if (existing != null && itemId != null) {
+                val newDate = asset.acquiredDate.toString()
+                val oldPurchase = existing.acquiredDate.toString()
+                if (newDate != oldPurchase) {
+                    val overwritesLaterPoint = v.assetItemPointDates(itemId)
+                        .any { it > oldPurchase && it <= newDate }
+                    if (overwritesLaterPoint) {
+                        throw IllegalStateException(
+                            "Das neue Erwerbsdatum würde eine spätere Bestands- oder Wertänderung überschreiben. " +
+                                "Bitte ein Datum wählen, das davor liegt.",
+                        )
+                    }
+                }
+            }
+            // The stored purchase-date value is the value of one piece on that date, not today's
+            // total: keep it for metadata edits and use setAssetValue(today) for a value change.
+            val startValue = existing?.startValueCents
+                ?: unitCentsForTotal(asset.valueCents, quantity, "Der Kaufwert")
+            // Validate the explicit value change before committing the setup. With a rejected
+            // acquisition-date collision the post-save quantity is still currentQuantity.
+            val valueUnit = if (existing != null && asset.valueCents != existing.valueCents) {
+                val currentQuantity = asset.currentQuantity.takeIf { it > 0.0 }
+                    ?: throw IllegalStateException("Für den aktuellen Wert fehlt die Stückzahl.")
+                unitCentsForTotal(asset.valueCents, currentQuantity, "Der aktuelle Wert")
+            } else null
+            val savedId = v.saveAssetItem(
+                asset.copy(
+                    id = itemId?.toString() ?: "",
+                    accountId = accountId.toString(),
+                    quantity = quantity,
+                    startValueCents = startValue,
+                ),
+            )
+            if (valueUnit != null) {
+                v.setAssetValue(savedId, LocalDate.now().toString(), valueUnit)
+            }
+        }
     }
 
-    fun deleteAsset(id: String) = editData { d -> d.copy(assets = d.assets.filterNot { it.id == id }) }
+    /** Mirrors the core's manual-asset validation before creating a missing tangible account. */
+    private fun validateAssetSetup(asset: TangibleAsset, quantity: Double) {
+        val name = asset.name.trim()
+        if (name.isEmpty()) throw IllegalArgumentException("Bitte einen Namen angeben.")
+        if (name.codePointCount(0, name.length) > 100) {
+            throw IllegalArgumentException("Der Name ist zu lang (höchstens 100 Zeichen).")
+        }
+        if (asset.acquiredDate.isAfter(LocalDate.now())) {
+            throw IllegalArgumentException("Das Datum darf nicht in der Zukunft liegen.")
+        }
+        if (!(quantity.isFinite() && quantity > 0.0)) {
+            throw IllegalArgumentException("Die Anzahl muss größer als 0 sein.")
+        }
+        if (asset.valueCents < 0) throw IllegalArgumentException("Der Wert darf nicht negativ sein.")
+    }
+
+    /** Per-piece integer cents for a total; reject totals the core cannot reconstruct exactly. */
+    private fun unitCentsForTotal(totalCents: Long, quantity: Double, label: String): Long {
+        if (!(quantity.isFinite() && quantity > 0.0)) {
+            throw IllegalArgumentException("$label braucht eine Stückzahl größer 0.")
+        }
+        val unit = (totalCents / quantity).roundToLong()
+        if ((unit * quantity).roundToLong() != totalCents) {
+            throw IllegalArgumentException(
+                "$label lässt sich bei dieser Stückzahl nicht centgenau abbilden. " +
+                    "Bitte Stückzahl oder Wert anpassen.",
+            )
+        }
+        return unit
+    }
+
+    fun deleteAsset(id: String) {
+        val local: (VaultSnapshot) -> VaultSnapshot = { d ->
+            d.copy(assets = d.assets.filterNot { it.id == id })
+        }
+        val itemId = id.toLongOrNull()
+        if (itemId == null) {
+            editData(local)
+            return
+        }
+        writeThrough("Sachwert löschen", local) { v -> v.deleteAssetItem(itemId) }
+    }
 
     // ---- Settings ----
 
@@ -8295,7 +9196,7 @@ class AppViewModel(
                     if (_state.value.vaultState == VaultState.Own) loadDocuments(documentFilter, silent = true)
                     reloadFlowTotals()
                     reloadSplitShownCents()
-                    loadDepotHistory()
+                    loadDepotHistory(); loadWealthHistory()
                     WriteOutcome.Written
                 },
                 onFailure = { e ->
@@ -8645,7 +9546,7 @@ class AppViewModel(
                             throw e
                         }
                         // Nach dem try/catch ist run gesetzt (Abbruch wirft oben).
-                        val started = run ?: error("Sync-Handle nach dem Start verloren")
+                        val started = run ?: error("Der Abruf konnte nicht gestartet werden.")
                         // See launchSync: only the bridge call leaves the main thread — the drive
                         // loop and its state publication stay on Main.
                         val summary = finishQuietRun(started, withContext(Dispatchers.IO) { started.start() }, generation)
@@ -9228,7 +10129,7 @@ class AppViewModel(
         val id = bookingId.toLongOrNull()
         if (id == null) {
             _state.update {
-                it.copy(error = "Als wiederkehrend markieren fehlgeschlagen: „$bookingId“ ist keine Kern-Id.")
+                it.copy(error = "Als wiederkehrend markieren fehlgeschlagen: Dieser Eintrag kann nicht geändert werden.")
             }
             return
         }
@@ -9498,21 +10399,55 @@ class AppViewModel(
      * Das Ergebnis gilt nur, solange derselbe Tresor offen ist (dieselbe Bindung wie [runWrite]).
      */
     private fun reloadSettings(vault: OwnVault) {
-        settingsLoad = viewModelScope.launch(Dispatchers.IO) {
-            val rows = try {
-                vault.listSettings().map(VaultSnapshotMapper::setting) to vault.fintsProductIdMode()
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (ownVault === vault) {
-                    _state.update { it.copy(error = errorText("Einstellungen lesen", e)) }
+        settingsLoad = viewModelScope.launch {
+            var attempts = 0
+            while (true) {
+                var done = false
+                try {
+                    writeLock.withLock {
+                        if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) {
+                            done = true
+                            return@withLock
+                        }
+                        val rows = withContext(ioDispatcher) {
+                            Triple(
+                                vault.listSettings().map(VaultSnapshotMapper::setting),
+                                vault.fintsProductIdMode(),
+                                vault.getSetting(COLLECTION_UNCERTAIN_KEY).orEmpty(),
+                            )
+                        }
+                        if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) {
+                            done = true
+                            return@withLock
+                        }
+                        val persistedLocks = rows.third.split(',')
+                            .map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+                        _state.update {
+                            it.copy(
+                                settings = rows.first,
+                                useOwnFintsId = rows.second == FINTS_MODE_OWN,
+                                collectionUncertainAccountIds = it.collectionUncertainAccountIds + persistedLocks,
+                                collectionLocksLoaded = true,
+                            )
+                        }
+                        done = true
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (ownVault === vault) {
+                        _state.update {
+                            it.copy(
+                                error = errorText("Einstellungen lesen", e),
+                                collectionLocksLoaded = false,
+                            )
+                        }
+                    }
                 }
-                return@launch
-            }
-            if (ownVault === vault) {
-                _state.update {
-                    it.copy(settings = rows.first, useOwnFintsId = rows.second == FINTS_MODE_OWN)
-                }
+                if (done) return@launch
+                attempts++
+                if (attempts >= 3) return@launch
+                delay(1000L * attempts)
             }
         }
     }
@@ -9669,6 +10604,7 @@ class AppViewModel(
 
         /** Kern-Schlüssel des Online-Logo-Anbieters; `off` schaltet auch den Sitzungs-Cache ab. */
         private const val MERCHANT_ONLINE_LOGOS_KEY = "merchants.online_logos"
+        const val COLLECTION_UNCERTAIN_KEY = "collection.uncertain"
 
         /** `fints_product_id_mode`, wenn die eigene Registrierung gewählt ist. */
         private const val FINTS_MODE_OWN = "own"
@@ -10043,4 +10979,63 @@ private fun findTreeChild(
         }
     }
     return null
+}
+
+/**
+ * The bank stopped waiting for the approval of an already submitted direct debit (#4080). The
+ * order may still have been accepted, so `failDebitRun` must not tell the user to restart a
+ * transfer or offer the same files again.
+ */
+private class DebitApprovalExpired(
+    val cancelOutcome: TransferCancel?,
+) : IllegalStateException("Die Freigabe des Einzugs ist abgelaufen.")
+
+/**
+ * Notice for an expired or unconfirmed approval of a submitted direct debit (#4080). Separates
+ * confirmed files, the submitted file whose status is unclear, and files never sent: expiry of
+ * file 2's approval does not mean "the remaining files were not sent".
+ */
+internal fun debitApprovalNotice(
+    expired: Boolean,
+    outcome: TransferCancel?,
+    done: Int = 0,
+    total: Int = 0,
+    refusalMessage: String? = null,
+): String {
+    val head = when {
+        // The bank already accepted the order: do not also call its status unclear (#4098 review).
+        outcome is TransferCancel.Failed -> buildString {
+            if (expired) append("Die Freigabe des Einzugs ist abgelaufen. ")
+            append("Der Einzug konnte nicht abgebrochen werden. Bitte nicht erneut einreichen.")
+        }
+        expired -> "Die Freigabe des Einzugs ist abgelaufen. Ob die Bank den Einzug angenommen hat, ist unklar."
+        refusalMessage != null -> refusalMessage
+        outcome is TransferCancel.Pending ->
+            "Die Bank hat den Abbruch angenommen, zeigt den Auftrag aber noch offen."
+        else -> "Der Einzug kann bei der Bank schon freigegeben sein."
+    }
+    val reason = when (outcome) {
+        is TransferCancel.Pending -> outcome.reason
+        is TransferCancel.Unknown -> outcome.reason
+        is TransferCancel.Failed -> outcome.reason
+        else -> null
+    }?.trim()?.takeIf { it.isNotEmpty() && it !in head }
+    val breakdown = buildList {
+        if (total > 0 && done > 0) add("$done von $total Dateien wurden bereits eingereicht.")
+        if (total > done) {
+            add(if (outcome is TransferCancel.Failed) {
+                "Datei ${done + 1} von $total wurde eingereicht und von der Bank angenommen."
+            } else {
+                "Datei ${done + 1} von $total wurde eingereicht, ihr Status ist unklar."
+            })
+            val unsent = total - done - 1
+            when {
+                unsent == 1 -> add("Die letzte Datei wurde nicht gesendet.")
+                unsent > 1 -> add("Die übrigen $unsent Dateien wurden nicht gesendet.")
+            }
+        }
+    }
+    val tail = if (outcome is TransferCancel.Failed || refusalMessage != null) null
+    else "Bitte im Online-Banking prüfen und den Einzug nicht erneut einreichen."
+    return (listOfNotNull(head, reason) + breakdown + listOfNotNull(tail)).joinToString(" ")
 }

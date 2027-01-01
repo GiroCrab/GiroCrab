@@ -81,7 +81,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Savings
 import androidx.compose.material.icons.filled.ReceiptLong
@@ -89,7 +91,11 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -104,6 +110,7 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -157,9 +164,13 @@ enum class MainTab(val label: String, val icon: ImageVector) {
     Accounts("Konten", Icons.Default.AccountBalanceWallet),
     Analytics("Analysen", Icons.Default.Analytics),
     Payments("Zahlungen", Icons.Default.Payments),
-    Portfolio("Depot", Icons.Default.Savings),
+    Portfolio("Vermögen", Icons.Default.Savings),
+    Documents("Belege", Icons.Default.Description),
     More("Mehr", Icons.Default.MoreHoriz),
 }
+
+/** Primary bottom destinations chosen for #4264; the other areas stay reachable via the top bar. */
+val MainBottomTabs = listOf(MainTab.Bookings, MainTab.Portfolio, MainTab.Payments, MainTab.Documents)
 
 /** FragmentActivity (not ComponentActivity) because BiometricPrompt requires it. */
 class MainActivity : FragmentActivity() {
@@ -403,6 +414,7 @@ class MainActivity : FragmentActivity() {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GiroCrabRoot(
     vm: AppViewModel,
@@ -515,8 +527,27 @@ fun GiroCrabRoot(
             restore = { names -> names.mapNotNull { runCatching { MainTab.valueOf(it) }.getOrNull() } },
         ),
     ) { mutableStateOf(emptyList<MainTab>()) }
+    var bookingScopeBeforePortfolio by remember { mutableStateOf<Scope?>(null) }
+    val restoreBookingScope: () -> Unit = {
+        bookingScopeBeforePortfolio?.let { scope ->
+            when (scope) {
+                Scope.All -> vm.selectAll()
+                is Scope.Group -> vm.selectGroup(scope.groupId)
+                is Scope.OneAccount -> vm.selectAccount(scope.accountId)
+            }
+        }
+        bookingScopeBeforePortfolio = null
+    }
+    val enterPortfolio: () -> Unit = {
+        if (tab != MainTab.Portfolio) {
+            bookingScopeBeforePortfolio = state.scope
+            vm.selectAll()
+        }
+    }
     val navigateTo: (MainTab) -> Unit = { next ->
         if (next != tab) {
+            if (next == MainTab.Portfolio) enterPortfolio()
+            else if (tab == MainTab.Portfolio) restoreBookingScope()
             tabHistory = TabBackStack.push(tabHistory, from = tab, to = next)
             tab = next
         }
@@ -524,7 +555,10 @@ fun GiroCrabRoot(
     val popTab: () -> Boolean = {
         val popped = TabBackStack.pop(tabHistory, tab)
         if (popped != null) {
-            tab = popped.first
+            val next = popped.first
+            if (next == MainTab.Portfolio) enterPortfolio()
+            else if (tab == MainTab.Portfolio) restoreBookingScope()
+            tab = next
             tabHistory = popped.second
             true
         } else {
@@ -533,8 +567,6 @@ fun GiroCrabRoot(
     }
     // Aktiver Tab im „Mehr"-Screen; hier gehalten, damit ein Wechsel des Haupt-Tabs ihn bewahrt.
     var settingsTab by rememberSaveable { mutableStateOf(0) }
-    // 4.1a: „Belege & Postbox“ als Unterseite von „Mehr“.
-    var showDocuments by rememberSaveable { mutableStateOf(false) }
     var lockPreview by rememberSaveable { mutableStateOf(false) }
 
     val locked =
@@ -542,11 +574,6 @@ fun GiroCrabRoot(
     BackHandler(enabled = lockPreview) { lockPreview = false }
     BackHandler(enabled = !locked && TabBackStack.pop(tabHistory, tab) != null) {
         popTab()
-    }
-    // „Belege & Postbox“ ist eine Unterseite von „Mehr“: System-Back führt zurück zu den
-    // Einstellungen, statt die Activity zu schließen (gleiche Wirkung wie der „Zurück“-Knopf).
-    BackHandler(enabled = !locked && !lockPreview && tab == MainTab.More && showDocuments) {
-        showDocuments = false
     }
     // The content stays composed under the lock overlay now, so FLAG_SECURE has to cover the
     // locked window as well — otherwise the recents thumbnail shows real bookings.
@@ -840,7 +867,7 @@ fun GiroCrabRoot(
         val ids = state.undoCheckedIds
         if (ids.isEmpty()) return@LaunchedEffect
         val result = snackbarHostState.showSnackbar(
-            message = "${ids.size} Umsätze als gelesen markiert",
+            message = if (ids.size == 1) "1 Buchung als geprüft markiert" else "${ids.size} Buchungen als geprüft markiert",
             actionLabel = "Rückgängig",
             withDismissAction = true,
         )
@@ -872,19 +899,50 @@ fun GiroCrabRoot(
     // scaffold leaves the composition and the saved state restores it on unlock.
     if (!locked) {
         scaffoldStateHolder.SaveableStateProvider("scaffold") {
+    var navMenuOpen by remember { mutableStateOf(false) }
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(
+                        if (tab == MainTab.More) "Einstellungen" else tab.label,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                actions = {
+                    Box {
+                        TextButton(onClick = { navMenuOpen = true }) { Text("Mehr") }
+                        DropdownMenu(expanded = navMenuOpen, onDismissRequest = { navMenuOpen = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Konten") },
+                                onClick = { navMenuOpen = false; navigateTo(MainTab.Accounts) },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Analysen") },
+                                onClick = { navMenuOpen = false; navigateTo(MainTab.Analytics) },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Einstellungen") },
+                                onClick = { navMenuOpen = false; navigateTo(MainTab.More) },
+                            )
+                        }
+                    }
+                },
+            )
+        },
         bottomBar = {
             NavigationBar(
                 containerColor = MaterialTheme.colorScheme.surface,
                 tonalElevation = 0.dp,
             ) {
-                MainTab.entries.filter { it != MainTab.Portfolio }.forEach { t ->
+                MainBottomTabs.forEach { t ->
                     NavigationBarItem(
-                        selected = tab == t || (t == MainTab.Accounts && tab == MainTab.Portfolio),
-                        onClick = { navigateTo(t); if (t != MainTab.More) showDocuments = false },
+                        selected = tab == t,
+                        onClick = { navigateTo(t) },
                         icon = {
-                            if (t == MainTab.More && state.unseenDocuments > 0) {
+                            if (t == MainTab.Documents && state.unseenDocuments > 0) {
                                 BadgedBox(
                                     badge = { Badge { Text(state.unseenDocuments.toString()) } },
                                 ) { Icon(t.icon, contentDescription = t.label) }
@@ -962,7 +1020,15 @@ fun GiroCrabRoot(
                             onMarkAllChecked = vm::markAllChecked,
                             selectedIds = state.selectedBookingIds,
                             onToggleSelection = vm::toggleBookingSelection,
+                            onAddSelection = vm::addBookingSelection,
                             onClearSelection = vm::clearSelection,
+                            onScope = { scope ->
+                                when (scope) {
+                                    Scope.All -> vm.selectAll()
+                                    is Scope.Group -> vm.selectGroup(scope.groupId)
+                                    is Scope.OneAccount -> vm.selectAccount(scope.accountId)
+                                }
+                            },
                             onApplySuggestion = vm::setCategory,
                             onSetCategory = vm::setCategoryForBookings,
                             onClearScope = vm::selectAll,
@@ -1024,12 +1090,7 @@ fun GiroCrabRoot(
                                 offlineDraftVaultKey = state.currentVaultKey
                                 showNewOfflineAccount = true
                             },
-                            onOpenWealth = {
-                                // Vermögen ist eine tresorweite Seite (wie „Vermögen“ in der iOS-Sidebar):
-                                // der zuletzt gewählte Kontofilter darf die Summen nicht auf ein Konto verzerren.
-                                vm.selectAll()
-                                navigateTo(MainTab.Portfolio)
-                            },
+                            onOpenWealth = { navigateTo(MainTab.Portfolio) },
                             onOpenGroups = { showGroups = true },
                             onImportFile = onImportFile,
                           )
@@ -1091,34 +1152,40 @@ fun GiroCrabRoot(
                             onRefreshCrypto = vm::refreshCryptoPrices,
                             onSaveCrypto = vm::saveCryptoPosition,
                             onDeleteCrypto = vm::deleteCryptoPosition,
+                            onRefreshAssetPrices = { vm.refreshAssetPrices() },
+                            onOpenAssetHistory = vm::openAssetItemHistory,
+                            onCloseAssetHistory = vm::closeAssetItemHistory,
+                            onDepotDetailsAccount = vm::setDepotDetailsAccount,
+                            onDepotSavingsMonths = vm::setDepotSavingsMonths,
+                            onOpenHoldingClassification = vm::openHoldingClassification,
+                            onSaveHoldingClassification = vm::saveHoldingClassification,
+                            onCloseHoldingClassification = vm::closeHoldingClassification,
                           )
                         }
-                        MainTab.More -> if (showDocuments) {
-                            DocumentsScreen(
-                                state = state,
-                                onLoad = vm::loadDocuments,
-                                onMarkSeen = vm::markDocumentsSeen,
-                                onMarkAllSeen = vm::markAllDocumentsSeen,
-                                onOpen = { vm.openDocument(context, it) },
-                                onBack = { showDocuments = false },
-                                onImport = {
-                                    runCatching { pickDocument.launch("*/*") }
-                                        .onFailure { vm.setNotice("Keine Dateiauswahl verfügbar.") }
-                                },
-                                onExport = { ids, subfolder ->
-                                    documentExportRequest = ids to subfolder
-                                    runCatching { pickDocumentFolder.launch(null) }
-                                        .onFailure {
-                                            documentExportRequest = null
-                                            vm.setNotice("Keine Ordnerauswahl verfügbar.")
-                                        }
-                                },
-                                onLinkDocuments = vm::linkDocuments,
-                                onUnlinkDocuments = vm::unlinkDocuments,
-                                onSetAccount = vm::setDocumentsAccount,
-                                onDeleteDocuments = vm::deleteDocuments,
-                            )
-                        } else SettingsScreen(
+                        MainTab.Documents -> DocumentsScreen(
+                            state = state,
+                            onLoad = vm::loadDocuments,
+                            onMarkSeen = vm::markDocumentsSeen,
+                            onMarkAllSeen = vm::markAllDocumentsSeen,
+                            onOpen = { vm.openDocument(context, it) },
+                            onImport = {
+                                runCatching { pickDocument.launch("*/*") }
+                                    .onFailure { vm.setNotice("Keine Dateiauswahl verfügbar.") }
+                            },
+                            onExport = { ids, subfolder ->
+                                documentExportRequest = ids to subfolder
+                                runCatching { pickDocumentFolder.launch(null) }
+                                    .onFailure {
+                                        documentExportRequest = null
+                                        vm.setNotice("Keine Ordnerauswahl verfügbar.")
+                                    }
+                            },
+                            onLinkDocuments = vm::linkDocuments,
+                            onUnlinkDocuments = vm::unlinkDocuments,
+                            onSetAccount = vm::setDocumentsAccount,
+                            onDeleteDocuments = vm::deleteDocuments,
+                        )
+                        MainTab.More -> SettingsScreen(
                             state = state,
                             settingsTab = settingsTab,
                             onSettingsTab = { settingsTab = it },
@@ -1173,11 +1240,8 @@ fun GiroCrabRoot(
                                 vm.dismissSyncPrompt()
                                 vm.dismissSyncNotice()
                             },
-                            onOpenPortfolio = {
-                                vm.selectAll()
-                                navigateTo(MainTab.Portfolio)
-                            },
-                            onOpenDocuments = { showDocuments = true },
+                            onOpenPortfolio = { navigateTo(MainTab.Portfolio) },
+                            onOpenDocuments = { navigateTo(MainTab.Documents) },
                         )
                     }
                 }
@@ -1579,6 +1643,7 @@ private fun RecoveryKeyDialog(key: String, onCopied: () -> Unit, onDone: () -> U
         properties = androidx.compose.ui.window.DialogProperties(
             dismissOnBackPress = false,
             dismissOnClickOutside = false,
+            securePolicy = androidx.compose.ui.window.SecureFlagPolicy.SecureOn,
         ),
     ) {
         androidx.compose.material3.Card(
@@ -1606,11 +1671,35 @@ private fun RecoveryKeyDialog(key: String, onCopied: () -> Unit, onDone: () -> U
                         "und ohne vorherige Sicherung sind die Daten dauerhaft verloren.",
                     style = MaterialTheme.typography.bodySmall,
                 )
-                androidx.compose.foundation.layout.Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
-                    androidx.compose.material3.Button(onClick = onCopied) {
+                // Der Schlüssel wird weder geloggt noch in ein Bundle geschrieben und darf nicht
+                // über das System-Auswahlmenü kopiert werden: Das würde die sensible Markierung
+                // und das Löschen der Zwischenablage nach 60 s umgehen.
+                androidx.compose.material3.Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.surface,
+                ) {
+                    Text(
+                        recoveryKeyDisplayText(key),
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+                androidx.compose.foundation.layout.Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+                ) {
+                    androidx.compose.material3.Button(
+                        onClick = onCopied,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         Text("Schlüssel kopieren")
                     }
-                    androidx.compose.material3.TextButton(onClick = onDone) {
+                    androidx.compose.material3.TextButton(
+                        onClick = onDone,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         Text("Ich habe ihn sicher gespeichert")
                     }
                 }
@@ -1618,6 +1707,9 @@ private fun RecoveryKeyDialog(key: String, onCopied: () -> Unit, onDone: () -> U
         }
     }
 }
+
+/** Angezeigter Text des einmalig gezeigten Tresor-Schlüssels: unverändert und vollständig. */
+internal fun recoveryKeyDisplayText(key: String): String = key
 
 /** Kopiert den Schlüssel und löscht die Zwischenablage nach 60 s, falls sie unverändert blieb. */
 private fun copyRecoveryKey(context: android.content.Context, key: String) {
