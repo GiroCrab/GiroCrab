@@ -50,8 +50,12 @@ final class RefreshCurrentViewTests: XCTestCase {
         model.syncingConnectionID = connection.id
         model.finishSync(error: NSError(domain: "test", code: 1))
         XCTAssertEqual(model.syncAccountID, account.id)
+        model.bankingPolicy = BankingPolicy(publicKeys: [], store: MemoryBankingPolicyStore(), fetcher: nil, bundled: nil,
+                                            distribution: .developerID, bundleVersion: "1")  // starts at once
         model.requestFullSync(connection)
+        XCTAssertEqual(model.syncingConnectionID, connection.id)
         XCTAssertNil(model.syncAccountID)
+        XCTAssertNil(model.syncingAccountID)
     }
 
     func testAccountWithoutConnectionDoesNotSync() async throws {

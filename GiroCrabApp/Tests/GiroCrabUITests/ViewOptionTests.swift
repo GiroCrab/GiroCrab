@@ -35,6 +35,7 @@ final class ViewOptionTests: XCTestCase {
             "ViewLayout.statisticsKey": ViewLayout.statisticsKey, "ViewLayout.budgetsKey": ViewLayout.budgetsKey,
             "ViewLayout.roomyRowsKey": ViewLayout.roomyRowsKey,
             "ViewLayout.categoryChipsKey": ViewLayout.categoryChipsKey,
+            "ViewLayout.detailOnSelectionKey": ViewLayout.detailOnSelectionKey,
             "ViewLayout.runningBalanceKey": ViewLayout.runningBalanceKey, "ViewLayout.inspectorKey": ViewLayout.inspectorKey,
         ]
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()

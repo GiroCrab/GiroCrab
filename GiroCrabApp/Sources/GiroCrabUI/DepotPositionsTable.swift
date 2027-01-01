@@ -121,8 +121,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
                 ForEach(Array(positions.enumerated()), id: \.element.id) { i, p in
                     Group { wide ? AnyView(wideRow(p)) : AnyView(narrowRow(p)) }
                         .modifier(PositionSelection(selected: selectedID == p.id))
-                        // alternating row tints of the colour style, like the booking list
-                        .background(i % 2 == 1 ? Theme.rowAlternate : Theme.row)
+                        .modifier(TableRowGround(index: i))
                         .modifier(RowTaps(position: p, onSelect: onSelect, onOpen: onOpen))
                         .contextMenu { menu(p) }
                 }
@@ -378,7 +377,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
                                 if let gain { Text(gain).foregroundStyle(PositionInk.gain(p.gain?.cents ?? 0)) }
                                 Text(share).foregroundStyle(PositionInk.secondary)
                             }
-                            .sensitive()
+                            .sensitive(.amounts)
                         }
                         .appFont(.caption, monospacedDigit: true)
                     }

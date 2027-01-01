@@ -5,6 +5,7 @@
 use super::tests::{mock_bank, order_for, reply, test_ctx};
 use super::transfer::{OrderReply, classify_approval_reply, classify_submit_reply};
 use super::{FinTsConnector, Phase, sepa};
+use crate::connectors::tests::direct_debit_unclear::unclear;
 use crate::connectors::{
     BankConnector, CancelOutcome, ChallengeKind, ChallengeResponse, TransferResult,
     TransferSession, TransferStep,
@@ -45,6 +46,11 @@ const ASK_APP: &str = "HIRMG:2:2+3060::Bitte beachten Sie die enthaltenen Warnun
 
 const ONLY_3060: &str = "HIRMG:2:2+3060::Bitte beachten Sie die enthaltenen Warnungen.'";
 const NO_CODES: &str = "";
+/// Only the message arrived (#4252).
+const RECEIVED: &str = "HIRMG:2:2+0010::Nachricht entgegengenommen.'";
+/// The order itself, or its approval, was taken.
+const TAKEN: &str =
+    "HIRMG:2:2+0010::Nachricht entgegengenommen.'HIRMS:3:2:3+0010::Auftrag entgegengenommen.'";
 const EXECUTED: &str =
     "HIRMG:2:2+0010::Nachricht entgegengenommen.'HIRMS:3:2:3+0020::Auftrag ausgefuehrt.'";
 const REFUSED: &str =
@@ -52,6 +58,10 @@ const REFUSED: &str =
 /// "Status indifferent": the bank itself does not know whether it processed the order.
 const INDIFFERENT: &str =
     "HIRMG:2:2+9050::Die Nachricht enthaelt Fehler.'HIRMS:3:2:3+9000::Status indifferent.'";
+
+/// "Doppeleinreichung": the bank already has the order (#4252).
+const DUPLICATE: &str =
+    "HIRMG:2:2+9050::Die Nachricht enthaelt Fehler.'HIRMS:3:2:3+9390::Doppeleinreichung.'";
 
 /// Confirmed and refused at once.
 const CONTRADICTORY: &str =
@@ -229,6 +239,9 @@ async fn status(order: Order, answers: &[&str]) -> Status {
         Unclear => assert_eq!(new, (1, 1), "{case}"),
         Waiting | Refused => assert_eq!(new, (0, 0), "{case}"),
     }
+    let mandate = v.list_mandates(None).unwrap().remove(0).reference;
+    let marked = unclear(&v, &mandate).is_some();
+    assert_eq!(marked, status == Unclear && order == Debit, "{case}");
     if status == Unclear {
         // the session is over: no further step reaches the bank, no cancel claims to have worked
         assert!(matches!(
@@ -269,6 +282,8 @@ async fn an_order_counts_as_accepted_only_if_the_bank_says_so() {
         &[],
         &[
             (EXECUTED, Accepted),
+            (TAKEN, Accepted),
+            (RECEIVED, Unclear),
             (
                 "HIRMG:2:2+3060::Hinweise.'HIRMS:3:2:3+0010::Auftrag entgegengenommen.'HIRMS:4:2:4+3076::Keine starke Authentifizierung erforderlich.'",
                 Accepted,
@@ -279,6 +294,11 @@ async fn an_order_counts_as_accepted_only_if_the_bank_says_so() {
             (ONLY_3060, Unclear),
             (NO_CODES, Unclear),
             (INDIFFERENT, Unclear),
+            // no approval needed, but nothing said of the order
+            (
+                "HIRMG:2:2+0010::ok'HIRMS:3:2:4+3076::Keine starke Authentifizierung erforderlich.'",
+                Unclear,
+            ),
             // a TAN is wanted, but nothing says for which order
             (
                 "HIRMG:2:2+0010::ok'HIRMS:3:2:4+0030::Sicherheitsfreigabe erforderlich.'",
@@ -306,7 +326,8 @@ async fn after_the_tan_only_a_confirmation_counts_as_accepted() {
         &[ASK_TAN],
         &[
             (EXECUTED, Accepted),
-            (REFUSED, Refused),
+            (TAKEN, Accepted),
+            (RECEIVED, Unclear),
             (
                 "HIRMG:2:2+9050::Fehler.'HIRMS:3:2:3+9941::TAN ungueltig.'",
                 Refused,
@@ -314,6 +335,7 @@ async fn after_the_tan_only_a_confirmation_counts_as_accepted() {
             (ONLY_3060, Unclear),
             (NO_CODES, Unclear),
             (INDIFFERENT, Unclear),
+            (DUPLICATE, Unclear),
             // asked for again instead of confirmed
             (ASK_TAN, Unclear),
             (ASK_APP, Unclear),
@@ -339,7 +361,8 @@ async fn an_app_approval_stays_open_until_the_bank_answers_for_the_order() {
         &[ASK_APP, pending],
         &[
             (EXECUTED, Accepted),
-            (REFUSED, Refused),
+            (TAKEN, Accepted),
+            (RECEIVED, Unclear),
             // declined in the app
             (
                 "HIRMG:2:2+9050::Fehler.'HIRMS:3:2:3+9955::Auftrag abgelehnt.'",
@@ -349,6 +372,7 @@ async fn an_app_approval_stays_open_until_the_bank_answers_for_the_order() {
             (ONLY_3060, Waiting),
             (NO_CODES, Waiting),
             (INDIFFERENT, Unclear),
+            (DUPLICATE, Unclear),
             (CONTRADICTORY, Unclear),
             (CONTRADICTORY_MESSAGE, Unclear),
             // no HITAN
@@ -359,6 +383,61 @@ async fn an_app_approval_stays_open_until_the_bank_answers_for_the_order() {
         ],
     )
     .await;
+}
+
+/// 9210 after the approval may mean that the bank no longer finds the order because it has
+/// carried it out (#1121, there with 3045 before it): unclear. Before the approval it is a refusal.
+#[tokio::test]
+async fn a_refusal_after_the_approval_leaves_the_order_unclear() {
+    // the approval is given, but the bank does not say 3045
+    let passed_on =
+        "HIRMG:2:2+3060::Hinweise.'HIRMS:3:2:3+3982::Status kann einige Minuten dauern.'";
+    let not_found = "HIRMG:2:2+9050::Fehler.'HIRMS:3:2:3+9210::Keine Daten zur Auftragsreferenz.'";
+    for before in [&[ASK_TAN][..], &[ASK_APP], &[ASK_APP, passed_on]] {
+        for answer in [REFUSED, not_found] {
+            for order in ALL {
+                let got = status(order, &[before, &[answer]].concat()).await;
+                assert_eq!(got, Unclear, "{order:?} {before:?} {answer}");
+            }
+        }
+    }
+    // before the approval it is a refusal
+    for order in ALL {
+        assert_eq!(status(order, &[REFUSED]).await, Refused, "{order:?}");
+    }
+}
+
+/// The bank already has the order: no order may be offered or sent again.
+#[tokio::test]
+async fn a_duplicate_is_unclear_and_never_a_plain_refusal() {
+    for order in ALL {
+        assert_eq!(status(order, &[DUPLICATE]).await, Unclear, "{order:?}");
+    }
+    // next to a refused TAN as well
+    for instant in [false, true] {
+        let answer =
+            "HIRMG:2:2+9050::Fehler.'HIRMS:3:2:3+9390::Doppeleinreichung.+9941::TAN ungueltig.'";
+        let bank = reply(answer.as_bytes());
+        for got in [
+            classify_submit_reply(&bank, instant, 3),
+            classify_approval_reply(&bank, instant),
+        ] {
+            assert!(matches!(got, OrderReply::Unknown(_)), "{got:?}");
+        }
+    }
+}
+
+/// The bank asks for the approval and reports an error in the same answer: it may have the order.
+#[tokio::test]
+async fn an_error_next_to_an_open_approval_is_unclear() {
+    for order in ALL {
+        for code in ["3955", "3956"] {
+            let answer = format!(
+                "HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:3+{code}::Bitte in der App freigeben.'"
+            );
+            assert_eq!(status(order, &[&answer]).await, Unclear, "{order:?} {code}");
+        }
+    }
 }
 
 /// Postbank after the approval of an instant transfer (#1121): no 0xxx, but the bank has taken the
@@ -494,6 +573,9 @@ async fn confirming_the_name_never_sends_an_order_again_that_waits_for_its_appro
             asks,
             "{case}: {phase:?}"
         );
+        // while the user looks at the name, only the bank's app can complete the order
+        let in_app = asks && sent == 1 && approval == app;
+        assert_eq!(c.approval_open_in_app(), in_app, "{case}");
         if asks {
             let phase = c.confirm_payee(&test_ctx()).await;
             let open = matches!(phase, Ok(Phase::Challenge(_) | Phase::Pending(_)));
@@ -847,12 +929,17 @@ fn an_approval_executed_and_refused_at_once_is_unclear() {
         bank.sent = [(3, "HKVPA".to_string()), (4, "HKTAN".to_string())].into();
         for instant in [true, false] {
             let got = classify_approval_reply(&bank, instant);
-            assert!(matches!(got, OrderReply::Unknown(_)), "{refusal} {got:?}");
+            let OrderReply::Unknown(why) = got else {
+                panic!("{refusal} {got:?}")
+            };
+            // never "refused" next to "executed"
+            let warns = why.contains("schon ausgeführt") && !why.contains("wurde abgelehnt");
+            assert_eq!(warns, refusal.starts_with("9210"), "{why}");
         }
-        // control: the refusal alone
+        // control: the refusal alone; 9210 may also mean that the bank no longer finds the order
         bank.codes.retain(|c| c.0 != "0020");
-        let got = classify_approval_reply(&bank, false);
-        assert_eq!(got, OrderReply::Rejected, "{refusal}");
+        let refused = classify_approval_reply(&bank, false) == OrderReply::Rejected;
+        assert_eq!(refused, refusal.starts_with("9941"), "{refusal}");
     }
 }
 
@@ -860,7 +947,7 @@ fn an_approval_executed_and_refused_at_once_is_unclear() {
 #[test]
 fn the_answer_to_the_name_check_does_not_confirm_the_order() {
     let executed = "HIRMG:2:2+3060::Hinweise.'HIRMS:3:2:3+0020::Auftrag ausgefuehrt.'";
-    let received = "HIRMG:2:2+0010::Nachricht entgegengenommen.'";
+    let executed_message = "HIRMG:2:2+0020::Auftrag ausgefuehrt.'";
     for (answer, sent, confirmed) in [
         (executed, &["HKCCS", "HKTAN"][..], true),
         (executed, &["HKVPP"], false),
@@ -868,10 +955,15 @@ fn the_answer_to_the_name_check_does_not_confirm_the_order() {
         (executed, &["HKVPA", "HKCCS", "HKTAN"], false),
         // with the approval HKVPA is what has the order executed
         (executed, &["HKVPA", "HKTAN"], true),
-        (received, &["HKCCS", "HKTAN"], true),
-        (received, &["HKTAN"], true),
-        (received, &["HKVPP"], false),
-        (received, &["HKVPP", "HKCCS", "HKTAN"], false),
+        (executed_message, &["HKCCS", "HKTAN"], true),
+        (executed_message, &["HKTAN"], true),
+        (executed_message, &["HKVPP"], false),
+        (executed_message, &["HKVPP", "HKCCS", "HKTAN"], false),
+        // the message arrived, whatever it carried
+        (RECEIVED, &["HKCCS", "HKTAN"], false),
+        (RECEIVED, &["HKTAN"], false),
+        (RECEIVED, &["HKVPP"], false),
+        (RECEIVED, &["HKVPP", "HKCCS", "HKTAN"], false),
     ] {
         let mut bank = reply(answer.as_bytes());
         bank.sent = (3..).zip(sent.iter().map(|id| id.to_string())).collect();

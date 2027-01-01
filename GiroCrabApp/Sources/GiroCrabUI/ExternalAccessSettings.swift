@@ -99,7 +99,7 @@ struct ExternalAccessSettings: View {
             Toggle("Verwendungszweck und Buchungstext", isOn: field(\.sharePurpose))
             Toggle("IBANs und Kontonummern", isOn: field(\.shareAccountNumbers))
             Toggle("Notizen", isOn: field(\.shareNotes))
-            Text("Beträge, Daten, Kategorien und Salden werden immer geteilt. Ohne IBANs und Kontonummern werden auch lange Ziffernfolgen in Texten unkenntlich gemacht. Die Suche steht nur zur Verfügung, wenn alle vier Felder geteilt sind.")
+            Text("Beträge, Daten, Kategorien und Salden werden immer geteilt. Ohne IBANs und Kontonummern werden auch lange Ziffernfolgen in Texten unkenntlich gemacht. Die Suche findet nur, was geteilt ist.")
                 .appFont(.callout).foregroundStyle(.secondary)
         } header: { Text("Geteilte Felder").appSectionHeader() }
     }
@@ -113,7 +113,7 @@ struct ExternalAccessSettings: View {
             Text("Programme können dann Buchungen der geteilten Konten aufteilen, Teile ändern (einschließlich ihrer Notizen) oder Aufteilungen aufheben. Von Hand gesetzte Kategorien bleiben, außer das Programm verlangt ausdrücklich das Überschreiben. Nicht geteilte Teil-Notizen bleiben erhalten, wenn das Programm keine Notiz mitgibt.")
                 .appFont(.callout).foregroundStyle(.secondary)
             Toggle("Regeln anlegen erlauben", isOn: field(\.allowRuleEdits))
-            Text("Programme können dann neue Regeln anlegen, die nur für geteilte Konten gelten und nur geteilte Felder durchsuchen. Dafür müssen auch IBANs und Kontonummern geteilt sein, weil eine Regel die vollständigen Texte durchsucht. Neue Regeln kommen nach Ihren eigenen und können sofort Buchungen ohne Kategorie zuordnen. Bestehende Regeln und gesetzte Kategorien bleiben unverändert.")
+            Text("Programme können neue Regeln für geteilte Konten anlegen. Solange IBANs und Kontonummern nicht geteilt sind, gehen aus Sicherheitsgründen nur Stichwörter ohne Ziffern.\n\nNeue Regeln stehen in der Liste unter den vorhandenen. Passen mehrere Regeln, bestimmt die obere die Kategorie, Ihre bisherigen haben also Vorrang. Tags fügt jede passende Regel hinzu. Neue Regeln können sofort Buchungen ohne Kategorie zuordnen. Bestehende Regeln und gesetzte Kategorien bleiben unverändert.")
                 .appFont(.callout).foregroundStyle(.secondary)
         } header: { Text("Änderungen").appSectionHeader() }
     }

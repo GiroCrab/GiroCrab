@@ -170,7 +170,7 @@ private struct ManualSubscriptionForm: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Form {
-                TextField("Name", text: $name).sensitive()
+                TextField("Name", text: $name).sensitive().focusedOnAppear()
                 Picker("Art", selection: $income) {
                     Text("Ausgabe").tag(false)
                     Text("Einnahme").tag(true)

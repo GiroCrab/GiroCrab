@@ -114,11 +114,54 @@ final class AccountCurrencyInChartsTests: XCTestCase {
         try await assertDrawn(card, money(376_55, "USD"), not: "€")
     }
 
+    /// The left column is the income, the right one the expenses, and a click opens what the column says.
+    func testTheCashflowColumnsAreIncomeAndExpenses() {
+        let pieces = CashflowCard.pieces(PeriodCashflow(key: "2026-12", incomeCents: 500_00, expenseCents: 123_45), palette: .girocrab)
+        XCTAssertEqual(pieces.map(\.lane), [0, 1])
+        XCTAssertEqual(pieces.map(\.cents), [500_00, 123_45])
+        XCTAssertEqual(pieces.map(CashflowCard.isIncome), [true, false])
+        XCTAssertEqual(pieces.map(\.color), [ChartColorPalette.girocrab.income, ChartColorPalette.girocrab.expense])
+    }
+
+    @Observable final class Hiding { var redaction: ReportRedaction = [] }
+
+    private struct HidingCard: View {
+        let hiding: Hiding
+        var body: some View { CashflowCard().environment(\.reportRedaction, hiding.redaction) }
+    }
+
+    /// The running month says so, and hidden amounts hide the columns: their height gives the amounts away.
+    func testHiddenAmountsHideTheCashflowColumns() async throws {
+        defaults.set(false, forKey: ViewLayout.cashflowCollapsedKey)
+        model.sidebarSelection = .account(usd)
+        let hiding = Hiding(), card = show(HidingCard(hiding: hiding), height: 300)
+        let shown = try await text(of: card, until: "laufend")
+        XCTAssertTrue(shown.contains("laufend"), shown)
+        // the columns only, not the dots of the legend
+        let columns = NSRect(x: 40, y: 100, width: 640, height: 50)
+        XCTAssertTrue(try drawsColor(in: picture(card, columns), .vivid))
+        hiding.redaction = .amounts
+        for _ in 0..<100 where try drawsColor(in: picture(card, columns), .vivid) { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertFalse(try drawsColor(in: picture(card, columns), .vivid))
+    }
+
+    private func picture(_ view: NSView, _ part: NSRect) throws -> CGImage {
+        let rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: part))
+        view.cacheDisplay(in: part, to: rep)
+        return try XCTUnwrap(rep.cgImage)
+    }
+
+    func testTheRunningPeriodFollowsTheDate() {
+        for (day, keys) in [("2026-12-30", ["2026-12", "2026-Q4", "2026"]), ("2027-01-01", ["2027-01", "2027-Q1", "2027"]),
+                            ("2026-03-31", ["2026-03", "2026-Q1", "2026"]), ("2026-04-01", ["2026-04", "2026-Q2", "2026"])] {
+            XCTAssertEqual([PeriodGranularity.month, .quarter, .year].map { CashflowCard.key(of: day, $0) }, keys)
+        }
+    }
+
     /// A test process gets no hover events, so the card is drawn directly.
     func testCashflowHoverCardShowsItsCurrency() throws {
         let row = PeriodCashflow(key: "2026-12", incomeCents: 500_00, expenseCents: 123_45)
-        let drawn = try DrawnContent(CashflowCard.hoverCard(row, title: "Dez. 26", income: "Einnahmen", expense: "Ausgaben",
-                                                            currency: "USD", onBand: false))
+        let drawn = try DrawnContent(DistributionHintCard(hint: CashflowCard.hint(row, title: "Dez. 26", currency: "USD", palette: .girocrab)))
         XCTAssertEqual(drawn.occurrences(of: "$"), 3, drawn.text) // income, expenses, balance
         XCTAssertFalse(drawn.contains("€"), drawn.text)
     }
@@ -154,6 +197,20 @@ final class AccountCurrencyInChartsTests: XCTestCase {
         model.categoryHistoryCurrency = "?"
         model.interactiveSidebarSelection = .category(category)
         try await waitUntil { self.model.categoryHistory.contains { $0.cents == -123_45 } }
+        XCTAssertEqual(model.categoryHistoryCurrency, "USD")
+    }
+
+    /// An edit in the list loads the sums again: their currency comes with them.
+    func testCategorySumsAfterAnEditKeepTheirCurrency() async throws {
+        try book(-20_02, "Airline", on: usd)
+        model.sidebarSelection = .category(category)
+        model.categoryAccountFilter = [usd]
+        model.reloadBookings()
+        let booking = try XCTUnwrap(model.bookings.first { $0.amountCents == -20_02 })
+        model.categoryHistoryCurrency = "?"
+        model.setCategory(try XCTUnwrap(model.categories.first { $0.depth > 0 }).id, for: booking)
+        await model.categoryRefreshTask?.value
+        XCTAssertEqual(model.categoryHistory.map(\.cents).filter { $0 != 0 }, [-123_45])
         XCTAssertEqual(model.categoryHistoryCurrency, "USD")
     }
 
@@ -267,6 +324,27 @@ final class AccountCurrencyInChartsTests: XCTestCase {
         model.sidebarSelection = .account(loan)
         try await assertDrawn(show(CashflowCard(), height: 80), money(700_07, "EUR"), not: "$")
         try await assertDrawn(show(TagFilterPopover(), height: 700), money(700_07, "EUR"), not: "$")
+    }
+
+    /// The bookings of an opened group add up in the loan's own currency, so the tag choice names that one.
+    func testTagSumsOfAnOpenedGroupOfADollarLoanAreDollars() throws {
+        let vault = try XCTUnwrap(model.vault), iban = "DE02120300000000202051"
+        let loan = try vault.createOfflineLoan(name: "Darlehen USA", currency: "USD", originalCents: 100_000_00, remainingCents: 90_000_00)
+        try vault.setAccountIban(accountId: loan, iban: iban)
+        model.offlineStore.accountIDs.insert(loan)
+        let rate = try model.saveManualBooking(accountId: usd, bookingId: nil, setup: ManualBookingSetup(
+            bookingDate: DateText.iso(Date()), amountCents: -700_07, counterparty: "Bank", purpose: "Rate \(iban)",
+            categoryId: nil, note: ""))
+        model.reloadTags()
+        let tag = try XCTUnwrap(model.tags.first).id
+        try vault.setBookingTags(bookingId: rate, tagIds: [tag])
+        model.reloadAccounts()
+        model.sidebarSelection = .account(loan)
+        var filter = model.currentFilter
+        XCTAssertEqual(model.tagSumCurrency(filter), "EUR", "the whole list")
+        filter.side = .expenses
+        XCTAssertEqual(try vault.tagTotals(filter: filter).first { $0.tagId == tag }?.sumCents, -700_07)
+        XCTAssertEqual(model.tagSumCurrency(filter), "USD")
     }
 
     func testRecurringCardShowsTheBookingCurrency() async throws {

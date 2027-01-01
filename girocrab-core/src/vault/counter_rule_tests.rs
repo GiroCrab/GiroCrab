@@ -321,6 +321,60 @@ fn manual_category_wins_and_releases_the_other_side() {
     assert_eq!(f.cat(out), Some(f.coffee));
 }
 
+/// A category removed by hand stays removed when other bookings arrive (#2957).
+#[test]
+fn a_removed_category_does_not_come_back_with_other_bookings() {
+    let f = fx();
+    let out = f.add(f.giro, 2, -500_00, "Umbuchung", "");
+    let back = f.add(f.savings, 2, 500_00, "", "");
+    f.run();
+    f.v.set_transaction_category(out, None).unwrap();
+    let other = f.add(f.giro, 20, -7_00, "Kiosk", "");
+    Vault::apply_rules_to_new(&f.v.db().unwrap(), &HashSet::from([other])).unwrap();
+    assert_eq!([f.cat(out), f.cat(back)], [None, Some(f.transfers)]);
+}
+
+/// A booking entered by hand without a category still follows its other side: nobody removed one.
+#[test]
+fn a_booking_entered_by_hand_follows_the_other_side() {
+    let f = fx();
+    let setup = crate::offline::ManualBookingSetup {
+        booking_date: "2026-03-02".into(),
+        amount_cents: 50_00,
+        counterparty: "Geldautomat".into(),
+        purpose: String::new(),
+        category_id: None,
+        note: String::new(),
+    };
+    let cash = f.v.save_manual_booking(f.cash, None, setup).unwrap();
+    assert_eq!(f.cat(cash), None);
+    let out = f.add(f.giro, 3, -50_00, "Umbuchung", "");
+    f.run();
+    assert_eq!([f.cat(out), f.cat(cash)], [Some(f.transfers); 2]);
+}
+
+/// A category chosen in the editor gives the other side back at once.
+#[test]
+fn a_category_chosen_in_the_editor_releases_the_other_side() {
+    let f = fx();
+    let mut setup = crate::offline::ManualBookingSetup {
+        booking_date: "2026-03-02".into(),
+        amount_cents: 50_00,
+        counterparty: "Geldautomat".into(),
+        purpose: String::new(),
+        category_id: None,
+        note: String::new(),
+    };
+    let save = |id, setup| f.v.save_manual_booking(f.cash, id, setup).unwrap();
+    let cash = save(None, setup.clone());
+    let out = f.add(f.giro, 3, -50_00, "Umbuchung", "");
+    f.run();
+    assert_eq!([f.cat(out), f.cat(cash)], [Some(f.transfers); 2]);
+    setup.category_id = Some(f.coffee);
+    save(Some(cash), setup);
+    assert_eq!([f.cat(out), f.cat(cash)], [None, Some(f.coffee)]);
+}
+
 /// An ordinary rule in the list: whichever stands first wins.
 #[test]
 fn list_position_decides() {
@@ -592,6 +646,41 @@ fn new_vaults_get_the_rule_last() {
         .execute("DELETE FROM rules WHERE id = ?1", [last.id])
         .unwrap();
     assert!(untouched());
+}
+
+/// A new vault has no category or rule for refunds (#3735). One seeded with them keeps both and
+/// still counts as untouched, unless the user edits something.
+#[test]
+fn only_older_vaults_have_the_category_and_rule_for_refunds() {
+    let d = TempDir::new("starter-refund");
+    let v = Vault::open(d.join("v.db").to_string_lossy().into(), vec![7u8; 32]).unwrap();
+    v.seed_starter_categories().unwrap();
+    let untouched = || crate::demo::is_untouched_starter(&v.db().unwrap()).unwrap();
+    let count = || {
+        let categories = v.list_categories(None, None).unwrap();
+        let rules = v.list_rules().unwrap();
+        (
+            categories
+                .iter()
+                .filter(|c| c.name == "Erstattungen")
+                .count(),
+            rules.iter().filter(|r| r.name == "Erstattungen").count(),
+        )
+    };
+    assert_eq!(count(), (0, 0));
+    assert!(untouched());
+    crate::demo::add_former_refund_starter(&v.db().unwrap()).unwrap();
+    assert_eq!(count(), (1, 1));
+    assert!(untouched());
+    for edit in [
+        "UPDATE rules SET updated_ms = ?1 WHERE name = 'Erstattungen'",
+        "UPDATE categories SET name_ms = ?1 WHERE name = 'Erstattungen'",
+    ] {
+        v.db().unwrap().execute(edit, [5]).unwrap();
+        assert!(!untouched(), "{edit}");
+        v.db().unwrap().execute(edit, [0]).unwrap();
+        assert!(untouched());
+    }
 }
 
 /// A file whose counter-booking rule the user had moved up keeps its order.

@@ -39,7 +39,7 @@ extension StreamHeaderCard {
             } else if let extra = figure?.extra {
                 Text(extra).sensitive(.amounts)
             } else if let overall = model.displayHeaderOverallTotal(showUsedCredit: usedCreditIDs) {
-                OverallTotalLine(cents: overall, currency: model.balanceCurrency, stacked: false)
+                OverallTotalLine(cents: overall.cents, currency: overall.currency, stacked: false)
             }
         }
     }
@@ -101,9 +101,12 @@ extension StreamHeaderCard {
 
     /// Other currencies of the selection, never summed into the band's figure (#569).
     private var otherCurrencies: (values: [(currency: String, cents: Int64)], orders: Bool) {
+        // the figure is what is invested each month, not a sum of the bookings
+        if model.showsInvestmentDashboard { return ([], false) }
         if case .category = model.shownSelection, !model.categoryOtherCurrencies.isEmpty {
             return (model.categoryOtherCurrencies.map { ($0.currency, $0.cents) }, false)
         }
+        if case .categories = model.shownSelection { return (model.showsOpenedGroup ? [] : model.page?.netOtherCurrencies.map { ($0.currency, $0.cents) } ?? [], false) }
         if model.isOrderSelection { return (model.orderSelectionExtraCurrencies, true) }
         if account == nil, let split = model.displayHeaderTotalSplit(showUsedCredit: usedCreditIDs) { return (split.others.map { ($0.currency, $0.cents) }, false) }
         return ([], false)
@@ -169,10 +172,44 @@ extension StreamHeaderCard {
         if !diagramHidden, chartAreaFits, model.hasDiagram, model.showsInvestmentDashboard, let dashboard = model.dashboard {
             InvestmentFlowChart(dashboard: dashboard)
                 .padding(.horizontal, ViewLayout.sectionInset)
-        } else if analysisShowsChart {
+        } else {
+            #if os(macOS)
+            if model.hasBalanceChart || model.canGroupBookings, model.scope != .investments { BookingChartRow { chartUnitMenu } }
+            if model.showsGroups {
+                groupDiagram
+            } else {
+                historyDiagram
+            }
+            #else
+            historyDiagram
+            #endif
+        }
+    }
+
+    #if os(macOS)
+    @ViewBuilder
+    private var groupDiagram: some View {
+        if !diagramHidden, chartAreaFits {
+            GroupChart()
+                .chartArea()
+                .accessibilityIdentifier("bookings.groups")
+                .padding(.horizontal, ViewLayout.sectionInset)
+                .transition(Motion.slide(.top))
+        } else if !model.grouping.path.isEmpty {
+            // the opened group narrows the list, also while no chart shows it
+            GroupingPath().frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, ViewLayout.sectionInset)
+        }
+    }
+    #endif
+
+    @ViewBuilder
+    private var historyDiagram: some View {
+        if analysisShowsChart {
             VStack(alignment: .leading, spacing: 4) {
                 headerChart
+                #if os(iOS)
                 HeaderChartControls(styles: DepotGroupChart.chartStyles(model)) { chartUnitMenu }
+                #endif
             }
             .onPreferenceChange(DepotChartDayCount.self) { depotChartDays = $0 }
             .chartArea()
@@ -183,7 +220,7 @@ extension StreamHeaderCard {
     }
 
     private var analysisShowsChart: Bool {
-        !diagramHidden && chartAreaFits && model.hasDiagram && model.scope != .investments
+        !diagramHidden && chartAreaFits && model.hasBalanceChart && model.scope != .investments
     }
 
     /// Figure row at the start of the content: order evidence or the money figures.

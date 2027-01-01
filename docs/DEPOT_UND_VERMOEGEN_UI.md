@@ -38,7 +38,8 @@ gleich anfühlen:
    Sparrate · Ø je Monat im Zeitraum (eingezahlt ÷ Monate des Zeitraums) · Kalendermonaten mit mindestens einer
    Ausführung („12 von 12 Monaten“) · ausgesetzten Ausführungen (Monate zwischen zwei Ausführungen eines Plans, je
    Plan gezählt) · aktiven Plänen (`DepotPlanFigures`), die Zeitraum-Chips und die eingezahlten Beträge je Monat,
-   gestapelt je Plan. Die Monate folgen dem App-Zeitraum (`DepotPlans.window`: offener Beginn = erste Aktivität,
+   gestapelt je Plan (`PeriodColumns`); die Karte am Zeiger, auf iPhone und iPad nach einem Tipp, nennt, was jeder Plan in dem
+   Monat eingezahlt hat. Die Monate folgen dem App-Zeitraum (`DepotPlans.window`: offener Beginn = erste Aktivität,
    höchstens 120 Monate). Ein vergangener Zeitraum wird zu seinem letzten Monat gerechnet: nur was bis dahin lief, zählt
    für Rate und „aktiv“. Die monatliche Sparrate ist die Summe der Ausführungen des letzten Monats (zwei Ausführungen zu
    50 € sind 100 €); ein laufender Monat mit weniger Ausführungen als der Monat davor zählt noch nicht. Läuft ein
@@ -96,7 +97,7 @@ anhand der verfügbaren Breite zwischen breitem und kompaktem Layout – nicht a
 
 **Kopf (macOS):** Name, Wert und eine Zusatzzeile stehen auf dem Kopfband (`docs/KOPFBAND_UI.md`). Untertitel, Hinweise, Wertverlauf,
 Zeitraum, Kennzahlen und Zusammensetzung liegen darunter auf dem neutralen Seitengrund. Ohne Wertverlauf wandert die Zeitraumwahl in die Fußzeile des Kopfs. Der Farbstil (Schiefer oder Graphit, jeweils Akzent oder Dezent) unter Einstellungen › Darstellung färbt das Band. Darunter folgt der graue Fenstergrund (`Theme.systemBackground`) mit der Tabelle. Tabellenzeilen (Positionen, verkaufte Positionen, Aktivitäten, Depotliste in `Vermögen › Wertpapiere`)
-wechseln zwischen `Theme.row` und `Theme.rowAlternate`; Spaltenkopf und Summenzeile liegen im Tagesband
+wechseln zwischen `Theme.row` und `Theme.rowAlternate`, mit „Kontrast erhöhen“ trennt sie auch eine Linie (`TableRowGround`); Spaltenkopf und Summenzeile liegen im Tagesband
 (`Theme.dayBand`). iPhone/iPad: kein Kopfband, die Zeilenfarben gelten.
 
 ## Rechenlogik (rein, getestet)
@@ -131,8 +132,10 @@ Regeln:
   (Name, Marktwert, Anteil, Anzahl der Positionen).
 - **Filter**: Klick/Tipp auf ein Segment, einen Balken, eine Legendenzeile oder eine Kachel filtert die darunter
   stehende Positionstabelle auf die Positionen dieses Segments (`DepotSlice.memberKeys`). Nochmaliges Klicken
-  oder „Alle anzeigen“ hebt den Filter auf. Wechsel von Gruppierung oder Darstellung setzt ihn zurück.
-  Ein veralteter Filter (Schlüssel existieren nicht mehr) wird ignoriert, die Liste wird nie leer.
+  oder „Filter aufheben“ in der Titelzeile (bei wenig Platz nur das Symbol) der Karte hebt den Filter auf; die Karte ändert dabei ihre Größe nicht. Wechsel von Gruppierung oder Darstellung setzt ihn zurück.
+  Der Filter gilt nur, solange die Karte das gewählte Segment zeichnet: Ist die Position verkauft, ohne positiven Wert oder in keinem
+  gezeigten Depot, sind Tabelle, „Verkaufte Positionen“ und CSV-Export ungefiltert, ebenso die Karten der Anlageklassen, wenn ihre Klasse
+  keinen positiven Wert hat.
 - Die Auswahl der Darstellung wird je Ansicht gemerkt (`@AppStorage`: `depotCompositionDisplay`,
   `tangibleCompositionDisplay`, `wealthSecuritiesCompositionDisplay`, `wealthTangiblesCompositionDisplay`).
 - Dieselbe Karte (`SliceCompositionCard`) zeigen auch „Alles“ und „Cash“ in Vermögen, mit Kreis/Balken/Kacheln
@@ -141,8 +144,11 @@ Regeln:
   ohne Kreis: Die Anteile der Konten zeigt schon die Zusammensetzung. Eine gespeicherte Einstellung „Kreis“
   zeigt hier die Linie und bleibt für die anderen Ansichten.
 
-- **Alle anzeigen**: Bei einer langen Legende faltet die Karte den Rest zu „Weitere (n)“; „Alle n anzeigen“ klappt ihn
-  in seine Positionen auf („Weniger anzeigen“ faltet wieder).
+- **Weitere aufklappen**: Bei einer langen Legende faltet die Karte den Rest zu „Weitere (n)“; „Weitere aufklappen“ unter dem
+  letzten Eintrag klappt ihn in seine Positionen auf, „Weitere zusammenfassen“ faltet wieder.
+- **Legende des Kreises**: neben dem Kreis so breit wie ihre Einträge, damit die Beträge nahe bei den Namen stehen; unter dem
+  Kreis (iPhone) füllt sie die Breite. Unter dem Mauszeiger treten die anderen Einträge zurück. Eine Auswahl zeigen nur die
+  Punkte, der Kreis und die fettere Zeile: Alle Texte bleiben lesbar.
 - **Teilen** (`CompositionShare.swift`): Ein Knopf neben dem Umschalter gibt die Darstellung als Bild an das
   System-Teilen (`ShareLink`, PNG). Das Bild wird erst gezeichnet, wenn jemand ein Ziel wählt, mit
   derselben Zeichnung (`CompositionDrawing`) wie die Karte, im aktuellen Erscheinungsbild und in der Textgröße der App.
@@ -257,8 +263,8 @@ Vorhandene Buchungen stehen weiter darunter; „Keine Buchungen“ erscheint dor
 
 - **Schrift**: `.appFont(...)` statt `.font(...)` (`scripts/lint-fonts.sh`). Feste Breiten/Höhen mit Text mit
   `@Environment(\.textScale)` multiplizieren; kein `minimumScaleFactor` als Notlösung.
-- **Datenschutz** (Problem-melden-Screenshot): Beträge, Salden, IBANs, Namen, Gegenparteien, Notizen und
-  Diagramme mit `.sensitive()`; Kategorie-, Wertpapier- und Klassennamen mit `.sensitive(.labels)`; eigene
+- **Datenschutz** (Problem-melden-Screenshot, Datenschutzmodus): Beträge, Salden, Anteile und Diagramme mit
+  `.sensitive(.amounts)`; IBANs, Namen, Gegenparteien und Notizen mit `.sensitive()`; Kategorie-, Wertpapier- und Klassennamen mit `.sensitive(.labels)`; eigene
   Sachwert-Namen als `.personal`. Das gilt auch für Treemap und Detailkarte. Datumsangaben, Banknamen und
   Fehlertexte bleiben sichtbar.
 - **Performance**: Kernaufrufe über 16 ms laufen über `model.vaultOffMain`; kein `list_transactions` für Zählungen

@@ -302,6 +302,7 @@ struct EquatePlusWebSheet: View {
                 }
                 stage = "import"
                 let summary = try await pin.run { try $0.importEquateplusSnapshot(connectionId: connectionId, snapshotJson: snapshot) }
+                model.webLoginImportedInSyncRun(connection, summary)
                 model.toast = String(localized: "EquatePlus: \(summary.accountsUpdated) Programme aktualisiert.")
                 close()
             } catch is CancellationError {

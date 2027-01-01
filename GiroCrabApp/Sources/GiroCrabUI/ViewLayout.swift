@@ -163,6 +163,8 @@ enum ViewLayout {
     /// „Ansicht anpassen“ › „Kategorie in Buchungen“: off hides the category chip
     /// in every booking row; the booking's details still show the category.
     static let categoryChipsKey = "showCategoryChips"
+    /// Mac: the selected Standard row shows its details while the inspector is hidden.
+    static let detailOnSelectionKey = "showDetailOnBookingSelection"
 
     /// A booking row shows its category chip unless the setting is off or its account hides it.
     static func showsCategoryChip(enabled: Bool, hiddenAccounts: Set<Int64>, accountID: Int64) -> Bool {

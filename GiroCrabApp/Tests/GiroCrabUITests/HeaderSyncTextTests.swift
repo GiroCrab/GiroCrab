@@ -97,13 +97,14 @@ final class HeaderSyncTextTests: XCTestCase {
         }
         let group = try XCTUnwrap(model.groups.first { g in g.accounts.contains { $0.id == chosen.id } })
         let category = try XCTUnwrap(model.categories.first)
-        for selection: SidebarItem in [.allAccounts, .category(category.id), .uncategorized, .group(group.id)] {
+        let several = SidebarItem.categories(model.categories.prefix(2).map(\.id))
+        for selection: SidebarItem in [.allAccounts, .category(category.id), several, .uncategorized, .group(group.id)] {
             model.sidebarSelection = selection
             model.categoryAccountFilter = [chosen.id]
             XCTAssertEqual(model.categoryAccountIDs, [chosen.id], "\(selection)")
             XCTAssertEqual(try XCTUnwrap(model.headerSyncText).text, AppModel.syncSpanText([("x", weekAgo)])?.text, "\(selection)")
         }
-        for selection: SidebarItem in [.allAccounts, .category(category.id)] {
+        for selection: SidebarItem in [.allAccounts, .category(category.id), several] {
             model.sidebarSelection = selection
             model.categoryAccountFilter = [offline.id]
             XCTAssertEqual(model.categoryAccountIDs, [offline.id], "\(selection)")
@@ -111,7 +112,7 @@ final class HeaderSyncTextTests: XCTestCase {
         }
         // an order account's import does not count, also when it is chosen
         let orders = try XCTUnwrap(model.allAccounts.first { $0.kind == .order && $0.connectionId != nil && $0.connectionId != chosen.connectionId })
-        for selection: SidebarItem in [.allAccounts, .category(category.id), .uncategorized] {
+        for selection: SidebarItem in [.allAccounts, .category(category.id), several, .uncategorized] {
             model.sidebarSelection = selection
             model.categoryAccountFilter = [chosen.id, orders.id]
             XCTAssertEqual(Set(model.categoryAccountIDs), [chosen.id, orders.id], "\(selection)")

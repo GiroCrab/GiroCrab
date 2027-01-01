@@ -825,6 +825,9 @@ impl Vault {
 mod income_seed;
 #[cfg(test)]
 mod income_seed_tests;
+mod investment_seed;
+#[cfg(test)]
+mod investment_seed_tests;
 #[cfg(test)]
 mod name_tests;
 #[cfg(test)]

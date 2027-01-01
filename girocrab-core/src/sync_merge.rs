@@ -24,6 +24,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
+use crate::booking_category::clear_categories;
 use crate::dates::now_ms;
 use crate::error::{CoreError, CoreResult};
 use crate::models::ConnectorKind;
@@ -396,9 +397,9 @@ pub(crate) fn soft_delete_categories(conn: &Connection, root: i64) -> CoreResult
         [root],
     )?;
     let r = (|| -> CoreResult<()> {
-        conn.execute(
-            "UPDATE transactions SET category_id = NULL, rule_id = NULL, category_source = 'none'
-             WHERE category_id IN (SELECT id FROM doomed_categories)
+        clear_categories(
+            conn,
+            "category_id IN (SELECT id FROM doomed_categories)
                 OR rule_id IN (SELECT id FROM rules WHERE category_id IN (SELECT id FROM doomed_categories))",
             [],
         )?;
@@ -516,7 +517,13 @@ pub(crate) fn soft_delete_connection(conn: &Connection, id: i64) -> CoreResult<(
         "UPDATE bank_connections SET deleted_ms = ?1 WHERE id = ?2 AND deleted_ms IS NULL",
         params![now, id],
     )?;
-    // the bank session and tokens go with the connection
+    drop_connection_state(conn, id)
+}
+
+/// The bank session and tokens go with a deleted connection. What the app keeps
+/// outside the vault under a name from that state is listed for removal first.
+pub(crate) fn drop_connection_state(conn: &Connection, id: i64) -> CoreResult<()> {
+    crate::connectors::advanzia::list_profile_for_removal(conn, id)?;
     conn.execute(
         "UPDATE bank_connections SET state_json = '{}' WHERE id = ?1 AND state_json <> '{}'",
         [id],
@@ -652,6 +659,12 @@ pub(crate) fn new_connection_key(
     login: &str,
     bank: &str,
 ) -> CoreResult<String> {
+    // A DAB login contains only a locally chosen label, not a bank
+    // principal. Even the reserved demo label may appear on a renamed
+    // connection with real accounts. Identity must not depend on that label.
+    if connector == ConnectorKind::Dab.as_str() {
+        return Ok(Uuid::new_v4().to_string());
+    }
     let mut key = key_of_connection(connector, login, bank);
     // includes soft-deleted rows: a peer may still send their tombstones
     let mut occupied = conn.prepare_cached(

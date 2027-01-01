@@ -46,7 +46,7 @@ extension AppModel {
         // FNZ: direct login with the Zugangs-ID + PIN (PIN sheet, "PIN im
         // Tresor speichern"). The browser window with the FNZsecure approval
         // is the fallback, offered in the PIN sheet and on a missing PIN.
-        if !isDemo, [.advanzia, .airPlus, .amazonOrders, .quirion, .sharinbox, .axaShareplan, .unionInvestment, .berghausCie, .raisin, .schwaebischHall, .equatePlus, .edenred].contains(c.connector) { return true }
+        if !isDemo, [.advanzia, .airPlus, .commerzbankCards, .amazonOrders, .quirion, .sharinbox, .axaShareplan, .unionInvestment, .berghausCie, .raisin, .schwaebischHall, .equatePlus, .edenred].contains(c.connector) { return true }
         guard !isDemo, c.connector == .americanExpress || c.connector == .amazonVisa else { return false }
         return nil
     }
@@ -140,6 +140,7 @@ extension AppModel {
             }
             toast = String(localized: "\(c.displayName): \(s.transactionsImported) neue Buchungen, \(s.transactionsCategorized) kategorisiert")
                 + Self.skippedArchivedNote(s)
+            webLoginImportedInSyncRun(c, s)
             reloadAll()
             // several cards behind one login (#243): new ones wait for the choice
             checkPendingAccountSelection()
@@ -294,6 +295,7 @@ extension ConnectorKind {
         case .axaShareplan: return URL(string: "https://espace-salarie.axa-mon-epargne-entreprises.com/")
         case .unionInvestment: return URL(string: "https://anlegen.meindepot.union-investment.de/dashboard/super")
         case .airPlus: return URL(string: AirPlusScripts.origin + "/")
+        case .commerzbankCards: return CommerzbankCardsScripts.loginURL
         case .berghausCie: return URL(string: "https://my.berghauscie.de/")
         case .raisin: return URL(string: "https://www.raisin.com/de-de/login/")
         case .schwaebischHall: return SchwaebischHallScripts.loginURL
@@ -331,6 +333,8 @@ extension ConnectorKind {
         // sign-in (Keycloak) and API run on service.*; the captcha on frcapi.com is a sub-resource
         case .unionInvestment: return ["anlegen.meindepot.union-investment.de", "service.meindepot.union-investment.de"]
         case .airPlus: return ["businesstravelportal.airplus.com", "sso.service.airplus.com"]
+        // sign-in, portal pages and data interface share one host; reCAPTCHA is a sub-resource
+        case .commerzbankCards: return ["firmenkartenportal.commerzbank.com"]
         // the portal page and its GraphQL service (sign-in and data)
         case .berghausCie: return ["my.berghauscie.de", "bc-cms.herokuapp.com"]
         // the portal page (sign-in, SMS code) and its API
@@ -370,6 +374,8 @@ func portalRecord(_ name: String, belongsTo hosts: [String]) -> Bool {
 @MainActor
 @discardableResult
 func removePortalDataStore(_ id: UUID) async -> Bool {
+    // as for the passwords (`AdvanziaKeychainClient.system`): the browser data can be the user's
+    if VaultKeyManager.isThrowAwayRun { return true }
     // WebKit crashes (SIGSEGV in `removeDataStoreWithIdentifierImpl`) on a class-level
     // data store call while this process has made no data store yet, as right after an
     // unlock (#3210): make the default one first.
@@ -380,6 +386,13 @@ func removePortalDataStore(_ id: UUID) async -> Bool {
     } catch {
         return !(await WKWebsiteDataStore.allDataStoreIdentifiers).contains(id)
     }
+}
+
+/// What the clean-up of deleted logins removes outside the vault; tests pass their own.
+struct PortalCleanupTools {
+    /// nil: leave the keychain alone (unit tests never touch the user's).
+    var keychain: AdvanziaKeychainClient? = AppModel.runningUnitTests ? nil : .system
+    var removeStore: @MainActor (UUID) async -> Bool = { await removePortalDataStore($0) }
 }
 
 // MARK: - Own session per login (#3001)
@@ -399,7 +412,8 @@ extension AppModel {
     /// connection incarnation; a vault swap meanwhile returns the nonpersistent
     /// fallback without leaving a late store unqueued.
     func portalDataStore(_ c: BankConnection) async -> WKWebsiteDataStore {
-        guard let pin = pinVault() else { return .nonPersistent() }
+        // nobody would delete one made in a throw-away run (`removePortalDataStore`)
+        guard !VaultKeyManager.isThrowAwayRun, let pin = pinVault() else { return .nonPersistent() }
         let candidate = UUID().uuidString
         let claimed: String?
         do {
@@ -443,7 +457,7 @@ extension AppModel {
             store = (stored ?? nil).flatMap(UUID.init(uuidString:))
         }
         await clearPortalSession(c.connector)
-        guard let store else { return }
+        guard !VaultKeyManager.isThrowAwayRun, let store else { return }
         let data = WKWebsiteDataStore(forIdentifier: store)
         let types = WKWebsiteDataStore.allWebsiteDataTypes()
         await data.removeData(ofTypes: types, for: await data.dataRecords(ofTypes: types))
@@ -455,10 +469,35 @@ extension AppModel {
 
     private static var portalCleanupRunning = false
     private static var portalCleanupAgain = false
+    /// Saves of a password under way, and the clean-up that came up meanwhile.
+    private static var portalCleanupHolds = 0
+    private static var heldPortalCleanup: PortalCleanupTools?
+    /// The clean-up made up for after a save, for tests to wait for.
+    private(set) static var heldPortalCleanupTask: Task<Void, Never>?
+
+    /// Runs a save that may write a password, and holds the clean-up of deleted logins until it
+    /// is through. A login deleted meanwhile stays listed, so its password is still found if the
+    /// save cannot check on it any more. `save` makes sure that the login exists before it writes.
+    func holdingPortalCleanup<T>(during save: () async -> T) async -> T {
+        Self.portalCleanupHolds += 1
+        let result = await save()
+        Self.portalCleanupHolds -= 1
+        if Self.portalCleanupHolds == 0, let tools = Self.heldPortalCleanup {
+            Self.heldPortalCleanup = nil
+            // Not awaited: the save's caller still holds the vault open, and its file lock must be
+            // free if the user locks and unlocks while WebKit removes a store.
+            Self.heldPortalCleanupTask = Task { await removeDeletedPortalStores(using: tools) }
+        }
+        return result
+    }
 
     /// One run at a time: WebKit crashes when two calls remove the same store at once (#3210).
     /// A call during a run only asks it for another pass.
-    func removeDeletedPortalStores() async {
+    func removeDeletedPortalStores(using tools: PortalCleanupTools = PortalCleanupTools()) async {
+        guard Self.portalCleanupHolds == 0 else {
+            Self.heldPortalCleanup = tools
+            return
+        }
         if Self.portalCleanupRunning {
             Self.portalCleanupAgain = true
             return
@@ -467,38 +506,69 @@ extension AppModel {
         defer { Self.portalCleanupRunning = false }
         repeat {
             Self.portalCleanupAgain = false
-            await removeListedPortalStores()
+            await removeListedPortalStores(using: tools)
         } while Self.portalCleanupAgain
     }
 
-    /// Removes the stores of deleted logins and takes them off the list. A store WebKit
+    /// Removes the stores of deleted logins (and a password kept with one) and takes
+    /// them off the list. A store WebKit
     /// still uses, and identifiers listed meanwhile, stay for the next time (after a
     /// deletion and when a vault opens).
-    private func removeListedPortalStores() async {
+    private func removeListedPortalStores(using tools: PortalCleanupTools) async {
         // Read without holding the vault open across WebKit calls: the vault's file lock
         // must be free if the user locks and immediately unlocks while a store is removed.
         // `vaultRevision` binds the list and its acknowledgement to the same vault session.
         let revision = vaultRevision
-        let key = Self.removedPortalStoresKey
-        guard let listed = try? await vaultOffMain({ try $0.getSetting(key: key) }), let listed else { return }
-        var done: [String] = []
-        for id in listed.split(whereSeparator: \.isNewline).map(String.init) {
+        guard let listed = try? await vaultOffMain({ try $0.portalStoreRemovals() }) else { return }
+        var done: [PortalStoreRemoval] = []
+        for entry in listed {
             // A vault switch (lock/unlock, demo, restore) ends this pass: a store that the
             // restored vault now maps again must not be removed on the old list's orders.
             guard vaultRevision == revision else { return }
-            if let uuid = UUID(uuidString: id), !(await removePortalDataStore(uuid)) { continue }
-            done.append(id)
+            guard Self.portalCleanupHolds == 0 else {
+                Self.heldPortalCleanup = tools
+                break
+            }
+            if let uuid = UUID(uuidString: entry.storeId) {
+                // A restore or sync takes a login that is back off the list: ask right before
+                // each delete, the list read above may be old by then.
+                let stillListed: @Sendable (Vault) throws -> Bool = { v in
+                    try v.portalStoreRemovals().contains(entry)
+                }
+                // no pin here: it would hold the vault open across the WebKit call
+                guard (try? await vaultOffMain(stillListed)) == true else { continue }
+                guard vaultRevision == revision else { return }
+                let dataGone = await tools.removeStore(uuid)
+                guard vaultRevision == revision else { return }
+                // An Advanzia login keeps its password in the keychain under the same
+                // identifier; for any other login there is none to delete.
+                // Last, so that a password written meanwhile goes as well, and not while WebKit
+                // still keeps the data: until both can go, the login may come back with both.
+                // The entry leaves the list only once both are gone.
+                guard dataGone else { continue }
+                if let keychain = tools.keychain {
+                    guard let pin = pinVault() else { return }
+                    let passwordGone = try? await pin.run { v in
+                        guard try stillListed(v) else { return false }
+                        try AdvanziaLocalSecrets.delete(entry.storeId, using: keychain)
+                        return true
+                    }
+                    guard passwordGone == true else { continue }
+                }
+            }
+            done.append(entry)
         }
         guard !done.isEmpty, vaultRevision == revision, let pin = pinVault() else { return }
         // Acknowledge on the vault that supplied the list; if it was switched meanwhile the
-        // completed IDs stay listed and a later pass (already-removed stores return true) cleans them.
-        _ = try? await pin.run { [done] v in
-            try v.forgetPortalStoreRemovals(storeIds: done)
-        }
+        // completed entries stay listed and a later pass (already-removed stores return true)
+        // cleans them, as after an error. The core keeps an entry listed anew since it was read:
+        // by another deletion, or by a password written meanwhile (`keepsAdvanziaPassword`).
+        _ = try? await pin.run { [done] in try $0.acknowledgePortalStoreRemovals(removals: done) }
     }
 }
 
-/// `PortalWebSheet` in the login's own data store, once that is known (#3001).
+/// `PortalWebSheet` (or the portal's own sheet) in the login's own data store, once that is
+/// known (#3001).
 struct PortalLoginSheet: View {
     @Environment(AppModel.self) private var model
     let connection: BankConnection
@@ -506,7 +576,11 @@ struct PortalLoginSheet: View {
 
     var body: some View {
         if let store {
-            PortalWebSheet(connection: connection, dataStore: store)
+            if connection.connector == .commerzbankCards {
+                CommerzbankCardsWebSheet(connection: connection, dataStore: store)
+            } else {
+                PortalWebSheet(connection: connection, dataStore: store)
+            }
         } else {
             ProgressView()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1288,7 +1362,7 @@ final class PortalBrowser {
     /// Runs in an isolated script world; does not submit. `onlyHost` is checked there too.
     func fillLogin(user: String, password: String, onlyHost: String? = nil,
                    usernameFirst: Bool = false, requireLoginForm: Bool = false,
-                   codeEntryURL: URL? = nil) async -> Bool {
+                   codeEntryURL: URL? = nil, signInPath: String? = nil) async -> Bool {
         guard onPortal else { return false }
         let js = Self.loginFieldsJS + """
 
@@ -1344,6 +1418,15 @@ final class PortalBrowser {
           if (texts.filter(function(i) { return i.type === 'tel'; }).length === 4) return 'code-form-not-verified';
         }
         if (requireLoginForm && !loginUser) return false;
+        // Commerzbank cards: the code of the second factor is typed on the same address, one
+        // character per password field. Checked here again, the page may have changed meanwhile.
+        var signInForm = function(chosen) {
+          if (!signInPath) return true;
+          var fields = document.querySelectorAll('input[type=password]');
+          return location.pathname === signInPath && fields.length === 1 && (!chosen || fields[0] === chosen)
+            && (fields[0].maxLength < 0 || fields[0].maxLength > 6) && !/one-time-code/i.test(fields[0].autocomplete || '');
+        };
+        if (!signInForm()) return false;
         if (password && !pw && !usernameFirst) return false;
         // a username-only page (the password comes on the next one) names its
         // field e-mail — or none of it, and the field is just typed `email`.
@@ -1370,10 +1453,10 @@ final class PortalBrowser {
         // another user name is typed in: someone else signs in, write nothing and end
         // the autofill (false would retry this page on every poll)
         if (u && u.value && u.value !== user) return true;
-        if (usernameFirst && pw && !u) return false;
+        if ((usernameFirst || signInPath) && pw && !u) return false;
         if (u && !u.value) set(u, user);
         // The username events can replace the password element in a reactive form.
-        if (pw && password && (!pw.isConnected || !vis(pw) || !editable(pw))) return false;
+        if (pw && password && (!pw.isConnected || !vis(pw) || !editable(pw) || !signInForm(pw))) return false;
         // a password the user already typed stays; only its emptiness is checked
         if (pw && password && pw.value === '') set(pw, password);
         return pw ? true : (!password && !!u);
@@ -1384,7 +1467,8 @@ final class PortalBrowser {
                                                                                 "usernameFirst": usernameFirst,
                                                                                 "requireLoginForm": requireLoginForm,
                                                                                 "codeHost": codeEntryURL?.host ?? "",
-                                                                                "codePath": codeEntryURL?.path ?? ""],
+                                                                                "codePath": codeEntryURL?.path ?? "",
+                                                                                "signInPath": signInPath ?? ""],
                                                         contentWorld: .defaultClient)
         if let status = result as? String,
            ["code-filled", "code-skipped", "code-form-not-verified", "code-account-not-recognized", "code-form-changed"].contains(status) {
@@ -2691,9 +2775,11 @@ struct PortalWebSheet: View {
     /// Fills the stored user name and password into the portal's login form. True once
     /// done (filled, or the form holds another user's login), or when nothing is stored;
     /// false while the form is not there yet, the vault has not answered, or privacy
-    /// mode / a bug-report capture hides personal data.
+    /// mode / a bug-report capture hides personal data. `stillWanted` is asked again after the
+    /// vault was read: false types nothing (the window was closed, another sign-in was started).
     static func fillStoredLogin(_ connection: BankConnection, model: AppModel, browser: PortalBrowser,
-                                missingTries: Binding<Int>, requireLoginForm: Bool = false) async -> Bool {
+                                missingTries: Binding<Int>, requireLoginForm: Bool = false,
+                                stillWanted: () -> Bool = { true }) async -> Bool {
         // privacy mode or a running bug-report capture: nothing is read or typed now;
         // the poll goes on and fills once the redaction ends (a transient state must
         // not end the autofill for the session). The environment value in this
@@ -2731,7 +2817,7 @@ struct PortalWebSheet: View {
         }
         // privacy turned on while the read was pending: nothing is processed
         // or typed — the next poll decides fresh
-        guard !redactedNow() else { return false }
+        guard !redactedNow(), stillWanted() else { return false }
         // the limit counts consecutive unanswered reads: an answered vault
         // starts fresh, recoveries must not be spent on the earlier gap
         if answered { missingTries.wrappedValue = 0 }
@@ -2750,13 +2836,15 @@ struct PortalWebSheet: View {
             return false
         case let .fill(user, password):
             let onlyHost = requireLoginForm ? connection.connector.portalURL?.host
-                : (connection.connector == .airPlus ? AirPlusWebSheet.signInHost : nil)
+                : (connection.connector == .airPlus ? AirPlusWebSheet.signInHost
+                    : connection.connector == .commerzbankCards ? CommerzbankCardsScripts.loginURL.host : nil)
             let filled = await browser.fillLogin(
                 user: user, password: password,
                 onlyHost: onlyHost,
                 usernameFirst: connection.connector == .amazonVisa,
                 requireLoginForm: requireLoginForm,
-                codeEntryURL: connection.connector == .amazonVisa ? connection.connector.portalURL : nil)
+                codeEntryURL: connection.connector == .amazonVisa ? connection.connector.portalURL : nil,
+                signInPath: connection.connector == .commerzbankCards ? CommerzbankCardsScripts.loginURL.path : nil)
             if filled { AppModel.debugLog("portal: stored login autofill finished (password \(password.isEmpty ? "no" : "yes"))") }
             return filled
         }

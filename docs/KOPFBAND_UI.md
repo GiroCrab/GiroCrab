@@ -15,7 +15,7 @@ Diagramme, Filter, Umschalter, Knöpfe und Kennzahlenreihen gehören nicht ins B
 | Alle Konten, Gruppen | Saldo mit Beschriftung des Kopfbereichs | Gesamt aller Konten |
 | Konto | Saldo | Bank, IBAN, Inhaber, Notiz; bei Karten mit Limit der Verfügungsrahmen |
 | Konten-Filter | Summe der gewählten Konten, nur Hauptwährung | – |
-| Kategorie | Summe im Zeitraum | – |
+| Kategorie, mehrere Kategorien | Summe im Zeitraum | – |
 | Neue Umsätze | Anzahl | Eingänge · Ausgänge (Euro, erst wenn alle geladen sind) |
 | Ohne Kategorie | Anzahl | – |
 | Sparpläne & Investitionen | monatlich investiert | aktive Sparpläne |
@@ -28,7 +28,7 @@ Diagramme, Filter, Umschalter, Knöpfe und Kennzahlenreihen gehören nicht ins B
 | Abos & Verträge | Ausgaben im gewählten Takt (Euro) | Einnahmen |
 | Belege & Postbox | Anzahl Dokumente | – |
 
-Beträge verschiedener Währungen werden nicht summiert (#569). Weitere Währungen stehen in der Zeile unter dem Band.
+Beträge verschiedener Währungen werden nicht summiert (#569). Weitere Währungen stehen in der Zeile unter dem Band, außer neben „Monatlich investiert“.
 
 **Abrufzeit** steht überall am selben Platz: rechts, am Ende der Zusatzzeile, mit einem Punkt angehängt (`ViewBand(fetch:)`, `BandFetch`). Ist die Zeile sonst leer, steht sie dort allein. Unter das Band rückt sie nie. Auf Mac und iPad wird das Band durch sie nicht höher. Eine Uhr mit Datum und Uhrzeit nennt den letzten Abruf, bei mehreren Bankzugängen die Spanne vom ältesten bis zum neuesten. Ein Einzelabruf zählt mit. Ist der Kontofilter aktiv, zählen nur die gewählten Konten. Blendet der Privatmodus persönliche Angaben aus, fehlt die Zeit, auch im Fenster der Menüleiste. Konten ohne Bankzugang haben keine Abrufzeit. Ein Depot nennt keinen Bewertungstag; er steht unter „Datenlage …“ (Mac) und im Wertverlauf.
 
@@ -39,7 +39,7 @@ Ein Schalter gilt für alle Konten, Depots und Gruppen, ab Werk an: Mac **Ansich
 | Stelle | Folgt „Abrufzeit“ |
 | --- | --- |
 | Konten, Kreditkarten, Darlehen, Bestellkonten, Depots mit allen Reitern | ja |
-| Alle Konten, Gruppen, Banken, Kategorien | ja |
+| Alle Konten, Gruppen, Banken, Kategorien (auch mehrere zusammen) | ja |
 | Einzelnes Konto im Fenster der Menüleiste | ja |
 | Seitenleiste unten | nein: Status des ganzen Tresors |
 | Sachwerte („Bewertung vom“, „Metallkurs vom“, „Kurs vom“), „Stand“ in der Übersicht mehrerer Depots | nein: Datum des Werts, nicht des Abrufs |
@@ -52,7 +52,7 @@ Die Zusatzzeile eines Kontos bleibt auf Mac und iPad (auch in schmalen Fenstern)
 
 ## Darunter
 
-Unter dem Band folgen gegebenenfalls Sicht-Umschalter oder ergänzende Angaben, das Diagramm, die Filter und der Inhalt. Auf iPhone und iPad stehen die Sicht-Umschalter der Buchungen und des Depots wie bisher über dem Band. Die Filter bleiben beim Ausblenden des Diagramms verfügbar. Die Kennzahlenreihe der Buchungsliste gehört zum Inhalt und scrollt mit ihm.
+Unter dem Band folgen gegebenenfalls Sicht-Umschalter oder ergänzende Angaben, das Diagramm, die Filter und der Inhalt. In der Buchungsliste auf dem Mac stehen die Filter über dem Diagramm ([Gruppieren](GRUPPIEREN_UI.md)). Auf iPhone und iPad stehen die Sicht-Umschalter der Buchungen und des Depots wie bisher über dem Band. Die Filter bleiben beim Ausblenden des Diagramms verfügbar. Die Kennzahlenreihe der Buchungsliste gehört zum Inhalt und scrollt mit ihm.
 
 In Vermögen stehen die Inhaber und die Häkchen für Verbindlichkeiten und Direktbesitz in der Filterzeile. Die Zusammensetzung steht über den Filtern. Hinweise zum Stichtag und zu ausgeblendeten Immobilien folgen darunter.
 
@@ -60,7 +60,7 @@ Umfasst die Auswahl mindestens zwei Darlehen (Kontogruppe, Kontoart, Bank oder M
 
 ## Diagrammhöhe
 
-Die Standardhöhe für Verlaufs- und Kopfdiagramme beträgt bis zu 140 pt auf dem Mac, 130 pt bei regulärer Breite auf dem iPad und 92 pt bei kompakter Breite (`ChartArea`). Bei geringer Fensterhöhe verkleinert sich das Diagramm. Reicht die Höhe auch für das kleinste Diagramm (44 pt) nicht mehr, bleibt das Diagramm auf dem Mac weg, damit Band, Diagramm und Filter nie mehr als die halbe Fensterhöhe belegen (`ChartArea.fits`). In Vermögen teilen sich Band, Diagramm und Filter die obere Hälfte der verfügbaren Höhe. Die Sicht-Umschalter haben ihr eigenes Höhenbudget. Umfangreiche Legenden bleiben im begrenzten Diagrammbereich scrollbar.
+Die Standardhöhe für Verlaufs- und Kopfdiagramme beträgt bis zu 140 pt auf dem Mac, 130 pt bei regulärer Breite auf dem iPad und 92 pt bei kompakter Breite (`ChartArea`). Bei geringer Fensterhöhe verkleinert sich das Diagramm. Reicht die Höhe auch für das kleinste Diagramm (44 pt) nicht mehr, bleibt das Diagramm auf dem Mac weg, damit Band, Diagramm und Filter nie mehr als die halbe Fensterhöhe belegen (`ChartArea.fits`). In Vermögen teilen sich Band, Diagramm und Filter die obere Hälfte der verfügbaren Höhe. Die Sicht-Umschalter haben ihr eigenes Höhenbudget. Umfangreiche Legenden bleiben im begrenzten Diagrammbereich scrollbar. Die Legendenzeile von „Konsum vs. Investition“ kommt zur Diagrammhöhe dazu. Auf iPhone und iPad wachsen dieses Diagramm und das der Sparpläne eines Depots mit der Schriftgröße.
 
 Linie und Fläche tragen die Farbe des gewählten Farbstils, der Diagrammbereich liegt auf einem eigenen getönten Feld (`ChartColors`, `chartArea()`); bei „Dezent“ zurückhaltender. Kategorien in Balken und Torte behalten ihre Farben.
 

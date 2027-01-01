@@ -47,9 +47,22 @@ extension AppModel {
             let zero = Set(bookings.filter { $0.splitCount > 0 && $0.amountCents == 0 }.map(\.id))
             skippedZero = zero.count
             bookings.removeAll { zero.contains($0.id) }
-            if bookings.contains(where: { $0.splitCount > 0 }) {
-                splitCategoryRequest = SplitCategoryRequest(bookings: bookings, categoryID: categoryID,
-                                                            skippedZero: skippedZero)
+            // asked of the vault: the list may not show yet that a sync split one of them (#4049)
+            if let vault, !bookings.isEmpty {
+                let showsSplit = bookings.contains { $0.splitCount > 0 }
+                do {
+                    let replacement = try vault.categoryReplacement(transactionIds: bookings.map(\.id))
+                    // no split (any more): nothing to ask, but still to check
+                    if replacement.splitCount == 0 {
+                        if skippedZero > 0 { errorMessage = Self.zeroSplitNote }
+                        setCategory(categoryID, forBookingIDs: bookings.map(\.id), replacing: replacement, rowsChange: showsSplit)
+                        return
+                    }
+                    splitCategoryRequest = SplitCategoryRequest(bookings: bookings, categoryID: categoryID,
+                                                                skippedZero: skippedZero, replacement: replacement)
+                } catch {
+                    errorMessage = describe(error)
+                }
                 return
             }
         }
@@ -59,11 +72,11 @@ extension AppModel {
     }
 
     /// The answer to `splitCategoryRequest`: the split bookings lose their parts and get the category.
+    /// If a split changed since the question, no booking is changed (#4049).
     func confirmSplitCategory(_ request: SplitCategoryRequest) {
         splitCategoryRequest = nil
-        let split = Set(request.bookings.filter { $0.splitCount > 0 }.map(\.id))
         if request.skippedZero > 0 { errorMessage = Self.zeroSplitNote }
-        setCategory(request.categoryID, forBookingIDs: request.bookings.map(\.id), replacingSplitsOf: split)
+        setCategory(request.categoryID, forBookingIDs: request.bookings.map(\.id), replacing: request.replacement)
     }
 
     private static var zeroSplitNote: String {
@@ -71,26 +84,24 @@ extension AppModel {
     }
 
     private func setCategory(_ categoryID: Int64?, forBookingIDs bookingIDs: [Booking.ID],
-                             replacingSplitsOf split: Set<Booking.ID> = []) {
+                             replacing replacement: CategoryReplacement? = nil, rowsChange: Bool = true) {
         guard let vault, !bookingIDs.isEmpty else { return }
         do {
             try rereadingHeld {
-                for id in bookingIDs {
-                    if split.contains(id) {
-                        try vault.replaceSplitWithCategory(transactionId: id, categoryId: categoryID)
-                    } else {
-                        try vault.setTransactionCategory(transactionId: id, categoryId: categoryID)
-                    }
+                if let replacement {
+                    try vault.replaceSplitsWithCategory(targets: replacement.targets, categoryId: categoryID)
+                } else {
+                    for id in bookingIDs { try vault.setTransactionCategory(transactionId: id, categoryId: categoryID) }
                 }
             }
         } catch {
             // Partly written: show the database state as before (synchronous).
             errorMessage = describe(error)
             reloadAfterCategoryChange()
-            if !split.isEmpty { reloadLoans() }
+            if replacement != nil { reloadLoans() }
             return
         }
-        if split.isEmpty {
+        if replacement == nil || !rowsChange {
             showCategory(categoryID, on: Set(bookingIDs))
         } else {
             // the parts are gone: the rows need the real data, and any part loan links went too (#2345)
@@ -140,6 +151,8 @@ extension AppModel {
             heldTouched = true
         }
         if heldTouched { heldBookings = held }
+        // „Neue Umsätze“ hides a checked booking at once
+        if touched, isMultiSelection { pruneMultiSelection() }
     }
 
     func confirmAdvanziaDelayedHold(postingID: Int64, holdID: Int64, revision: Int) async -> Bool {
@@ -171,9 +184,9 @@ extension AppModel {
     ///   (`listGeneration`; that load already reads the new category),
     /// - KPIs, published unless another load brought newer ones meanwhile (`selectionFlowVersion`: a switch
     ///   to another category) or the accounts / period changed (that load brings them),
-    /// - category totals, published if what they count is unchanged,
+    /// - category totals, published unless newer ones arrived meanwhile (`categorySumsVersion`) or what they count changed,
     /// - the category chart, published unless newer ones or another view's arrived meanwhile (`categoryChartVersion`),
-    /// - the account counters ("ohne Kategorie"), published always.
+    /// - balances and account counters ("ohne Kategorie"), read again if others arrived meanwhile (`accountGroupsVersion`).
     /// Quick successive assignments only publish the last result.
     private func refreshAfterEdit() {
         // The refresh of an earlier edit may have read the sums before this one.
@@ -186,6 +199,7 @@ extension AppModel {
         guard let vault else { return }
         let generation = listGeneration
         let flowVersion = selectionFlowVersion
+        let (sumsVersion, groupsVersion) = (categorySumsVersion, accountGroupsVersion)
         let (chart, chartVersion) = (categoryHistoryRequest, categoryChartVersion)
         let filter = listFilter
         let held = heldReadRequest
@@ -246,24 +260,33 @@ extension AppModel {
                 }
                 // a view opened meanwhile has published its own chart or emptied the old one: the version tells
                 // (with nothing to empty it stays the same; then this chart is stored, but only category views show one)
-                if chart != nil, self.categoryChartVersion == chartVersion {
+                if let chart, self.categoryChartVersion == chartVersion {
                     self.categoryHistory = r.history
+                    self.categoryHistoryCurrency = self.sumCurrency(forAccounts: chart.accounts)
                     self.categoryOtherCurrencies = r.otherCurrencies
                 }
                 // the sums follow their own request: a changed one (the switch, a pin) loads them again by itself (#1469)
                 if nowFrom == from, nowTo == to, nowSums == sums {
-                    self.publish(r.categories)
-                    let currentCountFilter = self.uncategorizedCountFilter(nowSums)
-                    if currentCountFilter.accountIds == uncategorizedQuery.accountIds,
-                       currentCountFilter.excludeArchivedAccounts == uncategorizedQuery.excludeArchivedAccounts {
-                        self.uncategorizedFilteredCount = r.uncategorized
+                    // a booking added or deleted meanwhile has loaded all of these itself
+                    if self.categorySumsVersion == sumsVersion {
+                        self.publish(r.categories)
+                        let currentCountFilter = self.uncategorizedCountFilter(nowSums)
+                        if currentCountFilter.accountIds == uncategorizedQuery.accountIds,
+                           currentCountFilter.excludeArchivedAccounts == uncategorizedQuery.excludeArchivedAccounts {
+                            self.uncategorizedFilteredCount = r.uncategorized
+                        }
+                        if self.uncategorizedPillFilter == pillQuery { self.uncategorizedPillCounted = r.pill }
+                        self.categoryTree = Self.buildTree(r.categories.rows)
                     }
-                    if self.uncategorizedPillFilter == pillQuery { self.uncategorizedPillCounted = r.pill }
-                    self.categoryTree = Self.buildTree(r.categories.rows)
                     // the edit may have put a booking of the filter into another category
                     self.loadScopeCategories()
                 }
-                self.applyAccountGroups(r.groups, r.userGroups)
+                if self.accountGroupsVersion == groupsVersion {
+                    self.applyAccountGroups(r.groups, r.userGroups)
+                } else {
+                    self.reloadAccounts() // whoever loaded them may have read before this edit
+                }
+                self.dropVanishedCategories()
             } catch {
                 guard !Task.isCancelled, !(error is CancellationError), let self else { return }
                 self.errorMessage = describe(error)
@@ -453,15 +476,15 @@ extension AppModel {
         patchLoadedRows([booking.id]) { $0.note = stored }
     }
 
-    /// False when the category could not be created (`errorMessage` says why).
+    /// The new category's id, nil when it could not be created (`errorMessage` says why).
     @discardableResult
     func createCategory(name: String, parent: Int64?, symbol: String, color: String,
-                        assigning bookings: [Booking] = []) -> Bool {
-        guard let vault else { return false }
-        var created = false
+                        assigning bookings: [Booking] = []) -> Int64? {
+        guard let vault else { return nil }
+        var created: Int64?
         runCore {
             let id = try vault.createCategory(name: name, parentId: parent, sfSymbol: symbol, colorHex: color)
-            created = true
+            created = id
             reloadCategories()
             // through the question for split bookings (#1662): the loaded row where there is one,
             // else the menu's copy (a row the list dropped meanwhile still knows its parts)
@@ -632,8 +655,13 @@ extension AppModel {
 
     func deleteCategory(_ id: Int64) {
         guard let vault else { return }
-        runCore { try vault.deleteCategory(id: id) }
-        if sidebarSelection == .category(id) { sidebarSelection = .allAccounts }
+        runCore {
+            try vault.deleteCategory(id: id)
+            // Its subcategories went with it. Not left to the reload: when reading fails, that keeps the old tree,
+            // and the figures of the category would stand under the new title.
+            let left = Set(categoryMoveTargets(for: id).map(\.id))
+            if !left.isSuperset(of: sidebarSelection?.categoryIDs ?? []) { showAllAccountsBeforeReload() }
+        }
         reloadAll()
     }
 
@@ -664,6 +692,9 @@ extension AppModel {
     /// The rule editor on `draft` (nil: the rule list).
     func openRuleEditor(draft: Rule?) {
         ruleDraft = draft
+        // iOS: the rules cannot present over the detail sheet they were opened from; the selection
+        // stays. (macOS has no detail sheet, so no effect there.)
+        showBookingSheet = false
         showRuleEditor = true
         #if os(macOS)
         ruleEditorRequest &+= 1
@@ -691,6 +722,11 @@ extension AppModel {
         guard isCurrent(pin) else { return nil }
         reloadAll()
         return result
+    }
+
+    /// A save goes on after the editor was closed: its error then shows in the main view.
+    func ruleSaveFailed(_ title: String, _ message: String) {
+        if showRuleEditor { ruleSaveError = (title, message) } else { showError(title, message) }
     }
 
     func deleteRule(_ id: Int64) {

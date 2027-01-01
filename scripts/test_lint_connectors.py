@@ -53,6 +53,16 @@ fn make_connector_for(kind: ConnectorKind) -> Box<dyn Connector> {{
         # Satisfy the separate Core/FFI and UI wiring check.
         self.write("girocrab-core/src/wiring.rs", f"// catalog {module}\n")
         self.write("GiroCrabApp/Sources/Wiring.swift", f"// catalog {module}\n")
+        # Satisfy the portal sheet check: one sheet that reports its import.
+        self.write("GiroCrabApp/Sources/GiroCrabUI/WebLogin.swift", """
+struct WebLoginContent: View {
+    var body: some View { SampleSheet(connection: c) }
+}
+
+struct SampleSheet: View {
+    func done() { webLoginImportedInSyncRun() }
+}
+""")
         return subprocess.run(
             ["bash", SCRIPTS / "lint-connectors.sh"], cwd=self.root, capture_output=True, text=True,
         )
