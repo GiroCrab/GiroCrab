@@ -211,12 +211,15 @@ pub(super) fn overview_entry(s: &syntax::Segment) -> Option<OverviewEntry> {
 }
 
 /// `year/number` of a HIEKA statement (from v5 on).
-fn statement_key(s: &syntax::Segment) -> Option<String> {
+fn statement_number(s: &syntax::Segment) -> Option<(u32, u32)> {
     if s.version() < 5 {
         return None;
     }
-    let (year, number): (u32, u32) = (s.get(4, 0).parse().ok()?, s.get(5, 0).parse().ok()?);
-    Some(format!("{year}/{number}"))
+    Some((s.get(4, 0).parse().ok()?, s.get(5, 0).parse().ok()?))
+}
+
+fn statement_key(s: &syntax::Segment) -> Option<String> {
+    statement_number(s).map(|(year, number)| format!("{year}/{number}"))
 }
 
 fn older_incomplete() -> String {
@@ -709,7 +712,12 @@ impl FinTsConnector {
                 // no period: the statement's own number keeps two of them apart
                 period = statement_key(s).unwrap_or(period);
             }
-            (period.clone(), period, fints_date(to).unwrap_or_else(today))
+            // the number tells apart what the bank made for the same period (#2378)
+            let named = match statement_number(s) {
+                Some((year, number)) if !to.is_empty() => format!("{number}/{year} ({period})"),
+                _ => period.clone(),
+            };
+            (named, period, fints_date(to).unwrap_or_else(today))
         };
         for el in &s.elements {
             for val in el {

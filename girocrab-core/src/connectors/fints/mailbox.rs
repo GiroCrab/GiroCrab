@@ -228,6 +228,49 @@ pub(crate) fn stored_already(
     )?)
 }
 
+/// The `source_url` to store an HKEKA document under. The one the connector gives names only
+/// account and period, which a statement, a closing of accounts and a notice of the same day
+/// share (Sparda-Bank, #2378): another document already stored there gets its content added.
+/// The same document comes back with the one it is stored under, so it is not stored twice;
+/// equal length counts as the same, as a bank may create the PDF anew with each fetch.
+pub(crate) fn statement_source(
+    db: &rusqlite::Connection,
+    source: &str,
+    bytes: &[u8],
+) -> CoreResult<String> {
+    if !source.starts_with(super::statements::HKEKA_PREFIX) || bytes.is_empty() {
+        return Ok(source.into());
+    }
+    let hash = crate::documents::sync::content_sha256(bytes);
+    let stored: Vec<(String, bool)> = db
+        .prepare(
+            "SELECT source_url, length(pdf_bytes) = ?2 OR content_sha256 IS ?3
+               FROM booking_documents
+              WHERE source_url = ?1 OR (source_url > ?1 || ':' AND source_url < ?1 || ';')",
+        )?
+        .query_map(rusqlite::params![source, bytes.len() as i64, hash], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    if let Some((same, _)) = stored.iter().find(|(_, same)| *same) {
+        return Ok(same.clone());
+    }
+    let taken = stored.iter().any(|(s, _)| s == source);
+    Ok(if taken {
+        format!("{source}:{}", &hash[..16])
+    } else {
+        source.into()
+    })
+}
+
+/// Whether `stored` is `source` itself or a further document of its period
+/// ([`statement_source`]).
+fn of_source(stored: &str, source: &str) -> bool {
+    stored
+        .strip_prefix(source)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
+}
+
 /// Whether a login remembers having fetched this document: from the mailbox, or a statement
 /// fetched by its number (HKEKA).
 pub(crate) fn remembered(source: &str) -> bool {
@@ -255,7 +298,7 @@ pub(crate) fn forget(db: &rusqlite::Connection, sources: &[String]) -> CoreResul
         });
         for statements in st.statement_sources.values_mut() {
             statements.retain(|_, of| {
-                let keep = !of.iter().any(|s| sources.contains(s));
+                let keep = !of.iter().any(|s| sources.iter().any(|d| of_source(d, s)));
                 changed |= !keep;
                 keep
             });

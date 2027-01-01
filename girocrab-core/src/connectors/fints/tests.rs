@@ -6385,6 +6385,71 @@ async fn a_refusal_after_a_tan_ends_the_fetch_by_number() {
     );
 }
 
+/// Sparda-Bank (#2378): two closings of accounts and the statement carry the same period, the
+/// closings also the same number. All three are kept, and none is stored twice.
+#[tokio::test]
+async fn documents_of_the_same_period_are_all_kept() {
+    const THREE: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'HIEKA:3:5:3+3+20261231:20261231++2026+90001+@9@%PDF-1.7a'HIEKA:4:5:3+3+20261231:20261231++2026+90001+@10@%PDF-1.7bb'HIEKA:5:5:3+3+20261231:20261231++2026+12+@11@%PDF-1.7ccc'";
+    const KAU_12: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'HIKAU:4:2:3+12+0+J+2026+20261231'HIKAU:5:2:3+90001+0+N+2026+20261231'";
+    const EKA_12: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'HIEKA:3:5:3+3+20261231:20261231++2026+12+@11@%PDF-1.7ccc'";
+    let dir = crate::test_support::TempDir::new("girocrab-eka-period");
+    let path = dir.join("v.db").to_string_lossy().to_string();
+    let v = crate::vault::Vault::open(path, vec![7u8; 32]).unwrap();
+    let conn = v
+        .add_fints_connection(
+            "50010517".into(),
+            "https://bank.example/fints".into(),
+            "Musterbank".into(),
+            "kennung".into(),
+            String::new(),
+        )
+        .unwrap();
+    let titles = || -> Vec<String> {
+        let db = v.db().unwrap();
+        let mut st = db
+            .prepare("SELECT title FROM booking_documents ORDER BY title")
+            .unwrap();
+        let rows = st.query_map([], |r| r.get(0)).unwrap();
+        rows.collect::<Result<_, _>>().unwrap()
+    };
+    let all = [
+        "Kontoauszug 12/2026 (20261231–20261231)",
+        "Kontoauszug 90001/2026 (20261231–20261231)",
+        "Kontoauszug 90001/2026 (20261231–20261231)",
+    ];
+    // the second round fetches everything again, as after an update: nothing is added
+    for imported in [3, 0] {
+        let (url, _seen) = mock_bank(vec![THREE, KAU_12, EKA_12]);
+        let mut c = statements_connector(&url, STATEMENTS_STATE, &["HKSAL", "HKEKA", "HKKAU"]);
+        let r = c.fetch(&statements_ctx()).await.unwrap();
+        assert_eq!(r.documents.len(), 4, "the statement also comes by number");
+        let s = crate::connectors::store_fetch(&v, crate::ConnectorKind::FinTsGeneric, conn, r)
+            .unwrap();
+        assert_eq!(s.documents_imported, imported);
+        assert_eq!(titles(), all);
+    }
+
+    // stored under the period with its content added, a deleted one is forgotten all the same
+    let (id, source): (i64, String) = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT id, source_url FROM booking_documents WHERE title LIKE '%12/2026 %'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert!(source.starts_with(&format!("fints:hkeka:{IBAN_A}:20261231–20261231:")));
+    let state = || -> String {
+        let db = v.db().unwrap();
+        db.query_row("SELECT state_json FROM bank_connections", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert!(state().contains("2026/12"));
+    v.delete_document(id).unwrap();
+    assert!(!state().contains("2026/12"));
+}
+
 /// #3020: a deleted statement comes again with the next fetch, the others do not.
 #[tokio::test]
 async fn a_deleted_statement_is_fetched_by_number_again() {

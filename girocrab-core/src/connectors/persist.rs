@@ -2970,6 +2970,7 @@ fn store_fetch_inner(
                     params![booking_id, d.source_url, connection_id],
                 )?;
             }
+            let source_url = fints::mailbox::statement_source(&tx, &d.source_url, &d.bytes)?;
             let stored_already = match acc_id {
                 Some(id) => fints::mailbox::stored_already(&tx, id, &d.source_url, &d.bytes)?,
                 None => false,
@@ -2988,7 +2989,7 @@ fn store_fetch_inner(
                     &d.mime_type,
                     &d.file_name,
                     &d.bytes,
-                    &d.source_url,
+                    &source_url,
                     &d.date,
                     &d.delivered,
                 )
@@ -3028,7 +3029,7 @@ fn store_fetch_inner(
                     let assigned: Option<i64> = tx
                         .query_row(
                             ASSIGN_DOCUMENT_ACCOUNT_SQL,
-                            params![acc_id, d.source_url],
+                            params![acc_id, source_url],
                             |row| row.get(0),
                         )
                         .optional()?;
