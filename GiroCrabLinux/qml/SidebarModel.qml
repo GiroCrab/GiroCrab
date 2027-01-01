@@ -28,6 +28,27 @@ QtObject {
     property bool documentsCollapsed: String(store.value("documentsCollapsed", false)) === "true"
     onDocumentsCollapsedChanged: store.setValue("documentsCollapsed", documentsCollapsed)
 
+    // MARK: SidebarParts.swift (#3933): parts of the sidebar the user can hide; the accounts always stay
+    /// In the order of the sidebar. "accountTools": the buttons beside „Konten“, the view picker and the search field.
+    readonly property var parts: ["newBookings", "wealth", "accountTools", "payments", "documents", "categories"]
+    /// { part: true }; unknown stored names are ignored.
+    property var hiddenParts: knownParts(store.loadSet("hiddenParts"))
+    function knownParts(stored) {
+        const out = {}
+        for (const p of parts) if (stored[p] === true) out[p] = true
+        return out
+    }
+    function shows(part) { return hiddenParts[part] !== true }
+    /// Changes only the sidebar: the selection and the filters stay, also when their row is hidden.
+    function setShown(part, shown) {
+        const next = knownParts(hiddenParts)
+        if (shown) delete next[part]; else next[part] = true
+        hiddenParts = knownParts(next)
+        store.setValue("hiddenParts", JSON.stringify(Object.keys(hiddenParts).sort()))
+        // without its field a search would keep accounts out of the list unseen
+        if (!shows("accountTools")) AppModel.sidebarAccountSearch = ""
+    }
+
     // MARK: SidebarDensity.swift (#884): layout of the account rows, `sidebarDensity` like the Mac's
     // UserDefaults key (GiroCrab.conf, never in the vault)
     readonly property Settings prefs: Settings { property string sidebarDensity: "spacious" }
