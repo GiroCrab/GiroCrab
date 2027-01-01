@@ -263,6 +263,21 @@ pub(crate) fn statement_source(
     })
 }
 
+/// Whether the vault has `doc`: under its source or a further one of its period, with its content
+/// or, as [`statement_source`] counts it, its length.
+pub(super) fn statement_stored(
+    db: &rusqlite::Connection,
+    doc: &super::StatementDoc,
+) -> CoreResult<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM booking_documents
+           WHERE (source_url = ?1 OR (source_url > ?1 || ':' AND source_url < ?1 || ';'))
+             AND (content_sha256 IS ?2 OR length(pdf_bytes) = ?3))",
+        rusqlite::params![doc.source, doc.sha256, doc.len as i64],
+        |r| r.get(0),
+    )?)
+}
+
 /// Whether `stored` is `source` itself or a further document of its period
 /// ([`statement_source`]).
 fn of_source(stored: &str, source: &str) -> bool {
@@ -298,7 +313,9 @@ pub(crate) fn forget(db: &rusqlite::Connection, sources: &[String]) -> CoreResul
         });
         for statements in st.statement_sources.values_mut() {
             statements.retain(|_, of| {
-                let keep = !of.iter().any(|s| sources.iter().any(|d| of_source(d, s)));
+                let keep = !of
+                    .iter()
+                    .any(|s| sources.iter().any(|d| of_source(d, &s.source)));
                 changed |= !keep;
                 keep
             });

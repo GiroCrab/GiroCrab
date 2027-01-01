@@ -823,13 +823,16 @@ impl FinTsConnector {
                 .await;
             let err = match got {
                 Ok(true) => {
-                    let sources = out.documents[before..].iter();
-                    let sources = sources.map(|d| d.source_url.clone()).collect();
+                    let docs = out.documents[before..].iter().map(|d| super::StatementDoc {
+                        source: d.source_url.clone(),
+                        sha256: crate::documents::sync::content_sha256(&d.bytes),
+                        len: d.bytes.len() as u64,
+                    });
                     self.st
                         .statement_sources
                         .entry(label.to_string())
                         .or_default()
-                        .insert(e.key(), sources);
+                        .insert(e.key(), docs.collect());
                     continue;
                 }
                 // no PDF, or pages left after the page limit: asked for again next time

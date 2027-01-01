@@ -222,6 +222,16 @@ pub(crate) fn keep_listed_of_stored(
     Ok(())
 }
 
+/// A document of a statement fetched by number. The vault may keep it under `source` with the
+/// hash of its content added ([`mailbox::statement_source`]), so the content tells it apart from
+/// another document of the same period.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct StatementDoc {
+    source: String,
+    sha256: String,
+    len: u64,
+}
+
 /// `state` is being stored: a statement fetched by number stays remembered only while all of its
 /// documents are in the vault. One deleted while the fetch ran was forgotten in the stored state
 /// only, and the fetch's copy must not bring it back (#3020). Also for the state of a failed fetch.
@@ -236,13 +246,13 @@ pub(crate) fn keep_statements_in_vault(
     for known in st.statement_sources.values_mut() {
         let before = known.len();
         let mut kept = std::collections::BTreeMap::new();
-        for (key, sources) in std::mem::take(known) {
+        for (key, docs) in std::mem::take(known) {
             let mut stored = true;
-            for source in &sources {
-                stored &= crate::documents::source_known(db, source)?;
+            for doc in &docs {
+                stored &= mailbox::statement_stored(db, doc)?;
             }
             if stored {
-                kept.insert(key, sources);
+                kept.insert(key, docs);
             }
         }
         changed |= kept.len() != before;
@@ -305,11 +315,10 @@ struct FinTsState {
     /// HIEKAS: a single statement can be requested by its number (and year).
     #[serde(default)]
     eka_by_number: bool,
-    /// Account label -> statements (`year/number`) already fetched with the `source_url` of
-    /// their documents, so the explicit fetch asks the bank for each one only once. Saved
+    /// Account label -> statements (`year/number`) already fetched with their documents, so the explicit fetch asks the bank for each one only once. Saved
     /// together with the PDFs; deleting one of them forgets the statement (#3020).
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    statement_sources: HashMap<String, std::collections::BTreeMap<String, Vec<String>>>,
+    statement_sources: HashMap<String, std::collections::BTreeMap<String, Vec<StatementDoc>>>,
     /// The bank accepted the TAN medium only as `SO:<name>` (BestSign security
     /// object); the user enters the plain device name.
     #[serde(default)]

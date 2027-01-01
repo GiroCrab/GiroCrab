@@ -6637,6 +6637,118 @@ async fn a_statement_deleted_during_a_fetch_stays_forgotten() {
     assert!(stored.contains("2026/9"), "{stored}");
 }
 
+/// Two statements of the same period (#2378): the second one is stored with its content hash added
+/// to the source. Each number stays remembered only while its own document is in the vault.
+mod same_period {
+    use super::*;
+
+    const KAU_2: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'HIKAU:4:2:3+12+0+J+2026+20261231'HIKAU:5:2:3+11+0+J+2026+20261231'";
+    const EKA_12: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'HIEKA:3:5:3+3+20261231:20261231++2026+12+@9@%PDF-1.7a'";
+    const EKA_11: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'HIEKA:3:5:3+3+20261231:20261231++2026+11+@10@%PDF-1.7bb'";
+
+    struct Vaulted {
+        v: std::sync::Arc<crate::vault::Vault>,
+        conn: i64,
+        _dir: crate::test_support::TempDir,
+    }
+
+    fn vault() -> Vaulted {
+        let dir = crate::test_support::TempDir::new("girocrab-eka-same-period");
+        let path = dir.join("v.db").to_string_lossy().to_string();
+        let v = crate::vault::Vault::open(path, vec![7u8; 32]).unwrap();
+        let conn = v
+            .add_fints_connection(
+                "50010517".into(),
+                "https://bank.example/fints".into(),
+                "Musterbank".into(),
+                "kennung".into(),
+                String::new(),
+            )
+            .unwrap();
+        Vaulted { v, conn, _dir: dir }
+    }
+
+    impl Vaulted {
+        fn store(&self, r: crate::connectors::FetchResult) {
+            crate::connectors::store_fetch(
+                &self.v,
+                crate::ConnectorKind::FinTsGeneric,
+                self.conn,
+                r,
+            )
+            .unwrap();
+        }
+        fn state(&self) -> String {
+            let db = self.v.db().unwrap();
+            db.query_row("SELECT state_json FROM bank_connections", [], |r| r.get(0))
+                .unwrap()
+        }
+        /// Deletes the document stored with the hash added to its source.
+        fn delete_suffixed(&self) {
+            let id: i64 = self
+                .v
+                .db()
+                .unwrap()
+                .query_row(
+                    "SELECT id FROM booking_documents WHERE source_url LIKE '%20261231:%'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            self.v.delete_document(id).unwrap();
+        }
+    }
+
+    async fn fetch(
+        replies: Vec<&'static str>,
+        state: &str,
+    ) -> (FinTsConnector, crate::connectors::FetchResult) {
+        let (url, _seen) = mock_bank(replies);
+        let mut c = statements_connector(&url, state, &["HKSAL", "HKEKA", "HKKAU"]);
+        let r = c.fetch(&statements_ctx()).await.unwrap();
+        (c, r)
+    }
+
+    fn remembered(state: &str) -> Vec<String> {
+        let st: FinTsState = serde_json::from_str(state).unwrap();
+        let known = st.statement_sources.get(IBAN_A);
+        known.into_iter().flat_map(|k| k.keys().cloned()).collect()
+    }
+
+    #[tokio::test]
+    async fn the_deleted_one_is_forgotten_after_a_fetch_and_after_a_failed_one() {
+        let x = vault();
+        let (_, r) = fetch(vec![EKA_NONE, KAU_2, EKA_12, EKA_11], STATEMENTS_STATE).await;
+        x.store(r);
+        assert_eq!(remembered(&x.state()), ["2026/11", "2026/12"]);
+
+        // the next fetch starts from that state; the suffixed document goes while it runs
+        let start = x.state();
+        let (_, r) = fetch(vec![EKA_NONE, KAU_2], &start).await;
+        x.delete_suffixed();
+        x.store(r);
+        assert_eq!(remembered(&x.state()), ["2026/12"]);
+
+        // a failed fetch writes back the remembered statements it started with
+        // (`state_after_failed_fetch`): they are checked the same way
+        let mut failed = crate::secret::SecretJson::from_text(start);
+        let db = x.v.db().unwrap();
+        keep_statements_in_vault(&db, &mut failed).unwrap();
+        let failed: serde_json::Value = failed.decode().unwrap();
+        assert_eq!(remembered(&failed.to_string()), ["2026/12"]);
+    }
+
+    #[tokio::test]
+    async fn one_not_stored_is_not_remembered() {
+        let x = vault();
+        let (_, mut r) = fetch(vec![EKA_NONE, KAU_2, EKA_12, EKA_11], STATEMENTS_STATE).await;
+        // dropped before it was stored, e.g. documents switched off meanwhile
+        r.documents.retain(|d| d.bytes != b"%PDF-1.7bb");
+        x.store(r);
+        assert_eq!(remembered(&x.state()), ["2026/12"]);
+    }
+}
+
 #[tokio::test]
 async fn the_overview_is_asked_for_only_where_it_can_be_used() {
     let no_number =
