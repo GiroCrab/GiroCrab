@@ -6608,7 +6608,8 @@ class AppViewModel(
         viewModelScope.launch {
             // Persist the release first and under the write lock, so a later uncertain lock for
             // the same account cannot be overwritten by an older, unawaited clear (#4098 review).
-            val persisted = vault != null && updatePersistedUncertain(vault, accountId, add = false)
+            val persisted = vault != null &&
+                updatePersistedUncertain(vault, accountId, add = false, expectedGeneration = lockGeneration)
             if (!persisted) {
                 synchronized(recipientLock) {
                     if (!cleared && ownVault === vault && _state.value.vaultState == VaultState.Own &&
@@ -6657,10 +6658,15 @@ class AppViewModel(
         vault: OwnVault,
         accountId: String,
         add: Boolean,
+        expectedGeneration: Int? = null,
     ): Boolean = try {
         writeLock.withLock {
             if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) {
                 false
+            } else if (expectedGeneration != null && uncertainLockGeneration(accountId) != expectedGeneration) {
+                // A newer uncertainty lock for this account arrived before this acknowledgement
+                // obtained the write lock. Do not clear it; the stale caller returns below.
+                true
             } else withContext(ioDispatcher) {
                 val stored = vault.getSetting(COLLECTION_UNCERTAIN_KEY).orEmpty()
                 val ids = stored.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toMutableSet()
