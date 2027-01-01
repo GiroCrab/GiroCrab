@@ -2474,7 +2474,12 @@ QtObject {
                                             merchantRecognitionEnabled = core("merchant_recognition_enabled") }) }
     property string fintsProductIDSource: ""
     function settingEntry(key) { return settings.find(e => e.key === key) || null }
-    function saveSetting(key, value) { run(() => core("set_setting", { key: key, value: value })); reloadSettings() }
+    /// False when the vault did not take it (`errorMessage` says why).
+    function saveSetting(key, value) {
+        const stored = run(() => { core("set_setting", { key: key, value: value }); return true }) === true
+        reloadSettings()
+        return stored
+    }
     /// Erstattungen mit der Ursprungsbuchung verrechnen (#714, refunds/offsets.rs): off by default.
     property bool netRefundsInStats: false
     function setNetRefundsInStats(on) {
@@ -2595,12 +2600,13 @@ QtObject {
     /// login with anyway.
     property var newLoginHistory: null
     /// Adds a login at any FinTS 3.0 bank once the banking policy is fresh and allows it.
-    function addFinTsConnection(name, blz, url, login, tanMedium) {
+    /// `customerID`: only for banks that issue one besides the user ID (#3859).
+    function addFinTsConnection(name, blz, url, login, tanMedium, customerID) {
         // taken now: adding may wait for the policy, after the assistant closed
         const history = newLoginHistory
         withFreshBankingPolicy(() => {
             if (!isMagicDemoLogin(login) && !bankingAllowsAdding(bankingGateForKey("fints:" + (blz || "").trim()))) return
-            addFinTsConnectionChecked(name, blz, url, login, tanMedium, history)
+            addFinTsConnectionChecked(name, blz, url, login, tanMedium, customerID, history)
         })
     }
     function addConnection(kind, login) {
@@ -2617,9 +2623,15 @@ QtObject {
             addEnableBankingConnectionChecked(aspsp, country, name, label, history)
         })
     }
-    function addFinTsConnectionChecked(name, blz, url, login, tanMedium, history) {
+    function addFinTsConnectionChecked(name, blz, url, login, tanMedium, customerID, history) {
         if (demoActive && hasOwnVault) useVault(false)
         const id = run(() => core("add_fints_connection", { blz: blz, url: url, display_name: name, login_name: login, tan_medium: tanMedium || "" }))
+        if (id !== undefined && (customerID || "").trim() !== ""
+            && !setFinTsCustomerID({ id: id, connector: "FinTsGeneric", bank_code: blz.trim() }, login, customerID)) {
+            // not stored (the error is shown): no login without it, the bank could lock the access
+            reloadAccounts()
+            return
+        }
         afterAddWithHistory(id, history)
     }
     function addConnectionChecked(kind, login, history) {
@@ -2693,7 +2705,25 @@ QtObject {
         run(() => core("switch_comdirect_access", { connection_id: id })); reloadAll()
         return true
     }
-    function updateConnection(id, name, login) { run(() => core("update_bank_connection", { connection_id: id, display_name: name, login_name: login })); reloadAccounts() }
+    /// False when the vault did not take it (the error is shown).
+    function updateConnection(id, name, login) {
+        const ok = run(() => { core("update_bank_connection", { connection_id: id, display_name: name, login_name: login }); return true }) === true
+        reloadAccounts()
+        return ok
+    }
+    /// Whether the login still exists: a changed login name can merge it into an older one.
+    /// Null when the list could not be read: that says nothing about the login.
+    function connectionExists(id) {
+        const list = coreOrNull("list_bank_connections")
+        return list === null ? null : list.some(c => c.id === id)
+    }
+    /// Kunden-ID of a FinTS login (#3859). `login` as just saved: the login may have been merged into an
+    /// older one, which then gets it (dispatch.rs). False when it was not stored (the error is shown).
+    function setFinTsCustomerID(c, login, customerID) {
+        return run(() => { core("set_fints_customer_id", { connection_id: c.id, login: login, connector: c.connector,
+                                                           bank_code: c.bank_code, customer_id: customerID }); return true }) === true
+    }
+    function finTsCustomerID(id) { return revealSetting("fints.customer_id." + id) }
     /// False when the vault did not take it (`errorMessage` says why).
     function setConnectionPin(id, pin) { return run(() => { core("set_connection_pin", { connection_id: id, pin: pin }); return true }) === true }
     /// Enable Banking application of one login (#824): its own, else the default one.

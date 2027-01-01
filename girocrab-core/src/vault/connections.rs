@@ -3,6 +3,7 @@
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::booking_category::{Assignment, Stamp, Stored, take_manual_category, write_category};
 use crate::connectors::trade_republic::normalize_phone;
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::{tr, trf};
@@ -178,12 +179,13 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
     }
     for (k, o, same_amount) in pairs {
         crate::sync_merge::fold_booking_edits(conn, k, o)?;
+        let kept = Stored::read(conn, k)?;
+        if kept.ms == 0 && kept.assignment == Assignment::None {
+            let other = Stored::read(conn, o)?;
+            write_category(conn, k, other.assignment, Stamp::Keep)?;
+        }
         conn.execute(
-            "UPDATE transactions AS k SET
-                category_id = CASE WHEN k.category_ms=0 THEN COALESCE(k.category_id,o.category_id) ELSE k.category_id END,
-                category_source = CASE WHEN k.category_ms=0 AND k.category_id IS NULL AND o.category_id IS NOT NULL THEN o.category_source ELSE k.category_source END,
-                rule_id = CASE WHEN k.category_ms=0 AND k.category_id IS NULL AND o.category_id IS NOT NULL THEN o.rule_id ELSE k.rule_id END,
-                salary_flag = COALESCE(k.salary_flag,o.salary_flag)
+            "UPDATE transactions AS k SET salary_flag = COALESCE(k.salary_flag,o.salary_flag)
              FROM transactions AS o WHERE k.id=?1 AND o.id=?2",
             params![k, o],
         )?;
@@ -604,6 +606,11 @@ fn deduplicate_inner(conn: &Connection, mut renamed: Option<i64>) -> CoreResult<
         let Some(kind) = ConnectorKind::from_str(&kind_s) else {
             continue;
         };
+        // A DAB access label can coincide with another independent access
+        // after vault sync. Never fold those rows using this display label.
+        if kind == ConnectorKind::Dab {
+            continue;
+        }
         let norm = normalize_login(kind, &login);
         if norm.is_empty() {
             continue;
@@ -687,7 +694,9 @@ impl Vault {
         let baseline = crate::sync_merge::key_of_connection(&kind, &old_login, &bank_code);
         let kind = ConnectorKind::from_str(&kind).ok_or_else(|| CoreError::invalid(kind))?;
         let login = normalize_login(kind, &login_name);
-        if kind == ConnectorKind::Dab {
+        // Synced independent DAB accesses may already share a label. Reject
+        // new collisions, but allow edits that preserve the normalized label.
+        if kind == ConnectorKind::Dab && login.to_lowercase() != old_login.trim().to_lowercase() {
             crate::connectors::dab::check_access_label(&tx, &login, Some(connection_id))?;
         }
         let generic = crate::connectors::descriptor(kind).name;
@@ -1095,9 +1104,7 @@ impl Vault {
         for (stale, live, deleted) in stale_bookings {
             if !deleted {
                 // SET expressions see the old values of the live booking
-                // What the user cleared on it stays cleared (as in `copy_hold_entries`).
-                const TAKE: &str = "transactions.category_source <> 'manual' AND s.category_source = 'manual'
-                    AND NOT (transactions.category_source = 'none' AND transactions.category_ms > 1000000000)";
+                // what the user cleared on it stays cleared
                 const TAKE_NOTE: &str = "transactions.note = '' AND transactions.note_ms = 0";
                 const TAKE_CHECK: &str =
                     "transactions.checked = 0 AND transactions.checked_ms = 0 AND s.checked = 1";
@@ -1107,17 +1114,14 @@ impl Vault {
                             note = CASE WHEN {TAKE_NOTE} THEN s.note ELSE transactions.note END,
                             note_ms = CASE WHEN {TAKE_NOTE} THEN s.note_ms ELSE transactions.note_ms END,
                             checked = CASE WHEN {TAKE_CHECK} THEN 1 ELSE transactions.checked END,
-                            checked_ms = CASE WHEN {TAKE_CHECK} THEN s.checked_ms ELSE transactions.checked_ms END,
-                            category_id = CASE WHEN {TAKE} THEN s.category_id ELSE transactions.category_id END,
-                            category_ms = CASE WHEN {TAKE} THEN s.category_ms ELSE transactions.category_ms END,
-                            rule_id = CASE WHEN {TAKE} THEN NULL ELSE transactions.rule_id END,
-                            category_source = CASE WHEN {TAKE} THEN 'manual' ELSE transactions.category_source END
-                           FROM (SELECT note, note_ms, checked, checked_ms, category_id, category_ms, category_source
+                            checked_ms = CASE WHEN {TAKE_CHECK} THEN s.checked_ms ELSE transactions.checked_ms END
+                           FROM (SELECT note, note_ms, checked, checked_ms
                                    FROM transactions WHERE id = ?2) AS s
                           WHERE transactions.id = ?1"
                     ),
                     params![live, stale],
                 )?;
+                take_manual_category(&tx, stale, live)?;
                 // a manual category from the stale copy next to the live booking's parts (#1662)
                 crate::planning::enforce_split_rules_for(&tx, live)?;
                 crate::refunds::move_booking(&tx, stale, live)?;
