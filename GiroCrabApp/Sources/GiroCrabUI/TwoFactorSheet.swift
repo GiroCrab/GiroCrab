@@ -19,6 +19,13 @@ struct TwoFactorSheet: View {
     }
 
     var body: some View {
+        question
+            // stays open from one question to the next: a code is only for the one it was typed for (#4388)
+            .onChange(of: model.activeChallenge?.id) { code = ""; consent = nil }
+    }
+
+    @ViewBuilder
+    private var question: some View {
         if let active = model.activeChallenge {
             #if os(iOS)
             if showsConsentPage {

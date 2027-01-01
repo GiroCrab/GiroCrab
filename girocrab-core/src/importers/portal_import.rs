@@ -18,6 +18,7 @@ use regex::Regex;
 use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 
+use crate::booking_category::{Assignment, Stamp, Stored, write_category};
 use crate::connectors::{FetchResult, ImportRun, RemoteAccount, RemoteTransaction, SyncSummary};
 use crate::dates::{day_month_on_or_before, de_dates, iso, month_from_name};
 use crate::error::CoreError;
@@ -2409,15 +2410,14 @@ pub(crate) fn fold_imported_parts(
 /// and adds the tags (`hand_over_hold_tags`),
 /// then deletes `from` (tombstone, so other devices drop it too).
 pub(crate) fn hand_over(db: &rusqlite::Connection, from: i64, to: i64) -> Result<(), CoreError> {
-    db.execute(
-        "UPDATE transactions SET (category_id, category_source, rule_id, category_ms) =
-                (SELECT f.category_id, f.category_source, f.rule_id, MAX(f.category_ms, transactions.category_ms + 1)
-                   FROM transactions f WHERE f.id = ?1)
-          WHERE id = ?2 AND category_id IS NULL
-            AND category_ms <= 1000000000 -- a time is the user's: cleared by hand
-            AND (SELECT category_id FROM transactions WHERE id = ?1) IS NOT NULL",
-        [from, to],
-    )?;
+    let (source, target) = (Stored::read(db, from)?, Stored::read(db, to)?);
+    if target.assignment == Assignment::None
+        && !target.cleared_by_hand()
+        && source.assignment != Assignment::None
+    {
+        let ms = source.ms.max(target.ms + 1);
+        write_category(db, to, source.assignment, Stamp::Exactly(ms))?;
+    }
     db.execute(
         "UPDATE transactions SET (note, note_ms) =
                 (SELECT f.note, f.note_ms FROM transactions f WHERE f.id = ?1)

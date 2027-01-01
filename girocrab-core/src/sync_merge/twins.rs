@@ -760,6 +760,8 @@ fn fold_inner(conn: &Connection, twin: i64, bank: i64) -> CoreResult<()> {
     crate::loans::conditions::pass_on(conn, twin, bank)?;
     crate::loans::match_rule::pass_on(conn, twin, bank)?;
     crate::loans::rate_history::pass_on(conn, twin, bank)?;
+    // and the notes on unclear standing orders (#4314)
+    crate::standing_orders::unclear::pass_on(conn, twin, bank)?;
     super::soft_delete_account(conn, twin)?;
     // unmoved loan links on the deleted twin's bookings may affect manual loan balances (#2345)
     crate::loans::refresh_all(conn)?;

@@ -1592,8 +1592,7 @@ struct WealthView: View {
                                 .foregroundStyle(Theme.tertiary)
                         }
                         .padding(.vertical, 5).padding(.horizontal, 6)
-                        // alternating row tints of the colour style, like the booking list
-                        .background(i % 2 == 1 ? Theme.rowAlternate : Theme.row, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .modifier(TableRowGround(index: i, cornerRadius: 6))
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
