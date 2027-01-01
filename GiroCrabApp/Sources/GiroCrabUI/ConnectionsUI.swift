@@ -807,7 +807,7 @@ struct ConnectionEditSheet: View {
                     } header: {
                         Text("Postfach").appSectionHeader()
                     } footer: {
-                        Text("Kontoauszüge, Depotauszüge, Wertpapierabrechnungen und Steuerdokumente aus dem Scalable-Web-Postfach für das neue Scalable-Depot. Nach der Anmeldung und Freigabe im Browser-Fenster schließt es sich automatisch und GiroCrab lädt neue Dokumente im Hintergrund. Die Web-Sitzung bleibt verschlüsselt im Tresor gespeichert, bis sie abläuft oder gelöscht wird. Die Schnittstelle ist inoffiziell.")
+                        Text("Kontoauszüge, Depotauszüge, Wertpapierabrechnungen und Steuerdokumente aus dem Scalable-Web-Postfach für das neue Scalable-Depot. Nach der Anmeldung und Freigabe im Browser-Fenster schließt es sich automatisch und GiroCrab lädt neue Dokumente im Hintergrund. Die Web-Sitzung bleibt verschlüsselt im Tresor gespeichert, bis Scalable sie bei einem Abruf ablehnt oder Sie sie löschen. Die Schnittstelle ist inoffiziell.")
                             .appFont(.caption).foregroundStyle(Theme.secondary)
                             .leadingFooter()
                     }

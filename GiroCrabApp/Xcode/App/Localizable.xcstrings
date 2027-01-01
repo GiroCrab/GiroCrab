@@ -29033,12 +29033,12 @@
         }
       }
     },
-    "Kontoauszüge, Depotauszüge, Wertpapierabrechnungen und Steuerdokumente aus dem Scalable-Web-Postfach für das neue Scalable-Depot. Nach der Anmeldung und Freigabe im Browser-Fenster schließt es sich automatisch und GiroCrab lädt neue Dokumente im Hintergrund. Die Web-Sitzung bleibt verschlüsselt im Tresor gespeichert, bis sie abläuft oder gelöscht wird. Die Schnittstelle ist inoffiziell." : {
+    "Kontoauszüge, Depotauszüge, Wertpapierabrechnungen und Steuerdokumente aus dem Scalable-Web-Postfach für das neue Scalable-Depot. Nach der Anmeldung und Freigabe im Browser-Fenster schließt es sich automatisch und GiroCrab lädt neue Dokumente im Hintergrund. Die Web-Sitzung bleibt verschlüsselt im Tresor gespeichert, bis Scalable sie bei einem Abruf ablehnt oder Sie sie löschen. Die Schnittstelle ist inoffiziell." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Account statements, portfolio statements, trade confirmations and tax documents from the Scalable web mailbox for the new Scalable depot. After signing in and approving in the browser window, it closes automatically and GiroCrab fetches new documents in the background. The web session stays encrypted in the vault until it expires or is cleared. This interface is unofficial."
+            "value" : "Account statements, portfolio statements, trade confirmations and tax documents from the Scalable web mailbox for the new Scalable depot. After signing in and approving in the browser window, it closes automatically and GiroCrab fetches new documents in the background. The web session stays encrypted in the vault until Scalable rejects it during a fetch or you clear it. This interface is unofficial."
           }
         }
       }
