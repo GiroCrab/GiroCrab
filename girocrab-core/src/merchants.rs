@@ -20,7 +20,9 @@
 pub mod custom;
 
 use std::collections::{BTreeSet, HashMap};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
+
+use regex::Regex;
 
 use crate::models::AccountKind;
 
@@ -1183,6 +1185,8 @@ struct CustomEntry {
     key: String,
     name: String,
     needles: Vec<String>,
+    /// The search words as the user entered them, before boilerplate canonicalisation.
+    raw_needles: Vec<String>,
     /// The bundled merchant it was copied from ("Bearbeiten" of a bundled one):
     /// logo, colour, kind and the securities check come from there.
     base: Option<&'static Entry>,
@@ -1197,34 +1201,78 @@ impl CustomEntry {
     /// none matches. A copy of a stock entry keeps the bundled securities check, so a
     /// surname ("Max Bayer") does not turn into the share: a securities hint, or a legal
     /// form right after a whole-word match. `text` and `ctx` come from [`normalise_words`].
-    fn matched_in(&self, text: &str, ctx: &str, min_len: usize) -> Option<&str> {
+    fn matched_in(
+        &self,
+        text: &str,
+        ctx: &str,
+        raw_text: &str,
+        raw_ctx: &str,
+        min_len: usize,
+    ) -> Option<&str> {
+        self.best_match(&self.raw_needles, raw_text, raw_ctx, min_len, true)
+            .or_else(|| self.best_match(&self.needles, text, ctx, min_len, false))
+            .map(String::as_str)
+            .or_else(|| self.base_alias(text, min_len))
+    }
+
+    fn best_match<'a>(
+        &self,
+        needles: &'a [String],
+        haystack: &str,
+        context: &str,
+        min_len: usize,
+        skip_standalone_uber: bool,
+    ) -> Option<&'a String> {
         let stock = self.base.filter(|e| e.kind == K::Stock);
-        let listed = stock.is_some_and(|e| securities_hint(e, ctx));
-        self.needles
+        let listed = stock.is_some_and(|e| securities_hint(e, context));
+        needles
             .iter()
+            .filter(|n| !(skip_standalone_uber && matches!(n.trim(), "uber" | "über" | "ueber")))
             .filter(|n| n.chars().count() >= min_len)
             .filter(|n| {
-                let mut at = word_starts(text, n);
+                let mut at = word_starts(haystack, n);
                 if stock.is_none() || listed {
                     at.next().is_some()
                 } else {
-                    at.any(|i| legal_form_at(text, i + n.len()))
+                    at.any(|i| legal_form_at(haystack, i + n.len()))
                 }
             })
-            .max_by_key(|n| n.chars().count())
-            .map(String::as_str)
-            // the listed words lack "=zurich": the copy replaces its original there too
-            .or_else(|| {
-                let whole = |n: &&&str| n.starts_with('=') && needle_in(text, n);
-                let name = self.base?.needles.iter().find(whole)?.strip_prefix('=')?;
-                (name.chars().count() >= min_len).then_some(name)
-            })
+            .max_by_key(|n| canonicalise_needle(n).chars().count())
     }
 
-    /// Length of [`matched_in`](Self::matched_in), the measure among own merchants.
-    fn longest_in(&self, text: &str, ctx: &str, min_len: usize) -> Option<usize> {
-        self.matched_in(text, ctx, min_len)
-            .map(|n| n.chars().count())
+    /// The base entry's `=...` alias for a place-named insurer; a copy's own
+    /// needles do not carry it, so it has to be matched against the base too.
+    fn base_alias(&self, text: &str, min_len: usize) -> Option<&str> {
+        let whole = |n: &&&str| n.starts_with('=') && needle_in(text, n);
+        let name = self.base?.needles.iter().find(whole)?.strip_prefix('=')?;
+        (name.chars().count() >= min_len).then_some(name)
+    }
+
+    /// Among own merchants the longest match wins; a literal (non-canonicalised) match only
+    /// breaks a tie against a canonical-only match of equal canonical length. The length is
+    /// measured on the canonical form of each needle, so `uber` and `ueber` compare equally.
+    fn longest_in(
+        &self,
+        text: &str,
+        ctx: &str,
+        raw_text: &str,
+        raw_ctx: &str,
+        min_len: usize,
+    ) -> Option<usize> {
+        let raw = self
+            .best_match(&self.raw_needles, raw_text, raw_ctx, min_len, true)
+            .map(|n| (canonicalise_needle(n).chars().count(), true));
+        let canonical = self
+            .best_match(&self.needles, text, ctx, min_len, false)
+            .map(|n| (canonicalise_needle(n).chars().count(), false));
+        raw.into_iter()
+            .chain(canonical)
+            .max()
+            .map(|(len, literal)| len * 2 + usize::from(literal))
+            .or_else(|| {
+                self.base_alias(text, min_len)
+                    .map(|n| n.chars().count() * 2)
+            })
     }
 
     fn info(&self) -> MerchantInfo {
@@ -1301,7 +1349,8 @@ impl MerchantRules {
             .map(|c| CustomEntry {
                 key: custom_key(&c.uuid),
                 name: c.name.clone(),
-                needles: c.needles.clone(),
+                needles: c.needles.iter().flat_map(|n| needle_variants(n)).collect(),
+                raw_needles: c.needles.clone(),
                 base: entry_by_key(&c.based_on),
             })
             .collect();
@@ -1482,7 +1531,7 @@ impl MerchantRules {
         if let Some(c) = self.best_custom(|c| {
             c.base
                 .filter(|b| subs.contains(&b.key))
-                .and_then(|_| c.longest_in(&t.wctx, &t.wctx, 0))
+                .and_then(|_| c.longest_in(&t.wctx, &t.wctx, &t.raw_wctx, &t.raw_wctx, 0))
         }) {
             return Some(c.info());
         }
@@ -1511,23 +1560,29 @@ impl MerchantRules {
         };
         // An own search word matched as a whole word in `wcp`, which `cp` may spell
         // differently ("paypal  europe" around a dropped legal form, long digit runs cut).
-        let (behind, wbehind) = if own.is_some() {
-            let wbehind = word_starts(&t.wcp, needle)
-                .next()
-                .map(|i| t.wcp[i + needle.len()..].to_string())
-                .unwrap_or_default();
-            (normalise(&wbehind), wbehind)
+        // A word naming the SEPA boilerplate as entered is only in `raw_wcp`. `raw_wbehind`
+        // is the same text in the entered spelling, for literal own search words.
+        let (behind, wbehind, raw_wbehind) = if own.is_some() {
+            let rest = |text: &str| {
+                word_starts(text, needle)
+                    .next()
+                    .map(|i| text[i + needle.len()..].to_string())
+            };
+            let raw = rest(&t.raw_wcp);
+            let wbehind = rest(&t.wcp).or_else(|| raw.clone()).unwrap_or_default();
+            let raw_wbehind = raw.unwrap_or_else(|| wbehind.clone());
+            (normalise(&wbehind), wbehind, raw_wbehind)
         } else {
-            (after(&t.cp), after(&t.wcp))
+            (after(&t.cp), after(&t.wcp), after(&t.raw_wcp))
         };
-        let shop_in = |c: &CustomEntry, text: &str| {
+        let shop_in = |c: &CustomEntry, text: &str, raw_text: &str| {
             (c.kind() != K::PaymentService)
-                .then(|| c.longest_in(text, &t.wctx, 0))
+                .then(|| c.longest_in(text, &t.wctx, raw_text, &t.raw_wctx, 0))
                 .flatten()
         };
         if let Some(c) = self
-            .best_custom(|c| shop_in(c, &wbehind))
-            .or_else(|| self.best_custom(|c| shop_in(c, &t.wpu)))
+            .best_custom(|c| shop_in(c, &wbehind, &raw_wbehind))
+            .or_else(|| self.best_custom(|c| shop_in(c, &t.wpu, &t.raw_wpu)))
         {
             return Some(c.info());
         }
@@ -1546,7 +1601,9 @@ impl MerchantRules {
         // merchant). An empty purpose never retries: nested processors would double the work.
         let named_again = match own {
             // by any of its search words, not only the one in the counterparty
-            Some(c) => c.matched_in(&t.wpu, &t.wctx, 0).is_some(),
+            Some(c) => c
+                .matched_in(&t.wpu, &t.wctx, &t.raw_wpu, &t.raw_wctx, 0)
+                .is_some(),
             None => needle_in(&t.pu, needle),
         };
         behind_processor(counterparty).map(|shop| {
@@ -1569,9 +1626,11 @@ impl MerchantRules {
         // Own merchants come first wherever the bundled table looks (#1373). A copy keeps
         // what its original does about matching: a copy of a payment processor still
         // looks behind it, a copy of a sub-brand still wins over the parent company.
-        if let Some(c) = self.best_custom(|c| c.longest_in(&t.wcp, &t.wctx, 0)) {
+        if let Some(c) =
+            self.best_custom(|c| c.longest_in(&t.wcp, &t.wctx, &t.raw_wcp, &t.raw_wctx, 0))
+        {
             if c.kind() == K::PaymentService
-                && let Some(needle) = c.matched_in(&t.wcp, &t.wctx, 0)
+                && let Some(needle) = c.matched_in(&t.wcp, &t.wctx, &t.raw_wcp, &t.raw_wctx, 0)
                 && let Some(real) = self.look_behind(needle, Some(c), counterparty, purpose, &t)
             {
                 return real;
@@ -1611,9 +1670,9 @@ impl MerchantRules {
         let no_counterparty = counterparty.trim().is_empty();
         if let Some(c) = self.best_custom(|c| {
             if matches!(c.kind(), K::Etf | K::Crypto | K::Stock | K::PaymentService) {
-                c.longest_in(&t.wpu, &t.wctx, 0)
+                c.longest_in(&t.wpu, &t.wctx, &t.raw_wpu, &t.raw_wctx, 0)
             } else if no_counterparty {
-                c.longest_in(&t.wpu, &t.wctx, 4)
+                c.longest_in(&t.wpu, &t.wctx, &t.raw_wpu, &t.raw_wctx, 4)
             } else {
                 None
             }
@@ -1643,25 +1702,104 @@ struct Texts {
     wcp: String,
     wpu: String,
     wctx: String,
+    // Normalised but not boilerplate-canonicalised, for literal user needles.
+    raw_wcp: String,
+    raw_wpu: String,
+    raw_wctx: String,
+}
+
+/// German „Zahlung über Lastschrift“ appears both with the umlaut
+/// (`ZAHLUNG ÜBER LASTSCHRIFT`) and without it in SEPA direct debits
+/// (`ZAHLUNG UBER LASTSCHRIFT`, `ZAHLUNGUBERLASTSCHRIFT`). Canonicalising the
+/// *full* boilerplate to `ueber` before matching keeps the bundled `"uber "`
+/// needle and a user's own `uber` merchant from claiming a payment service's
+/// standard wording (#4053), without rewriting genuine Uber bookings like
+/// `ZAHLUNG UBER *TRIP` or names like `HUBER LASTSCHRIFT` (CodeRabbit
+/// 6525603219). Stored search words stay as entered; only the texts used for
+/// matching are normalised here, see [`canonicalise_needle`].
+fn canonicalise_booking_text(s: &str) -> String {
+    static BOILERPLATE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\bzahlung[\s-]*(?:uber|über|ueber)[\s-]*lastschrift\b").unwrap()
+    });
+    if !s.contains("zahlung") {
+        return s.to_string();
+    }
+    BOILERPLATE
+        .replace_all(s, "zahlung ueber lastschrift")
+        .into_owned()
+}
+
+/// The counterpart of [`canonicalise_booking_text`] for the user's own search
+/// words when the rules are compiled: boilerplate phrases — including partial
+/// ones like `zahlung uber` or `uber lastschrift` — are canonicalised so they
+/// still match the canonical booking text (#4053, #4058, CodeRabbit
+/// 5068869791 / 6525603219). Word boundaries keep standalone `uber` and
+/// surnames like `Huber` untouched, and phrases followed by other words (e.g.
+/// `zahlung uber *trip`) are not rewritten either. Canonicalisation happens
+/// here rather than in `clean_needles`, so saving does not expand a search word
+/// past the 60-character limit or change stored data and merge timestamps.
+fn canonicalise_needle(s: &str) -> String {
+    static FULL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\bzahlung[\s-]*(?:uber|über|ueber)[\s-]*lastschrift\b").unwrap()
+    });
+    static LEAD: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\bzahlung[\s-]*(?:uber|über|ueber)[\s-]*$").unwrap());
+    static TAIL: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^[\s-]*(?:uber|über|ueber)[\s-]*lastschrift\b").unwrap());
+    if !s.contains("zahlung") && !s.contains("lastschrift") {
+        return s.to_string();
+    }
+    let s = FULL.replace_all(s, "zahlung ueber lastschrift");
+    let s = LEAD.replace_all(&s, "zahlung ueber");
+    TAIL.replace_all(&s, "ueber lastschrift").into_owned()
+}
+
+/// Keeps a user's entered needle and adds its canonical boilerplate spelling, so a partial
+/// needle like `zahlung uber` still matches genuine `ZAHLUNG UBER *TRIP` while full boilerplate
+/// matches the canonicalised booking text (CodeRabbit 5080686577).
+fn needle_variants(s: &str) -> Vec<String> {
+    let canonical = canonicalise_needle(s);
+    let mut variants = if canonical == s {
+        vec![s.to_string()]
+    } else {
+        vec![s.to_string(), canonical]
+    };
+    // Hyphen-edged partials of the boilerplate keep matching the canonical text:
+    // `zahlung-` against `zahlung ueber …`, `-lastschrift` against `… lastschrift`.
+    if s.ends_with('-') && s.trim_end_matches('-') == "zahlung" {
+        variants.push("zahlung ".to_string());
+    }
+    if s.starts_with('-') && s.trim_start_matches('-') == "lastschrift" {
+        variants.push(" lastschrift".to_string());
+    }
+    variants
 }
 
 impl Texts {
     fn new(counterparty: &str, purpose: &str, own: bool) -> Self {
         let counterparty = without_mail_local_parts(counterparty);
         let purpose = without_mail_local_parts(purpose);
-        let (cp, pu) = (normalise(&counterparty), normalise(&purpose));
-        let (wcp, wpu) = if own {
+        let raw_cp = normalise(&counterparty);
+        let raw_pu = normalise(&purpose);
+        let cp = canonicalise_booking_text(&raw_cp);
+        let pu = canonicalise_booking_text(&raw_pu);
+        let (raw_wcp, raw_wpu) = if own {
             (normalise_words(&counterparty), normalise_words(&purpose))
         } else {
             (String::new(), String::new())
         };
+        let wcp = canonicalise_booking_text(&raw_wcp);
+        let wpu = canonicalise_booking_text(&raw_wpu);
         Self {
             ctx: format!("{cp} {pu}"),
             wctx: format!("{wcp} {wpu}"),
+            raw_wctx: format!("{raw_wcp} {raw_wpu}"),
             cp,
             pu,
             wcp,
             wpu,
+            raw_wcp,
+            raw_wpu,
         }
     }
 }
@@ -2361,6 +2499,384 @@ mod tests {
         assert!(!u.known);
         assert_eq!(u.name, "Mustermann Bau");
         assert_eq!(u.monogram, "MB");
+    }
+
+    #[test]
+    fn sepa_zahlung_ueber_lastschrift_never_matches_uber_brand() {
+        // #4053: the German SEPA boilerplate "Zahlung über Lastschrift" appears
+        // with and without the umlaut ("UBER" / "ÜBER"). With a space the ASCII
+        // spelling matched the bundled "uber " needle, and a custom "uber"
+        // merchant matched both spellings. All strings here are invented examples.
+        let cp = "PayPal Test S.a.r.l.";
+        let uber = rules(&[("u1", "Uber", &["uber"], "uber")], &[], true);
+        for purpose in [
+            "12345/.PAYPAL-ZAHLUNG UBER LASTSCHRIFT an example-issuing.paypal.com",
+            "12345/.PAYPAL-ZAHLUNGUBERLASTSCHRIFT an example-issuing.paypal.com",
+            "12345/.PAYPAL-ZAHLUNG ÜBER LASTSCHRIFT an example-issuing.paypal.com",
+            "12345/.PAYPAL-ZAHLUNGÜBERLASTSCHRIFT an example-issuing.paypal.com",
+            "ZAHLUNG UBER LASTSCHRIFT",
+            "ZAHLUNG ÜBER LASTSCHRIFT",
+            "ZAHLUNGUBERLASTSCHRIFT",
+            "ZAHLUNGÜBERLASTSCHRIFT",
+        ] {
+            let m = resolve_merchant(cp.into(), purpose.into());
+            assert_eq!(m.key, "paypal", "bundled: {purpose}");
+            assert_ne!(m.domain, "uber.com", "bundled: {purpose}");
+            let m = uber.resolve(cp, purpose);
+            assert_eq!(m.key, "paypal", "custom: {purpose}");
+            assert_ne!(m.domain, "uber.com", "custom: {purpose}");
+        }
+        // ASCII and umlaut spellings of the boilerplate resolve identically.
+        for (ascii, umlaut) in [
+            ("ZAHLUNG UBER LASTSCHRIFT", "ZAHLUNG ÜBER LASTSCHRIFT"),
+            ("ZAHLUNGUBERLASTSCHRIFT", "ZAHLUNGÜBERLASTSCHRIFT"),
+        ] {
+            assert_eq!(
+                resolve_merchant(cp.into(), ascii.into()),
+                resolve_merchant(cp.into(), umlaut.into())
+            );
+            assert_eq!(uber.resolve(cp, ascii), uber.resolve(cp, umlaut));
+            // A bare counterparty keeps its raw spelling (display name/key), so
+            // only the resolved merchant of the boilerplate purpose is compared.
+        }
+        // A real ride still resolves to Uber, bundled and custom.
+        assert_eq!(
+            resolve_merchant("UBER *TRIP".into(), String::new()).key,
+            "uber"
+        );
+        assert_eq!(
+            resolve_merchant("PAYPAL *UBER".into(), String::new()).key,
+            "uber"
+        );
+        assert_eq!(uber.resolve("UBER *TRIP", "").key, "u:u1");
+
+        // A user's own search word naming the boilerplate keeps matching after
+        // the rewrite, for both the counterparty and the purpose rewrite
+        // (CodeRabbit 5066268679 / 5066595195), in every spelling.
+        let spaced_words = [
+            "zahlung uber lastschrift",
+            "zahlung über lastschrift",
+            "zahlung ueber lastschrift",
+        ];
+        let spaced_boilerplates = [
+            "ZAHLUNG UBER LASTSCHRIFT",
+            "ZAHLUNG ÜBER LASTSCHRIFT",
+            "ZAHLUNG UEBER LASTSCHRIFT",
+        ];
+        for word in spaced_words {
+            let boilerplate_word = rules(&[("p1", "PayPal Direct Debit", &[word], "")], &[], true);
+            for boilerplate in spaced_boilerplates {
+                // Counterparty rewrite (cp / wcp).
+                assert_eq!(
+                    boilerplate_word.resolve(boilerplate, "").key,
+                    "u:p1",
+                    "counterparty: {word} / {boilerplate}"
+                );
+                // Purpose rewrite (pu / wpu), bare and with payment context.
+                assert_eq!(
+                    boilerplate_word.resolve(cp, boilerplate).key,
+                    "u:p1",
+                    "purpose: {word} / {boilerplate}"
+                );
+                assert_eq!(
+                    boilerplate_word
+                        .resolve(
+                            cp,
+                            &format!("12345/.PAYPAL-{boilerplate} an example-issuing.paypal.com")
+                        )
+                        .key,
+                    "u:p1",
+                    "purpose with context: {word} / {boilerplate}"
+                );
+                // Standalone "uber" must never claim the boilerplate.
+                assert_ne!(uber.resolve(boilerplate, "").key, "u:u1");
+                assert_ne!(uber.resolve(cp, boilerplate).key, "u:u1");
+            }
+        }
+        for word in [
+            "zahlunguberlastschrift",
+            "zahlungüberlastschrift",
+            "zahlungueberlastschrift",
+        ] {
+            let boilerplate_word = rules(&[("p1", "PayPal Direct Debit", &[word], "")], &[], true);
+            for boilerplate in [
+                "ZAHLUNGUBERLASTSCHRIFT",
+                "ZAHLUNGÜBERLASTSCHRIFT",
+                "ZAHLUNGUEBERLASTSCHRIFT",
+            ] {
+                assert_eq!(
+                    boilerplate_word.resolve(boilerplate, "").key,
+                    "u:p1",
+                    "compact counterparty: {word} / {boilerplate}"
+                );
+                assert_eq!(
+                    boilerplate_word.resolve(cp, boilerplate).key,
+                    "u:p1",
+                    "compact purpose: {word} / {boilerplate}"
+                );
+            }
+        }
+        // Partial boilerplate phrases as user search words must also match the
+        // canonicalised booking text, while standalone "uber" still must not
+        // (CodeRabbit 5068869791).
+        for word in [
+            "zahlung uber",
+            "zahlung über",
+            "zahlung ueber",
+            "zahlunguber",
+            "zahlungüber",
+            "uber lastschrift",
+            "über lastschrift",
+        ] {
+            let partial = rules(&[("p2", "PayPal Direct Debit", &[word], "")], &[], true);
+            for boilerplate in [
+                "ZAHLUNG UBER LASTSCHRIFT",
+                "ZAHLUNG ÜBER LASTSCHRIFT",
+                "ZAHLUNGUEBERLASTSCHRIFT",
+                "ZAHLUNGUBERLASTSCHRIFT",
+                "ZAHLUNGÜBERLASTSCHRIFT",
+            ] {
+                assert_eq!(
+                    partial.resolve(boilerplate, "").key,
+                    "u:p2",
+                    "partial counterparty: {word} / {boilerplate}"
+                );
+                assert_eq!(
+                    partial.resolve(cp, boilerplate).key,
+                    "u:p2",
+                    "partial purpose: {word} / {boilerplate}"
+                );
+                assert_ne!(uber.resolve(boilerplate, "").key, "u:u1");
+                assert_ne!(uber.resolve(cp, boilerplate).key, "u:u1");
+            }
+        }
+    }
+
+    #[test]
+    fn own_processor_named_like_the_boilerplate_still_finds_the_shop() {
+        // The needle is matched as entered, so the text behind it is cut as entered too.
+        let r = rules(
+            &[("p", "Dienst", &["zahlung uber lastschrift"], "paypal")],
+            &[],
+            true,
+        );
+        for purpose in ["", "Rechnung 42"] {
+            let m = r.resolve("ZAHLUNG UBER LASTSCHRIFT SPOTIFY", purpose);
+            assert_eq!(m.key, "spotify", "purpose: {purpose:?}");
+        }
+    }
+
+    #[test]
+    fn literal_spelling_wins_behind_a_processor_too() {
+        let r = rules(
+            &[
+                ("a", "A", &["zahlung uber lastschrift"], ""),
+                ("b", "B", &["zahlung ueber lastschrift"], ""),
+            ],
+            &[],
+            true,
+        );
+        let m = r.resolve("PayPal Test S.a.r.l.", "ZAHLUNG UBER LASTSCHRIFT");
+        assert_eq!(m.key, "u:a");
+    }
+
+    #[test]
+    fn entered_length_does_not_hide_a_longer_canonical_needle() {
+        let r = rules(
+            &[
+                ("o", "Alt", &["mnopqrstuvwx"], ""),
+                ("n", "Neu", &["zahlunguber", "abcdefghijkl"], ""),
+            ],
+            &[],
+            true,
+        );
+        assert_eq!(
+            r.resolve("ZAHLUNGUBER ABCDEFGHIJKL MNOPQRSTUVWX", "").key,
+            "u:n"
+        );
+    }
+
+    #[test]
+    fn longer_needle_outranks_a_shorter_literal_one() {
+        // The shortest literal hit must not receive an absolute bonus: `uber` is longer
+        // than `de`, so it still wins for a genuine Uber booking that also says DE.
+        let r = rules(
+            &[("d", "De", &["de"], ""), ("u", "Uber", &["uber"], "")],
+            &[],
+            true,
+        );
+        assert_eq!(r.resolve("UBER *TRIP DE", "").key, "u:u");
+    }
+
+    #[test]
+    fn custom_boilerplate_spellings_and_hyphen_edges_keep_their_owner() {
+        // The older ASCII merchant must still win for the ASCII booking, while the newer
+        // `ueber` spelling wins for its own booking even though both canonicalise alike.
+        let r = rules(
+            &[
+                ("a", "Alt", &["zahlung uber lastschrift"], ""),
+                ("b", "Neu", &["zahlung ueber lastschrift"], ""),
+            ],
+            &[],
+            true,
+        );
+        assert_eq!(r.resolve("ZAHLUNG UBER LASTSCHRIFT", "").key, "u:a");
+        assert_eq!(r.resolve("ZAHLUNG UEBER LASTSCHRIFT", "").key, "u:b");
+        // A user's hyphen-edged partial still matches the canonical boilerplate; the
+        // standalone ambiguous word remains excluded by the canonical text.
+        let left = rules(&[("l", "Links", &["zahlung-"], "")], &[], true);
+        let right = rules(&[("r", "Rechts", &["-lastschrift"], "")], &[], true);
+        assert_eq!(left.resolve("ZAHLUNG UBER LASTSCHRIFT", "").key, "u:l");
+        assert_eq!(right.resolve("ZAHLUNG UBER LASTSCHRIFT", "").key, "u:r");
+    }
+
+    #[test]
+    fn sepa_canonicalisation_keeps_genuine_uber_and_huber_lastschrift() {
+        // CodeRabbit 6525603219: word boundaries keep a real Uber payment and
+        // the surname "Huber" intact, while the SEPA boilerplate still resolves
+        // identically in every spelling.
+        for text in [
+            "zahlung uber lastschrift",
+            "zahlung über lastschrift",
+            "zahlung ueber lastschrift",
+            "zahlunguberlastschrift",
+            "zahlungüberlastschrift",
+            "zahlungueberlastschrift",
+        ] {
+            assert_eq!(
+                canonicalise_booking_text(&format!(" {text} ")),
+                " zahlung ueber lastschrift ",
+                "booking: {text}"
+            );
+        }
+        assert_eq!(
+            canonicalise_booking_text(" 12345/.paypal-zahlung uber lastschrift an example "),
+            " 12345/.paypal-zahlung ueber lastschrift an example "
+        );
+        for untouched in [
+            " zahlung uber trip ",
+            "zahlung uber *trip",
+            " huber lastschrift ",
+            " zahlunghuber lastschrift ",
+            " uber ",
+            " über ",
+        ] {
+            assert_eq!(
+                canonicalise_booking_text(untouched),
+                untouched,
+                "booking untouched: {untouched}"
+            );
+        }
+
+        for word in [
+            "zahlung uber",
+            "zahlung über",
+            "zahlungueber",
+            "zahlunguber",
+            "zahlungüber",
+        ] {
+            assert_eq!(canonicalise_needle(word), "zahlung ueber", "needle: {word}");
+        }
+        for word in [
+            "uber lastschrift",
+            "über lastschrift",
+            "ueber lastschrift",
+            "uberlastschrift",
+            "überlastschrift",
+            "ueberlastschrift",
+        ] {
+            assert_eq!(
+                canonicalise_needle(word),
+                "ueber lastschrift",
+                "needle: {word}"
+            );
+        }
+        for word in [
+            "zahlung uber lastschrift",
+            "zahlung über lastschrift",
+            "zahlung ueber lastschrift",
+            "zahlunguberlastschrift",
+            "zahlungüberlastschrift",
+            "zahlungueberlastschrift",
+        ] {
+            assert_eq!(
+                canonicalise_needle(word),
+                "zahlung ueber lastschrift",
+                "needle: {word}"
+            );
+        }
+        for untouched in [
+            "uber",
+            "über",
+            "huber",
+            "huber lastschrift",
+            "zahlung uber *trip",
+            "zahlung ueber *trip",
+        ] {
+            assert_eq!(
+                canonicalise_needle(untouched),
+                untouched,
+                "needle untouched: {untouched}"
+            );
+        }
+
+        assert_eq!(
+            needle_variants("zahlung uber"),
+            vec!["zahlung uber".to_string(), "zahlung ueber".to_string()]
+        );
+        assert_eq!(
+            canonicalise_booking_text(&normalise("ZAHLUNG-UBER LASTSCHRIFT")).trim(),
+            "zahlung ueber lastschrift"
+        );
+        assert_eq!(
+            canonicalise_needle("zahlung-uber lastschrift"),
+            "zahlung ueber lastschrift"
+        );
+
+        // A saved partial needle `zahlung uber` still matches genuine Uber text,
+        // while its canonical variant matches a canonicalised SEPA text.
+        let partial = rules(&[("p1", "Mein Einzug", &["zahlung uber"], "")], &[], true);
+        assert_eq!(
+            partial
+                .resolve("PayPal Test S.a.r.l.", "ZAHLUNG UBER *TRIP")
+                .key,
+            "u:p1"
+        );
+        let full_booking = resolve_merchant("".into(), "ZAHLUNG UBER LASTSCHRIFT".into());
+        let partial_canon = rules(&[("p2", "Mein Einzug", &["zahlung uber"], "")], &[], true);
+        assert_eq!(
+            partial_canon.resolve("", "ZAHLUNG UBER LASTSCHRIFT").key,
+            "u:p2"
+        );
+        assert_ne!(full_booking.key, "uber");
+
+        // A genuine Uber ride with "ZAHLUNG UBER *TRIP" in the purpose still
+        // matches Uber, bundled and custom, including behind PayPal.
+        let cp = "PayPal Test S.a.r.l.";
+        let purpose = "ZAHLUNG UBER *TRIP";
+        let uber = rules(&[("u1", "Uber", &["uber"], "uber")], &[], true);
+        assert_eq!(
+            resolve_merchant("UBER *TRIP".into(), purpose.into()).key,
+            "uber"
+        );
+        assert_eq!(resolve_merchant(cp.into(), purpose.into()).key, "uber");
+        assert_eq!(uber.resolve("UBER *TRIP", purpose).key, "u:u1");
+        assert_eq!(uber.resolve(cp, purpose).key, "u:u1");
+        let trip_word = rules(
+            &[("u2", "Uber Trip", &["zahlung uber trip"], "")],
+            &[],
+            true,
+        );
+        assert_eq!(trip_word.resolve(cp, purpose).key, "u:u2");
+
+        // "HUBER LASTSCHRIFT" is not SEPA boilerplate: an own "huber
+        // lastschrift" word matches it, a boilerplate word does not.
+        let huber = rules(&[("h1", "Huber", &["huber lastschrift"], "")], &[], true);
+        let boilerplate = rules(&[("p1", "SEPA", &["uber lastschrift"], "")], &[], true);
+        assert_eq!(huber.resolve("HUBER LASTSCHRIFT", "").key, "u:h1");
+        assert_eq!(huber.resolve(cp, "HUBER LASTSCHRIFT").key, "u:h1");
+        assert_ne!(boilerplate.resolve("HUBER LASTSCHRIFT", "").key, "u:p1");
+        assert_ne!(boilerplate.resolve(cp, "HUBER LASTSCHRIFT").key, "u:p1");
     }
 
     #[test]
