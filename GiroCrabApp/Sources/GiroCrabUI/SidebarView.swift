@@ -1355,8 +1355,9 @@ extension SidebarValueRow where Count == EmptyView {
     }
 }
 
-/// Name and sum of a category or tag, and before the sum what it leaves out because it is in another
-/// currency (#569): „10,63 $ · 26.573,53 €“, shortened to symbols where the name needs the room.
+/// Name and sum of a category or tag, and what the sum leaves out because it is in another currency (#569):
+/// before the sum („10,63 $ · 26.573,53 €“), or at the left of its line where the sum is below the name.
+/// Shortened to symbols where there is no room; the row is as high as with the sum alone.
 struct SidebarSumRow<Title: View>: View {
     @Environment(\.sidebarValueColumns) private var columns
     @Environment(\.reportRedaction) private var redaction
@@ -1365,11 +1366,14 @@ struct SidebarSumRow<Title: View>: View {
     let others: [CurrencyAmount]
     @ViewBuilder let title: Title
 
-    /// What stands before the sum, longest first.
-    private var steps: [String] {
-        let symbols = others.map { Money.symbol($0.currency) }.joined(separator: " ")
-        return others.count == 1 ? [Money.format(others[0].cents, currency: others[0].currency), symbols]
-            : [symbols, "+\(others.count)"]
+    private var stacked: Bool { columns.stacked && (cents != 0 || !others.isEmpty) }
+
+    /// How the other currencies are written, longest first. Beside the name only a single amount is written out.
+    private func steps(_ amounts: String) -> [String] {
+        let symbols = others.map { Money.symbol($0.currency) }
+        return (stacked || others.count == 1 ? [amounts] : [])
+            + (stacked || others.count < 3 ? [symbols.joined(separator: " ")] : [])
+            + (others.count < 3 ? [] : [symbols.prefix(2).joined(separator: " ") + " …"])
     }
 
     var body: some View {
@@ -1377,7 +1381,7 @@ struct SidebarSumRow<Title: View>: View {
         let help = others.isEmpty ? "" : String(localized: "Zusätzlich: \(redaction.masking(amounts, .amounts))") + "\n"
             + String(localized: "Weitere Währungen werden nicht umgerechnet und nicht in die Summe einbezogen.")
         let sum = Money.format(cents, currency: currency), spoken = String(localized: "Zusätzlich: \(amounts)")
-        SidebarSumLayout(stacked: columns.stacked && cents != 0) {
+        SidebarSumLayout(stacked: stacked) {
             title
             if cents != 0 {
                 Text(sum)
@@ -1385,14 +1389,15 @@ struct SidebarSumRow<Title: View>: View {
                     .sensitive(.amounts)
                     .appFont(.caption, monospacedDigit: true)
                     .foregroundStyle(SidebarInk.secondary)
-                    .help(help)
+                    .background { if !others.isEmpty { tooltip(help) } }
+                    .accessibilityHint(Text(verbatim: help))
                     .layoutValue(key: SidebarSumLayout.Part.self, value: .sum)
             }
             if !others.isEmpty {
                 ViewThatFits(in: .horizontal) {
-                    ForEach(steps, id: \.self) { step in
+                    ForEach(steps(amounts), id: \.self) { step in
                         // no-break spaces: an ordinary one at the end has no width
-                        Text(verbatim: cents == 0 ? step : step + "\u{a0}·\u{a0}").fixedSize()
+                        Text(verbatim: cents == 0 || stacked ? step : step + "\u{a0}·\u{a0}").fixedSize()
                     }
                 }
                 .accessibilityElement(children: .ignore)
@@ -1400,20 +1405,28 @@ struct SidebarSumRow<Title: View>: View {
                 .sensitive(.amounts)
                 .appFont(.caption, monospacedDigit: true)
                 .foregroundStyle(SidebarInk.secondary)
-                .help(help)
+                .background { tooltip(help) }
+                .accessibilityHint(Text(verbatim: help))
                 .accessibilityHidden(cents != 0) // read with the sum, after it
                 .layoutValue(key: SidebarSumLayout.Part.self, value: .others)
             }
         }
     }
+
+    /// Not `.help`: it never shows in a category row, whose drop zones lie on top of the row (`DropSlot`).
+    private func tooltip(_ text: String) -> some View {
+        Color.clear.toolbarHelp(text).accessibilityHidden(true)
+    }
 }
 
-/// The height comes from name and sum alone, so the row stays where it is when other currencies appear.
+/// The height comes from name and sum alone, or from the other currencies in place of the sum, so the row stays where it is when other currencies appear.
 private struct SidebarSumLayout: Layout {
     enum Part: LayoutValueKey {
         case title, sum, others
         static let defaultValue = Part.title
     }
+    /// Least room between the other currencies and the sum below the name, where no dot separates them.
+    private static let stackedGap: CGFloat = 12
     let stacked: Bool
 
     private struct Arrangement {
@@ -1426,11 +1439,11 @@ private struct SidebarSumLayout: Layout {
     private func arrange(_ width: CGFloat?, _ subviews: Subviews) -> Arrangement {
         let title = subviews[0], others = subviews.first { $0[Part.self] == .others }
         let sum = subviews.first { $0[Part.self] == .sum }?.sizeThatFits(.unspecified)
-        let gap = SidebarValueColumns.spacing
+        let gap = SidebarValueColumns.spacing, stackedGap = sum == nil ? 0 : Self.stackedGap
         let sumWidth = sum?.width ?? 0
         var width = width ?? .infinity
         if !width.isFinite {
-            let amounts = sumWidth + (others?.sizeThatFits(.unspecified).width ?? 0), name = title.sizeThatFits(.unspecified).width
+            let amounts = sumWidth + (others.map { $0.sizeThatFits(.unspecified).width + (stacked ? stackedGap : 0) } ?? 0), name = title.sizeThatFits(.unspecified).width
             width = stacked ? max(name, amounts) : name + (amounts > 0 ? gap + amounts : 0)
         }
         width = max(width, sumWidth)
@@ -1441,10 +1454,11 @@ private struct SidebarSumLayout: Layout {
         result.sumWidth = sumWidth
         result.titleProposal = ProposedViewSize(width: nameWidth, height: name.height)
         if stacked {
-            result.size = CGSize(width: width, height: name.height + 2 + (sum?.height ?? 0))
+            result.othersRoom = max(0, width - sumWidth - stackedGap)
+            let line = sum?.height ?? others?.sizeThatFits(ProposedViewSize(width: result.othersRoom, height: nil)).height ?? 0
+            result.size = CGSize(width: width, height: name.height + 2 + line)
             result.titleCenter = name.height / 2
-            result.lineCenter = result.size.height - (sum?.height ?? 0) / 2
-            result.othersRoom = width - sumWidth
+            result.lineCenter = result.size.height - line / 2
         } else {
             result.size = CGSize(width: width, height: max(name.height, sum?.height ?? 0))
             result.titleCenter = result.size.height / 2
@@ -1473,7 +1487,8 @@ private struct SidebarSumLayout: Layout {
             case .sum:
                 view.place(at: CGPoint(x: bounds.maxX, y: bounds.minY + layout.lineCenter), anchor: .trailing, proposal: .unspecified)
             case .others:
-                view.place(at: CGPoint(x: bounds.maxX - layout.sumWidth, y: bounds.minY + layout.lineCenter), anchor: .trailing,
+                view.place(at: CGPoint(x: stacked ? bounds.minX : bounds.maxX - layout.sumWidth, y: bounds.minY + layout.lineCenter),
+                           anchor: stacked ? .leading : .trailing,
                            proposal: ProposedViewSize(width: layout.othersRoom, height: nil))
             }
         }
