@@ -7,6 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use jiff::civil::Date;
 use serde_json::Value;
 
 use super::{FetchResult, RemoteAccount, RemoteTransaction, SyncSummary};
@@ -56,7 +57,7 @@ fn date(v: &Value, key: &str) -> CoreResult<String> {
     if !matches!(all.as_bytes().get(10), None | Some(b'T')) {
         return Err(invalid());
     }
-    jiff::civil::Date::strptime("%Y-%m-%d", s).map_err(|_| invalid())?;
+    Date::strptime("%Y-%m-%d", s).map_err(|_| invalid())?;
     Ok(s.into())
 }
 
@@ -102,6 +103,8 @@ struct Card<'a> {
     limit: Option<i64>,
     /// The portal failed on a longer range: older bookings may be missing.
     shortened: bool,
+    /// The list covers this many days before the fetch.
+    days: Option<i64>,
 }
 
 fn card<'a>(c: &'a Value) -> CoreResult<Option<Card<'a>>> {
@@ -140,6 +143,7 @@ fn card<'a>(c: &'a Value) -> CoreResult<Option<Card<'a>>> {
         spent: display_cents(&c["spent"]),
         limit: display_cents(&c["limit"]).filter(|cents| *cents >= 0),
         shortened: c["shortened"].as_bool() == Some(true),
+        days: c["days"].as_i64(),
     }))
 }
 
@@ -267,14 +271,29 @@ fn skipped(card: &str) -> String {
     )
 }
 
+/// The first day a list of `days` days covers, if the login was last fetched before it: what was
+/// booked in between is in neither fetch.
+fn gap_end(last_fetch: Date, today: Date, days: i64) -> Option<Date> {
+    let from = today
+        .checked_sub(jiff::Span::new().try_days(days).ok()?)
+        .ok()?;
+    (last_fetch < from).then_some(from)
+}
+
 /// `switched_off`: accounts of this login whose bookings are not stored (account selection,
-/// archived, deleted).
-fn snapshot(json: &str, stored: &Stored, switched_off: &[String]) -> CoreResult<FetchResult> {
+/// archived, deleted). `last_fetch`: see [`last_fetch`].
+fn snapshot(
+    json: &str,
+    stored: &Stored,
+    switched_off: &[String],
+    last_fetch: Option<Date>,
+) -> CoreResult<FetchResult> {
     let root: Value = serde_json::from_str(json).map_err(|_| invalid())?;
     if root["version"].as_i64() != Some(1) {
         return Err(invalid());
     }
     let balance_date = date(&root, "fetchedOn")?;
+    let today: Date = balance_date.parse().map_err(|_| invalid())?;
     let listed = root["cards"].as_array().ok_or_else(invalid)?;
     let active = |c: &Value| optional(c, "status") == ACTIVE;
     let any_active = listed.iter().any(active);
@@ -428,7 +447,17 @@ fn snapshot(json: &str, stored: &Stored, switched_off: &[String]) -> CoreResult<
                 &[&card.last4],
             ));
         }
-        if card.shortened {
+        let gap = last_fetch
+            .zip(card.days)
+            .filter(|_| !switched_off.contains(id))
+            .and_then(|(last, days)| Some((last, gap_end(last, today, days)?, days)));
+        if let Some((last, from, days)) = gap {
+            let [last, from] = [last, from].map(|d| d.strftime("%d.%m.%Y").to_string());
+            result.warnings.push(trf(
+                "Commerzbank Firmenkartenportal: Für die Karte {0} können Umsätze zwischen dem {1} und dem {2} fehlen. Der letzte Abruf liegt länger zurück als die {3} Tage, die das Portal geliefert hat.",
+                &[&card.last4, &last, &from, &days],
+            ));
+        } else if card.shortened {
             result.warnings.push(trf(
                 "Commerzbank Firmenkartenportal: Das Portal hat für die Karte {0} nur einen kürzeren Zeitraum geliefert. Ältere Umsätze können fehlen.",
                 &[&card.last4],
@@ -477,6 +506,26 @@ fn stored_bookings(db: &rusqlite::Connection, connection_id: i64) -> CoreResult<
     Ok(stored)
 }
 
+/// The day this login was last fetched (`None`: this is the first fetch since it was added). A
+/// stored booking proves a fetch on its booking date or later: one that came from another device
+/// counts, too, although `last_sync_unix` stays with the device. Adding a deleted login again
+/// keeps its old stamp, but none of its accounts is live then; a restored backup also renews
+/// `created_ms` and keeps them.
+fn last_fetch(db: &rusqlite::Connection, connection_id: i64) -> CoreResult<Option<Date>> {
+    let (synced, booked): (Option<i64>, Option<String>) = db.query_row(
+        "WITH live AS (SELECT id FROM accounts WHERE connection_id = ?1 AND deleted_ms IS NULL)
+         SELECT CASE WHEN last_sync_unix >= IFNULL(created_ms, 0) / 1000
+                       OR EXISTS (SELECT 1 FROM live) THEN last_sync_unix END,
+                (SELECT MAX(booking_date) FROM transactions
+                  WHERE account_id IN live AND external_id LIKE 'commerzbankcards:%')
+           FROM bank_connections WHERE id = ?1",
+        [connection_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let synced = synced.and_then(crate::dates::local_date_from_unix);
+    Ok(synced.max(booked.and_then(|day| day.parse().ok())))
+}
+
 #[uniffi::export]
 impl Vault {
     /// Imports the snapshot the page script collected from the signed-in portal.
@@ -495,16 +544,17 @@ impl Vault {
                 .commerzbank_cards_lock
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            let (stored, switched_off) = {
+            let (stored, switched_off, last_fetch) = {
                 let db = self.db()?;
                 (
                     stored_bookings(&db, connection_id)?,
                     super::account_selection::skipped_refs(&db, connection_id)?,
+                    last_fetch(&db, connection_id)?,
                 )
             };
             run.store(
                 ConnectorKind::CommerzbankCards,
-                snapshot(&snapshot_json, &stored, &switched_off)?,
+                snapshot(&snapshot_json, &stored, &switched_off, last_fetch)?,
             )
         })
     }
@@ -555,7 +605,7 @@ mod tests {
     use serde_json::json;
 
     fn read(json: &str) -> CoreResult<FetchResult> {
-        snapshot(json, &Stored::new(), &[])
+        snapshot(json, &Stored::new(), &[], None)
     }
 
     /// Synthetic data only: invented merchants, ids, card numbers and amounts.
@@ -584,7 +634,7 @@ mod tests {
             {"index": 0, "id": "9900000000000001", "last4": "0001", "status": "BLOCKED",
              "currency": "EUR", "spent": "123,45", "limit": "5.000,00"},
             {"index": 1, "id": "9900000000000002", "last4": "0002", "status": "ACTIVE",
-             "currency": "EUR", "spent": "1.123,45", "limit": "5.000,00",
+             "currency": "EUR", "spent": "1.123,45", "limit": "5.000,00", "days": 90,
              "transactions": [tx("100000000001", 42.30, "2026-03-04"), foreign("100000000002"),
                 tx("100000000003", -5.5, "2026-03-03")]}]})
     }
@@ -698,7 +748,7 @@ mod tests {
         // the row belongs to an account that is switched off: nothing is missing
         let off = ["commerzbankcards:9900000000000002".to_string()];
         assert!(
-            snapshot(&f.to_string(), &stored, &off)
+            snapshot(&f.to_string(), &stored, &off, None)
                 .unwrap()
                 .warnings
                 .is_empty()
@@ -760,7 +810,7 @@ mod tests {
         assert_eq!(of("100000000002:fee"), "commerzbankcards:9900000000000001");
         // ... unless that card's account is switched off
         let off = ["commerzbankcards:9900000000000001".to_owned()];
-        let r = snapshot(&f.to_string(), &Stored::new(), &off).unwrap();
+        let r = snapshot(&f.to_string(), &Stored::new(), &off, None).unwrap();
         let unknown = r
             .transactions
             .iter()
@@ -804,7 +854,7 @@ mod tests {
                 .collect()
         };
         let warnings = |f: &Value, stored: &Stored, off: &[String]| {
-            let r = snapshot(&f.to_string(), stored, off).unwrap();
+            let r = snapshot(&f.to_string(), stored, off, None).unwrap();
             assert!(r.transactions.is_empty());
             r.warnings.len()
         };
@@ -830,6 +880,134 @@ mod tests {
         assert_eq!(r.transactions.len(), 4);
         assert_eq!(r.warnings.len(), 1);
         assert!(r.warnings[0].contains("0002"));
+    }
+
+    #[test]
+    fn a_last_fetch_before_the_covered_days_is_reported_as_a_gap() {
+        let mut f = fixture(); // fetched on 2026-11-22: 90 days go back to 2026-08-24
+        let warnings = |f: &Value, last: Option<&str>, off: &[String]| {
+            let last = last.map(|day| day.parse().unwrap());
+            snapshot(&f.to_string(), &Stored::new(), off, last)
+                .unwrap()
+                .warnings
+        };
+        assert!(warnings(&f, None, &[]).is_empty(), "the first fetch");
+        for covered in ["2026-08-24", "2026-11-22", "2026-12-01"] {
+            assert!(warnings(&f, Some(covered), &[]).is_empty(), "{covered}");
+        }
+        let gap = warnings(&f, Some("2026-08-23"), &[]);
+        assert_eq!(gap.len(), 1);
+        for part in ["0002", "23.08.2026", "24.08.2026", "90"] {
+            assert!(gap[0].contains(part), "{part}: {}", gap[0]);
+        }
+        // nothing is stored for an account that is switched off
+        let off = ["commerzbankcards:9900000000000002".to_string()];
+        assert!(warnings(&f, Some("2026-08-23"), &off).is_empty());
+        // only the shorter range was answered: the gap says more than the general warning
+        f["cards"][1]["shortened"] = json!(true);
+        f["cards"][1]["days"] = json!(30);
+        let gap = warnings(&f, Some("2026-08-24"), &[]);
+        assert_eq!(gap.len(), 1);
+        assert!(gap[0].contains("23.10.2026"), "{}", gap[0]);
+        let shortened = warnings(&f, Some("2026-10-23"), &[]);
+        assert_eq!(shortened.len(), 1);
+        assert!(!shortened[0].contains("23.10.2026"));
+        // a snapshot that does not name a usable period reports no gap
+        f["cards"][1]["shortened"] = json!(false);
+        for days in [json!(null), json!(i64::MAX)] {
+            f["cards"][1]["days"] = days;
+            assert!(warnings(&f, Some("2020-01-01"), &[]).is_empty());
+        }
+    }
+
+    /// Imports a snapshot fetched today and returns the number of warnings.
+    fn import_today(vault: &Arc<Vault>, connection: i64) -> usize {
+        let mut f = fixture();
+        f["fetchedOn"] = json!(crate::dates::local_date(jiff::Timestamp::now()).to_string());
+        vault
+            .clone()
+            .import_commerzbank_cards_snapshot(connection, f.to_string())
+            .unwrap()
+            .warnings
+            .len()
+    }
+
+    /// The login was last fetched 120 days ago, with bookings older than that.
+    fn fetched_long_ago(vault: &Vault) {
+        vault
+            .db()
+            .unwrap()
+            .execute_batch(
+                "UPDATE transactions SET booking_date = date('now', '-130 days');
+                 UPDATE bank_connections SET created_ms = 0,
+                        last_sync_unix = strftime('%s', 'now', '-120 days');",
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn a_gap_since_the_last_fetch_is_named_once_in_the_sync_log() {
+        let (_dir, vault, connection) = vault("commerzbankcards-gap");
+        assert_eq!(import_today(&vault, connection), 0, "the first fetch");
+        assert_eq!(import_today(&vault, connection), 0);
+        fetched_long_ago(&vault);
+        assert_eq!(import_today(&vault, connection), 1);
+        let log = vault.list_sync_log(Default::default()).unwrap();
+        assert!(log[0].message.contains("0002"), "{}", log[0].message);
+        assert_eq!(import_today(&vault, connection), 0, "no gap any more");
+    }
+
+    #[test]
+    fn a_login_added_again_starts_without_a_gap() {
+        let (_dir, vault, connection) = vault("commerzbankcards-gap-readded");
+        import_today(&vault, connection);
+        fetched_long_ago(&vault);
+        vault.delete_bank_connection(connection).unwrap();
+        let again = vault
+            .add_bank_connection(
+                ConnectorKind::CommerzbankCards,
+                "Test Firmenkarte".into(),
+                "test".into(),
+            )
+            .unwrap();
+        assert_eq!(again, connection, "the old login is revived");
+        assert_eq!(import_today(&vault, connection), 0);
+    }
+
+    #[test]
+    fn a_restored_backup_keeps_the_gap() {
+        let (dir, vault, connection) = vault("commerzbankcards-gap-backup");
+        import_today(&vault, connection);
+        fetched_long_ago(&vault);
+        let backup: String = dir.join("backup.girocrab").to_string_lossy().into();
+        let password = "synthetic-password";
+        vault.write_backup(backup.clone(), password.into()).unwrap();
+        vault.restore_backup(backup, password.into()).unwrap();
+        assert_eq!(import_today(&vault, connection), 1);
+    }
+
+    #[test]
+    fn bookings_of_another_device_count_as_its_fetch() {
+        let (_dir, vault, connection) = vault("commerzbankcards-gap-device");
+        import_today(&vault, connection);
+        for (synced, booked, warnings) in [
+            // fetched here long ago, by the other device since
+            ("strftime('%s', 'now', '-120 days')", "-20 days", 0),
+            // never fetched here
+            ("NULL", "-20 days", 0),
+            ("NULL", "-120 days", 1),
+        ] {
+            vault
+                .db()
+                .unwrap()
+                .execute_batch(&format!(
+                    "UPDATE transactions SET booking_date = date('now', '{booked}');
+                     UPDATE bank_connections SET last_sync_unix = {synced};"
+                ))
+                .unwrap();
+            let found = import_today(&vault, connection);
+            assert_eq!(found, warnings, "{synced} {booked}");
+        }
     }
 
     #[test]

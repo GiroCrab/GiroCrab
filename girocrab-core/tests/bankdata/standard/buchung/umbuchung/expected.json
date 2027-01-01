@@ -1,0 +1,126 @@
+{
+  "after_fetch": [
+    {
+      "accounts": [
+        {
+          "name": "Girokonto",
+          "kind": "checking",
+          "balance_cents": 138000
+        },
+        {
+          "name": "Sparkonto",
+          "kind": "savings",
+          "balance_cents": 200000
+        }
+      ],
+      "bookings": [
+        {
+          "account": "Girokonto",
+          "external_id": "camt:giro-1",
+          "booking_date": "2026-03-10",
+          "value_date": "2026-03-10",
+          "amount_cents": -50000,
+          "counterparty": "Alex Beispiel",
+          "purpose": "Rücklage Urlaub",
+          "purpose_code": "",
+          "category": "Umbuchungen",
+          "flow": "Transfer",
+          "transfer_reason": "NeutralCategory",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Girokonto",
+          "external_id": "camt:giro-2",
+          "booking_date": "2026-03-10",
+          "value_date": "2026-03-10",
+          "amount_cents": -12000,
+          "counterparty": "Fahrradwerkstatt Beispiel",
+          "purpose": "Kartenzahlung 10.03.",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        }
+      ]
+    },
+    {
+      "accounts": [
+        {
+          "name": "Girokonto",
+          "kind": "checking",
+          "balance_cents": 138000
+        },
+        {
+          "name": "Sparkonto",
+          "kind": "savings",
+          "balance_cents": 262000
+        }
+      ],
+      "bookings": [
+        {
+          "account": "Girokonto",
+          "external_id": "camt:giro-1",
+          "booking_date": "2026-03-10",
+          "value_date": "2026-03-10",
+          "amount_cents": -50000,
+          "counterparty": "Alex Beispiel",
+          "purpose": "Rücklage Urlaub",
+          "purpose_code": "",
+          "category": "Umbuchungen",
+          "flow": "Transfer",
+          "transfer_reason": "NeutralCategory",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Girokonto",
+          "external_id": "camt:giro-2",
+          "booking_date": "2026-03-10",
+          "value_date": "2026-03-10",
+          "amount_cents": -12000,
+          "counterparty": "Fahrradwerkstatt Beispiel",
+          "purpose": "Kartenzahlung 10.03.",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Sparkonto",
+          "external_id": "camt:sparen-2",
+          "booking_date": "2026-03-11",
+          "value_date": "2026-03-11",
+          "amount_cents": 12000,
+          "counterparty": "Kim Muster",
+          "purpose": "Konzertkarten",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Income",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Sparkonto",
+          "external_id": "camt:sparen-1",
+          "booking_date": "2026-03-11",
+          "value_date": "2026-03-11",
+          "amount_cents": 50000,
+          "counterparty": "Alex Beispiel",
+          "purpose": "Rücklage Urlaub",
+          "purpose_code": "",
+          "category": "Umbuchungen",
+          "flow": "Transfer",
+          "transfer_reason": "NeutralCategory",
+          "is_salary": false,
+          "is_pending": false
+        }
+      ]
+    }
+  ]
+}

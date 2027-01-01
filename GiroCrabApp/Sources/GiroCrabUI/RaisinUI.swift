@@ -262,6 +262,7 @@ struct RaisinWebSheet: View {
                 progress = String(localized: "Bestand abrufen …")
                 let snapshot = try await run("return await window.__gcRaisin.collect();")
                 let summary = try await pin.run { try $0.importRaisinSnapshot(connectionId: connectionId, snapshotJson: snapshot) }
+                model.webLoginImportedInSyncRun(connection, summary)
                 if model.isCurrent(pin) {
                     model.toast = String(localized: "Raisin: \(summary.accountsUpdated) Konten aktualisiert.")
                     close()

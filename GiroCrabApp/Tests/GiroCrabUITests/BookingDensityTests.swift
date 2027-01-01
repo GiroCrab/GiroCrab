@@ -562,5 +562,90 @@ final class BookingDensityTests: XCTestCase {
             }
         }
     }
+
+    /// The rows stand without a line; „Kontrast erhöhen“ brings it back and moves nothing.
+    func testRowTintsReplaceTheLineWithoutMovingARow() throws {
+        XCTAssertFalse(DayCardRow.showsLine(contrast: .standard))
+        XCTAssertTrue(DayCardRow.showsLine(contrast: .increased))
+
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let booking = try XCTUnwrap(model.bookings.first)
+        func height(_ contrast: ColorSchemeContrast, isLast: Bool = false) -> CGFloat {
+            NSHostingView(rootView: DayCardRow(booking: booking, isLast: isLast, striped: true)
+                .environment(model).environment(\._colorSchemeContrast, contrast).environment(\.bookingDensity, .standard).frame(width: 900)).fittingSize.height
+        }
+        XCTAssertEqual(height(.standard), height(.increased))
+        XCTAssertGreaterThan(height(.standard), height(.standard, isLast: true), "control: the line has its own height")
+    }
+
+    /// Depot and wealth tables: the same rule, and the line takes no room.
+    func testTableRowsGetALineOnlyWithIncreasedContrast() throws {
+        func lines(_ contrast: ColorSchemeContrast) throws -> (count: Int, height: CGFloat) {
+            let view = NSHostingView(rootView: VStack(spacing: 0) {
+                ForEach(0..<3, id: \.self) { Color.clear.frame(height: 20).modifier(TableRowGround(index: $0)) }
+            }
+            .environment(\.surfaceStyle, .tinted).environment(\._colorSchemeContrast, contrast).frame(width: 100))
+            view.appearance = NSAppearance(named: .aqua)
+            view.frame.size = view.fittingSize
+            view.layoutSubtreeIfNeeded()
+            let rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: rep)
+            let grounds = try [Theme.surfaces(.tinted).row, Theme.surfaces(.tinted).rowAlternate].map {
+                try XCTUnwrap(NSColor(Color(hex: $0.light)).usingColorSpace(.sRGB))
+            }
+            var count = 0, inLine = false
+            for y in 0..<rep.pixelsHigh {
+                let color = try XCTUnwrap(rep.colorAt(x: rep.pixelsWide / 2, y: y)?.usingColorSpace(.sRGB))
+                let isGround = grounds.contains { abs($0.redComponent - color.redComponent) < 0.008 && abs($0.blueComponent - color.blueComponent) < 0.008 }
+                if !isGround && !inLine { count += 1 }
+                inLine = !isGround
+            }
+            return (count, view.frame.height)
+        }
+        let standard = try lines(.standard), increased = try lines(.increased)
+        XCTAssertEqual(standard.count, 0)
+        XCTAssertEqual(increased.count, 2, "between three rows, none above the first")
+        XCTAssertEqual(standard.height, increased.height)
+    }
+
+    /// What the rows draw at their right edge, where no text stands.
+    func testTheListDrawsTintsInsteadOfLines() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let bookings = Array(model.bookings.filter { !$0.isPending && $0.id != model.selectedBookingID }.prefix(3))
+        XCTAssertEqual(bookings.count, 3)
+        for style in AppSurfaceStyle.allCases {
+            let surfaces = Theme.surfaces(style)
+            func edge(_ contrast: ColorSchemeContrast) throws -> (tint: Bool, line: Bool) {
+                let view = NSHostingView(rootView: VStack(spacing: 0) {
+                    ForEach(0..<3, id: \.self) { i in
+                        DayCardRow(booking: bookings[i], isLast: i == 2, striped: i == 1)
+                    }
+                }
+                .background(surfaces.row.color).environment(model).environment(\.surfaceStyle, style)
+                .environment(\.bookingDensity, .standard).environment(\._colorSchemeContrast, contrast).frame(width: 900))
+                view.appearance = NSAppearance(named: .aqua)
+                view.frame.size = view.fittingSize
+                view.layoutSubtreeIfNeeded()
+                let rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+                view.cacheDisplay(in: view.bounds, to: rep)
+                func isNear(_ color: NSColor, _ hex: String) throws -> Bool {
+                    let wanted = try XCTUnwrap(NSColor(Color(hex: hex)).usingColorSpace(.sRGB))
+                    return abs(color.redComponent - wanted.redComponent) < 0.008 && abs(color.greenComponent - wanted.greenComponent) < 0.008
+                        && abs(color.blueComponent - wanted.blueComponent) < 0.008
+                }
+                var seen = (tint: false, line: false)
+                for y in 0..<rep.pixelsHigh {
+                    let color = try XCTUnwrap(rep.colorAt(x: rep.pixelsWide - 4, y: y)?.usingColorSpace(.sRGB))
+                    if try isNear(color, surfaces.rowAlternate.light) { seen.tint = true }
+                    else if try !isNear(color, surfaces.row.light) { seen.line = true }
+                }
+                return seen
+            }
+            let list = try edge(.standard)
+            XCTAssertTrue(list.tint, "\(style)")
+            XCTAssertFalse(list.line, "\(style)")
+            XCTAssertTrue(try edge(.increased).line, "\(style), Kontrast erhöhen")
+        }
+    }
     #endif
 }

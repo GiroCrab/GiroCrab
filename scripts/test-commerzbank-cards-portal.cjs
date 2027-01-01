@@ -10,8 +10,8 @@ const probe = source.match(/static let probe = #"""\n([\s\S]*?)\n    """#/)[1];
 const portal = 'https://firmenkartenportal.commerzbank.com';
 const TOKEN = 'Bearer synthetic-test-token';
 
-/// A page with the hook installed. `server(request)` answers {status, body}.
-function page(server, origin = portal) {
+/// A page with the hook installed. `server(request)` answers {status, body}; `clock` is the time.
+function page(server, origin = portal, clock = Date.now) {
   const log = [];
   class XHR {
     constructor() { this.listeners = []; this.headers = {}; this.status = 0; this.responseText = ''; }
@@ -35,7 +35,8 @@ function page(server, origin = portal) {
     }
   }
   const window = {};
-  const context = vm.createContext({window, location: {origin, href: origin + '/'}, XMLHttpRequest: XHR, URL,
+  class PageDate extends Date { constructor(...args) { super(...(args.length ? args : [clock()])); } }
+  const context = vm.createContext({window, Date: PageDate, location: {origin, href: origin + '/'}, XMLHttpRequest: XHR, URL,
     setTimeout: f => setTimeout(f, 0)});
   vm.runInContext(hook, context);
   return {
@@ -253,18 +254,43 @@ test('only a refused range is shortened silently; a server error is marked, a ra
   const usual = page(server({rows: rows(3), maxDays: 90, refusal: 503}));
   await usual.portalLoadsList({Authorization: TOKEN});
   usual.log.length = 0;
-  assert.equal((await usual.collect()).cards[1].shortened, undefined);
+  const full = (await usual.collect()).cards[1];
+  assert.equal(full.shortened, undefined);
+  assert.equal(full.days, 90, 'the core compares the covered days with the last fetch');
   assert.deepEqual(ranges(usual), [90]);
+  // no bookings at all: the longest range answered is the one covered
+  const none = page(server({rows: []}));
+  await none.portalLoadsList({Authorization: TOKEN});
+  assert.equal((await none.collect()).cards[1].days, 90);
   const run = async refusal => {
     const p = page(server({rows: rows(3), maxDays: 60, refusal}));
     await p.portalLoadsList({Authorization: TOKEN});
     return p;
   };
-  assert.equal((await (await run(400)).collect()).cards[1].shortened, undefined);
+  const refused = (await (await run(400)).collect()).cards[1];
+  assert.equal(refused.shortened, undefined);
+  assert.equal(refused.days, 30);
   const failed = (await (await run(503)).collect()).cards[1];
   assert.equal(failed.shortened, true);
+  assert.equal(failed.days, 30);
   assert.equal(failed.transactions.length, 3);
   await assert.rejects((await run(429)).window.__gcCobaCards.collect(), /HTTP 429/);
+});
+
+test('a fetch that ends after midnight names the day its ranges were counted from', async () => {
+  let time = new Date(2026, 10, 22, 23, 59).getTime();
+  const answer = server({rows: rows(3)});
+  const p = page(request => {
+    // the shown card is restored on the next day
+    if (request.path === 'card-service/card/card-context-by-id' && request.body.cardId === 0) time += 120000;
+    return answer(request);
+  }, portal, () => time);
+  await p.portalLoadsList({Authorization: TOKEN});
+  p.log.length = 0;
+  const snapshot = await p.collect();
+  assert.equal(new Date(time).getDate(), 23);
+  assert.equal(lists(p)[0].body.dateTo.slice(0, 10), '2026-11-22');
+  assert.equal(snapshot.fetchedOn, '2026-11-22');
 });
 
 test('reports a network error, a timeout, an aborted request and a login without cards', async () => {

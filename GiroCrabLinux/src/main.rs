@@ -4,6 +4,7 @@
 //! file by file (RootView.swift → Main.qml, SidebarView.swift → SidebarView.qml, …).
 
 mod announcements;
+mod app_log;
 mod banking_policy;
 mod booking_list;
 mod bridge;

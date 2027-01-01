@@ -92,7 +92,10 @@ sends the portal's own requests with them:
 The portal itself asks for the last 30 days. The script asks for 90 days first, then
 30, and uses the first range that is answered and not empty. The first version asked for 400 days: the
 portal answered with a server error (HTTP 5xx or 408) on every fetch checked. If the portal fails on a longer range
-(HTTP 5xx) instead of refusing it, the shorter history is imported with a warning. A list of
+(HTTP 5xx) instead of refusing it, the shorter history is imported with a warning. If the last
+fetch of the login is longer ago than the days a card's list covers, the sync log names the card
+and the dates between which bookings may be missing. A card that failed in the meantime does not
+count: its own warning named it at the time. A list of
 3,000 bookings (200 full pages) is an error. The login's settings therefore offer no
 period for the next fetch. A search word typed into the portal is not taken over. Only whitelisted booking fields and the card values (position,
 Karten-ID, last four digits, status, used limit, limit) cross the bridge to the core; cookies,
@@ -117,7 +120,7 @@ interface does not serve card accounts. The portal can change without notice.
 ## Tests
 
 `cargo test -q -p girocrab-core --lib commerzbank_cards` (mapping, fees, several cards,
-idempotent import, rejection of broken answers) and
+idempotent import, gap since the last fetch, rejection of broken answers) and
 `swift test --package-path GiroCrabApp -q --filter CommerzbankCardsTests` and
 `node --test scripts/test-commerzbank-cards-portal.cjs` (page script against a fake portal).
 Fixtures contain only invented merchants, ids, card numbers and amounts.

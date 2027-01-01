@@ -178,8 +178,7 @@ struct DepotActivitiesView: View {
                     Group { if wide { wideRow(t) } else { narrowRow(t) } }
                         .contextMenu { IsinCopyMenuItem(isin: t.isin) }
                         .background { if t.id == revealedID { Theme.selection.transition(.opacity) } }
-                        // alternating row tints of the colour style, like the booking list
-                        .background(i % 2 == 1 ? Theme.rowAlternate : Theme.row)
+                        .modifier(TableRowGround(index: i))
                 }
             }
         }

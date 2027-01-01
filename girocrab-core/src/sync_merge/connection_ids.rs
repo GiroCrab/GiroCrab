@@ -17,6 +17,7 @@ struct Identity {
     scope: String,
     current: String,
     has_login: bool,
+    label_only: bool,
     login_ms: i64,
     live: bool,
     origins: BTreeSet<String>,
@@ -44,6 +45,7 @@ fn read(conn: &Connection, schema: &str) -> CoreResult<Vec<Identity>> {
             id: row.get(0)?,
             key,
             has_login: current != scope,
+            label_only: connector == "dab",
             current,
             scope,
             login_ms: row.get(5)?,
@@ -199,7 +201,7 @@ pub(super) fn fold_merged_logins(
     renamed: &HashSet<i64>,
 ) -> CoreResult<()> {
     let mut rows = read(conn, "main")?;
-    rows.retain(|r| r.live && r.has_login);
+    rows.retain(|r| r.live && r.has_login && !r.label_only);
     rows.sort_by(|a, b| {
         (Reverse(a.login_ms), &a.key, a.id).cmp(&(Reverse(b.login_ms), &b.key, b.id))
     });
@@ -277,7 +279,9 @@ pub(super) fn plan(conn: &Connection) -> CoreResult<HashMap<i64, Match>> {
         by_login.entry(&row.current).or_default().push(j);
     }
     for (row, pair) in peer.iter().zip(&mut pairs) {
-        if pair.is_some() {
+        // DAB's display label and legacy label-derived key cannot prove
+        // bank identity. Only the shared creation origins above can match it.
+        if pair.is_some() || row.label_only {
             continue;
         }
         let Some(candidates) = by_login.get(&row.current) else {
@@ -286,6 +290,7 @@ pub(super) fn plan(conn: &Connection) -> CoreResult<HashMap<i64, Match>> {
         if let Some(&j) = candidates.iter().find(|&&j| {
             let other = &local[j];
             !claimed.contains(&j)
+                && !other.label_only
                 && other.scope == row.scope
                 && ((row.has_login && row.live && other.live) || row.key == other.key)
         }) {
@@ -404,6 +409,7 @@ mod tests {
             scope: "fints:12345678".into(),
             current: current.into(),
             has_login: true,
+            label_only: false,
             login_ms,
             live,
             origins: origins.iter().map(|s| s.to_string()).collect(),
