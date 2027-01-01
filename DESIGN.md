@@ -199,7 +199,7 @@ Festbreitenschrift nur, wo man Zeichen vergleicht (IBAN, TAN, Schlüssel, Muster
 ## Elevation & Depth
 
 Flach, ohne Schatten. In den Hauptspalten gliedern volle Trennlinien (`Divider()`) und Typografie die
-Abschnitte (Buchungszeilen auf dem Mac nur der Farbwechsel, mit „Kontrast erhöhen“ auch Linien); in den übrigen Ansichten trennen Flächenfarbe (`canvas` → `card`) und eine 1-pt-Haarlinie
+Abschnitte (Zeilen mit wechselnder Farbe nur ihr Farbwechsel, mit „Kontrast erhöhen“ auch Linien); in den übrigen Ansichten trennen Flächenfarbe (`canvas` → `card`) und eine 1-pt-Haarlinie
 (`border`). Sheets und Popover nutzen die Systemdarstellung.
 
 Bewegung ist knapp und funktional (meist 0,15–0,25 s). Animationen laufen über

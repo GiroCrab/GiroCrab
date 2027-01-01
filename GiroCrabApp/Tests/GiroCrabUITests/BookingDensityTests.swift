@@ -578,6 +578,36 @@ final class BookingDensityTests: XCTestCase {
         XCTAssertGreaterThan(height(.standard), height(.standard, isLast: true), "control: the line has its own height")
     }
 
+    /// Depot and wealth tables: the same rule, and the line takes no room.
+    func testTableRowsGetALineOnlyWithIncreasedContrast() throws {
+        func strangeColours(_ contrast: ColorSchemeContrast) throws -> (count: Int, height: CGFloat) {
+            let view = NSHostingView(rootView: VStack(spacing: 0) {
+                ForEach(0..<3, id: \.self) { Color.clear.frame(height: 20).modifier(TableRowGround(index: $0)) }
+            }
+            .environment(\.surfaceStyle, .tinted).environment(\._colorSchemeContrast, contrast).frame(width: 100))
+            view.appearance = NSAppearance(named: .aqua)
+            view.frame.size = view.fittingSize
+            view.layoutSubtreeIfNeeded()
+            let rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: rep)
+            let grounds = try [Theme.surfaces(.tinted).row, Theme.surfaces(.tinted).rowAlternate].map {
+                try XCTUnwrap(NSColor(Color(hex: $0.light)).usingColorSpace(.sRGB))
+            }
+            var count = 0
+            for y in 0..<rep.pixelsHigh {
+                let color = try XCTUnwrap(rep.colorAt(x: rep.pixelsWide / 2, y: y)?.usingColorSpace(.sRGB))
+                if !grounds.contains(where: { abs($0.redComponent - color.redComponent) < 0.008 && abs($0.blueComponent - color.blueComponent) < 0.008 }) {
+                    count += 1
+                }
+            }
+            return (count, view.frame.height)
+        }
+        let standard = try strangeColours(.standard), increased = try strangeColours(.increased)
+        XCTAssertEqual(standard.count, 0)
+        XCTAssertGreaterThan(increased.count, 0)
+        XCTAssertEqual(standard.height, increased.height)
+    }
+
     /// What the rows draw at their right edge, where no text stands.
     func testTheListDrawsTintsInsteadOfLines() throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))

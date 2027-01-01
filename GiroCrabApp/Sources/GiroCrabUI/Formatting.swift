@@ -206,6 +206,21 @@ struct SurfaceToken: ShapeStyle {
     }
 }
 
+/// Ground of a table row: alternating tints of the colour style, like the booking list. They are faint, so
+/// „Kontrast erhöhen“ adds a line between the rows; it lies over the row and moves nothing.
+struct TableRowGround: ViewModifier {
+    let index: Int
+    var cornerRadius: CGFloat = 0
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        content
+            .background(index % 2 == 1 ? Theme.rowAlternate : Theme.row,
+                        in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .overlay(alignment: .top) { if index > 0 && contrast == .increased { Divider() } }
+    }
+}
+
 /// Card with a 1px hairline border.
 struct CardBackground: ViewModifier {
     var padding: CGFloat = 16
