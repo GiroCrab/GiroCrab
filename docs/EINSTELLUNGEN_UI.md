@@ -41,7 +41,7 @@ Unter **Einstellungen › Allgemein › Dock & Menüleiste** lassen sich die bei
 
 ## Seitenleiste auf dem Mac
 
-Was die Seitenleiste zeigt, steht im Fenster [Ansicht anpassen](ANSICHTEN_UI.md) im Reiter **Seitenleiste** (`SidebarParts.swift`): sechs Häkchen, die Kontenansicht, die Dichte (Kompakt oder Großzügig) und „Archivierte Konten anzeigen“. In „Erweitert“ sind zu Beginn alle Häkchen an, in „Einfach“ fehlen Zahlungen, Dokumente und die Knöpfe bei „Konten“. Die Konten selbst bleiben immer sichtbar.
+Was die Seitenleiste zeigt, steht im Fenster [Ansicht anpassen](ANSICHTEN_UI.md) im Reiter **Seitenleiste** (`SidebarParts.swift`): sieben Häkchen, die Kontenansicht, die Dichte (Kompakt oder Großzügig) und „Archivierte Konten anzeigen“. In „Erweitert“ sind zu Beginn alle Häkchen an, in „Einfach“ fehlen Zahlungen, Dokumente und die Knöpfe bei „Konten“. Die Konten selbst bleiben immer sichtbar.
 
 | Häkchen | Blendet aus |
 | --- | --- |
@@ -51,6 +51,7 @@ Was die Seitenleiste zeigt, steht im Fenster [Ansicht anpassen](ANSICHTEN_UI.md)
 | Zahlungen | „Geplant“, „Lastschriften“, „Abos & Verträge“ |
 | Dokumente | „Belege & Postbox“ |
 | Kategorien | „Ohne Kategorie“ und alle Kategorien |
+| Tags | Die [Tags](SEITENLEISTE_TAGS_UI.md) samt Überschrift |
 
 Ein Rechtsklick auf freie Fläche, Überschriften, Fußzeile und Zeilen ohne eigenes Menü („Vermögen“, „Geplant“, „Lastschriften“, „Abos & Verträge“) bietet **Ansicht anpassen …** an und öffnet denselben Reiter.
 
@@ -58,7 +59,7 @@ Ausblenden ändert nur die Seitenleiste: Auswahl und Filter bleiben, ein eingege
 
 ### Seitenleiste auf iPhone und iPad
 
-Auf iPhone und iPad sitzt der Knopf **Seitenleiste anpassen** rechts in der Fußzeile. Er öffnet [Ansicht anpassen](ANSICHTEN_UI.md#iphone-und-ipad) › **Seitenleiste** mit denselben sechs Schaltern, der Kontenansicht, der Dichte und, sobald es archivierte Konten gibt, „Archivierte Konten anzeigen“. War die Seitenleiste als Blatt offen, steht sie nach „Fertig“ wieder da. Fehlt die Zeile einer Seite, bietet das Menü ⋯ der Seitenleiste **Ausgeblendete Seite öffnen** an, denn dort gibt es keine Befehlspalette. Die Reiter im Hochformat bleiben unverändert. Die Auswahl gilt je Gerät und wird nicht abgeglichen.
+Auf iPhone und iPad sitzt der Knopf **Seitenleiste anpassen** rechts in der Fußzeile. Er öffnet [Ansicht anpassen](ANSICHTEN_UI.md#iphone-und-ipad) › **Seitenleiste** mit denselben Schaltern außer „Tags“, der Kontenansicht, der Dichte und, sobald es archivierte Konten gibt, „Archivierte Konten anzeigen“. War die Seitenleiste als Blatt offen, steht sie nach „Fertig“ wieder da. Fehlt die Zeile einer Seite, bietet das Menü ⋯ der Seitenleiste **Ausgeblendete Seite öffnen** an, denn dort gibt es keine Befehlspalette. Die Reiter im Hochformat bleiben unverändert. Die Auswahl gilt je Gerät und wird nicht abgeglichen.
 
 ## Bankabruf und Dokumente
 

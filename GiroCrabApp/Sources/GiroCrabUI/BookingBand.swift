@@ -88,7 +88,10 @@ extension StreamHeaderCard {
         if case .category = model.shownSelection, !model.categoryOtherCurrencies.isEmpty {
             return (model.categoryOtherCurrencies.map { ($0.currency, $0.cents) }, false)
         }
-        if case .categories = model.shownSelection { return (model.showsOpenedGroup ? [] : model.page?.netOtherCurrencies.map { ($0.currency, $0.cents) } ?? [], false) }
+        switch model.shownSelection {
+        case .categories, .tag: return (model.showsOpenedGroup ? [] : model.page?.netOtherCurrencies.map { ($0.currency, $0.cents) } ?? [], false)
+        default: break
+        }
         if model.isOrderSelection { return (model.orderSelectionExtraCurrencies, true) }
         if account == nil, let split = model.displayHeaderTotalSplit(showUsedCredit: usedCreditIDs) { return (split.others.map { ($0.currency, $0.cents) }, false) }
         return ([], false)

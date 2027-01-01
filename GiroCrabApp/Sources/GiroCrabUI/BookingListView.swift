@@ -486,7 +486,7 @@ private struct StreamAnalysisCards: View {
         let cards = ViewLayout.cards(statistics: showStatistics, budgets: showBudgets)
         if model.showsInvestmentDashboard {
             InvestmentDashboardView().macStreamInset()
-        } else if cards.any, !isNewBookings, hasAccounts, isOverview || showAnalytics {
+        } else if cards.any, !isNewBookings, hasAccounts, isOverview || showAnalytics && model.scope != .investments {
             // Overview: always; single account: only when toggled on.
             #if os(iOS)
             if cards.cashflow {

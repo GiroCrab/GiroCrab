@@ -64,6 +64,7 @@ struct ViewOption: Identifiable {
         .init(SidebarPart.hiddenKey, .sidebar, .all, String(localized: "In der Seitenleiste anzeigen"), [String](),
               simple: [SidebarPart.accountTools, .payments, .documents].map(\.rawValue).sorted()),
         section(SidebarPart.categoriesCollapsedKey, .sidebar, standard: false, simple: true),
+        section(SidebarPart.tagsCollapsedKey, .sidebar, standard: true, simple: true),
         .init(AccountSidebarMode.defaultsKey, .sidebar, .all, String(localized: "Konten anzeigen"), nil),
         .init(SidebarDensity.defaultsKey, .sidebar, .all, String(localized: "Dichte der Seitenleiste"),
               SidebarDensity.defaultValue.rawValue),
