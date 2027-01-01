@@ -886,6 +886,43 @@ class DebitApprovalExpiryTest {
         assertFalse("no file left unsent: $partialExpired", partialExpired.contains("nicht gesendet"))
     }
 
+    @Test
+    fun openCollectionRetriesSettingsAfterTheLoadExhaustedItsAttempts() {
+        var calls = 0
+        val firstCallEntered = CountDownLatch(1)
+        val releaseFirstCall = CountDownLatch(1)
+        val vault = object : FakeDebitVault(current = snapshot()) {
+            override fun listSettings(): List<uniffi.girocrab_core.SettingEntry> {
+                calls++
+                if (calls == 1) {
+                    firstCallEntered.countDown()
+                    releaseFirstCall.await(5, TimeUnit.SECONDS)
+                }
+                // Three failures exhaust the initial load's retry loop (1s + 2s backoff).
+                if (calls <= 3) throw IllegalStateException("Tresor vorübergehend unlesbar")
+                return super.listSettings()
+            }
+        }
+        val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+        vm.adoptOwnVault(snapshot(), vault)
+        assertTrue("initial settings load started", firstCallEntered.await(3, TimeUnit.SECONDS))
+
+        // While a load is active, reopening must not start a duplicate reload.
+        vm.openCollection("1")
+        assertEquals("no duplicate reload while the load is active", 1, calls)
+        assertTrue(
+            "the pending message is kept: ${vm.state.value.collectionError}",
+            vm.state.value.collectionError?.contains("werden noch geladen") == true,
+        )
+
+        releaseFirstCall.countDown()
+        awaitUntil(10_000) { calls >= 3 }
+        awaitUntil(3_000) { vm.settingsLoad?.isActive != true }
+        vm.openCollection("1")
+        awaitUntil(10_000) { vm.state.value.collectionLocksLoaded }
+        assertEquals("the reopened sheet loaded the locks", 4, calls)
+    }
+
     private fun assertDebitNotice(text: String) {
         assertTrue("notice must speak of a collection: $text", text.contains("Einzug"))
         assertFalse("notice must not mention a transfer: $text", text.contains("Überweisung"))

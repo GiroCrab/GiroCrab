@@ -131,8 +131,10 @@ fun collectionLines(
 
 /**
  * Merges stored sheet edits over the freshly loaded [sourceLines] by mandate id. A line that
- * newly gains a hold reason is unticked (while keeping its other edits); a deliberate re-check
- * made after the hold appeared already carries that reason and stays selected (#4098 review).
+ * carries a hold reason that differs from the stored one is unticked (while keeping its amount
+ * and purpose edits): the stored selection was made before this hold was known, so it must not
+ * submit the line without a deliberate re-check. A deliberate re-check made after the hold
+ * appeared already carries that same reason and stays selected (#4098 review).
  */
 internal fun mergeStoredCollectionLines(
     stored: List<CollectionLineDraft>?,
@@ -144,7 +146,7 @@ internal fun mergeStoredCollectionLines(
     if (sourceLines.none { it.mandateId in byId }) return sourceLines
     return sourceLines.map { source ->
         val line = byId[source.mandateId] ?: return@map source
-        val newlyHeld = line.holdReason == null && source.holdReason != null
+        val newlyHeld = source.holdReason != null && source.holdReason != line.holdReason
         line.copy(holdReason = source.holdReason, included = line.included && !newlyHeld)
     }
 }

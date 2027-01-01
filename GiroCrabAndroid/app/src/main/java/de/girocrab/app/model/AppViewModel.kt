@@ -6549,6 +6549,11 @@ class AppViewModel(
             }
             collectionGen
         }
+        // If the settings load exhausted its attempts earlier, the fail-closed locks guard
+        // would keep the sheet unusable forever: retry once per reopen while no load runs.
+        if (!_state.value.collectionLocksLoaded && settingsLoad?.isActive != true) {
+            ownVault?.let { reloadSettings(it) }
+        }
         loadCreditorId(chosenId, gen)
     }
 

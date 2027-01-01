@@ -113,6 +113,37 @@ class DirectDebitPreselectionTest {
             mergeStoredCollectionLines(listOf(storedEdited), source, uncertain = true).isEmpty())
     }
 
+    @Test
+    fun storedLineWhoseHoldReasonChangesIsUntickedAndKeepsItsEdits() {
+        val submitted = "bereits eingereicht, fällig am ${dateFmt.format(today.plusDays(2))}"
+        val unclear = "Status unklar, bitte bei der Bank prüfen (fällig am ${dateFmt.format(today.plusDays(3))})"
+        val source = collectionLines(
+            listOf(mandate("61", lastCollected = today.plusDays(2), unclearDue = today.plusDays(3))),
+            "1",
+            today,
+        )
+        assertEquals(unclear, source.single().holdReason)
+
+        // Stored: the user re-checked a line whose old hold was "already submitted"; the mandate
+        // meanwhile became unclear. The old tick must not resend it without a deliberate re-check.
+        val storedRechecked = collectionLines(
+            listOf(mandate("61", lastCollected = today.plusDays(2))),
+            "1",
+            today,
+        ).single().copy(included = true, holdReason = submitted, amountText = "7,50", cents = 750, purpose = "Eigener Zweck")
+
+        val merged = mergeStoredCollectionLines(listOf(storedRechecked), source).single()
+        assertFalse("a changed hold reason needs a deliberate re-check again", merged.included)
+        assertEquals(unclear, merged.holdReason)
+        assertEquals("7,50", merged.amountText)
+        assertEquals("Eigener Zweck", merged.purpose)
+
+        // The deliberate re-check case: the stored line already carries the new reason itself.
+        val kept = mergeStoredCollectionLines(listOf(storedRechecked.copy(holdReason = unclear)), source).single()
+        assertTrue("a re-check against the current hold stays selected", kept.included)
+        assertEquals(unclear, kept.holdReason)
+    }
+
     private fun mandate(
         id: String,
         active: Boolean = true,
