@@ -1237,7 +1237,7 @@ impl CustomEntry {
                     at.any(|i| legal_form_at(haystack, i + n.len()))
                 }
             })
-            .max_by_key(|n| n.chars().count())
+            .max_by_key(|n| canonicalise_needle(n).chars().count())
     }
 
     /// The base entry's `=...` alias for a place-named insurer; a copy's own
@@ -2638,6 +2638,22 @@ mod tests {
                 assert_ne!(uber.resolve(cp, boilerplate).key, "u:u1");
             }
         }
+    }
+
+    #[test]
+    fn entered_length_does_not_hide_a_longer_canonical_needle() {
+        let r = rules(
+            &[
+                ("o", "Alt", &["mnopqrstuvwx"], ""),
+                ("n", "Neu", &["zahlunguber", "abcdefghijkl"], ""),
+            ],
+            &[],
+            true,
+        );
+        assert_eq!(
+            r.resolve("ZAHLUNGUBER ABCDEFGHIJKL MNOPQRSTUVWX", "").key,
+            "u:n"
+        );
     }
 
     #[test]
