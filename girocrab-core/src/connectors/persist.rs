@@ -187,9 +187,14 @@ pub(crate) const LINK_RECEIPT_BOOKING_SQL: &str = "UPDATE booking_documents SET 
                         AND account_id IN (SELECT id FROM accounts WHERE connection_id = ?3
                               AND deleted_ms IS NULL AND archived_unix IS NULL)";
 
-/// Same index term as `LINK_RECEIPT_BOOKING_SQL`.
+/// Same index term as `LINK_RECEIPT_BOOKING_SQL`. The document may also be known under a further
+/// bank name (`document_sources`, #4111).
 pub(crate) const ASSIGN_DOCUMENT_ACCOUNT_SQL: &str = "UPDATE booking_documents SET account_id = ?1
-                              WHERE source_url = ?2 AND source_url != '' AND account_id IS NULL AND booking_id IS NULL
+                              WHERE id IN (SELECT id FROM booking_documents
+                                            WHERE source_url = ?2 AND source_url != ''
+                                           UNION ALL
+                                           SELECT document_id FROM document_sources WHERE source_url = ?2)
+                                AND account_id IS NULL AND booking_id IS NULL
                               RETURNING id";
 
 /// Id prefix of camt entries with a bank reference (`fints/camt.rs`).
@@ -3007,16 +3012,39 @@ fn store_fetch_inner(
                     params![booking_id, d.source_url, connection_id],
                 )?;
             }
-            let stored_already = match acc_id {
-                Some(id) => fints::mailbox::stored_already(&tx, id, &d.source_url, &d.bytes)?,
-                None => false,
+            // a copy of this content (import, by hand, another way) is the document (#4111)
+            let copy = if d.bytes.is_empty() {
+                None
+            } else {
+                crate::documents::adopt_copy(
+                    &tx,
+                    &crate::documents::sync::content_sha256(&d.bytes),
+                    booking_id,
+                    // never a guessed account
+                    acc_id,
+                )?
             };
+            let stored_already = copy.is_some();
             same_file += u32::from(stored_already);
             // the log's count: content already stored, but not under this name (#4111)
             if stored_already
                 && (d.source_url.is_empty() || !crate::documents::source_known(&tx, &d.source_url)?)
             {
                 duplicates += 1;
+            }
+            // the connector knows it by this name from now on, and does not fetch it again
+            if stored_already {
+                crate::documents::remember_source(
+                    &tx,
+                    &crate::documents::sync::content_sha256(&d.bytes),
+                    booking_id,
+                    &d.source_url,
+                )?;
+            }
+            if let Some(assigned) = copy
+                && match_rules.is_some()
+            {
+                changed_document_ids.extend(assigned);
             }
             // without bytes (download failed) only a stored copy gets its account
             let added = if d.bytes.is_empty() || stored_already {
@@ -4350,16 +4378,9 @@ impl Vault {
     pub(crate) fn ffb_stored_documents(&self) -> CoreResult<std::collections::HashSet<String>> {
         let db = self.db()?;
         let prefix = super::ffb::POSTFACH_SOURCE;
-        // `;` follows `:`: the range is every source_url with the prefix
-        let end = format!("{};", prefix.trim_end_matches(':'));
-        let mut st = db.prepare(
-            "SELECT source_url FROM booking_documents
-              WHERE source_url != '' AND source_url >= ?1 AND source_url < ?2",
-        )?;
-        let rows = st.query_map(params![prefix, end], |r| r.get::<_, String>(0))?;
         let mut stored = std::collections::HashSet::new();
-        for source in rows {
-            if let Some(id) = source?.strip_prefix(prefix) {
+        for source in crate::documents::sources_with_prefix(&db, prefix)? {
+            if let Some(id) = source.strip_prefix(prefix) {
                 stored.insert(id.to_string());
             }
         }
@@ -4412,11 +4433,7 @@ impl Vault {
         let mut tries: HashMap<&str, u32> = HashMap::new();
         let left_out = before.keys().filter(|url| partial && !failed.contains(url));
         for url in failed.iter().chain(left_out) {
-            let stored: bool = db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM booking_documents WHERE source_url != '' AND source_url = ?1)",
-                [url],
-                |r| r.get(0),
-            )?;
+            let stored = crate::documents::source_known(db, url)?;
             if !stored {
                 let now = u32::from(failed.contains(url));
                 tries.insert(
@@ -4444,16 +4461,9 @@ impl Vault {
     pub(crate) fn ing_known_documents(&self) -> CoreResult<std::collections::HashSet<String>> {
         let db = self.db()?;
         let prefix = super::ing_postbox::SOURCE_PREFIX;
-        // `;` follows `:`: the range is every source_url with the prefix
-        let end = format!("{};", prefix.trim_end_matches(':'));
-        let mut st = db.prepare(
-            "SELECT source_url FROM booking_documents
-              WHERE source_url != '' AND source_url >= ?1 AND source_url < ?2",
-        )?;
-        let rows = st.query_map(params![prefix, end], |r| r.get::<_, String>(0))?;
         let mut known = std::collections::HashSet::new();
-        for source in rows {
-            if let Some(key) = source?.strip_prefix(prefix) {
+        for source in crate::documents::sources_with_prefix(&db, prefix)? {
+            if let Some(key) = source.strip_prefix(prefix) {
                 known.insert(key.to_string());
             }
         }
@@ -4514,14 +4524,8 @@ impl Vault {
         &self,
     ) -> CoreResult<std::collections::HashSet<String>> {
         let db = self.db()?;
-        let prefix = "comdirect:postbox:";
-        let end = format!("{};", prefix.trim_end_matches(':'));
-        let mut st = db.prepare(
-            "SELECT source_url FROM booking_documents
-              WHERE source_url != '' AND source_url >= ?1 AND source_url < ?2",
-        )?;
-        let rows = st.query_map(params![prefix, end], |r| r.get::<_, String>(0))?;
-        rows.collect::<Result<_, _>>().map_err(Into::into)
+        let rows = crate::documents::sources_with_prefix(&db, "comdirect:postbox:")?;
+        Ok(rows.into_iter().collect())
     }
 
     /// Stored PDF bytes of comdirect PostBox documents without an account or
@@ -4533,7 +4537,12 @@ impl Vault {
         let mut st = db.prepare(
             "SELECT source_url, pdf_bytes FROM booking_documents
               WHERE source_url != '' AND source_url >= ?1 AND source_url < ?2
-                AND account_id IS NULL AND booking_id IS NULL",
+                AND account_id IS NULL AND booking_id IS NULL
+             UNION ALL
+             SELECT s.source_url, d.pdf_bytes FROM document_sources s
+               JOIN booking_documents d ON d.id = s.document_id
+              WHERE s.source_url >= ?1 AND s.source_url < ?2
+                AND d.account_id IS NULL AND d.booking_id IS NULL",
         )?;
         let rows = st.query_map(params![prefix, end], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
@@ -4561,6 +4570,13 @@ impl Vault {
             if let Some(id) = source.strip_prefix(super::consorsbank_archive::SOURCE_PREFIX) {
                 known.insert(id.to_string());
             } else if let Some(id) = super::consorsbank_archive::stable_id(&file) {
+                known.insert(id.to_string());
+            }
+        }
+        // further names of stored documents (#4111)
+        let prefix = super::consorsbank_archive::SOURCE_PREFIX;
+        for source in crate::documents::sources_with_prefix(&db, prefix)? {
+            if let Some(id) = source.strip_prefix(prefix) {
                 known.insert(id.to_string());
             }
         }
