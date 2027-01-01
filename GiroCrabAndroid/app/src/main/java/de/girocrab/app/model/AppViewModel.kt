@@ -2601,6 +2601,14 @@ class AppViewModel(
             try {
                 writeLock.withLock {
                     var committed = false
+                    // No collection action may build from the pre-merge view while the merge is
+                    // running. On success adoptOwn starts the settings reload; on a committed
+                    // merge whose snapshot read fails, reloadSettings below refreshes the locks
+                    // independently and keeps collection actions blocked if that read fails.
+                    val locksWereLoaded = _state.value.collectionLocksLoaded
+                    if (locksWereLoaded) {
+                        _state.update { it.copy(collectionLocksLoaded = false) }
+                    }
                     try {
                         val stats = withContext(ioDispatcher) {
                             if (remoteKey == null) vault.mergePeerSnapshot(staged.path)
@@ -2616,9 +2624,15 @@ class AppViewModel(
                         staged.delete()
                         _merge.value = MergeUiState(result = formatMergeStats(stats))
                     } catch (e: CancellationException) {
+                        if (!committed && locksWereLoaded && isCurrent(vault)) {
+                            _state.update { it.copy(collectionLocksLoaded = true) }
+                        }
                         throw e
                     } catch (e: CoreException.WrongKey) {
                         if (!isCurrent(vault)) return@withLock
+                        if (locksWereLoaded) {
+                            _state.update { it.copy(collectionLocksLoaded = true) }
+                        }
                         _merge.update {
                             it.copy(
                                 busy = false,
@@ -2642,8 +2656,14 @@ class AppViewModel(
                                     error = "Zusammengeführt, aber die Anzeige ließ sich nicht neu laden " +
                                         "(${e.javaClass.simpleName}: ${e.message}).",
                                 )
+                                // The merged fallback locks must be visible even though the full
+                                // snapshot read failed; reloadSettings keeps them blocked until read.
+                                reloadSettings(vault)
                             }
                         } else if (isCurrent(vault)) {
+                            if (locksWereLoaded) {
+                                _state.update { it.copy(collectionLocksLoaded = true) }
+                            }
                             // A failed retry with the other vault's key must keep the key entry
                             // available; otherwise the next dialog retry runs without a key.
                             _merge.update {

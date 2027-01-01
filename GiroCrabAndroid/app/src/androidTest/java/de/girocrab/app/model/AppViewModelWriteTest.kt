@@ -115,6 +115,21 @@ private class ManualDispatcher : CoroutineDispatcher() {
 @RunWith(AndroidJUnit4::class)
 class AppViewModelWriteTest {
 
+    /** Keeps draining the manual dispatcher until the bank load finishes, with a finite wait. */
+    private fun awaitBanksLoad(vm: AppViewModel, dispatcher: ManualDispatcher) {
+        val deadline = System.currentTimeMillis() + 5_000
+        while (System.currentTimeMillis() < deadline) {
+            dispatcher.runUntilIdle()
+            val load = vm.banksLoad
+            if (load == null || load.isCompleted) {
+                dispatcher.runUntilIdle()
+                return
+            }
+            Thread.sleep(10)
+        }
+        throw AssertionError("banksLoad did not finish within 5000 ms")
+    }
+
     /** Records the calls, applies [answer] to the stored snapshot and reports a failure on [failOn]. */
     private class RecordingVault(
         private val answer: (String) -> VaultSnapshot = { VaultSnapshot() },
@@ -3272,12 +3287,9 @@ class AppViewModelWriteTest {
         )
         vm.adoptOwnVault(VaultSnapshot(accounts = accounts), vault)
         // Der Einstellungs-Ladevorgang hält den Schreib-Halter und wartet auf den manuellen
-        // Dispatcher; erst dieser Auftrag gibt den Halter für die Bankabfrage frei.
-        dispatcher.runUntilIdle()
-        // Das Lesen der Bankzugänge läuft auf Dispatchers.IO und hält den Schreib-Halter; erst
-        // danach stellt der Ladevorgang, der darauf wartet, seinen Auftrag ein.
-        runBlocking { vm.banksLoad?.join() }
-        dispatcher.runUntilIdle()
+        // Dispatcher; erst dieser Auftrag gibt den Halter für die Bankabfrage frei. Die Banklesung
+        // kann danach noch einen manuellen Auftrag einstellen — deshalb bis zum Abschluss leeren.
+        awaitBanksLoad(vm, dispatcher)
 
         vm.selectAccount("1")
         dispatcher.runUntilIdle()

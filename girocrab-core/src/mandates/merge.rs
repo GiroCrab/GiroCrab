@@ -178,7 +178,8 @@ pub(crate) fn merge_collection_uncertain(
             .join(",");
         conn.execute(
             "INSERT INTO main.settings(key, value) VALUES ('collection.uncertain', ?1)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value
+             WHERE main.settings.value <> excluded.value",
             [value],
         )?;
     }
@@ -397,4 +398,37 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
         }
     }
     super::unclear::merge(conn, acc_map)
+}
+#[cfg(test)]
+mod uncertain_merge_tests {
+    use super::*;
+
+    #[test]
+    fn merge_collection_uncertain_counts_no_change_when_value_is_unchanged() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             ATTACH DATABASE ':memory:' AS other;
+             CREATE TABLE other.settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO other.settings(key, value) VALUES ('collection.uncertain', '1');",
+        )
+        .unwrap();
+        let acc_map = HashMap::from([(1i64, 5i64)]);
+        merge_collection_uncertain(&conn, &acc_map).unwrap();
+        let first: String = conn
+            .query_row(
+                "SELECT value FROM main.settings WHERE key = 'collection.uncertain'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!("5", first);
+        let before = conn.total_changes();
+        merge_collection_uncertain(&conn, &acc_map).unwrap();
+        assert_eq!(
+            before,
+            conn.total_changes(),
+            "unchanged lock union must not touch settings"
+        );
+    }
 }

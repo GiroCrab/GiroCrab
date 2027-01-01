@@ -11,8 +11,10 @@ import de.girocrab.app.security.TransferRun
 import java.io.File
 import java.util.Base64
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -53,6 +55,8 @@ class AppViewModelMergeTest {
         var copiedBytes: String? = null
         var reloads = 0
         var remoteKeys = mutableListOf<List<Byte>>()
+        val settings = mutableMapOf<String, String>()
+        var snapshotFailure: Exception? = null
 
         override val accountCount: Int get() = 0
         override val accountNames: List<String> get() = emptyList()
@@ -69,9 +73,9 @@ class AppViewModelMergeTest {
         override fun beginAccountSync(accountId: Long, secret: String, demo: Boolean): SyncRun = notWired()
         override fun checkpoint() = Unit
         override fun close() = Unit
-        override fun setSetting(key: String, value: String) = Unit
+        override fun setSetting(key: String, value: String) { settings[key] = value }
         override fun setFintsProductIdMode(mode: String) = Unit
-        override fun getSetting(key: String): String? = null
+        override fun getSetting(key: String): String? = settings[key]
         override fun fintsProductIdMode(): String = ""
         override fun fintsProductIdSource(): String = ""
         override fun listSettings(): List<CoreSettingEntry> = emptyList()
@@ -79,6 +83,7 @@ class AppViewModelMergeTest {
         override fun seedDemoData(): Int = 0
         override fun snapshot(): VaultSnapshot {
             reloads++
+            snapshotFailure?.let { throw it }
             return after
         }
 
@@ -202,6 +207,45 @@ class AppViewModelMergeTest {
         assertTrue(state.result!!.contains("2 Buchungen aktualisiert"))
         assertEquals("snapshot must be reloaded after merging", 1, vault.reloads)
         assertEquals("Neu", vm.state.value.data.accounts.single().name)
+    }
+
+    @Test
+    fun mergeAppliesIncomingFallbackLockWhenSnapshotReloadFails() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val file = File.createTempFile("test-merge-", ".girocrab", app.cacheDir)
+        file.writeText("anderer-tresor")
+        val vault = MergeVault(after = VaultSnapshot())
+        val vm = AppViewModel()
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+        runBlocking {
+            withTimeout(5_000) {
+                while (!vm.state.value.collectionLocksLoaded) delay(10)
+            }
+        }
+        vault.settings[AppViewModel.COLLECTION_UNCERTAIN_KEY] = "1"
+        vault.snapshotFailure = IllegalStateException("Anzeige kaputt")
+        runBlocking {
+            withContext(Dispatchers.Main) {
+                assertTrue(vm.prepareMerge())
+                checkNotNull(vm.stageMergeDocument(Uri.fromFile(file), app)).join()
+            }
+            withContext(Dispatchers.Main) { vm.confirmMerge() }
+            vm.mergeJob?.join()
+        }
+        file.delete()
+        assertTrue(
+            "the stale snapshot error stays visible: ${vm.merge.value.error}",
+            vm.merge.value.error?.contains("Anzeige ließ sich nicht neu laden") == true,
+        )
+        runBlocking {
+            withTimeout(5_000) {
+                while (!vm.state.value.collectionLocksLoaded) delay(10)
+            }
+        }
+        assertTrue(
+            "the incoming fallback lock survived the failed snapshot read",
+            "1" in vm.state.value.collectionUncertainAccountIds,
+        )
     }
 
     @Test
