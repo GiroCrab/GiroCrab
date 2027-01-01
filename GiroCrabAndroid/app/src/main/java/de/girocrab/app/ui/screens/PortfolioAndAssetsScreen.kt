@@ -1271,6 +1271,7 @@ private fun Field(
     onChange: (String) -> Unit,
     placeholder: String? = null,
     keyboard: KeyboardType = KeyboardType.Decimal,
+    enabled: Boolean = true,
 ) {
     OutlinedTextField(
         value = value,
@@ -1278,6 +1279,7 @@ private fun Field(
         label = { Text(label) },
         placeholder = placeholder?.let { { Text(it) } },
         singleLine = true,
+        enabled = enabled,
         keyboardOptions = KeyboardOptions(keyboardType = keyboard),
         modifier = Modifier.fillMaxWidth(),
     )
