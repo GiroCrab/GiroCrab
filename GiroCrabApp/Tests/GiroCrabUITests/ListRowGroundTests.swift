@@ -180,11 +180,17 @@ final class ListRowGroundTests: XCTestCase {
         let width: CGFloat = 490
         XCTAssertFalse(BookingLedgerColumns(width: width, scale: 1).stacksCategory)
         XCTAssertTrue(BookingLedgerColumns(width: width - 2 * ViewLayout.streamRowInset, scale: 1).stacksCategory, "control: 32 pt decide")
-        func row(_ width: CGFloat) throws -> CGFloat {
-            let rep = try draw(BookingStreamView().environment(\.bookingDensity, .standard), newBookings(), looks[0], width: width, height: 6000)
-            return try XCTUnwrap(runs(rep, x: 1, looks[0]).filter { $0.ground == .alternate }.map(\.height).min())
+        let rep = try draw(BookingStreamView().environment(\.bookingDensity, .standard), newBookings(), looks[0], width: width, height: 6000)
+        var y: CGFloat = 0
+        var purposes = 0
+        for run in try runs(rep, x: 1, looks[0]) {
+            // the purpose stands in the lower half of a row, right of the category's column
+            if run.ground == .alternate, try stride(from: y + run.height / 2, to: y + run.height - 4, by: 1).contains(where: { y in
+                try stride(from: 246, to: 290, by: 1).contains { try pixel(rep, $0, y).brightnessComponent < 0.7 }
+            }) { purposes += 1 }
+            y += run.height
         }
-        XCTAssertEqual(try row(width), try row(900))
+        XCTAssertGreaterThan(purposes, 3)
     }
 
     private func newBookings() -> AppModel {
