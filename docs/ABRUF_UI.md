@@ -109,8 +109,12 @@ Weg: Einstellungen, „Speichern & abrufen“, Seitenleiste, neuer Bankzugang, �
 - „Abruf unterbrechen“ hält auch die wartenden Abrufe an. Neben dem Auftrag startet keiner von ihnen. Danach
   kommen alle in derselben Reihenfolge zurück, jeder mit dem, wofür er angefordert war. Was inzwischen
   gelöscht wurde, entfällt.
-- Nach einem Lauf kommen zuerst dessen offene Zugänge, dann einzeln, was außerhalb des Laufs wartete.
-- Der Auftrag lässt sich erst freigeben, wenn die Sitzung des unterbrochenen Abrufs beendet ist.
+- Ausnahme: Startet die Nutzerin oder der Nutzer vorher selbst einen Abruf oder bricht einen ab, entfällt die
+  ganze Wiederholung, auch für die Zugänge, die nur gewartet haben.
+- Nach einem Lauf kommen zuerst dessen offene Zugänge. Was außerhalb des Laufs wartete, kommt einzeln, sobald
+  das Fenster des Laufs geschlossen ist.
+- Der Auftrag lässt sich erst freigeben, wenn die Sitzung des unterbrochenen Abrufs beendet ist, und auch die
+  eines davor abgebrochenen.
 
 ## Was es ersetzt
 

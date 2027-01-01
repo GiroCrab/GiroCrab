@@ -908,6 +908,7 @@ final class FetchOrOrderTests: XCTestCase {
                 try await refuseAndPause(closed: !closing)
                 try await settle()
                 try drop()
+                // not "lock": it forgets the running fetch at once (`endBankDialogsForLock`), also without a pause
                 XCTAssertTrue(model.fetchUsesBankDialog || !closing || what == "lock", "\(what): the bank dialog still closes")
                 gate.open(())
                 try await waitUntil("the end (\(what))") { model.syncingConnectionID != fetch.login || fetches.count > before + 1 }
