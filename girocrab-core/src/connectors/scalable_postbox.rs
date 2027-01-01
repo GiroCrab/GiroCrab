@@ -48,7 +48,9 @@ const DOWNLOAD_URL: &str = "https://de.scalable.capital/cockpit/api/download";
 
 const MAX_JSON_BYTES: usize = 16 * 1024 * 1024;
 const TX_PAGE_SIZE: u32 = 50;
-const TX_MAX_PAGES: usize = 50;
+/// Broker receipts: at most 400 pages of 50 = 20,000 transactions per portfolio and fetch. A longer
+/// history leaves the listing incomplete, so the Postfach window stays open.
+const TX_MAX_PAGES: usize = 400;
 
 const Q_PERSON_OVERVIEW: &str =
     r#"query PersonOverview($id: ID!) { personOverview(id: $id) { id } }"#;
