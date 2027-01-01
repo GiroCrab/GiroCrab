@@ -66,7 +66,7 @@ final class NavigationTests: XCTestCase {
     }
     func testDocumentsOpen() { assertTitle("Belege & Postbox", in: "belege") }
     func testPlannedOpens() { assertTitle("Geplant", in: "geplant") }
-    func testDirectDebitsOpen() { assertTitle("Lastschriften", in: "lastschriften") }
+    func testDirectDebitsOpen() { assertTitle("Lastschrifteinzug", in: "lastschriften") }
     func testSubscriptionsOpen() { assertTitle("Abos & Verträge", in: "abos") }
 
     /// iPad: ein zweites Dokument ersetzt die Vorschau, ohne dass die App stehen bleibt (#2669).
@@ -258,8 +258,8 @@ final class NavigationTests: XCTestCase {
         attachNavigationScreenshot("sidebar-all-hidden")
         app.navigationBars["GiroCrab"].buttons["Mehr"].firstMatch.tap()
         tapMenuEntry("Ausgeblendete Seite öffnen", in: app)
-        tapMenuEntry("Lastschriften", in: app)
-        XCTAssertTrue(app.staticTexts["Lastschriften"].firstMatch.waitForExistence(timeout: 10), "Ausgeblendete Seite öffnet sich nicht")
+        tapMenuEntry("Lastschrifteinzug", in: app)
+        XCTAssertTrue(app.staticTexts["Lastschrifteinzug"].firstMatch.waitForExistence(timeout: 10), "Ausgeblendete Seite öffnet sich nicht")
 
         if !isPad { app.buttons["navigation.accounts"].firstMatch.tap() }
         openSidebarOptions(in: app)
@@ -293,7 +293,7 @@ final class NavigationTests: XCTestCase {
         XCTAssertNotEqual(search.value as? String, "PayPal", "Der alte Suchtext steht noch im Feld")
         XCTAssertTrue(other.exists, "Die Suche filtert wieder")
         if !isPad { app.buttons["navigation.accounts.done"].firstMatch.tap() }
-        XCTAssertTrue(app.staticTexts["Lastschriften"].firstMatch.waitForExistence(timeout: 5), "Die offene Seite wechselt")
+        XCTAssertTrue(app.staticTexts["Lastschrifteinzug"].firstMatch.waitForExistence(timeout: 5), "Die offene Seite wechselt")
     }
 
     /// Kontenansicht und Archiv stehen auch auf der Seite, damit sie ohne die Knöpfe bei „Konten“ erreichbar bleiben.
@@ -480,14 +480,14 @@ final class NavigationTests: XCTestCase {
         payments.tap()
         XCTAssertTrue(app.staticTexts["Geplant"].firstMatch.waitForExistence(timeout: 10))
         app.buttons["navigation.payments"].tap()
-        app.buttons["Lastschriften"].firstMatch.tap()
-        XCTAssertTrue(app.staticTexts["Lastschriften"].firstMatch.waitForExistence(timeout: 10))
+        app.buttons["Lastschrifteinzug"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Lastschrifteinzug"].firstMatch.waitForExistence(timeout: 10))
         wealth.tap()
         XCTAssertTrue(app.staticTexts["wealth.band.title"].waitForExistence(timeout: 10))
         documents.tap()
         XCTAssertTrue(app.staticTexts["Belege & Postbox"].firstMatch.waitForExistence(timeout: 10))
         payments.tap()
-        XCTAssertTrue(app.staticTexts["Lastschriften"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Lastschrifteinzug"].firstMatch.waitForExistence(timeout: 10))
         bookings.tap()
         XCTAssertTrue(app.staticTexts["Alle Konten"].firstMatch.waitForExistence(timeout: 10))
     }

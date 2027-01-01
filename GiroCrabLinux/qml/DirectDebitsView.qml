@@ -4,7 +4,7 @@ import QtQuick.Dialogs
 import QtQuick.Layouts
 import QtCore
 
-// DirectDebitsView.swift: „Lastschriften“ (GitHub #143) – mandates of a creditor account, the
+// DirectDebitsView.swift: „Lastschrifteinzug“ (GitHub #143) – mandates of a creditor account, the
 // creditor ID and the preparation of a collection (`pain.008` files). State: DirectDebits.qml;
 // sheets: MandateEditorSheet.qml, CollectionSheet.qml; inspector: MandateInspector.qml.
 Rectangle {
@@ -35,7 +35,7 @@ Rectangle {
         ColumnLayout {
             Layout.leftMargin: 20; Layout.rightMargin: 20
             spacing: 4
-            Text { text: qsTr("Lastschriften"); font.pixelSize: Theme.title2; font.weight: Font.DemiBold; color: Theme.text }
+            Text { text: qsTr("Lastschrifteinzug"); font.pixelSize: Theme.title2; font.weight: Font.DemiBold; color: Theme.text }
             Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: Theme.caption; color: Theme.secondary
                    text: qsTr("Mandate verwalten und Einzüge als SEPA-Lastschrift-Datei (pain.008) vorbereiten. Dateien lassen sich hierher ziehen.") }
         }
@@ -149,6 +149,8 @@ Rectangle {
                 spacing: 8
                 SFIcon { Layout.alignment: Qt.AlignHCenter; symbol: "doc.text"; size: 36; color: Theme.tertiary }
                 Text { Layout.alignment: Qt.AlignHCenter; text: qsTr("Keine Mandate"); font.pixelSize: Theme.title3; font.weight: Font.DemiBold; color: Theme.text }
+                Text { Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: Theme.body; color: Theme.secondary
+                       text: qsTr("Hier ziehst du selbst Geld per Lastschrift ein, etwa Mitgliedsbeiträge oder Mieten. Du brauchst dafür eine Gläubiger-ID und eine Vereinbarung mit deiner Bank. Lastschriften, die von deinem Konto abgehen, findest du in den Umsätzen.") }
                 Text { Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: Theme.body; color: Theme.secondary
                        text: qsTr("Lege ein Mandat an oder importiere eine Mitgliederliste (CSV) oder eine SEPA-Lastschriftdatei.") }
                 RowLayout {

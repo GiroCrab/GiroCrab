@@ -2,7 +2,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import GiroCrabCore
 
-/// „Lastschriften“ (GitHub #143): mandates of a creditor account, the creditor
+/// „Lastschrifteinzug“ (GitHub #143): mandates of a creditor account, the creditor
 /// ID and the preparation of a collection (`pain.008` files).
 struct DirectDebitsView: View {
     @Environment(AppModel.self) private var model
@@ -100,7 +100,7 @@ struct DirectDebitsView: View {
     private var band: some View {
         let active = model.mandates.filter(\.active).count
         let inactive = model.mandates.count - active
-        return PlainViewBand(title: Text("Lastschriften"),
+        return PlainViewBand(title: Text("Lastschrifteinzug"),
                              value: Text("\(active)"),
                              caption: Text("aktive Mandate"),
                              extra: inactive > 0 ? Text("\(inactive) inaktiv") : nil)
@@ -131,6 +131,7 @@ struct DirectDebitsView: View {
         ContentUnavailableView {
             Label("Keine Mandate", systemImage: "doc.text")
         } description: {
+            Text("Hier ziehst du selbst Geld per Lastschrift ein, etwa Mitgliedsbeiträge oder Mieten. Du brauchst dafür eine Gläubiger-ID und eine Vereinbarung mit deiner Bank. Lastschriften, die von deinem Konto abgehen, findest du in den Umsätzen.")
             Text("Lege ein Mandat an oder importiere eine Mitgliederliste (CSV) oder eine SEPA-Lastschriftdatei.")
         } actions: {
             Button("Mandat hinzufügen") { model.newMandate() }

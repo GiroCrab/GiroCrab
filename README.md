@@ -100,7 +100,7 @@ Der Umfang gilt für macOS und iOS; einzelne Funktionen gibt es nur auf dem Mac.
 - 📄 **Rechnung statt Abtippen:** PDF auf das Überweisungsfenster ziehen oder Text einfügen (`⇧⌘V`). GiroCrab liest ZUGFeRD / Factur-X, GiroCode und PDF-Text. „Neue Überweisung aus Buchung …“ füllt das Formular aus einer alten Buchung vor.
 - 📑 **Sammelüberweisung** mit einer TAN und CSV-Import, wenn die Bank das per FinTS anbietet (nicht als Echtzeitüberweisung).
 - 🗓️ **Geplant:** Terminüberweisungen ansehen, Daueraufträge anlegen, ändern und löschen.
-- 🧾 **Lastschriften:** Mandate und Gläubiger-ID verwalten, Einzüge als pain.008-Datei erzeugen oder per FinTS einreichen, Rücklastschriften erkennen.
+- 🧾 **Lastschrifteinzug:** Mandate und Gläubiger-ID verwalten, Einzüge als pain.008-Datei erzeugen oder per FinTS einreichen, Rücklastschriften erkennen.
 
 **Geräte**
 
@@ -265,7 +265,7 @@ This list describes macOS and iOS; some features are Mac-only.
 - 📄 **No retyping of invoices:** drop a PDF onto the transfer window or paste text (`⇧⌘V`). GiroCrab reads ZUGFeRD / Factur-X, EPC QR codes and PDF text. You can also pre-fill a transfer from an earlier booking.
 - 📑 **Batch transfers** with one TAN and CSV import where the bank offers them via FinTS (not as instant transfers).
 - 🗓️ **Planned:** view scheduled transfers; create, edit and delete standing orders.
-- 🧾 **Direct debits:** manage mandates and the creditor ID, create collections as pain.008 files or submit them via FinTS, detect returned debits.
+- 🧾 **Collecting direct debits:** manage mandates and the creditor ID, create collections as pain.008 files or submit them via FinTS, detect returned debits.
 
 **Devices**
 

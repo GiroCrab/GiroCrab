@@ -68,7 +68,7 @@ Sheet {
         // pages whose rows the sidebar can hide (#3933)
         add(qsTr("Vermögen"), qsTr("Konten"), "chart.pie", () => m.sidebarSelection = "wealth")
         add(qsTr("Geplant"), qsTr("Konten"), "calendar.badge.clock", () => m.sidebarSelection = "planned")
-        add(qsTr("Lastschriften"), qsTr("Konten"), "arrow.down.left.arrow.up.right.square", () => m.sidebarSelection = "directDebits")
+        add(qsTr("Lastschrifteinzug"), qsTr("Konten"), "arrow.down.left.arrow.up.right.square", () => m.sidebarSelection = "directDebits")
         add(qsTr("Abos & Verträge"), qsTr("Konten"), "repeat.circle", () => m.sidebarSelection = "subscriptions")
         add(qsTr("Belege & Postbox"), qsTr("Konten"), "doc.on.doc", () => m.sidebarSelection = "documents")
         add(qsTr("Neue Kontogruppe"), action + " · " + Fmt.keys("Strg+Umschalt+N"), "folder.badge.plus", () => m.groupDialog = { kind: "create", movingAccount: null, parent: null })

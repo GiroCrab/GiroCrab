@@ -48,12 +48,12 @@ Was die Seitenleiste zeigt, steht im Fenster [Ansicht anpassen](ANSICHTEN_UI.md)
 | Neue Umsätze | „Neue Umsätze“ samt Zähler. Die Zähler an den Konten und am Dock-Symbol bleiben. |
 | Vermögen | „Vermögen“ |
 | Knöpfe und Suche bei „Konten“ | Kontenansicht, Archiv, „Neue Gruppe“, „Gruppen bearbeiten“ und das Suchfeld |
-| Zahlungen | „Geplant“, „Lastschriften“, „Abos & Verträge“ |
+| Zahlungen | „Geplant“, „Lastschrifteinzug“, „Abos & Verträge“ |
 | Dokumente | „Belege & Postbox“ |
 | Kategorien | „Ohne Kategorie“ und alle Kategorien |
 | Tags | Die [Tags](SEITENLEISTE_TAGS_UI.md) samt Überschrift |
 
-Ein Rechtsklick auf freie Fläche, Überschriften, Fußzeile und Zeilen ohne eigenes Menü („Vermögen“, „Geplant“, „Lastschriften“, „Abos & Verträge“) bietet **Ansicht anpassen …** an und öffnet denselben Reiter.
+Ein Rechtsklick auf freie Fläche, Überschriften, Fußzeile und Zeilen ohne eigenes Menü („Vermögen“, „Geplant“, „Lastschrifteinzug“, „Abos & Verträge“) bietet **Ansicht anpassen …** an und öffnet denselben Reiter.
 
 Ausblenden ändert nur die Seitenleiste: Auswahl und Filter bleiben, ein eingegebener Suchtext wird geleert. Die Seiten bleiben über die Befehlspalette (⌘K) erreichbar. GiroCrab startet immer mit „Alle Konten“.
 

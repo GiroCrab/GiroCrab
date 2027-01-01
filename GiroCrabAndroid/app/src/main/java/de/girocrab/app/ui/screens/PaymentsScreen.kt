@@ -690,7 +690,7 @@ fun PaymentsScreen(
                         )
                         val destinations = listOf(
                             Triple(TARGET_PLANNED, "Geplante Zahlungen", "Daueraufträge und wiederkehrende Zahlungen aus dem Kern"),
-                            Triple(TARGET_DIRECT_DEBITS, "Lastschriften", "Mandate aus dem Tresor"),
+                            Triple(TARGET_DIRECT_DEBITS, "Lastschrifteinzug", "Mandate aus dem Tresor"),
                             Triple(TARGET_SUBSCRIPTIONS, "Abos & Verträge", "Wiederkehrende Zahlungen mit Rhythmus und nächstem Termin"),
                             Triple(TARGET_STANDING_ORDERS, "Daueraufträge", "Von der Bank beauftragte wiederkehrende Überweisungen"),
                         )
@@ -724,7 +724,7 @@ fun PaymentsScreen(
                         Text(
                             when (target) {
                                 TARGET_PLANNED -> "Geplante Zahlungen"
-                                TARGET_DIRECT_DEBITS -> "Lastschriften"
+                                TARGET_DIRECT_DEBITS -> "Lastschrifteinzug"
                                 TARGET_STANDING_ORDERS -> "Daueraufträge"
                                 else -> "Abos & Verträge"
                             },
@@ -1145,7 +1145,15 @@ private fun DirectDebitsTab(state: AppUiState, today: LocalDate, masked: Boolean
                 enabled = !state.transferBusy && !state.collectionBusy && state.debitProgress == null,
             ) { Text("Einzug vorbereiten") }
         }
-        if (mandates.isEmpty()) item { Text("Keine Lastschriftmandate vorhanden.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        if (mandates.isEmpty()) item {
+            Text(
+                "Keine Lastschriftmandate vorhanden.\n\n" +
+                    "Hier ziehst du selbst Geld per Lastschrift ein, etwa Mitgliedsbeiträge oder Mieten. " +
+                    "Du brauchst dafür eine Gläubiger-ID und eine Vereinbarung mit deiner Bank. " +
+                    "Lastschriften, die von deinem Konto abgehen, findest du in den Umsätzen.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         items(mandates, key = { it.id }) { m ->
             // Der Kern nennt die nächste Sequenz; eine lokale Umschaltung gäbe nur vor, etwas zu ändern.
             val seq = sequenceTypeFor(m, emptySet())

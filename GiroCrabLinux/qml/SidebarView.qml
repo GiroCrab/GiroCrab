@@ -59,8 +59,8 @@ Rectangle {
         if (sm.shows("payments") && !sm.paymentsCollapsed) {
             // „Geplant“ (#240): ordered at the bank, not booked yet
             out.push({ type: "nav", key: "planned", symbol: "calendar.badge.clock", title: qsTr("Geplant"), badge: sm.plannedCount })
-            // „Lastschriften“ (#143): mandates and collections
-            out.push({ type: "nav", key: "directDebits", symbol: "arrow.down.left.arrow.up.right.square", title: qsTr("Lastschriften"), badge: sm.mandateCount })
+            // „Lastschrifteinzug“ (#143): mandates and collections
+            out.push({ type: "nav", key: "directDebits", symbol: "arrow.down.left.arrow.up.right.square", title: qsTr("Lastschrifteinzug"), badge: sm.mandateCount })
             // „Abos & Verträge“ (#1787): marked recurring expenses and incomes
             out.push({ type: "nav", key: "subscriptions", symbol: "repeat.circle", title: qsTr("Abos & Verträge"), badge: 0 })
         }
@@ -616,7 +616,7 @@ Rectangle {
         AppMenuItem { text: qsTr("Neue Kategoriengruppe …"); icon.name: SF.icon("tag.circle"); onTriggered: AppModel.newCategoryRequest = { parent: null } }
     }
     function openNavMenu(key) { if (key === "newBookings") allMenu.popup(); else if (key === "documents") documentsMenu.popup(); else uncategorizedMenu.popup() }
-    /// „Neue Umsätze“, „Vermögen“, „Geplant“, „Lastschriften“, „Belege & Postbox“ and „Ohne Kategorie“:
+    /// „Neue Umsätze“, „Vermögen“, „Geplant“, „Lastschrifteinzug“, „Belege & Postbox“ and „Ohne Kategorie“:
     /// a page row with the empty chevron column, icon, title and count badge.
     component NavRow: SidebarRow {
         id: navRow

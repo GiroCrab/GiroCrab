@@ -264,7 +264,7 @@ pub fn refresh_sidebar(win: &MainWindow, vault: &Arc<Vault>) {
     });
 }
 
-/// After an edit of the mandates: the count in the sidebar and, if shown, the "Lastschriften" page.
+/// After an edit of the mandates: the count in the sidebar and, if shown, the "Lastschrifteinzug" page.
 pub fn mandates_changed(win: &MainWindow, vault: &Arc<Vault>) {
     refresh_sidebar(win, vault);
     if with_state(|st| st.target) == Target::Mandates {
@@ -771,15 +771,17 @@ pub fn render_view(win: &MainWindow) {
             set_rows(win, rows, "Keine wiederkehrenden Umsätze erkannt");
         }
         MODE_MANDATES => {
-            win.set_view_title("Lastschriften".into());
+            win.set_view_title("Lastschrifteinzug".into());
             let mut rows = with_ui(|u| lists::mandate_rows(&u.mandates, &eur, &date));
             for r in &mut rows {
                 r.mask(&[0, 1], privacy);
             }
             set_columns(win, &lists::MANDATE_COLUMNS);
-            win.set_view_note(
-                "Mandate, unter denen du Lastschriften einziehst. Der nächste Einzug nennt die Folgeart; ein festes Datum gibt es pro Mandat nicht.".into(),
-            );
+            win.set_view_note(if rows.is_empty() {
+                "Hier ziehst du selbst Geld per Lastschrift ein, etwa Mitgliedsbeiträge oder Mieten. Du brauchst dafür eine Gläubiger-ID und eine Vereinbarung mit deiner Bank. Lastschriften, die von deinem Konto abgehen, findest du in den Umsätzen.".into()
+            } else {
+                "Mandate, unter denen du Lastschriften einziehst. Der nächste Einzug nennt die Folgeart; ein festes Datum gibt es pro Mandat nicht.".into()
+            });
             set_rows(win, rows, "Keine Lastschrift-Mandate");
         }
         MODE_DOCUMENTS => {

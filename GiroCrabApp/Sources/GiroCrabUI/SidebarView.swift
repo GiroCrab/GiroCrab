@@ -302,11 +302,11 @@ struct SidebarView: View {
             .sidebarOptionsMenu(model)
             .sidebarItem(.planned)
             .listRowInsets(Self.rowInsets)
-            // „Lastschriften“ (#143): mandates and collections
+            // „Lastschrifteinzug“ (#143): mandates and collections
             HStack(spacing: DisclosureChevron.gap) {
                 SidebarLeadingSlot()
                 SidebarNavigationIcon(systemName: "arrow.down.left.arrow.up.right.square")
-                Text("Lastschriften").fontWeight(ViewLayout.navigationWeight).appDefaultFont()
+                Text("Lastschrifteinzug").fontWeight(ViewLayout.navigationWeight).appDefaultFont()
                 Spacer()
             }
             .modifier(SidebarBadge(count: model.mandateCount))

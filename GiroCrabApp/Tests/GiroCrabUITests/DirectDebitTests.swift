@@ -3,7 +3,7 @@ import SwiftUI
 import GiroCrabCore
 @testable import GiroCrabUI
 
-/// „Lastschriften“ (#143): the page loads mandates through the core, saves
+/// „Lastschrifteinzug“ (#143): the page loads mandates through the core, saves
 /// them and prepares a collection.
 @MainActor
 final class DirectDebitTests: XCTestCase {
@@ -28,6 +28,27 @@ final class DirectDebitTests: XCTestCase {
         XCTAssertEqual(model.mandates.count, 4)
         XCTAssertEqual(model.creditorID, "DE98ZZZ09999999999")
         XCTAssertEqual(model.mandates.filter(\.active).count, 3)
+    }
+
+    /// Heading and navigation share one name; without mandates the page says whose money it is about (#1542).
+    func testEmptyPageExplainsItself() async throws {
+        model.sidebarSelection = .directDebits
+        await model.reloadMandates()
+        let why = "Lastschriften, die von deinem Konto abgehen"
+        let page = { try DrawnContent(DirectDebitsView().environment(self.model).frame(width: 900, height: 700)) }
+        let filled = try page()
+        XCTAssertTrue(filled.contains(model.title), filled.text)
+        XCTAssertFalse(filled.contains(why))
+        for mandate in model.mandates { model.deleteMandate(mandate) }
+        for _ in 0..<100 where !model.mandates.isEmpty {
+            try await Task.sleep(for: .milliseconds(20))
+            await model.reloadMandates()
+        }
+        let empty = try page()
+        XCTAssertTrue(empty.contains(model.title), empty.text)
+        for text in ["Keine Mandate", "Hier ziehst du selbst Geld per Lastschrift ein", why, "Lege ein Mandat an"] {
+            XCTAssertTrue(empty.contains(text), "\(text) fehlt in \(empty.text)")
+        }
     }
 
     /// The demo vault holds one open return, found at Jan Muster's mandate.

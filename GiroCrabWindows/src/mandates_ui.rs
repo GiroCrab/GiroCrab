@@ -1,4 +1,4 @@
-//! Slint wiring of the "Lastschriften & Mandate" dialog (`ui/mandates_dialog.slint`): creditor ID,
+//! Slint wiring of the "Lastschrifteinzug" dialog (`ui/mandates_dialog.slint`): creditor ID,
 //! mandates (form, CSV and pain.008 import, CSV export), the collection run (pain.008 files,
 //! "collected" marker), returns and the batch-transfer CSV preview. The pure texts live in
 //! `mandates_view.rs`. Every vault call, file dialog and file access runs on a worker thread;

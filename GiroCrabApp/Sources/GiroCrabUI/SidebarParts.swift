@@ -131,7 +131,7 @@ struct HiddenPagesMenu: View {
         case .newBookings: "Neue Umsätze"
         case .wealth: "Vermögen"
         case .planned: "Geplant"
-        case .directDebits: "Lastschriften"
+        case .directDebits: "Lastschrifteinzug"
         case .subscriptions: "Abos & Verträge"
         default: "Belege & Postbox"
         }

@@ -25,7 +25,7 @@ Diagramme, Filter, Umschalter, Knöpfe und Kennzahlenreihen gehören nicht ins B
 | Vermögen – Alles, Cash, Wertpapiere, Sachwerte | Nettovermögen bzw. Wert des Reiters | Werte · Schulden, unrealisierter Gewinn bzw. Positionen |
 | Vermögen – Ausschüttungen | Netto im gewählten Jahr bzw. über alle Jahre | – |
 | Geplant | abgehend im Zeitraum | eingehend |
-| Lastschriften | aktive Mandate | inaktive |
+| Lastschrifteinzug | aktive Mandate | inaktive |
 | Abos & Verträge | Ausgaben im gewählten Takt (Euro) | Einnahmen |
 | Belege & Postbox | Anzahl Dokumente | – |
 

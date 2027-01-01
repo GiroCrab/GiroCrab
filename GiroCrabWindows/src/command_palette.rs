@@ -68,7 +68,11 @@ const CATALOG: &[(&str, Group, Action)] = &[
         Group::View,
         Action::Show(Target::Subscriptions),
     ),
-    ("Lastschriften", Group::View, Action::Show(Target::Mandates)),
+    (
+        "Lastschrifteinzug",
+        Group::View,
+        Action::Show(Target::Mandates),
+    ),
     ("Belege", Group::View, Action::Show(Target::Documents)),
     (
         "Unkategorisiert",

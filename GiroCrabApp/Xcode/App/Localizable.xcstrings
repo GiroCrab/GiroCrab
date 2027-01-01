@@ -11774,13 +11774,13 @@
         }
       }
     },
-    "Bitte zuerst das offene Formular schließen, auch unter „Lastschriften“, oder den laufenden Auftrag beenden." : {
+    "Bitte zuerst das offene Formular schließen, auch unter „Lastschrifteinzug“, oder den laufenden Auftrag beenden." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Please close the open form first, also under “Direct Debits”, or finish the running order."
+            "value" : "Please close the open form first, also under “Collect Direct Debits”, or finish the running order."
           }
         }
       }
@@ -24038,6 +24038,17 @@
         }
       }
     },
+    "Hier ziehst du selbst Geld per Lastschrift ein, etwa Mitgliedsbeiträge oder Mieten. Du brauchst dafür eine Gläubiger-ID und eine Vereinbarung mit deiner Bank. Lastschriften, die von deinem Konto abgehen, findest du in den Umsätzen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Here you collect money from others by direct debit, such as membership fees or rent. You need a creditor ID and an agreement with your bank. Direct debits taken from your own account are listed in the transactions."
+          }
+        }
+      }
+    },
     "Hilfe & FAQ" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -29944,13 +29955,13 @@
         }
       }
     },
-    "Lastschriften" : {
+    "Lastschrifteinzug" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Direct Debits"
+            "value" : "Collect Direct Debits"
           }
         }
       }
