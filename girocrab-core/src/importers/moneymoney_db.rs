@@ -4463,7 +4463,7 @@ fn import(
     files: Option<StatementFiles>,
     observer: Option<&dyn MoneyMoneyImportObserver>,
 ) -> CoreResult<(MoneyMoneyDbImportResult, Vec<usize>)> {
-    // categories created from here on may start as income (#931)
+    // categories created from here on may start as investment (#3667) or income (#931)
     let last_category = Vault::last_category_id(conn)?;
     // what there is to do, for the progress bar
     let mut plan = Vec::new();
@@ -4524,6 +4524,7 @@ fn import(
         held: Vec::new(),
         to_link: Vec::new(),
         created_groups: Vec::new(),
+        for_rules: HashSet::new(),
     };
     if options.import_categories {
         cx.import_categories(plan.iter().any(|(_, _, r)| r.uses_transfer_category()))?;
@@ -4550,10 +4551,11 @@ fn import(
         cx.res.transfer_templates_existing = existing;
         cx.res.transfer_templates_skipped = skipped;
     }
-    Vault::apply_rules_inner(conn, true)?;
+    let open = Vault::without_cleared(conn, &cx.for_rules)?;
+    Vault::apply_rules_to_changed(conn, &cx.for_rules, &open)?;
     // a category of the database next to an existing split (#1662)
     crate::planning::enforce_split_rules(conn)?;
-    Vault::seed_income_roles(conn, Some(last_category))?;
+    Vault::seed_imported_roles(conn, last_category)?;
     Ok((cx.res, cx.held))
 }
 
@@ -4574,6 +4576,8 @@ struct ImportCtx<'a> {
     to_link: Vec<(i64, i64, bool, bool)>,
     /// (MoneyMoney group rowid, uuid) of the groups this import creates
     created_groups: Vec<(i64, String)>,
+    /// `Stats::for_rules` of all accounts
+    for_rules: HashSet<i64>,
 }
 
 impl ImportCtx<'_> {
@@ -4663,6 +4667,7 @@ impl ImportCtx<'_> {
         if options.import_groups {
             self.place_in_groups(account_id, a)?;
         }
+        self.for_rules.extend(st.for_rules);
         self.res.bookings_new += st.new;
         self.res.bookings_duplicates += st.duplicates;
         self.res.bookings_enriched += st.enriched;

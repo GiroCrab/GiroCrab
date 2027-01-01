@@ -1180,15 +1180,20 @@ fn call(method: &str, a: &Value) -> R {
                 .map_err(|e| e.to_string())?;
             ok(())
         }
-        "restore_backup" => {
+        // what it would replace, then the restore of what the user confirmed (#4049); false: it changed
+        "restore_preview" => ok(own_vault()?.restore_preview().map_err(|e| e.to_string())?),
+        "restore_confirmed_backup" => {
             let mut refund_target = REFUND_TARGET.lock().unwrap();
             let Some(own) = OWN.lock().unwrap().clone() else {
                 return Err(crate::i18n::tr(
                     "Bitte zuerst Ihren eigenen Tresor öffnen, dann die Sicherung wiederherstellen.",
                 ));
             };
-            let restored =
-                own.restore_backup(local_path(arg(a, "backup_path")?), arg(a, "password")?);
+            let restored = own.restore_confirmed_backup(
+                local_path(arg(a, "backup_path")?),
+                arg(a, "password")?,
+                arg(a, "expected_state")?,
+            );
             // also after a failure: the restore may have replaced data before it failed
             if refund_target
                 .as_ref()
@@ -1197,9 +1202,11 @@ fn call(method: &str, a: &Value) -> R {
             {
                 *refund_target = None;
             }
-            restored.map_err(|e| e.to_string())?;
-            remove_quicklook_files();
-            ok(())
+            let replaced = restored.map_err(|e| e.to_string())?;
+            if replaced {
+                remove_quicklook_files();
+            }
+            ok(replaced)
         }
         "suggested_backup_password" => ok(suggested_backup_password()?),
         // --- import / export ---
@@ -2226,6 +2233,7 @@ fn dispatch_vault(v: &Vault, method: &str, a: &Value) -> Option<R> {
         "preview_rules_tags_file" => Some(preview_rules_tags_file(v, a)),
         "import_rules_and_tags_selected" => Some(import_rules_and_tags_selected(v, a)),
         "split_editor_data" => Some(split_editor_data(v, a)),
+        "split_losses" => Some(split_losses(v, a)),
         "set_transaction_splits" => Some(set_transaction_splits(v, a)),
         _ => dispatch_vault_methods(v, method, a),
     }
@@ -2258,11 +2266,30 @@ fn split_editor_data(v: &Vault, a: &Value) -> R {
     }))
 }
 
+/// What a save of `splits` would lose, for the question before it (#4049).
+fn split_losses(v: &Vault, a: &Value) -> R {
+    let splits = split_rows(a)?.into_iter().map(|row| row.part).collect();
+    ok(v.split_losses(arg(a, "transaction_id")?, splits)
+        .map_err(|e| e.to_string())?)
+}
+
 /// `split_state`: from the `split_editor_data` the edit is based on; the core refuses to replace
 /// a split that changed since (#4049).
 fn set_transaction_splits(v: &Vault, a: &Value) -> R {
+    let rows = split_rows(a)?;
+    v.save_tagged_splits(arg(a, "transaction_id")?, rows, arg(a, "split_state")?)
+        .map_err(|e| match e {
+            // the sheet shows it: a split changed meanwhile is no invalid input
+            girocrab_core::CoreError::InvalidInput { message } => message,
+            e => e.to_string(),
+        })?;
+    ok(())
+}
+
+/// The parts of the split sheet; their amounts cross the QML bridge as strings.
+fn split_rows(a: &Value) -> Result<Vec<girocrab_core::models::TaggedSplitInput>, String> {
     let splits: Vec<Value> = arg(a, "splits")?;
-    let rows = splits
+    splits
         .into_iter()
         .map(|mut part| {
             part["amount_cents"] = json!(split_cents(&part, "amount_cents")?);
@@ -2271,14 +2298,7 @@ fn set_transaction_splits(v: &Vault, a: &Value) -> R {
                 tag_ids: None, // not edited in this sheet
             })
         })
-        .collect::<Result<Vec<_>, String>>()?;
-    v.save_tagged_splits(arg(a, "transaction_id")?, rows, arg(a, "split_state")?)
-        .map_err(|e| match e {
-            // the sheet shows it: a split changed meanwhile is no invalid input
-            girocrab_core::CoreError::InvalidInput { message } => message,
-            e => e.to_string(),
-        })?;
-    ok(())
+        .collect()
 }
 
 fn cashflow_by_period_totals(v: &Vault, a: &Value) -> R {
@@ -4121,16 +4141,20 @@ mod tests {
         );
         assert!(file.exists());
         let wrong: Value = serde_json::from_str(&call_json(
-            "restore_backup",
-            &json!({ "backup_path": file.display().to_string(), "password": "falsch123" })
+            "restore_confirmed_backup",
+            &json!({ "backup_path": file.display().to_string(), "password": "falsch123", "expected_state": "" })
                 .to_string(),
         ))
         .unwrap();
         assert!(wrong.get("err").is_some(), "wrong password must be refused");
-        call_ok(
-            "restore_backup",
-            json!({ "backup_path": file.display().to_string(), "password": "geheim123" }),
+        // only the untouched starter set: nothing to ask, nothing to confirm
+        let preview = call_ok("restore_preview", json!({}));
+        assert_eq!(preview["needs_confirmation"], json!(false), "{preview}");
+        let replaced = call_ok(
+            "restore_confirmed_backup",
+            json!({ "backup_path": file.display().to_string(), "password": "geheim123", "expected_state": preview["state"] }),
         );
+        assert_eq!(replaced, json!(true));
         call_ok("use_own", json!({}));
         assert_eq!(
             call_ok("list_rules", json!({})).as_array().unwrap().len(),
@@ -4251,6 +4275,14 @@ mod tests {
         assert_eq!(saved["parts"][0]["amount_cents"], amounts[0]);
         assert_eq!(saved["parts"][1]["amount_cents"], amounts[1]);
         assert_eq!(saved["stored_parts_differ"], false);
+        // the question before parts go gets the same rows, amounts as strings (#4049)
+        assert_eq!(
+            call(
+                "split_losses",
+                json!({ "transaction_id": b["id"], "splits": saved["parts"] })
+            ),
+            json!({ "refunds": false, "loans": false, "tags": false })
+        );
         // the sheet was opened before this split was stored: it must not replace it (#4049)
         for splits in [
             json!([]),
@@ -6760,19 +6792,34 @@ mod tests {
             json!({ "name": "Nach Sicherung", "color_hex": "" }),
         );
         let wrong: Value = serde_json::from_str(&call_json(
-            "restore_backup",
-            &json!({ "backup_path": backup.display().to_string(), "password": "falsch" })
-                .to_string(),
+            "restore_confirmed_backup",
+            &json!({ "backup_path": backup.display().to_string(), "password": "falsch",
+                "expected_state": call_ok("restore_preview", json!({}))["state"] })
+            .to_string(),
         ))
         .unwrap();
         assert!(wrong.get("err").is_some(), "wrong password must be refused");
+        let restore = |confirmed: &Value| {
+            call_ok(
+                "restore_confirmed_backup",
+                json!({ "backup_path": backup.display().to_string(), "password": "geheim1234",
+                    "expected_state": confirmed["state"] }),
+            )
+        };
+        // the answer holds only for what was shown: a tag made since stays, and is asked about (#4049)
+        let asked = call_ok("restore_preview", json!({}));
+        assert_eq!(asked["needs_confirmation"], json!(true));
+        call_ok(
+            "create_tag",
+            json!({ "name": "Seit der Frage", "color_hex": "" }),
+        );
+        assert_eq!(restore(&asked), json!(false));
+        let now = call_ok("restore_preview", json!({}));
+        assert_eq!(now["tags"], json!(asked["tags"].as_u64().unwrap() + 1));
         // a failed restore may have replaced data too: the earlier pin is gone
         let fresh_pin = pin_refund_target(&v);
         assert_ne!(fresh_pin, refund_pin);
-        call_ok(
-            "restore_backup",
-            json!({ "backup_path": backup.display().to_string(), "password": "geheim1234" }),
-        );
+        assert_eq!(restore(&call_ok("restore_preview", json!({}))), json!(true));
         assert_ne!(pin_refund_target(&v), fresh_pin);
         let mut args = json!({"action":"link", "vault_identity":fresh_pin,
             "refund_id":refund_fixture["refund"], "refund_part":refund_fixture["part"],
@@ -6786,10 +6833,7 @@ mod tests {
         )
         .unwrap();
         let demo_pin = pin_refund_target(&demo);
-        call_ok(
-            "restore_backup",
-            json!({ "backup_path": backup.display().to_string(), "password": "geheim1234" }),
-        );
+        assert_eq!(restore(&call_ok("restore_preview", json!({}))), json!(true));
         assert_eq!(pin_refund_target(&demo), demo_pin);
         let tags = call_ok("list_tags", json!({}));
         assert!(

@@ -1183,7 +1183,9 @@ final class FetchOrOrderTests: XCTestCase {
 
 extension AppModel {
     /// As the user asks for it.
-    func requestSync(_ connection: BankConnection, targets: SyncTargets? = nil) { requestSync(connection, by: .user, targets: targets) }
+    func requestSync(_ connection: BankConnection, selectedAccountID: Int64? = nil, targets: SyncTargets? = nil) {
+        requestSync(connection, by: .user, selectedAccountID: selectedAccountID, targets: targets)
+    }
     func requestSyncAccount(_ account: Account) { requestSyncAccount(account, by: .user) }
 }
 

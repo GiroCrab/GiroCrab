@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use rusqlite::params;
 
+use crate::booking_category::{Assignment, Stamp, Stored, write_category};
 use crate::error::CoreError;
 use crate::i18n::{tr, trf};
 use crate::iban::normalize_iban;
@@ -13,6 +14,7 @@ use crate::vault::Vault;
 use crate::vault::bookings::{SumsScope, sums_over_totals};
 
 pub(crate) mod entry_sql;
+mod losses;
 pub(crate) mod parts;
 mod replace;
 mod split_ids;
@@ -78,9 +80,17 @@ pub(crate) fn is_split_in(
 /// Whether any live booking is in a currency other than EUR: the cheap check that lets the
 /// "Zusätzlich" queries return at once for the many vaults that have none.
 pub(crate) fn has_other_currencies(conn: &rusqlite::Connection) -> rusqlite::Result<bool> {
+    has_currencies_besides(conn, "EUR")
+}
+
+/// `has_other_currencies` for sums in `currency` instead of EUR.
+pub(crate) fn has_currencies_besides(
+    conn: &rusqlite::Connection,
+    currency: &str,
+) -> rusqlite::Result<bool> {
     conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM transactions WHERE deleted_ms IS NULL AND upper(currency) NOT IN ('', 'EUR'))",
-        [],
+        "SELECT EXISTS(SELECT 1 FROM transactions WHERE deleted_ms IS NULL AND upper(currency) NOT IN ('', upper(?1)))",
+        [currency],
         |r| r.get(0),
     )
 }
@@ -321,7 +331,12 @@ impl Vault {
             ensure_live_category(&tx, category)?;
         }
         store_splits(&tx, transaction_id, &[])?;
-        crate::vault::bookings::write_manual_category(&tx, transaction_id, category_id)?;
+        write_category(
+            &tx,
+            transaction_id,
+            Assignment::by_hand(category_id),
+            Stamp::Edit,
+        )?;
         // a loan link the split took away comes back (#1662)
         crate::loans::apply_loan_rules_for(&tx, transaction_id)?;
         tx.commit()?;
@@ -900,23 +915,23 @@ fn has_parts(
             }))
 }
 
-/// Replaces the splits of booking `id`, retaining the identities of kept parts,
-/// and stamps `splits_ms`. The parts the booking already has are no edit. The amounts are the
-/// caller's to check.
-pub(crate) fn store_splits(
+/// Which stored parts stay when `lines` replace the split of a booking (ADR 0004).
+struct PartIdentities {
+    /// One per line, in their order.
+    uuids: Vec<String>,
+    existing: std::collections::HashSet<String>,
+    /// The stored parts that go, with their links and tags.
+    dropped: Vec<String>,
+    /// The stored parts that belong to a loan, with their amounts.
+    old_loan_amounts: HashMap<String, i64>,
+}
+
+/// Reads only: `store_splits` saves by it, `split_losses` asks by it.
+fn part_identities(
     conn: &rusqlite::Connection,
     id: i64,
     lines: &[TransactionSplitInput],
-) -> Result<(), CoreError> {
-    for category in lines.iter().filter_map(|l| l.category_id) {
-        ensure_live_category(conn, category)?;
-    }
-    if has_parts(conn, id, lines)? {
-        return Ok(());
-    }
-    // a part the edit adds gets the tags every entry had so far: splitting a tagged booking
-    // changes no tag's sum (#2773)
-    let common_tags = crate::tags::common_tags(conn, id)?;
+) -> Result<PartIdentities, CoreError> {
     let existing = conn
         .prepare_cached("SELECT uuid FROM transaction_splits WHERE transaction_id=?1")?
         .query_map([id], |r| r.get::<_, String>(0))?
@@ -984,12 +999,45 @@ pub(crate) fn store_splits(
             kept.insert(uuid.clone());
         }
     }
+    Ok(PartIdentities {
+        uuids,
+        dropped: existing.difference(&kept).cloned().collect(),
+        existing,
+        old_loan_amounts,
+    })
+}
+
+/// Replaces the splits of booking `id`, retaining the identities of kept parts,
+/// and stamps `splits_ms`. The parts the booking already has are no edit. The amounts are the
+/// caller's to check.
+pub(crate) fn store_splits(
+    conn: &rusqlite::Connection,
+    id: i64,
+    lines: &[TransactionSplitInput],
+) -> Result<(), CoreError> {
+    for category in lines.iter().filter_map(|l| l.category_id) {
+        ensure_live_category(conn, category)?;
+    }
+    if has_parts(conn, id, lines)? {
+        return Ok(());
+    }
+    // a part the edit adds gets the tags every entry had so far: splitting a tagged booking
+    // changes no tag's sum (#2773)
+    let common_tags = crate::tags::common_tags(conn, id)?;
+    let PartIdentities {
+        uuids,
+        existing,
+        dropped,
+        old_loan_amounts,
+    } = part_identities(conn, id, lines)?;
     let mut loans_changed = false;
-    let dropped: Vec<String> = existing.difference(&kept).cloned().collect();
     // another device may still show what this edit removes (#3974)
     crate::tags::hide_entries(conn, id, &dropped)?;
     if existing.is_empty() && !lines.is_empty() {
         crate::tags::hide_entries(conn, id, &[String::new()])?;
+    }
+    if existing.is_empty() != lines.is_empty() {
+        crate::tags::merge::reset_fold(conn, id, lines.is_empty())?;
     }
     for uuid in &dropped {
         conn.execute("DELETE FROM transaction_splits WHERE uuid=?1", [uuid])?;
@@ -1044,7 +1092,22 @@ pub(crate) fn store_splits(
             )?;
         }
     }
-    if crate::tags::normalize_part_tags(conn, Some(id))? {
+    let normalized = crate::tags::normalize_part_tags(conn, Some(id))?;
+    if lines.is_empty() && !dropped.is_empty() {
+        // The union (even an empty one) is not an edit of every part (#4343).
+        // The actual edits of the parts and the whole stay in hidden_part_tags.
+        conn.execute("UPDATE transactions SET tags_ms = 0 WHERE id = ?1", [id])?;
+        crate::tags::merge::record_fold(conn, id)?;
+    } else if normalized
+        || (existing.is_empty()
+            && conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM hidden_part_tags
+                            WHERE transaction_id = ?1 AND part_uuid = '' AND tag_uuids != '[]')",
+                [id],
+                |r| r.get::<_, bool>(0),
+            )?)
+    {
+        // Even a new split without tags must supersede the old whole tag set.
         crate::tags::stamp_tags(conn, id)?;
     } else if tags_changed > 0 {
         // the parts that stay kept their tags: only the new ones are an edit
@@ -1239,14 +1302,16 @@ pub(crate) fn enforce_split_rules_on(
     conn: &rusqlite::Connection,
     split: &str,
 ) -> Result<(), CoreError> {
-    conn.execute(
-        &format!(
-            "UPDATE transactions SET category_id = NULL, rule_id = NULL, category_source = 'none',
-                    category_ms = MAX(category_ms + 1, splits_ms)
+    let stamps: Vec<(i64, i64)> = conn
+        .prepare(&format!(
+            "SELECT id, MAX(category_ms + 1, splits_ms) FROM transactions
               WHERE category_id IS NOT NULL AND id IN {split}"
-        ),
-        [],
-    )?;
+        ))?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    for (id, ms) in stamps {
+        write_category(conn, id, Assignment::None, Stamp::Exactly(ms))?;
+    }
     // vaults from before the loan feature (schema 9 adds the table)
     if !crate::schema::has_table(conn, "main", "loan_links")? {
         return Ok(());
@@ -1295,12 +1360,10 @@ pub(crate) fn ensure_live_category(
 /// A booking turned into a split booking by an import keeps no category of its
 /// own (its splits carry them, #654), unless the user set it.
 pub(crate) fn clear_split_category(conn: &rusqlite::Connection, id: i64) -> Result<(), CoreError> {
-    conn.prepare_cached(
-        "UPDATE transactions SET category_id = NULL, category_source = 'none', rule_id = NULL,
-                category_ms = next_version_stamp(category_ms)
-          WHERE id = ?1 AND category_id IS NOT NULL AND category_source != 'manual'",
-    )?
-    .execute([id])?;
+    let stored = Stored::read(conn, id)?;
+    if matches!(stored.assignment, Assignment::Rule { .. }) {
+        write_category(conn, id, Assignment::None, stored.next_stamp())?;
+    }
     Ok(())
 }
 

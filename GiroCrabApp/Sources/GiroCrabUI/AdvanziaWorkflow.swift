@@ -22,7 +22,7 @@ final class AdvanziaWorkflow {
     private let pin: VaultPin
     private let statementAccount: Int64?
     private let months: UInt8
-    private let refreshAccountID: Int64?
+    let refreshAccountID: Int64?
     private let makeSession: @MainActor (AdvanziaProfile, VaultPin, String?) -> any AdvanziaSessionDriving
     private let keychain: AdvanziaKeychainClient
     private var initialPassword: String?

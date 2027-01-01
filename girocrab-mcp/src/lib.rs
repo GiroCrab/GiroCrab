@@ -116,8 +116,8 @@ const TOOLS: &[Tool] = &[
             category_path, flow, tags), which count instead of it; its tags are those of \
             all parts. Text \
             fields the user does not share are missing; IBANs and long numbers in texts are \
-            masked unless account numbers are shared. search needs payees, purposes, \
-            account numbers and notes to be shared.",
+            masked unless account numbers are shared. search finds only what the user shares: \
+            it skips missing fields and masked numbers.",
         schema: transaction_schema,
         access: Access::Read,
     },
@@ -217,8 +217,11 @@ const TOOLS: &[Tool] = &[
         method: "create_rule",
         description: "Adds an auto-categorisation rule for the given shared accounts \
             (account_ids is required). Only works while the user allows creating rules in \
-            GiroCrab, only on text fields the user shares, and only while account numbers \
-            are shared too. The rule runs after all \
+            GiroCrab and only on text fields the user shares. While account numbers are not \
+            shared (get_info: shares_account_numbers), only keyword rules can be created whose \
+            pattern holds no digit and whose every keyword holds a letter; regex and \
+            expression rules, digits in the pattern and the field counterparty_iban need \
+            account numbers shared. The rule runs after all \
             existing rules, except a transfer rule (counter_booking) at the end of the list, \
             and on later bank syncs on new bookings; on stored ones only in exceptions, for \
             example when the bank completes them later. With apply uncategorized it also \
@@ -259,7 +262,7 @@ fn transaction_schema() -> Value {
             },
             "uncategorized_only": { "type": "boolean", "description": "Only bookings without a category" },
             "direction": { "type": "string", "enum": ["income", "expense", "all"] },
-            "search": { "type": "string", "description": "Text in payee, purpose, booking text, IBANs, account numbers, notes or category names (also of split parts)" },
+            "search": { "type": "string", "description": "Words that must all occur in what the user shares: payee, purpose, booking text, IBANs, account numbers, notes, account or category names (also of split parts), or be the amount. With payee, purpose, numbers and notes all shared, only 6+ digits or a whole IBAN are looked up in IBANs and account numbers only" },
             "cursor": { "type": "string", "description": "next_cursor of the previous page" },
             "limit": { "type": "integer", "minimum": 1, "maximum": 500, "description": "Page size (default 100)" }
         },
@@ -390,7 +393,7 @@ fn create_rule_schema() -> Value {
             },
             "match_kind": {
                 "type": "string", "enum": ["keyword", "regex", "expression"],
-                "description": "keyword: words separated by |, any of them matches (default); regex; expression: a search expression over all fields"
+                "description": "keyword: literal words separated by |, a comma or a line break, any of them matches (default); regex; expression: a search expression over all fields"
             },
             "pattern": { "type": "string", "maxLength": 1000, "description": "What the rule looks for, e.g. \"REWE|EDEKA\"" },
             "case_sensitive": { "type": "boolean", "description": "Default false" },

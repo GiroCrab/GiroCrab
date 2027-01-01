@@ -134,9 +134,11 @@ Die Kreditrahmenwerte werden unabhängig von der Anzeigeoption geliefert. `balan
 der verfügbare Rahmen wird für diese Ausgabe nicht aus Limit und Saldo berechnet.
 
 Daten im Format `YYYY-MM-DD`, Beträge in Cent (`amount_cents`, negativ = Ausgang). Buchungs-IDs bleiben
-für die Lebensdauer einer Buchung gleich. Die Suche steht nur zur Verfügung, wenn Empfänger,
-Verwendungszweck, Kontonummern und Notizen geteilt sind, weil sie auch diese Felder durchsucht (Notizen
-auch die der Teile einer Splitbuchung).
+für die Lebensdauer einer Buchung gleich. Die Suche (`search`) findet nur, was das Programm
+auch lesen darf: Felder, die nicht geteilt sind, und unkenntlich gemachte Nummern durchsucht sie nicht. Alle
+Suchwörter müssen vorkommen, in einem oder mehreren Texten der Buchung (auch in Kategorie, Name, IBAN
+und Nummer des Kontos und den Notizen ihrer Teile) oder als Betrag. Sind alle vier Felder geteilt, sucht eine reine Ziffernfolge ab sechs Stellen
+oder eine ganze IBAN nur in IBANs und Kontonummern; sonst sind höchstens 50 verschiedene Wörter möglich.
 
 Jede Buchung nennt `category_source`: `none`, `rule` (von einer Regel gesetzt, die sie wieder ändern
 kann) oder `manual` (vom Nutzer gesetzt), dazu ihre `tags` als Namen.
@@ -155,8 +157,9 @@ Jede Kategorie nennt ihre Rolle in Auswertungen ([ADR 0003](adr/0003-category-ro
 `income`, `salary`, `investment`, `loan` oder `neutral`. `role` ist die an der Kategorie gesetzte Rolle,
 `null`, wenn sie die Rolle der Kategorie darüber übernimmt; `effective_role` ist die Rolle, die gilt (ohne
 Rolle bis zur obersten Ebene `consumption`). Die Werte sind nicht dieselben wie `flow` einer Buchung
-(Buchungen einer `neutral`-Kategorie haben zum Beispiel `transfer`), und `flow` richtet sich auch nach
-Händler, Kontoart und Buchungstext. Eine Erstattung in einer `consumption`-Kategorie hat `flow`
+(Buchungen einer `neutral`-Kategorie haben zum Beispiel `transfer`). Nur ohne Kategorie richtet sich
+`flow` nach Händler, Kontoart und Buchungstext. Zahlungen, die mit einem Darlehen verknüpft sind, haben
+`loan`, ohne Freigabe des Darlehenskontos `transfer`. Eine Erstattung in einer `consumption`-Kategorie hat `flow`
 `consumption` mit positivem Betrag, Geld aus einer `income`- oder `salary`-Kategorie `income` mit negativem
 Betrag.
 
@@ -215,8 +218,7 @@ nur Tags), `field` (`any` = Empfänger, Verwendungszweck und Buchungstext, `coun
   nur die geteilten, `match_count` zählt nur Buchungen geteilter Konten. Ist kein Konto geteilt, ist
   die Liste leer.
 - Ein Muster kann einen Namen oder eine IBAN enthalten: `pattern` ist `null`, wenn das Feld der Regel
-  nicht geteilt ist (`any` braucht Empfänger und Verwendungszweck, ein Suchausdruck wie die Suche alle vier
-  Felder), und wird sonst wie Buchungstexte unkenntlich gemacht. `name` ist oft der Name eines Empfängers
+  nicht geteilt ist (`any` braucht Empfänger und Verwendungszweck, ein Suchausdruck alle vier Felder), und wird sonst wie Buchungstexte unkenntlich gemacht. `name` ist oft der Name eines Empfängers
   und wird nur mit Empfänger und Verwendungszweck geteilt, sonst `null`.
 
 - Umbuchungsregeln (`counter_booking`) berücksichtigen alle eigenen Konten, auch nicht geteilte. An
@@ -230,9 +232,29 @@ nur Tags), `field` (`any` = Empfänger, Verwendungszweck und Buchungstext, `coun
 
 - `account_ids` ist Pflicht und nennt nur geteilte Konten (sonst `not_shared`): Eine Regel ohne
   Kontobeschränkung würde auch Buchungen nicht geteilter Konten kategorisieren.
-- Die Regel darf nur geteilte Felder durchsuchen, nach denselben Regeln wie oben, und IBANs/Kontonummern
-  müssen geteilt sein (sonst `not_shared`): Eine Regel durchsucht die vollständigen Texte, in denen die
-  Schnittstelle lange Ziffernfolgen sonst unkenntlich macht; über ihre Treffer ließen sie sich ablesen.
+- Die Regel darf nur geteilte Felder durchsuchen, nach denselben Regeln wie oben (sonst `not_shared`).
+- Ohne geteilte IBANs/Kontonummern nimmt `create_rule` nur Stichwortregeln (`keyword`) auf `any`,
+  `counterparty`, `purpose` oder `booking_text` an, deren Muster kein Ziffernzeichen enthält (auch keine
+  Ziffer einer anderen Schrift, kein „²“, „½“ oder Zahlzeichen wie „Ⅷ“) und in denen jedes Stichwort
+  mindestens einen Buchstaben hat. Stichwörter trennt `|`, ein Komma oder ein Zeilenumbruch; jedes wird
+  wörtlich gesucht. Beispiel: `Sparplan ISIN|WP-ABRECHNUNG`. `not_shared` ergeben: reguläre Ausdrücke,
+  Suchausdrücke, Muster mit Ziffern, ein Stichwort ohne Buchstaben (etwa nur `-`, `/` oder `.`) und das
+  Feld `counterparty_iban`. Ein Muster nur aus Trennzeichen (`|`) enthält kein Stichwort: Es wird wie mit
+  geteilten Kontonummern angenommen und trifft nie. Der Grund: Eine Regel durchsucht die vollständigen
+  Texte, in denen die Schnittstelle lange Ziffernfolgen sonst unkenntlich macht, und ein Programm sieht,
+  welche Buchungen eine Regel trifft. Mit Mustern wie `^Vertrag 1`, `^Vertrag 12` ließe sich eine Nummer
+  Ziffer für Ziffer ablesen. Ein wörtlich gesuchtes Stichwort ohne Ziffern reicht in keine solche
+  Ziffernfolge hinein.
+- Bekannter Rest: was `[IBAN]` außer Ziffern verbirgt. Ein Stichwort ohne Ziffern kann das
+  Länderkennzeichen einer im Text genannten IBAN treffen (auch von außen hinein: `an NL`) und eine
+  Buchstabenfolge darin (einen Bankcode aus Buchstaben, Buchstaben einer alphanumerischen Kontonummer).
+  Die Erkennung nimmt außerdem manchmal Wörter mit, die auf eine IBAN-ähnliche Zeichenfolge folgen
+  (`Rechnung AB12 vom Kunden Hans Meier 2024 0815` erscheint als `Rechnung [IBAN]`); auch sie trifft ein
+  Stichwort (`Hans Meier`). Eine Ziffer trifft es nie. Jeder solche Versuch legt eine Regel an, die in
+  der Regelliste der App steht.
+- Die Windows-App koppelt „Regeln anlegen“ weiterhin an „IBANs und Kontonummern“: Der Schalter lässt sich
+  dort nur mit dieser Freigabe einschalten und geht mit ihr aus. Regeln ohne geteilte Kontonummern lassen
+  sich über ihre Einstellungen deshalb nicht erlauben.
 - `field` ist standardmäßig `any`, `match_kind` `keyword`. `name` höchstens 200, `pattern` höchstens 1000
   Zeichen. Ein ungültiges Muster, eine unbekannte Kategorie, ein unbekannter Tag (`tags` nennt
   vorhandene Tags; anders als `set_tags` legt `create_rule` keine an) oder eine Regel ohne Kategorie und

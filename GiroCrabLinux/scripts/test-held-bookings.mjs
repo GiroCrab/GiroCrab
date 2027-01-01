@@ -79,7 +79,7 @@ test("the read of a booking nobody holds any more is dropped, also when another 
 
 function splitSheet() {
     const s = {
-        ready: false, error: "", hasSplits: false, storedPartsDiffer: false, ignoredShare: "", confirmRemoveSplit: false,
+        ready: false, error: "", hasSplits: false, storedPartsDiffer: false, ignoredShare: "", confirmRemoval: null,
         parts: [], bookingCents: "", expense: true, nextUid: 0, focusUid: -1, reads: 0, gone: false,
         bookingChangedDuringRead: false, heldReads: 0, loadGeneration: 0, outdated: false,
         AppModel: {

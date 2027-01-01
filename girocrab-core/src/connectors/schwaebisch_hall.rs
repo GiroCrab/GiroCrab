@@ -34,7 +34,7 @@ use std::{collections::HashSet, sync::Arc};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use rusqlite::{OptionalExtension, params};
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
 use super::{FetchResult, RemoteAccount, RemoteTransaction, SyncSummary, store_fetch};
 use crate::{
@@ -434,37 +434,27 @@ fn document_date(v: &Value) -> Option<String> {
 }
 
 /// Account a postbox attachment belongs to: the contract the message names
-/// (`vtn`), else the connection's first contract that is still delivered (not
-/// a paid-out one, see `accounts_complete`). `None` when that contract is
-/// not imported (held back for the account choice, skipped, archived, deleted).
+/// (`vtn`). `Some(None)` for a message naming none: it stays without an
+/// account, not on the first contract (#4112). `None` when the named contract
+/// is not imported (held back for the account choice, skipped, archived, deleted).
 fn document_account(
     db: &rusqlite::Connection,
     connection_id: i64,
     doc: &Value,
-) -> CoreResult<Option<i64>> {
-    let active = "connection_id = ?1 AND deleted_ms IS NULL AND archived_unix IS NULL";
-    match &doc["vtn"] {
-        Value::Null => Ok(db
-            .query_row(
-                &format!(
-                    "SELECT id FROM accounts WHERE {active} AND external_ref LIKE ?2
-                     ORDER BY access_revoked, id LIMIT 1"
-                ),
-                params![connection_id, format!("{REF_PREFIX}%")],
-                |r| r.get(0),
-            )
-            .optional()?),
-        v => {
-            let vtn = vtn(&json!({ "vtn": v }))?;
-            Ok(db
-                .query_row(
-                    &format!("SELECT id FROM accounts WHERE {active} AND external_ref = ?2"),
-                    params![connection_id, format!("{REF_PREFIX}{vtn}")],
-                    |r| r.get(0),
-                )
-                .optional()?)
-        }
+) -> CoreResult<Option<Option<i64>>> {
+    if doc["vtn"].is_null() {
+        return Ok(Some(None));
     }
+    let vtn = vtn(doc)?;
+    Ok(db
+        .query_row(
+            "SELECT id FROM accounts WHERE connection_id = ?1 AND deleted_ms IS NULL
+             AND archived_unix IS NULL AND external_ref = ?2",
+            params![connection_id, format!("{REF_PREFIX}{vtn}")],
+            |r| r.get(0),
+        )
+        .optional()?
+        .map(Some))
 }
 
 fn document_source(connection_id: i64, id: &str) -> String {
@@ -541,8 +531,8 @@ impl Vault {
     }
 
     /// Stores one downloaded attachment (PDF only) with the contract it names,
-    /// or – when it names none – the connection's first contract. Returns
-    /// false if it was known.
+    /// or – when it names none – without an account (#4112). Returns false if
+    /// it was known.
     pub fn import_schwaebisch_hall_document(
         self: Arc<Self>,
         connection_id: i64,
@@ -565,7 +555,7 @@ impl Vault {
         Ok(crate::documents::insert_doc(
             &db,
             None,
-            Some(account_id),
+            account_id,
             &title,
             "postbox",
             "application/pdf",
@@ -1119,7 +1109,7 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        // without a named contract: the first imported one
+        // without a named contract: still fetched, stored without an account
         let plain = json!({"id": "att-4", "date": 1_767_225_600_i64}).to_string();
         assert_eq!(
             vault
@@ -1168,7 +1158,7 @@ mod tests {
     }
 
     #[test]
-    fn unnamed_documents_skip_paid_out_contracts() {
+    fn unnamed_documents_stay_without_a_contract() {
         let dir = crate::test_support::TempDir::new("schwaebisch_hall_revoked");
         let vault =
             Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![8; 32]).unwrap();
@@ -1184,7 +1174,7 @@ mod tests {
                 )
                 .unwrap()
         };
-        // the first contract (lowest id) is paid out and no longer delivered
+        // one contract is paid out and no longer delivered, one is left
         let first = contract("0012345600101", "Bausparvertrag", "+ 1,00", Value::Null);
         let mut second = contract("0012345600202", "Bausparvertrag", "+ 2,00", Value::Null);
         second["bsn"] = json!("123456 A 02");
@@ -1197,14 +1187,9 @@ mod tests {
                 .import_schwaebisch_hall_document(connection, doc, b"%PDF-1.7 x".to_vec())
                 .unwrap()
         );
+        // neither the first nor the only delivered contract (#4112)
         let docs = vault.list_all_documents(Default::default()).unwrap();
-        let delivered = vault
-            .list_accounts()
-            .unwrap()
-            .into_iter()
-            .find(|a| !a.access_revoked)
-            .map(|a| a.id);
-        assert_eq!(docs[0].account_id, delivered);
+        assert_eq!(docs[0].account_id, None);
     }
 
     #[test]

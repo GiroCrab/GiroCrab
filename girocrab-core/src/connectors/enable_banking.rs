@@ -171,6 +171,8 @@ pub struct EnableBankingConnector {
     country_setting: &'static str,
     country_default: String,
     client: Option<reqwest::Client>,
+    /// [`API`]; tests answer from this machine.
+    api_base: String,
     jwt: String,
     expected_state: String,
     /// Where the open consent is given, to ask again after an input that was no address.
@@ -633,9 +635,11 @@ fn map_transaction(t: &Value, account_ref: &str) -> Option<RemoteTransaction> {
     let date = ["booking_date", "transaction_date", "value_date"]
         .iter()
         .find_map(|k| t[*k].as_str())
-        .map(str::to_string)
-        .unwrap_or_else(super::today);
+        .map(str::to_string);
+    let bank_dated = date.is_some();
+    let date = date.unwrap_or_else(super::today);
     let mut rt = RemoteTransaction {
+        bank_dated,
         account_ref: account_ref.to_string(),
         external_id: t["entry_reference"]
             .as_str()
@@ -839,6 +843,7 @@ impl EnableBankingConnector {
             country_setting,
             country_default: "DE".to_string(),
             client: None,
+            api_base: API.into(),
             jwt: String::new(),
             expected_state: String::new(),
             consent_url: None,
@@ -855,6 +860,7 @@ impl EnableBankingConnector {
             country_setting: "",
             country_default: country.to_uppercase(),
             client: None,
+            api_base: API.into(),
             jwt: String::new(),
             expected_state: String::new(),
             consent_url: None,
@@ -999,7 +1005,7 @@ impl EnableBankingConnector {
     ) -> CoreResult<Value> {
         let client = self.client.as_ref().ok_or(CoreError::SessionClosed)?;
         let mut req = client
-            .request(method, format!("{API}{path}"))
+            .request(method, format!("{}{path}", self.api_base))
             .bearer_auth(&self.jwt)
             .header("Accept", "application/json");
         if let Some(b) = body {
@@ -1086,6 +1092,8 @@ impl EnableBankingConnector {
             crate::dates::today(),
         );
         let since_query = format!("date_from={since}");
+        // false: `strategy=longest`, how far back it reached is not known
+        let mut from_since = true;
         let (listed, every_list) = if acc.history_done || ctx.bounded_history_from.is_some() {
             self.list_transactions(&acc.uid, &since_query, TX_MAX_PAGES)
                 .await?
@@ -1095,7 +1103,10 @@ impl EnableBankingConnector {
                 .list_transactions(&acc.uid, "strategy=longest", TX_MAX_PAGES)
                 .await
             {
-                Ok(v) => v,
+                Ok(v) => {
+                    from_since = false;
+                    v
+                }
                 Err(e @ CoreError::Authentication { .. }) => return Err(e),
                 Err(e) if is_rate_limit(&e) => return Err(e),
                 Err(e) => {
@@ -1139,6 +1150,9 @@ impl EnableBankingConnector {
             balance_date: ref_date.unwrap_or_else(super::today),
         });
         out.transactions.extend(txs);
+        if from_since {
+            out.bookings_since.insert(acc.ext_ref.clone(), since);
+        }
         // a page without a list does not show an account without bookings (#3342)
         Ok((complete, records_day && every_list))
     }
@@ -1790,6 +1804,8 @@ impl EnableBankingConnector {
             // a cut-off listing may lack pending entries of its later pages
             let complete = listed.stopped.is_none();
             let booked = listed.items;
+            out.bookings_since
+                .insert(external_ref.clone(), booked_since.to_string());
             // pending authorisations the default listing already carries (generic mode)
             let mut listed_pending: Vec<Value> = Vec::new();
             for t in &booked {
@@ -1832,6 +1848,7 @@ impl EnableBankingConnector {
                     continue;
                 };
                 let mut rt = RemoteTransaction {
+                    bank_dated: true,
                     account_ref: external_ref.clone(),
                     external_id: t["entry_reference"]
                         .as_str()
@@ -1937,6 +1954,13 @@ impl EnableBankingConnector {
                 balance_cents = 0;
             }
             out.accounts[acct_idx].balance_cents = balance_cents;
+            if generic
+                && balance_cents != 0
+                && !out.holds_incomplete.contains(&external_ref)
+                && (excludes_pending || matches!(picked_type.as_deref(), Some("XPCD" | "OTHR")))
+            {
+                out.holds_in_balance.push(external_ref.clone());
+            }
             crate::depot_debug::log(&format!(
                 "amex transactions: since={booked_since} raw={} skipped_non_book={skipped_non_book} skipped_unreadable={skipped_unreadable} booked_kept={n} pending={pending_n} pending_sign={} final_balance_sign={}",
                 booked.len(),
@@ -2507,6 +2531,181 @@ mod tests {
         };
         let result = connector.fetch(&ctx).await.unwrap();
         assert_eq!(result.revoked_refs, ["new"]);
+    }
+
+    /// A connector whose API is on this machine: `answer` gets the request and returns status and JSON.
+    fn local_connector(
+        answer: impl Fn(&str) -> (&'static str, String) + Send + 'static,
+    ) -> EnableBankingConnector {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut c = EnableBankingConnector::for_aspsp("Testbank", "DE");
+        c.api_base = format!("http://{}", listener.local_addr().unwrap());
+        c.client = Some(reqwest::Client::builder().no_proxy().build().unwrap());
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut buf = [0u8; 8192];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let (status, body) = answer(&String::from_utf8_lossy(&buf[..n]));
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        c
+    }
+
+    /// #4051, from the bank's answer to the stored bookings: a purchase and a refund are stored,
+    /// a later fetch lists only a second refund of the same amount under their reference. It is
+    /// another booking exactly when the fetch was known to start after the first one.
+    #[tokio::test]
+    async fn an_equal_refund_listed_alone_is_stored_when_the_start_is_known() {
+        let ago = |n: i64| crate::dates::iso(crate::dates::today() - crate::dates::days(n));
+        // (card, history read, `strategy=longest` refused, chosen start, stored bookings)
+        for (card, done, refused, chosen, expected) in [
+            (false, true, false, None, 3),
+            (false, false, true, None, 3),
+            (false, true, false, Some(300), 3),
+            (true, true, false, None, 3),
+            (true, true, false, Some(300), 3),
+            // asked for from before the first refund, or as far back as the bank likes
+            (false, true, false, Some(500), 2),
+            (true, true, false, Some(500), 2),
+            (false, false, false, None, 2),
+        ] {
+            let case = (card, done, refused, chosen);
+            let second = ago(5);
+            let mut c = local_connector(move |request| {
+                if request.contains("strategy=longest") && refused {
+                    ("400 Bad Request", "{}".into())
+                } else if request.contains("/transactions")
+                    && !request.contains("transaction_status=PDNG")
+                {
+                    let refund = format!(
+                        r#"{{"transactions":[{{"entry_reference":"R","booking_date":"{second}",
+                            "credit_debit_indicator":"CRDT","transaction_amount":{{"amount":"100","currency":"EUR"}}}}]}}"#
+                    );
+                    ("200 OK", refund)
+                } else {
+                    ("200 OK", "{}".into())
+                }
+            });
+            c.st.accounts = vec![EbAccount {
+                uid: "u".into(),
+                ext_ref: "konto".into(),
+                history_done: done,
+                details_done: true,
+                cash_account_type: if card { "CARD" } else { "CACC" }.into(),
+                ..Default::default()
+            }];
+            let ctx = ConnectContext {
+                since: ago(30),
+                bounded_history_from: chosen.map(ago),
+                ..Default::default()
+            };
+            let later = c.fetch(&ctx).await.unwrap();
+            assert_eq!(later.transactions.len(), 1, "{case:?}");
+
+            let dir = crate::test_support::TempDir::new("girocrab-equal-refund");
+            let path = dir.join("v.db").to_string_lossy().to_string();
+            let v = crate::vault::Vault::open(path, vec![6u8; 32]).unwrap();
+            let kind = crate::models::ConnectorKind::EnableBanking;
+            let conn = v
+                .add_bank_connection(kind, String::new(), "login".into())
+                .unwrap();
+            let first = [(420, -60_000), (400, 10_000)].map(|(days, cents)| RemoteTransaction {
+                account_ref: "konto".into(),
+                external_id: "R".into(),
+                booking_date: ago(days),
+                value_date: ago(days),
+                bank_dated: true,
+                amount_cents: cents,
+                currency: "EUR".into(),
+                ..Default::default()
+            });
+            let earlier = FetchResult {
+                accounts: later.accounts.clone(),
+                transactions: first.to_vec(),
+                ..Default::default()
+            };
+            for data in [earlier, later] {
+                crate::connectors::store_fetch(&v, kind, conn, data).unwrap();
+            }
+            let sql = "SELECT count(*) FROM transactions WHERE deleted_ms IS NULL";
+            let stored: i64 = v.db().unwrap().query_row(sql, [], |r| r.get(0)).unwrap();
+            assert_eq!(stored, expected, "{case:?}");
+        }
+    }
+
+    /// A booking the bank gives no day, or none that is one, is stored under the day of the fetch.
+    /// That says nothing about when it was: listed again two months later, with or without a day,
+    /// it is the same booking. Only two days of the bank tell two equal ones apart.
+    #[tokio::test]
+    async fn the_day_of_the_fetch_is_not_taken_for_one_of_the_bank() {
+        let ago = |n: i64| crate::dates::iso(crate::dates::today() - crate::dates::days(n));
+        for (first, later, stored) in [
+            (None, None, 2),
+            (None, Some(ago(5)), 2),
+            (Some(ago(0)), None, 2),
+            (Some("offen".to_string()), Some("offen".to_string()), 2),
+            (Some(ago(0)), Some(ago(5)), 3),
+        ] {
+            // the undated one is the refund or the purchase
+            for (undated, other) in [("CRDT", "DBIT"), ("DBIT", "CRDT")] {
+                let case = (&first, &later, undated);
+                let entry = |day: &Option<String>, direction: &str| {
+                    json!({
+                        "entry_reference": "R",
+                        "booking_date": day,
+                        "credit_debit_indicator": direction,
+                        "transaction_amount": { "amount": "100", "currency": "EUR" },
+                    })
+                };
+                let dir = crate::test_support::TempDir::new("girocrab-undated");
+                let path = dir.join("v.db").to_string_lossy().to_string();
+                let v = crate::vault::Vault::open(path, vec![6u8; 32]).unwrap();
+                let kind = crate::models::ConnectorKind::EnableBanking;
+                let conn = v
+                    .add_bank_connection(kind, String::new(), "login".into())
+                    .unwrap();
+                let both = vec![entry(&Some(ago(0)), other), entry(&first, undated)];
+                let again = vec![entry(&later, undated)];
+                for listed in [both, again.clone(), again] {
+                    let body = json!({ "transactions": listed }).to_string();
+                    let mut c = local_connector(move |request| {
+                        let booked = request.contains("/transactions") && !request.contains("PDNG");
+                        ("200 OK", if booked { body.clone() } else { "{}".into() })
+                    });
+                    c.st.accounts = vec![EbAccount {
+                        uid: "u".into(),
+                        ext_ref: "konto".into(),
+                        history_done: true,
+                        details_done: true,
+                        cash_account_type: "CACC".into(),
+                        ..Default::default()
+                    }];
+                    let ctx = ConnectContext {
+                        since: ago(30),
+                        ..Default::default()
+                    };
+                    let data = c.fetch(&ctx).await.unwrap();
+                    crate::connectors::store_fetch(&v, kind, conn, data).unwrap();
+                    // the first fetch was two months ago
+                    let age = "UPDATE transactions
+                                  SET booking_date = date(booking_date, '-60 days'),
+                                      date_ms = CASE date_ms WHEN 0 THEN 0
+                                                     ELSE date_ms - 60 * 86400000 END
+                                WHERE (SELECT count(*) FROM transactions) = 2
+                                  AND booking_date > date('now', '-30 days')";
+                    v.db().unwrap().execute(age, []).unwrap();
+                }
+                let sql = "SELECT count(*) FROM transactions WHERE deleted_ms IS NULL";
+                let rows: i64 = v.db().unwrap().query_row(sql, [], |r| r.get(0)).unwrap();
+                assert_eq!(rows, stored, "{case:?}");
+            }
+        }
     }
 
     #[test]

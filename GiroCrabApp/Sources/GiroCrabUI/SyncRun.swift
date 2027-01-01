@@ -101,6 +101,14 @@ struct SyncRun: Equatable {
         }
     }
 
+    /// A login asked for by hand while the run goes on: it comes last, again after a failure or skip.
+    /// False when the run fetches or fetched it anyway.
+    mutating func add(_ id: Int64, name: String) -> Bool {
+        guard !contains(id) else { return retry(id) }
+        entries.append(SyncRunEntry(connectionID: id, name: name))
+        return true
+    }
+
     /// "Alle abbrechen" or a lock for all logins: whatever is still open is skipped.
     mutating func skipRemaining(reason: String) {
         for i in entries.indices where entries[i].isOpen {

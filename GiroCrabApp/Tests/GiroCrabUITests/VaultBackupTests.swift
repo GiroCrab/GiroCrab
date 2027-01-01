@@ -191,7 +191,7 @@ final class VaultBackupTests: XCTestCase {
         let file = temp("own")
         try XCTUnwrap(data).write(to: file)
         let other = try Vault.open(path: temp("device").path, key: Data(repeating: 4, count: 32))
-        try other.restoreBackup(backupPath: file.path, password: password)
+        XCTAssertTrue(try other.restoreBackup(file, password: password))
         XCTAssertEqual(Int(try other.accountCount()), model.allAccounts.count)
     }
 
@@ -305,5 +305,12 @@ final class VaultBackupTests: XCTestCase {
         var c = DateComponents(); c.year = 2026; c.month = 11; c.day = 15; c.hour = 12
         let date = Calendar.current.date(from: c)!
         XCTAssertEqual(VaultBackup.fileName(date: date), "GiroCrab-Sicherung 2026-11-15.girocrab-backup")
+    }
+}
+
+extension Vault {
+    /// Restores over whatever the vault holds now; `false`: it changed meanwhile and nothing was replaced.
+    func restoreBackup(_ url: URL, password: String) throws -> Bool {
+        try restoreConfirmedBackup(backupPath: url.path, password: password, expectedState: restorePreview().state)
     }
 }

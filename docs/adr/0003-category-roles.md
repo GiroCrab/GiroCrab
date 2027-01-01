@@ -161,8 +161,8 @@ and `Freizeit` would fall by €30. Matching the category gives the correct €7
 
 Choosing a role through `Vault::set_category_role` records the time in `role_ms`.
 Choosing “inherit” clears the stored role and records the time too. Both choices protect
-the starter tree from replacement on the next database import. When seeding roles, the core
-only fills empty roles with a zero stamp and leaves the stamp at zero.
+the starter tree from replacement on the next database import. Roles the core sets on its
+own never replace a choice, and a later choice always wins over them.
 
 For chosen roles, the [iCloud merge](../../girocrab-core/src/sync_merge/categories.rs)
 keeps the newer `role` and `role_ms` together. When it combines duplicates, it keeps each copy's role

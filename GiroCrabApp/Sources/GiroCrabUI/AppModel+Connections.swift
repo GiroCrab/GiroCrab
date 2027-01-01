@@ -374,7 +374,7 @@ extension AppModel {
         return codes.contains(code) || codes.contains { message.contains($0) }
     }
 
-    func productIDAlternatives(for conn: BankConnection, error: Error, secret: String?) -> [(title: String, action: @MainActor () -> Void)] {
+    func productIDAlternatives(for conn: BankConnection, error: Error, secret: String?, targets: SyncTargets) -> [(title: String, action: @MainActor () -> Void)] {
         guard Self.isProductIDRejection(error),
               bankCatalog().first(where: { $0.kind == conn.connector })?.requiredSettings.contains("fints.product_id") == true
         else { return [] }
@@ -393,11 +393,11 @@ extension AppModel {
                 out.append((String(localized: "Mit GiroCrab-Registrierung erneut versuchen"), { [weak self] in
                     self?.setFintsProductIDMode("builtin")
                     guard let self, let c = self.connections.first(where: { $0.id == conn.id }) else { return }
-                    // Same login and PIN as the failed attempt: only the registration changes.
+                    // Same login, PIN and targets as the failed attempt: only the registration changes.
                     if let secret, !secret.isEmpty, self.bankingGate(for: c) == nil {
-                        self.startSync(c, secret: secret)
+                        self.startSync(c, secret: secret, targets: targets)
                     } else {
-                        self.requestSync(c, by: .app)
+                        self.requestSync(c, by: .app, targets: targets)
                     }
                 }))
             }
@@ -739,8 +739,7 @@ extension AppModel {
                 finishSync(error: error)
                 return
             }
-            resetSyncBatch()   // like any sync error: ends a single sync's batch state
-            showError(String(localized: "Anmeldung konnte nicht übernommen werden"), describe(error))
+            showSingleSyncError(String(localized: "Anmeldung konnte nicht übernommen werden"), describe(error))
         }
     }
 }

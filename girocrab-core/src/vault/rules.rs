@@ -6,6 +6,7 @@ use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 
 use super::counter_rule::RuleScope;
 use super::{LIVE_BOOKINGS_SQL, Vault};
+use crate::booking_category::{Assignment, Stamp, Stored, clear_categories, write_category};
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::tr;
 use crate::models::*;
@@ -164,22 +165,48 @@ impl Vault {
         Ok((changed, tagged))
     }
 
-    /// The rules after a fetch (#2957): they categorise and tag the bookings in `new`, and the
+    /// The rules after a step that brings bookings, such as a fetch, an import or a booking
+    /// entered by hand (#2957): they categorise and tag the bookings in `new`, and the
     /// loans' expressions link only those. A booking stored before changes only when a
     /// counter-booking rule pairs it or takes its pair back (#3510): the other side of a transfer
-    /// may arrive days later. It is then filed as a full run would. Returns the number of
-    /// bookings whose category changed.
+    /// may arrive days later. It is then filed as a full run would, unless the user removed its
+    /// category. Returns the number of bookings whose category changed.
     pub(crate) fn apply_rules_to_new(conn: &Connection, new: &HashSet<i64>) -> CoreResult<u32> {
+        Self::apply_rules_to_changed(conn, new, new)
+    }
+
+    /// `apply_rules_to_new` when stored bookings changed as well: tags and the loans' expressions
+    /// look at all of `ids`, categories only at `open`, the ones `without_cleared` leaves.
+    pub(crate) fn apply_rules_to_changed(
+        conn: &Connection,
+        ids: &HashSet<i64>,
+        open: &HashSet<i64>,
+    ) -> CoreResult<u32> {
         let set = Self::rule_set(conn, RuleScope::new(true, None))?;
-        let mut ids = new.clone();
-        ids.extend(set.counter_bookings());
-        let changed = Self::categorise_by_rules(conn, &set, true, Some(&ids))?;
-        let to_tag = new.union(&changed).copied().collect();
+        let mut to_categorise = Self::without_cleared(conn, &set.counter_bookings().collect())?;
+        to_categorise.extend(open);
+        let changed = Self::categorise_by_rules(conn, &set, true, Some(&to_categorise))?;
+        let to_tag = ids.union(&changed).copied().collect();
         crate::tags::tag_by_rules(conn, &set, false, Some(&to_tag))?;
-        crate::loans::apply_loan_rules_to(conn, new)?;
+        crate::loans::apply_loan_rules_to(conn, ids)?;
         // balance = opening + bookings since, also when bookings only went (#212)
         crate::opening_balance::refresh_all(conn)?;
         Ok(changed.len() as u32)
+    }
+
+    /// `ids` without the bookings whose category the user removed: rules only count
+    /// `category_ms` up by one, a time in it is an edit.
+    pub(crate) fn without_cleared(
+        conn: &Connection,
+        ids: &HashSet<i64>,
+    ) -> CoreResult<HashSet<i64>> {
+        Ok(conn
+            .prepare_cached(
+                "SELECT id FROM transactions WHERE id IN (SELECT value FROM json_each(?1))
+                    AND NOT (category_source = 'none' AND category_ms > 1000000000)",
+            )?
+            .query_map([serde_json::to_string(ids)?], |r| r.get(0))?
+            .collect::<Result<_, _>>()?)
     }
 
     /// The category the rules would give booking `id`, for a split preview; writes nothing. `None`
@@ -252,11 +279,10 @@ impl Vault {
         let changed = Self::categorise_by_rules(conn, &category_rules, false, Some(&owned))?;
         // An explicit application supersedes older manual edits during sync.
         if stamp && !changed.is_empty() {
-            conn.execute(
-                "UPDATE transactions SET category_ms = next_version_stamp(category_ms)
-                 WHERE id IN (SELECT value FROM json_each(?1))",
-                [serde_json::to_string(&changed)?],
-            )?;
+            for &id in &changed {
+                let stored = Stored::read(conn, id)?;
+                write_category(conn, id, stored.assignment, stored.next_stamp())?;
+            }
         }
         Ok(changed)
     }
@@ -293,16 +319,17 @@ impl Vault {
         };
         // A split booking's categories are its splits' (#654, #877): rules give it
         // none, and drop the one they gave it before it was split.
-        let mut changed: HashSet<i64> = conn
-            .prepare(&format!(
-                "UPDATE transactions AS t SET category_id = NULL, rule_id = NULL, category_source = 'none'
-                  WHERE t.id IN (SELECT transaction_id FROM transaction_splits)
+        let mut changed: HashSet<i64> = clear_categories(
+            conn,
+            &format!(
+                "t.id IN (SELECT transaction_id FROM transaction_splits)
                     AND t.category_source = 'rule' AND t.deleted_ms IS NULL
-                    AND t.account_id IN (SELECT id FROM accounts WHERE archived_unix IS NULL AND deleted_ms IS NULL){ids_sql}
-                  RETURNING id"
-            ))?
-            .query_map(params_from_iter(ids_json.iter()), |r| r.get(0))?
-            .collect::<Result<_, _>>()?;
+                    AND t.account_id IN (SELECT id FROM accounts WHERE archived_unix IS NULL AND deleted_ms IS NULL){ids_sql}"
+            ),
+            params_from_iter(ids_json.iter()),
+        )?
+        .into_iter()
+        .collect();
         let mut stmt = conn.prepare(&format!(
             "SELECT {}
              FROM transactions t LEFT JOIN accounts a ON a.id = t.account_id
@@ -315,20 +342,26 @@ impl Vault {
         let rows: Vec<RuleRow> = stmt
             .query_map(params_from_iter(ids_json), RuleRow::read)?
             .collect::<Result<_, _>>()?;
-        let bump = i64::from(only_uncategorised || only.is_none());
-        let mut upd_rule = conn.prepare("UPDATE transactions SET category_id = ?1, rule_id = ?2, category_source = 'rule', category_ms = category_ms + ?4 * (category_source = 'rule') WHERE id = ?3")?;
-        let mut upd_none = conn.prepare("UPDATE transactions SET category_id = NULL, rule_id = NULL, category_source = 'none', category_ms = category_ms + ?2 WHERE id = ?1")?;
+        let stamp = if only_uncategorised || only.is_none() {
+            Stamp::RuleRun
+        } else {
+            Stamp::Keep
+        };
         for row in rows {
             match set.categorise(&row.input()) {
                 Some((rule_id, cat_id)) => {
                     if row.category_id != Some(cat_id) || row.rule_id != Some(rule_id) {
-                        upd_rule.execute(params![cat_id, rule_id, row.id, bump])?;
+                        let by_rule = Assignment::Rule {
+                            category: cat_id,
+                            rule: Some(rule_id),
+                        };
+                        write_category(conn, row.id, by_rule, stamp)?;
                         changed.insert(row.id);
                     }
                 }
                 None => {
                     if row.rule_id.is_some() {
-                        upd_none.execute(params![row.id, bump])?;
+                        write_category(conn, row.id, Assignment::None, stamp)?;
                         changed.insert(row.id);
                     }
                 }
@@ -436,7 +469,7 @@ impl Vault {
     pub fn delete_rule(&self, rule_id: i64) -> Result<(), CoreError> {
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
-        tx.execute("UPDATE transactions SET category_id = NULL, category_source = 'none', rule_id = NULL WHERE rule_id = ?1", [rule_id])?;
+        clear_categories(&tx, "rule_id = ?1", [rule_id])?;
         tx.execute(
             "UPDATE rules SET deleted_ms = ?2 WHERE id = ?1 AND deleted_ms IS NULL",
             params![rule_id, crate::dates::now_ms()],
@@ -618,12 +651,12 @@ impl Vault {
                     matching.push((input.id, category));
                 }
             }
-            let mut update = tx.prepare(
-                "UPDATE transactions SET category_id = ?1, rule_id = ?2, category_source = 'rule',
-                 category_ms = next_version_stamp(category_ms) WHERE id = ?3",
-            )?;
             for (id, category) in matching {
-                update.execute(params![category, rule_id, id])?;
+                let by_rule = Assignment::Rule {
+                    category,
+                    rule: Some(rule_id),
+                };
+                write_category(&tx, id, by_rule, Stamp::Edit)?;
                 changed.insert(id);
             }
         }
@@ -699,6 +732,9 @@ impl Vault {
         Ok(changed.len() as u32)
     }
 }
+
+#[cfg(test)]
+mod new_booking_rule_tests;
 
 #[cfg(test)]
 mod expression_rule_tests {

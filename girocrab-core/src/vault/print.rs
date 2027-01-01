@@ -26,7 +26,7 @@ impl Vault {
         let mut bookings = match request.booking_ids.as_deref() {
             Some([]) => Vec::new(),
             ids => {
-                let mut rows = self.list_page_full(&db, &filter)?.transactions;
+                let mut rows = self.list_page_matching_parts(&db, &filter)?.transactions;
                 if let Some(ids) = ids {
                     // a set: "select all" on a long list would compare every row with every id
                     let ids: HashSet<i64> = ids.iter().copied().collect();

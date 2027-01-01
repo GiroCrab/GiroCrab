@@ -392,8 +392,11 @@ extension AppModel {
             }
             guard isShown(pin) else { return }
             mandateError = nil
+            untick(files)
+            let marked = Set(files.flatMap(\.mandateIds))
+            collectionFiles.removeAll { !marked.isDisjoint(with: $0.mandateIds) }
+            guard collectionFiles.isEmpty else { return }  // the others can still be submitted or marked
             showCollectionSheet = false
-            collectionFiles = []
             droppedFilesMayBeHandedIn = false
         }
     }

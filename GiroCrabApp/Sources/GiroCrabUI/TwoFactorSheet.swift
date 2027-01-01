@@ -19,6 +19,13 @@ struct TwoFactorSheet: View {
     }
 
     var body: some View {
+        question
+            // stays open from one question to the next: a code is only for the one it was typed for (#4388)
+            .onChange(of: model.activeChallenge?.id) { code = ""; consent = nil }
+    }
+
+    @ViewBuilder
+    private var question: some View {
         if let active = model.activeChallenge {
             #if os(iOS)
             if showsConsentPage {
@@ -68,6 +75,12 @@ struct TwoFactorSheet: View {
                         #endif
                         .padding(.top, 6)
                     Text(c.title).appFont(.title3, weight: .bold)
+                    if let data = c.image, let img = platformImage(data) {
+                        img.resizable().interpolation(.none).scaledToFit().frame(maxWidth: 220, maxHeight: 220)
+                            .background(.white)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .sensitive() // a login QR code
+                    }
                     Text(c.message).multilineTextAlignment(.center).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         .sensitive() // a transfer TAN names payee and amount
                     if let comparison = model.tanComparison { TanComparisonHint(comparison: comparison) }
@@ -119,7 +132,14 @@ struct TwoFactorSheet: View {
                     Text(c.message).multilineTextAlignment(.center).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         .sensitive() // a transfer TAN names payee and amount
                     if let comparison = model.tanComparison { TanComparisonHint(comparison: comparison) }
-                    TextField("TAN / Code", text: $code)
+                    let isPIN = c.methodName == "C24 · Web-Banking"
+                    Group {
+                        if isPIN {
+                            SecureField("PIN", text: $code)
+                        } else {
+                            TextField("TAN / Code", text: $code)
+                        }
+                    }
                         .appFont(.title2, design: .monospaced)
                         .multilineTextAlignment(.center)
                         .textFieldStyle(.roundedBorder)
@@ -132,7 +152,7 @@ struct TwoFactorSheet: View {
                         .onChange(of: active.busy) { _, busy in if !busy { codeFocused = true } }
                         #if os(iOS)
                         .keyboardType(.numberPad)
-                        .textContentType(.oneTimeCode)
+                        .textContentType(isPIN ? .password : .oneTimeCode)
                         #endif
                         .onSubmit(submit)
                     if c.methodName == "Online-Archiv · TAN" {

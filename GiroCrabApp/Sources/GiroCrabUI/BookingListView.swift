@@ -387,8 +387,15 @@ struct BookingStreamView: View {
                 DemoBanner().modifier(OffBandCard()).macStreamInset()
             }
             if !emptyVault {
+                #if os(macOS)
+                StreamHeaderCard(part: .notes)
+                // period and filters change the chart, so they stand above it
+                StreamHeaderCard(part: .filters)
+                StreamHeaderCard(part: .diagram)
+                #else
                 StreamHeaderCard(part: .diagram)
                 StreamHeaderCard(part: .filters).id(Self.filtersID)
+                #endif
             }
         }
         .padding(.trailing, scrollerInset)
@@ -3474,6 +3481,15 @@ enum ClickModifiers {
     private(set) static var bookingTextInClickSequence = false
     private static var sequence = ClickSequence()
     private static var monitor: Any?
+
+    /// The keys that count for what the current event does: with the mouse those at its press, as they may be up
+    /// again when a list reports the click; else those held now.
+    static var ofCurrentEvent: NSEvent.ModifierFlags {
+        switch NSApp.currentEvent?.type {
+        case .leftMouseDown?, .leftMouseDragged?, .leftMouseUp?: atLastMouseDown
+        default: NSEvent.modifierFlags
+        }
+    }
 
     static var clickCount: Int { sequence.count }
     static var sequenceID: Int { sequence.id }
