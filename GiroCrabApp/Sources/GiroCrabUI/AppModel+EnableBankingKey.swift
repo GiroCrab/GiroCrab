@@ -22,7 +22,6 @@ extension AppModel {
     /// After the own vault opened: take over an application another device
     /// shared, or share the one set up here.
     func reconcileEnableBankingKey() {
-        enableBankingSyncKeys = [:]  // another vault can have other ids
         guard sharesEnableBankingKey, let vault else {
             enableBankingKeyLog.info("open: not shared (opt-in \(VaultKeyManager.shared.syncViaICloudKeychain, privacy: .public), demo \(self.demoActive, privacy: .public))")
             return

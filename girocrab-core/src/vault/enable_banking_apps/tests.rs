@@ -320,3 +320,109 @@ fn synced_marker_round_trips_default_and_is_forgotten() {
     forget(&v.db().unwrap(), id).unwrap();
     assert_eq!(synced(&v), None);
 }
+
+fn shared_login(v: &Vault) -> i64 {
+    v.add_bank_connection(ConnectorKind::EnableBanking, "Bank".into(), "Test".into())
+        .unwrap()
+}
+
+#[test]
+fn deleting_the_last_account_queues_each_devices_own_assignment() {
+    let (_da, a) = vault("eb-remove-a");
+    let (_db, b) = vault("eb-remove-b");
+    let id = shared_login(&a);
+    let account = |name| {
+        crate::test_support::insert_account(
+            &a,
+            name,
+            crate::models::AccountKind::Checking,
+            "EUR",
+            0,
+            "",
+            Some(id),
+        )
+    };
+    let (first, last) = (account("First"), account("Last"));
+    login(&b, "fints:12030000", "Other");
+    b.merge_peer_snapshot(a.file_path()).unwrap();
+    let peer = b.list_enable_banking_logins().unwrap().remove(0);
+    assert_ne!(peer.connection_id, id);
+    a.set_enable_banking_login_cleanup(true);
+    b.set_enable_banking_login_cleanup(true);
+    a.set_account_archived(first, true).unwrap();
+    a.delete_account(first).unwrap();
+    assert!(a.enable_banking_login_removals().unwrap().is_empty());
+    a.set_account_archived(last, true).unwrap();
+    a.delete_account(last).unwrap();
+    let local = a.enable_banking_login_removals().unwrap();
+    assert_eq!(local.len(), 1);
+    assert_eq!(local[0].sync_key, peer.sync_key);
+    assert_eq!(local[0].application_ids, [""]);
+
+    // B still uses the login and has changed its application since the last upload.
+    b.mark_enable_banking_login_synced(peer.connection_id, "shared".into())
+        .unwrap();
+    b.set_connection_enable_banking_app(peer.connection_id, "new".into(), pem())
+        .unwrap();
+    b.merge_peer_snapshot(a.file_path()).unwrap();
+    let remote = b.enable_banking_login_removals().unwrap();
+    assert_eq!(remote.len(), 1);
+    assert_eq!(remote[0].sync_key, peer.sync_key);
+    assert_eq!(remote[0].deleted_ms, local[0].deleted_ms);
+    assert_eq!(remote[0].application_ids, ["new", "shared"]);
+    assert!(b.list_enable_banking_logins().unwrap().is_empty());
+    b.acknowledge_enable_banking_login_removals(remote).unwrap();
+    b.merge_peer_snapshot(a.file_path()).unwrap();
+    assert!(b.enable_banking_login_removals().unwrap().is_empty());
+
+    // A re-add here cancels the outstanding deletion on the other device, too.
+    shared_login(&b);
+    a.merge_peer_snapshot(b.file_path()).unwrap();
+    assert!(a.enable_banking_login_removals().unwrap().is_empty());
+    assert!(a.list_enable_banking_logins().unwrap()[0].created_ms > local[0].deleted_ms);
+}
+
+#[test]
+fn an_old_removal_cannot_clear_a_second_deletion() {
+    let (_dir, v) = vault("eb-remove-again");
+    v.set_enable_banking_login_cleanup(true);
+    let id = shared_login(&v);
+    v.delete_bank_connection(id).unwrap();
+    let old = v.enable_banking_login_removals().unwrap();
+    assert_eq!(old.len(), 1);
+    assert_eq!(shared_login(&v), id);
+    assert!(v.enable_banking_login_removals().unwrap().is_empty());
+    v.delete_bank_connection(id).unwrap();
+    v.acknowledge_enable_banking_login_removals(old.clone())
+        .unwrap();
+    let next = v.enable_banking_login_removals().unwrap();
+    assert_eq!(next.len(), 1);
+    assert!(next[0].deleted_ms > old[0].deleted_ms);
+    shared_login(&v);
+    v.set_enable_banking_login_cleanup(false);
+    v.delete_bank_connection(id).unwrap();
+    assert!(v.enable_banking_login_removals().unwrap().is_empty());
+}
+
+#[test]
+fn neither_an_unshared_deletion_nor_an_imported_tombstone_queues_a_removal() {
+    let (_da, a) = vault("eb-local");
+    let (_db, b) = vault("eb-import");
+    a.delete_bank_connection(shared_login(&a)).unwrap();
+    assert!(a.enable_banking_login_removals().unwrap().is_empty());
+    b.set_enable_banking_login_cleanup(true);
+    b.merge_peer_snapshot(a.file_path()).unwrap();
+    assert!(b.enable_banking_login_removals().unwrap().is_empty());
+}
+
+#[test]
+fn a_live_twin_keeps_the_assignment_even_if_sharing_stops_before_its_deletion() {
+    let (_d, v) = vault("eb-remove-twin");
+    let one = login(&v, "enablebanking", "Bank");
+    let two = login(&v, "enablebanking", "Bank");
+    v.set_enable_banking_login_cleanup(true);
+    v.delete_bank_connection(one).unwrap();
+    v.set_enable_banking_login_cleanup(false);
+    v.delete_bank_connection(two).unwrap();
+    assert!(v.enable_banking_login_removals().unwrap().is_empty());
+}

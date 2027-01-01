@@ -13,7 +13,7 @@
 
 use std::ops::{Deref, DerefMut};
 use std::panic::Location;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -47,7 +47,9 @@ mod transfer_pairs;
 pub use backup::replaced::RestorePreview;
 pub(crate) use bookings::{LIVE_BOOKINGS_SQL, PENDING_SQL, enrich, sql_int_list};
 pub use connections::ConnectionStatus;
-pub use enable_banking_apps::{ConnectionEnableBankingApp, EnableBankingLoginApp};
+pub use enable_banking_apps::{
+    ConnectionEnableBankingApp, EnableBankingLoginApp, EnableBankingLoginRemoval,
+};
 pub use merge::MergeStats;
 pub use settings::KNOWN_SETTINGS;
 
@@ -201,6 +203,8 @@ CREATE TABLE IF NOT EXISTS settings (
 #[derive(uniffi::Object)]
 pub struct Vault {
     conn: Mutex<Connection>,
+    /// Only a front end sharing login assignments can request their removal.
+    enable_banking_login_cleanup: AtomicBool,
     #[cfg(test)]
     check_seen: Mutex<crate::vault_check::BrokenRows>,
     /// Serialize incoming DAB snapshots and the replay of approved snapshots.
@@ -939,6 +943,7 @@ impl Vault {
         #[cfg(test)]
         let check_seen = Mutex::new(crate::vault_check::broken_rows(&conn));
         let vault = Arc::new(Vault {
+            enable_banking_login_cleanup: AtomicBool::new(false),
             conn: Mutex::new(conn),
             #[cfg(test)]
             check_seen,

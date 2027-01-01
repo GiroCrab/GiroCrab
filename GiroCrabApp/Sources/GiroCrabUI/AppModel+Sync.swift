@@ -470,6 +470,7 @@ extension AppModel {
     func refreshCurrentView() async {
         if let v = ownVault, CloudSyncManager.shared.isEnabled {
             await CloudSyncManager.shared.sync(vault: v)
+            if vault === v { removeDeletedEnableBankingLogins() }
             reloadAll()
         }
         guard syncingConnectionID == nil else {

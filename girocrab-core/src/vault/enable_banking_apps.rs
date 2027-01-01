@@ -302,7 +302,7 @@ impl Vault {
 }
 
 mod login_sync;
-pub use login_sync::EnableBankingLoginApp;
+pub use login_sync::{EnableBankingLoginApp, EnableBankingLoginRemoval};
 
 #[cfg(test)]
 mod tests;

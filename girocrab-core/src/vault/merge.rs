@@ -15,7 +15,7 @@ impl Vault {
     // both vaults, deleted ones too
     /// `legacy`: the other vault was written by a v7 build (no uuids).
     /// Returns also how many stored documents were added or changed.
-    fn merge_attached(conn: &Connection, legacy: bool) -> CoreResult<(MergeStats, u32)> {
+    fn merge_attached(&self, conn: &Connection, legacy: bool) -> CoreResult<(MergeStats, u32)> {
         let mut st = MergeStats::default();
         let tx = conn.unchecked_transaction()?;
 
@@ -43,7 +43,9 @@ impl Vault {
 
         // bank connections (by sync key) and accounts (by connection +
         // external_ref): newest creation or deletion wins, deletions cascade
-        let conn_map = crate::sync_merge::merge_connections(&tx)?;
+        let conn_map = self.track_enable_banking_deletions(&tx, None, || {
+            crate::sync_merge::merge_connections(&tx)
+        })?;
         let (acc_map, acc_inserted) =
             crate::sync_merge::merge_accounts(&tx, &conn_map, &group_map, &mut st)?;
         // user groups and account fields (newest edit wins)
@@ -200,7 +202,7 @@ impl Vault {
             "ATTACH DATABASE ?1 AS other KEY ?2",
             params![other_path, &*raw_key],
         )?;
-        let res = Self::merge_attached(&conn, legacy);
+        let res = self.merge_attached(&conn, legacy);
         let detach_res = conn.execute_batch("DETACH DATABASE other");
         // MoneyMoney twins the merge brought in from a device that did not
         // fetch (best effort, like on open: the merge itself is committed)

@@ -470,12 +470,16 @@ extension AppModel {
         var deleted = false
         runCore {
             if archiveFirst { try vault.setAccountArchived(accountId: id, archived: true) }
+            vault.setEnableBankingLoginCleanup(enabled: sharesEnableBankingLogins)
             try vault.deleteAccount(accountId: id)
             deleted = true
         }
         if deleted, sidebarSelection == .account(id) { sidebarSelection = .allAccounts }
-        // the last account takes its login along, and with it the login's portal session (#3001)
-        if deleted { Task { await removeDeletedPortalStores() } }
+        // The last account takes its login along, including its shared assignment.
+        if deleted {
+            removeDeletedEnableBankingLogins()
+            Task { await removeDeletedPortalStores() }
+        }
         reloadAll()
     }
 
@@ -487,17 +491,17 @@ extension AppModel {
             Task { await WebLoginSheet.clearAllTradeRepublicWebData() }
         }
         let portal = portalSignedOut(byRemoving: id)
-        let enableBankingLogin = enableBankingAssignment(of: id)
+        vault.setEnableBankingLoginCleanup(enabled: sharesEnableBankingLogins)
         var deleted = false
         runCore { try vault.deleteBankConnection(connectionId: id); deleted = true }
         // its own portal session (#3001): the core listed the store with the deletion
-        if deleted { Task { await removeDeletedPortalStores() } }
+        if deleted {
+            removeDeletedEnableBankingLogins()
+            Task { await removeDeletedPortalStores() }
+        }
         // a sign-in still open in the main window would write the session back
         if deleted, webLoginConnection?.id == id { webLoginConnection = nil }
         if deleted, let portal { Task { await clearPortalSession(portal) } }
-        if deleted, let login = enableBankingLogin {
-            forgetEnableBankingLogin(syncKey: login.syncKey, applicationIDs: login.applicationIDs)
-        }
         reloadAll()
     }
 

@@ -29,11 +29,40 @@ pub(crate) const MIN_BACKUP_PASSWORD_CHARS: usize = 8;
 /// drops what an older backup still holds, so a backup file can
 /// never repoint a bank endpoint that later receives a PIN, nor bring back a local
 /// API key that was revoked or replaced after the backup was written.
-// Also the browser data of deleted logins the app still has to remove on this device.
+// Browser-store removals and Enable Banking cleanup (including older queues
+// and the first observation of an unused key) belong to this device too.
 const DEVICE_SETTINGS_WHERE: &str = "key LIKE 'fints.url.%' OR key LIKE 'fints.tan_medium.%' \
      OR key LIKE 'fints.customer_id.%' \
      OR key LIKE 'pin.%' OR key = 'sync.psd2_auto_hours' OR key = 'local_api.scope' \
-     OR key IN ('web.portal_store.removed', 'web.portal_store.removed_orders')";
+     OR key IN ('web.portal_store.removed', 'web.portal_store.removed_orders') \
+     OR key GLOB 'enablebanking.removal.*' \
+     OR key IN ('enablebanking.forgotten_logins', 'enablebanking.unused_apps')";
+
+#[cfg(test)]
+#[test]
+fn restoring_a_backup_never_imports_another_devices_login_removals() {
+    let dir = crate::test_support::TempDir::new("eb-removal-restore");
+    let open = |name| Vault::open(dir.join(name).display().to_string(), vec![7; 32]).unwrap();
+    let (a, b) = (open("a.db"), open("b.db"));
+    let key = format!("enablebanking.removal.{}", "a".repeat(64));
+    a.set_setting(key.clone(), r#"[10,["old"]]"#.into())
+        .unwrap();
+    let legacy = "enablebanking.forgotten_logins".to_string();
+    a.set_setting(legacy.clone(), r#"{"gone":["old"]}"#.into())
+        .unwrap();
+    let dates = "enablebanking.unused_apps".to_string();
+    b.set_setting(dates.clone(), r#"{"here":123}"#.into())
+        .unwrap();
+    let path = dir.join("a.bak").display().to_string();
+    a.write_backup(path.clone(), "password-123".into()).unwrap();
+    b.restore_backup(path, "password-123".into()).unwrap();
+    assert_eq!(b.get_setting(key).unwrap(), None);
+    assert_eq!(b.get_setting(legacy).unwrap(), None);
+    assert_eq!(
+        b.get_setting(dates).unwrap().as_deref(),
+        Some(r#"{"here":123}"#)
+    );
+}
 
 #[cfg(test)]
 #[test]
