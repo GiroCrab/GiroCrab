@@ -1594,3 +1594,35 @@ fn tiles_of_a_dollar_loan_keep_its_euro_instalments() {
     let flow = v.selection_flow(vec![loan], None, None).unwrap();
     assert_eq!(flow.consumption_cents + flow.invested_cents, 700_07);
 }
+
+#[test]
+fn offline_loan_initial_balance_survives_two_device_sync_and_edits() {
+    let dir = crate::test_support::TempDir::new("offline-loan-sync");
+    let a = Vault::open(dir.join("a.db").to_string_lossy().into(), vec![7u8; 32]).unwrap();
+    let b = Vault::open(dir.join("b.db").to_string_lossy().into(), vec![7u8; 32]).unwrap();
+    let loan_a = a
+        .create_offline_loan("Kredit".into(), "EUR".into(), 5000_00, 4000_00)
+        .unwrap();
+    let snap = dir.join("snap.db").to_string_lossy().into_owned();
+    a.write_snapshot(snap.clone()).unwrap();
+    b.merge_other_vault(snap.clone(), vec![7u8; 32]).unwrap();
+
+    let read_initial = |v: &Vault| -> Option<i64> {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT initial_balance_cents FROM accounts WHERE name = 'Kredit'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(read_initial(&b), Some(5000_00));
+
+    // Editing initial_balance_cents on A propagates cleanly to B
+    a.set_account_initial_balance(loan_a, Some(5500_00))
+        .unwrap();
+    a.write_snapshot(snap.clone()).unwrap();
+    b.merge_other_vault(snap, vec![7u8; 32]).unwrap();
+    assert_eq!(read_initial(&b), Some(5500_00));
+}
