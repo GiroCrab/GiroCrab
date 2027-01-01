@@ -6,7 +6,8 @@ einzelnen Fenstern und der Angabe „Bankzugang 2 von 5“.
 
 ## Wann es erscheint
 
-„Alle abrufen“ und „Konten abrufen“ einer Gruppe öffnen das Fenster, sobald mehr als ein
+„Alle abrufen“, „Konten abrufen“ einer Gruppe und „Ausgewählte Konten abrufen“ (mehrere Konten
+mit ⌘/⇧-Klick, macOS) öffnen das Fenster, sobald mehr als ein
 Bankzugang beteiligt ist. Es bleibt für den ganzen Lauf offen. Der Abruf eines einzelnen
 Zugangs oder Kontos und die automatischen Abrufe im Hintergrund behalten ihre bisherigen
 Fenster und Hinweise.

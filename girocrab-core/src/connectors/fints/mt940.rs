@@ -231,6 +231,17 @@ pub fn parse(
     account_ref: &str,
     currency: &str,
 ) -> (Vec<RemoteTransaction>, Mt940Statement) {
+    parse_with_booking(text, account_ref, currency, |_, _, _| {})
+}
+
+/// Observe accepted :61: rows before :86: can replace the reference. Pairing raw
+/// rows with the final transactions by index would shift after a malformed row.
+pub(super) fn parse_with_booking(
+    text: &str,
+    account_ref: &str,
+    currency: &str,
+    mut observe: impl FnMut(&RemoteTransaction, &'static str, bool),
+) -> (Vec<RemoteTransaction>, Mt940Statement) {
     let mut txs: Vec<RemoteTransaction> = Vec::new();
     let mut stmt = Mt940Statement {
         currency: currency.to_string(),
@@ -243,7 +254,8 @@ pub fn parse(
     let mut bookings = 0;
     // (index, abweichende Gegenpartei) per booking, applied once ids exist.
     let mut ultimate: Vec<(usize, String)> = Vec::new();
-    for (tag, value) in fields(text) {
+    let mut fields = fields(text).into_iter().peekable();
+    while let Some((tag, value)) = fields.next() {
         match tag.as_str() {
             "25" => stmt.account = value.trim().to_string(),
             "60F" | "60M" if stmt.opening_balance_cents.is_none() => {
@@ -301,7 +313,7 @@ pub fn parse(
                 };
                 let reference = rest[amount_end..].to_string();
                 skip_86 = false;
-                txs.push(RemoteTransaction {
+                let tx = RemoteTransaction {
                     account_ref: account_ref.to_string(),
                     external_id: String::new(),
                     booking_date: iso(booking_date),
@@ -319,7 +331,9 @@ pub fn parse(
                         .skip(4)
                         .collect(),
                     ..Default::default()
-                });
+                };
+                observe(&tx, mark, fields.peek().is_some_and(|(tag, _)| tag == "86"));
+                txs.push(tx);
             }
             "86" if skip_86 => skip_86 = false,
             "86" => {

@@ -125,6 +125,34 @@ func drawsColor(in image: CGImage, _ color: MarkerColor = .any) throws -> Bool {
     }
 }
 
+#if os(macOS)
+/// One picture of a view in a window that is never shown, one pixel per point. Unlike `ImageRenderer` it
+/// draws AppKit controls and drop areas, which are only a placeholder there.
+@MainActor
+func hostedPicture(_ view: some View) throws -> CGImage {
+    let host = NSHostingView(rootView: view)
+    let window = NSWindow(contentRect: CGRect(origin: .zero, size: host.fittingSize),
+                          styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = host
+    defer { window.contentView = nil }
+    host.layoutSubtreeIfNeeded()
+    let rep = try XCTUnwrap(NSBitmapImageRep(
+        bitmapDataPlanes: nil, pixelsWide: Int(host.bounds.width), pixelsHigh: Int(host.bounds.height),
+        bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+        colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+    host.cacheDisplay(in: host.bounds, to: rep)
+    return try XCTUnwrap(rep.cgImage)
+}
+
+extension CGImage {
+    /// These columns in full height, for `drawsColor(in:)`.
+    func columns(_ range: Range<Int>) throws -> CGImage {
+        try XCTUnwrap(cropping(to: CGRect(x: range.lowerBound, y: 0, width: range.count, height: height)))
+    }
+}
+#endif
+
 @MainActor
 func assertMasked(_ view: some View, file: StaticString = #filePath, line: UInt = #line) throws {
     XCTAssertEqual(try DrawnContent(view).text, "", file: file, line: line)

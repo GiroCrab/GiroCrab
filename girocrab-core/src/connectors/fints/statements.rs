@@ -479,7 +479,13 @@ impl FinTsConnector {
         }
         self.truncated_statements |= touchdown.is_some();
         let text = crate::text::decode_bank_bytes(&data);
-        let (txs, stmt) = mt940::parse(&text, label, currency);
+        let (txs, stmt) = statement_shape::parse_hikaz(
+            &text,
+            label,
+            currency,
+            ctx.only_account.as_deref(),
+            || std::env::var("GIROCRAB_MT940_PROBE").ok(),
+        );
         if crate::depot_debug::enabled() {
             crate::depot_debug::log(&format!(
                 "fints HIKAZ: parsed={} unreadable={} {}",

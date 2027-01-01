@@ -15,6 +15,10 @@ import GiroCrabCore
 struct FileCommands: Commands {
     let model: AppModel
 
+    private var fetchSelectionTitle: LocalizedStringKey {
+        if case .accounts = model.sidebarSelection { "Ausgewählte Konten abrufen" } else { "Ausgewähltes Konto abrufen" }
+    }
+
     var body: some Commands {
         // Ablage › Neu: only commands that create something.
         CommandGroup(replacing: .newItem) {
@@ -59,9 +63,9 @@ struct FileCommands: Commands {
             Button("Alle Konten abrufen") { model.requestSyncAll() }
                 .keyboardShortcut("r", modifiers: .command)
                 .disabled(!model.isUnlocked || model.bankingBlocksAll || model.showsOrderSheet)  // the reason would show behind the form
-            Button("Ausgewähltes Konto abrufen") { model.requestSelectedAccountSync() }
+            Button(fetchSelectionTitle) { model.requestSelectionSync() }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
-                .disabled(model.selectedAccountForSync == nil || model.showsOrderSheet)
+                .disabled(!model.canSyncSelection || model.showsOrderSheet)
             Divider()
             Button("Regeln …") { model.openRuleEditor() }
                 .keyboardShortcut("k", modifiers: [.command, .option])
