@@ -193,6 +193,13 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      # The unit tests do not compile src/androidTest. Without this, a broken instrumented test would
+      # only show on main for a PR that skips the emulator job. Needs no device.
+      - name: Compile instrumented tests
+        if: ${{ !cancelled() && steps.jvm.outcome != 'skipped' }}
+        working-directory: GiroCrabAndroid
+        run: gradle :app:compileDebugAndroidTestKotlin --console=plain --stacktrace
+
       # A comment in build.gradle.kts promised this library long before it
       # existed: without the check, a broken native build ships a demo-only APK
       # that looks fine.

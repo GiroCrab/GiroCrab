@@ -14,7 +14,7 @@ Android hängt seit #1688 am Kern. Die Stufen 1 bis 3 sind bis auf bewusste
 Entscheidungen umgesetzt, und die meisten Blöcke aus Stufe 4 ebenfalls:
 
 - **Native Schicht:** NDK/UniFFI-Bau für `arm64-v8a`, `armeabi-v7a` und `x86_64`,
-  Debug-APK als CI-Artefakt. JVM-Unit-Tests laufen im CI-Job `android-apk`, instrumentierte Tests im Job
+  Debug-APK als CI-Artefakt. JVM-Unit-Tests laufen im CI-Job `android-apk` (der auch die instrumentierten Tests kompiliert), instrumentierte Tests im Job
   `android-instrumented` (bei PRs, die nur den Core ändern, erst nach dem Merge auf `main`).
 - **Tresor:** eigener Tresor mit AndroidKeyStore-geschütztem Schlüssel, Pflicht-Dialog
   zur Schlüsselkopie (#3465), Import der Desktop-Sicherung, Export über `write_backup`,
