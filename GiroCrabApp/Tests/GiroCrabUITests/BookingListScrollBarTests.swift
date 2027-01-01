@@ -81,8 +81,9 @@ final class BookingListScrollBarTests: XCTestCase {
         let overlay = try widths(.overlay), legacy = try widths(.legacy)
         XCTAssertGreaterThan(overlay[1].list, overlay[4].list + 200, "control: the column follows the window")
         XCTAssertEqual(legacy.map(\.list), overlay.map(\.list))
-        let scroller = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
-        XCTAssertEqual(legacy.map(\.rows), overlay.map { $0.rows - scroller }, "room for the scroll bar")
+        // The same difference at every width: the scroll bar, or nothing on a Mac whose own scroll bars take up width under
+        // `overlay` too. That the rows leave room at all is tested above.
+        XCTAssertEqual(Set(zip(overlay, legacy).map { $0.rows - $1.rows }).count, 1, "\(overlay) \(legacy)")
     }
 }
 #endif
