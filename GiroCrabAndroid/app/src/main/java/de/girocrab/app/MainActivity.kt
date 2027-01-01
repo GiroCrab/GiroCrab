@@ -1104,6 +1104,9 @@ fun GiroCrabRoot(
                             onCloseAssetHistory = vm::closeAssetItemHistory,
                             onDepotDetailsAccount = vm::setDepotDetailsAccount,
                             onDepotSavingsMonths = vm::setDepotSavingsMonths,
+                            onOpenHoldingClassification = vm::openHoldingClassification,
+                            onSaveHoldingClassification = vm::saveHoldingClassification,
+                            onCloseHoldingClassification = vm::closeHoldingClassification,
                           )
                         }
                         MainTab.More -> if (showDocuments) {

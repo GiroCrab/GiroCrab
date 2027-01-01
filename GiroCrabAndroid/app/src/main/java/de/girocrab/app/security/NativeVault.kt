@@ -24,6 +24,7 @@ import de.girocrab.app.model.SavingsPlanRow
 import de.girocrab.app.model.SecurityTransactionRow
 import de.girocrab.app.model.ValuePositionRow
 import de.girocrab.app.model.TangibleAsset
+import de.girocrab.app.model.HoldingClassificationRow
 import de.girocrab.app.model.DepotValuePoint
 import de.girocrab.app.model.WealthHistoryPointRow
 import de.girocrab.app.model.CurrencyWealthHistoryRow
@@ -121,6 +122,9 @@ import uniffi.girocrab_core.CurrencyWealthHistory as CoreCurrencyWealthHistory
 import uniffi.girocrab_core.InvestmentDashboard as CoreInvestmentDashboard
 import uniffi.girocrab_core.AssetItemSetup as CoreAssetItemSetup
 import uniffi.girocrab_core.AssetInterpolation as CoreAssetInterpolation
+import uniffi.girocrab_core.ClassifiedAsset as CoreClassifiedAsset
+import uniffi.girocrab_core.AssetClass as CoreAssetClass
+import uniffi.girocrab_core.InstrumentKind as CoreInstrumentKind
 
 /**
  * Handle on an open vault of `girocrab-core`, reached through the UniFFI bindings.
@@ -459,6 +463,17 @@ interface OwnVault : AutoCloseable {
     /** 4.7: deletes a tangible asset (`Vault::delete_asset_item`). */
     fun deleteAssetItem(itemId: Long): Unit =
         throw UnsupportedOperationException("deleteAssetItem läuft hier nicht über den Kern")
+    /** 4.7: classified holdings of one depot (`Vault::classified_assets`). */
+    fun classifiedAssets(accountId: Long): List<HoldingClassificationRow> =
+        throw UnsupportedOperationException("classifiedAssets läuft hier nicht über den Kern")
+
+    /** 4.7: sets or removes (`null`) the asset-class override. */
+    fun setAssetClassOverride(securityKey: String, value: String?): Unit =
+        throw UnsupportedOperationException("setAssetClassOverride läuft hier nicht über den Kern")
+
+    /** 4.7: sets or removes (`null`) the instrument-kind override. */
+    fun setInstrumentOverride(securityKey: String, value: String?): Unit =
+        throw UnsupportedOperationException("setInstrumentOverride läuft hier nicht über den Kern")
 
     /**
      * 4.8b: Setzt (`domain`) oder entfernt (`null`) die manuelle Logo-Domain eines Händlers
@@ -2202,6 +2217,25 @@ class NativeVaultOpener {
             }
         }
 
+        override fun classifiedAssets(accountId: Long): List<HoldingClassificationRow> {
+            val raw = callWith("classifiedAssets", accountId) as? List<*>
+                ?: throw IllegalStateException("classifiedAssets lieferte keine Klassifikationen")
+            return raw.map { row ->
+                val asset = row as? CoreClassifiedAsset
+                    ?: throw IllegalStateException("classifiedAssets lieferte einen ungültigen Eintrag")
+                HoldingClassificationRow(
+                    holdingIsin = asset.holding.isin,
+                    holdingWkn = asset.holding.wkn,
+                    holdingName = asset.holding.name,
+                    securityKey = asset.classification.securityKey,
+                    assetClass = asset.classification.assetClass.name,
+                    assetClassSource = asset.classification.assetClassSource.name,
+                    instrument = asset.classification.instrument.name,
+                    instrumentSource = asset.classification.instrumentSource.name,
+                )
+            }
+        }
+
         override fun wealthHistory(
             cashIds: List<Long>,
             depotIds: List<Long>,
@@ -2380,6 +2414,16 @@ class NativeVaultOpener {
 
         override fun deleteAssetItem(itemId: Long) {
             callWith("deleteAssetItem", itemId)
+        }
+
+        override fun setAssetClassOverride(securityKey: String, value: String?) {
+            val core = value?.let { CoreAssetClass.valueOf(it) }
+            callWith("setAssetClassOverride", securityKey, core)
+        }
+
+        override fun setInstrumentOverride(securityKey: String, value: String?) {
+            val core = value?.let { CoreInstrumentKind.valueOf(it) }
+            callWith("setInstrumentOverride", securityKey, core)
         }
 
         override suspend fun fetchLogo(domain: String): ByteArray? =

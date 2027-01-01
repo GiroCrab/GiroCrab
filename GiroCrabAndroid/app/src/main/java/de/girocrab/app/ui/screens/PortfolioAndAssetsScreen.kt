@@ -3,6 +3,7 @@ package de.girocrab.app.ui.screens
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,9 +21,12 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Tab
 import androidx.compose.material3.ScrollableTabRow
@@ -114,6 +118,9 @@ fun PortfolioAndAssetsScreen(
     /** 4.7: selected single depot whose detail lists should be loaded; null = none. */
     onDepotDetailsAccount: (String?) -> Unit = {},
     onDepotSavingsMonths: (Int) -> Unit = {},
+    onOpenHoldingClassification: (Holding) -> Unit = {},
+    onSaveHoldingClassification: (String?, String?) -> Unit = { _, _ -> },
+    onCloseHoldingClassification: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var tab by rememberSaveable { mutableStateOf(0) }
@@ -127,13 +134,20 @@ fun PortfolioAndAssetsScreen(
         when (tab) {
             0 -> AllesTab(state, onDepotHistoryDays)
             1 -> CashTab(state)
-            2 -> DepotTab(state, onScope, onDepotHistoryDays, onRefreshAssetPrices, onDepotDetailsAccount, onDepotSavingsMonths)
+            2 -> DepotTab(state, onScope, onDepotHistoryDays, onRefreshAssetPrices, onDepotDetailsAccount, onDepotSavingsMonths, onOpenHoldingClassification)
             3 -> AssetsTab(state, onUpsertAsset, onDeleteAsset, onLoadCrypto, onRefreshCrypto, onSaveCrypto, onDeleteCrypto, onOpenAssetHistory)
             else -> LoansTab(state, onUpsertLoan, onDeleteLoan)
         }
     }
     if (state.assetHistoryItemId != null) {
         AssetHistoryDialog(state, onCloseAssetHistory)
+    }
+    if (state.classificationHoldingId != null && state.classificationKey != null) {
+        HoldingClassificationDialog(
+            state,
+            onSave = onSaveHoldingClassification,
+            onDismiss = onCloseHoldingClassification,
+        )
     }
 }
 
@@ -240,6 +254,7 @@ private fun DepotTab(
     onRefreshAssetPrices: () -> Unit = {},
     onDepotDetailsAccount: (String?) -> Unit = {},
     onDepotSavingsMonths: (Int) -> Unit = {},
+    onOpenClassification: (Holding) -> Unit = {},
 ) {
     val m = state.privacyMode
     var range by rememberSaveable { mutableStateOf(2) }
@@ -313,7 +328,7 @@ private fun DepotTab(
         if (holdings.isEmpty()) {
             item { Text("Keine Positionen.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
-        items(holdings.sortedByDescending { it.valueCents }, key = { it.id }) { HoldingRow(it, m) }
+        items(holdings.sortedByDescending { it.valueCents }, key = { it.id }) { HoldingRow(it, m, onOpenClassification) }
         val detailCurrency = state.data.accounts
             .firstOrNull { it.id == detailAccountId }?.currency ?: "EUR"
         if (detailAccountId != null && state.depotDetailsAccountId == detailAccountId &&
@@ -535,11 +550,11 @@ private fun Kpi(title: String, value: String, modifier: Modifier = Modifier, val
 }
 
 @Composable
-private fun HoldingRow(h: Holding, masked: Boolean) {
+private fun HoldingRow(h: Holding, masked: Boolean, onOpenClassification: (Holding) -> Unit = {}) {
     val colors = LocalGiroColors.current
     val color = if (h.gainCents >= 0) colors.positive else colors.negative
     val ids = listOf(h.isin, h.wkn).filter { it.isNotBlank() }.joinToString(" · ")
-    Card(Modifier.fillMaxWidth()) {
+    Card(Modifier.fillMaxWidth().clickable { onOpenClassification(h) }) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(h.name, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -567,6 +582,105 @@ private fun HoldingRow(h: Holding, masked: Boolean) {
             )
         }
     }
+}
+
+private val assetClassOptions = listOf(
+    "AUTO" to "Automatisch",
+    "EQUITY" to "Aktien",
+    "BOND" to "Anleihen",
+    "REAL_ESTATE" to "Immobilien",
+    "COMMODITY" to "Rohstoffe",
+    "CRYPTO" to "Krypto",
+    "CASH" to "Cash",
+    "MULTI_ASSET" to "Mischfonds",
+    "OTHER" to "Sonstiges",
+)
+
+private val instrumentOptions = listOf(
+    "AUTO" to "Automatisch",
+    "SINGLE_SECURITY" to "Einzelwert",
+    "ETF" to "ETF",
+    "FUND" to "Fonds",
+    "ETC_ETN" to "ETC/ETN",
+    "DERIVATIVE" to "Derivat",
+    "DIRECT_HOLDING" to "Direktbestand",
+    "OTHER" to "Sonstiges",
+)
+
+@Composable
+private fun ChoiceRow(
+    label: String,
+    value: String,
+    options: List<Pair<String, String>>,
+    onPick: (String) -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(label, style = MaterialTheme.typography.labelMedium)
+        Box {
+            OutlinedButton(onClick = { open = true }) {
+                Text(options.firstOrNull { it.first == value }?.second ?: value)
+            }
+            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                options.forEach { (key, title) ->
+                    DropdownMenuItem(
+                        text = { Text(title) },
+                        onClick = {
+                            open = false
+                            onPick(key)
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HoldingClassificationDialog(
+    state: AppUiState,
+    onSave: (String?, String?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val initialClass = state.classificationAssetClass
+    val initialInstrument = state.classificationInstrument
+    val initialClassChoice = if (state.classificationAssetClassSource.equals("USER", ignoreCase = true)) {
+        initialClass.takeIf { it.isNotBlank() } ?: "AUTO"
+    } else "AUTO"
+    val initialInstrumentChoice = if (state.classificationInstrumentSource.equals("USER", ignoreCase = true)) {
+        initialInstrument.takeIf { it.isNotBlank() } ?: "AUTO"
+    } else "AUTO"
+    var assetClass by rememberSaveable(state.classificationKey) { mutableStateOf(initialClassChoice) }
+    var instrument by rememberSaveable(state.classificationKey) { mutableStateOf(initialInstrumentChoice) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Klassifikation übersteuern") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Kern: Anlageklasse ${initialClass.ifBlank { "unbekannt" }}, Instrument ${initialInstrument.ifBlank { "unbekannt" }}. „Automatisch“ entfernt die eigene Übersteuerung.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                ChoiceRow("Anlageklasse", assetClass, assetClassOptions) { assetClass = it }
+                ChoiceRow("Instrument", instrument, instrumentOptions) { instrument = it }
+                state.classificationError?.takeIf { it.isNotBlank() }?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    onSave(
+                        assetClass.takeIf { it != "AUTO" },
+                        instrument.takeIf { it != "AUTO" },
+                    )
+                },
+            ) { Text("Speichern") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Abbrechen") } },
+    )
 }
 
 // ---------------------------------------------------------------- Loans

@@ -417,6 +417,15 @@ data class AppUiState(
     val depotSavingsMonths: Int = 12,
     val depotDetailsLoading: Boolean = false,
     val depotDetailsError: String? = null,
+    /** 4.7: classification override dialog for one holding. */
+    val classificationHoldingId: String? = null,
+    val classificationKey: String? = null,
+    val classificationAssetClass: String = "",
+    val classificationAssetClassSource: String = "",
+    val classificationInstrument: String = "",
+    val classificationInstrumentSource: String = "",
+    val classificationLoading: Boolean = false,
+    val classificationError: String? = null,
     /** What the last `apply_rule` from the editor changed; null until one ran. */
     val ruleApplied: Int? = null,
     /** Why that apply left matching bookings alone ("3 gesplittet, …", #2376); null = nothing or not asked. */
@@ -915,6 +924,7 @@ class AppViewModel(
     @Volatile private var wealthHistoryGen = 0
     @Volatile private var assetHistoryGen = 0
     @Volatile private var depotDetailsGen = 0
+    @Volatile private var classificationGen = 0
     /** 4.1a: Generation der Dokumentliste; ein älterer Filter darf keinen neueren Stand überschreiben. */
     @Volatile private var documentsGen = 0
     /** 4.1a: zuletzt angeforderter Filter, mit dem auch nach einem Write neu gelesen wird. */
@@ -4557,6 +4567,124 @@ class AppViewModel(
                     },
                 )
             }
+        }
+    }
+
+    /** 4.7: loads the core classification and override key for one holding. */
+    fun openHoldingClassification(holding: Holding) {
+        val vault = ownVault?.takeIf { _state.value.vaultState == VaultState.Own } ?: return
+        val accountId = holding.accountId.toLongOrNull() ?: return
+        val gen = synchronized(recipientLock) {
+            ++classificationGen
+            classificationGen
+        }
+        _state.update {
+            it.copy(
+                classificationHoldingId = holding.id,
+                classificationKey = null,
+                classificationAssetClass = "",
+                classificationAssetClassSource = "",
+                classificationInstrument = "",
+                classificationInstrumentSource = "",
+                classificationLoading = true,
+                classificationError = null,
+            )
+        }
+        lastWrite = viewModelScope.launch(ioDispatcher) {
+            val outcome = runCatching { vault.classifiedAssets(accountId) }
+            synchronized(recipientLock) {
+                if (cleared || gen != classificationGen || ownVault !== vault ||
+                    _state.value.vaultState != VaultState.Own
+                ) {
+                    return@launch
+                }
+                outcome.fold(
+                    onSuccess = { rows ->
+                        val row = rows.firstOrNull {
+                            holding.isin.isNotBlank() && it.holdingIsin == holding.isin
+                        } ?: rows.firstOrNull {
+                            holding.wkn.isNotBlank() && it.holdingWkn == holding.wkn
+                        } ?: rows.firstOrNull { it.holdingName == holding.name }
+                        if (row?.securityKey == null) {
+                            _state.update {
+                                it.copy(
+                                    classificationHoldingId = null,
+                                    classificationLoading = false,
+                                    notice = "Für diese Position ist keine Klassifikation verfügbar.",
+                                )
+                            }
+                        } else {
+                            _state.update {
+                                it.copy(
+                                    classificationKey = row.securityKey,
+                                    classificationAssetClass = row.assetClass,
+                                    classificationAssetClassSource = row.assetClassSource,
+                                    classificationInstrument = row.instrument,
+                                    classificationInstrumentSource = row.instrumentSource,
+                                    classificationLoading = false,
+                                )
+                            }
+                        }
+                    },
+                    onFailure = { e ->
+                        _state.update {
+                            it.copy(
+                                classificationHoldingId = null,
+                                classificationLoading = false,
+                                notice = errorText("Klassifikation", e),
+                            )
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    /** 4.7: saves the chosen overrides (`null` = automatic) and closes the dialog. */
+    fun saveHoldingClassification(assetClass: String?, instrument: String?) {
+        val key = _state.value.classificationKey ?: return
+        val gen = synchronized(recipientLock) { classificationGen }
+        writeThrough(
+            "Klassifikation speichern",
+            { it },
+            onResult = { success ->
+                synchronized(recipientLock) {
+                    if (classificationGen == gen) {
+                        if (success) {
+                            _state.update {
+                                it.copy(
+                                    classificationHoldingId = null,
+                                    classificationKey = null,
+                                    classificationError = null,
+                                )
+                            }
+                        } else {
+                            val message = _state.value.error ?: "Klassifikation konnte nicht gespeichert werden."
+                            _state.update { it.copy(classificationError = message) }
+                        }
+                    }
+                }
+            },
+        ) { v ->
+            v.setAssetClassOverride(key, assetClass)
+            v.setInstrumentOverride(key, instrument)
+        }
+    }
+
+    /** Closes the classification dialog without writing. */
+    fun closeHoldingClassification() {
+        synchronized(recipientLock) { ++classificationGen }
+        _state.update {
+            it.copy(
+                classificationHoldingId = null,
+                classificationKey = null,
+                classificationAssetClass = "",
+                classificationAssetClassSource = "",
+                classificationInstrument = "",
+                classificationInstrumentSource = "",
+                classificationLoading = false,
+                classificationError = null,
+            )
         }
     }
 
