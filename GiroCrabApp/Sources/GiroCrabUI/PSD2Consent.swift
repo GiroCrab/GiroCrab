@@ -202,7 +202,8 @@ extension AppModel {
         startNextScheduledFetch(now: Date(timeIntervalSinceNow: clock), goesOn: true)
     }
 
-    /// `goesOn`: not the first one of this tick. Each login has at most one turn, as its attempt counts.
+    /// `goesOn`: not the first one of this tick. The attempt of each login counts, so none comes again before its
+    /// interval has passed, not even in a long run.
     private func startNextScheduledFetch(now: Date, goesOn: Bool) {
         scheduledRunClock = nil
         guard let initialVault = vault, canStartScheduledBankSync else { return }
