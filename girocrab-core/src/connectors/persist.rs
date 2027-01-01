@@ -2983,7 +2983,8 @@ fn store_fetch_inner(
                     .optional()?,
                 _ => None,
             };
-            // A Trade Republic PDF can be filed at its depot while the booking lives at tr:cash.
+            // A Trade Republic or Scalable Capital PDF can be filed at its depot while the
+            // booking lives at its settlement account.
             let booking_id = match (booking_id, &d.booking_external_id) {
                 (None, Some(ext))
                     if kind == ConnectorKind::TradeRepublic && d.account_ref == "tr:depot" =>
@@ -2997,14 +2998,31 @@ fn store_fetch_inner(
                     )
                     .optional()?
                 }
+                (None, Some(ext)) if kind == ConnectorKind::ScalableCapital => {
+                    if let Some(pid) = d.account_ref.strip_prefix("sc:depot:") {
+                        let cash_ref = format!("sc:cash:{pid}");
+                        tx.query_row(
+                            "SELECT t.id FROM transactions t JOIN accounts a ON a.id = t.account_id
+                              WHERE a.connection_id = ?1 AND a.external_ref = ?2
+                                AND t.external_id = ?3",
+                            params![connection_id, cash_ref, ext],
+                            |r| r.get(0),
+                        )
+                        .optional()?
+                    } else {
+                        None
+                    }
+                }
                 (booking, _) => booking,
             };
             // A known history receipt gets its direct link once its cash booking exists, also when the
             // document pass reaches it only in a later sync. Never against the user's own unlink, never
             // to a deleted booking; a receipt that already has a booking keeps it. Also for a receipt
             // downloaded again (no longer remembered as known): storing it again ignores the copy.
-            if kind == ConnectorKind::TradeRepublic
-                && !d.source_url.is_empty()
+            if matches!(
+                kind,
+                ConnectorKind::TradeRepublic | ConnectorKind::ScalableCapital
+            ) && !d.source_url.is_empty()
                 && let Some(booking_id) = booking_id
             {
                 tx.execute(
@@ -3091,7 +3109,9 @@ fn store_fetch_inner(
                         || d.source_url
                             .starts_with(super::consorsbank_archive::SOURCE_PREFIX)
                         || d.source_url.starts_with(super::ing_postbox::SOURCE_PREFIX)
-                        || d.source_url.starts_with(super::c24_postbox::SOURCE_PREFIX) =>
+                        || d.source_url.starts_with(super::c24_postbox::SOURCE_PREFIX)
+                        || d.source_url
+                            .starts_with(super::scalable_postbox::SOURCE_PREFIX) =>
                 {
                     postbox_added += 1
                 }
@@ -3156,6 +3176,12 @@ fn store_fetch_inner(
                     });
                 }
             }
+        }
+        if kind == ConnectorKind::ScalableCapital && data.postbox_auth_failed {
+            tx.execute(
+                "DELETE FROM settings WHERE key = ?1",
+                [scalable_web_session_key(connection_id)],
+            )?;
         }
         // listed, even when single documents did not come (those are in the warnings)
         let postbox_listed =
@@ -3556,6 +3582,53 @@ fn c24_all_key(connection_id: i64) -> String {
     format!("c24.all_accounts.{connection_id}")
 }
 
+fn scalable_cost_info_key(connection_id: i64) -> String {
+    format!("scalable.postbox.cost_info.{connection_id}")
+}
+
+fn scalable_web_session_key(connection_id: i64) -> String {
+    format!("scalable.postbox.session.{connection_id}")
+}
+
+fn load_fresh_scalable_cookies(
+    db: &rusqlite::Connection,
+    connection_id: i64,
+) -> CoreResult<Option<crate::secret::SecretString>> {
+    use zeroize::Zeroize;
+    let key = scalable_web_session_key(connection_id);
+    let Some(mut raw) = Vault::setting_inner(db, &key)? else {
+        return Ok(None);
+    };
+    let mut parsed: serde_json::Value = match serde_json::from_str(&raw) {
+        Ok(v) => v,
+        Err(_) => {
+            raw.zeroize();
+            let _ = db.execute("DELETE FROM settings WHERE key = ?1", [&key]);
+            return Ok(None);
+        }
+    };
+    raw.zeroize();
+    let saved = parsed["saved_unix"].as_i64().unwrap_or(0);
+    let now = jiff::Timestamp::now().as_second();
+    let fresh = saved > 0
+        && now
+            .checked_sub(saved)
+            .is_some_and(|age| (0..super::scalable_postbox::WEB_SESSION_TTL_SECS).contains(&age));
+    let cookie_opt = if fresh {
+        parsed["cookies"]
+            .as_str()
+            .filter(|c| super::scalable_postbox::valid_cookie_header(c))
+            .map(|c| crate::secret::SecretString::new(c.to_string()))
+    } else {
+        None
+    };
+    crate::secret::wipe(&mut parsed);
+    if cookie_opt.is_none() {
+        let _ = db.execute("DELETE FROM settings WHERE key = ?1", [&key]);
+    }
+    Ok(cookie_opt)
+}
+
 /// Vault setting key: JSON `{source_url: tries}` of PostBox documents that did not download.
 fn postbox_failed_key(connection_id: i64) -> String {
     format!("comdirect.postbox.failed.{connection_id}")
@@ -3696,11 +3769,12 @@ impl Vault {
                 reset_c24_window(&db, connection_id)?;
             }
             db.execute(
-                "DELETE FROM settings WHERE key IN (?1, ?2, ?3)",
+                "DELETE FROM settings WHERE key IN (?1, ?2, ?3, ?4)",
                 params![
                     postbox_key(connection_id),
                     postbox_last_key(connection_id),
-                    postbox_failed_key(connection_id)
+                    postbox_failed_key(connection_id),
+                    scalable_web_session_key(connection_id)
                 ],
             )?;
             return Ok(());
@@ -3715,7 +3789,11 @@ impl Vault {
             .ok_or_else(|| CoreError::NotFound {
                 what: trf("Bankzugang {0}", &[&connection_id]),
             })?;
-        if is_consorsbank_fints(&key) || is_ing_fints(&key) || key == super::c24_postbox::C24_KEY {
+        if is_consorsbank_fints(&key)
+            || is_ing_fints(&key)
+            || key == super::c24_postbox::C24_KEY
+            || key == super::scalable_postbox::SCALABLE_KEY
+        {
             db.execute(
                 "INSERT INTO settings(key, value) VALUES (?1, '1')
                  ON CONFLICT(key) DO UPDATE SET value = '1'",
@@ -3756,6 +3834,102 @@ impl Vault {
     pub fn c24_all_accounts(&self, connection_id: i64) -> Result<bool, CoreError> {
         let db = self.db()?;
         Ok(Vault::setting_inner(&db, &c24_all_key(connection_id))?.as_deref() == Some("1"))
+    }
+
+    /// Scalable Capital: also download ex-ante order cost information PDFs (`Kosteninformation`)
+    /// from broker transactions. Off by default; annual ex-post cost reports in the mailbox are
+    /// always fetched.
+    pub fn set_scalable_cost_info(
+        &self,
+        connection_id: i64,
+        enabled: bool,
+    ) -> Result<(), CoreError> {
+        let db = self.db()?;
+        db.execute(
+            "INSERT INTO settings(key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = ?2",
+            params![
+                scalable_cost_info_key(connection_id),
+                if enabled { "1" } else { "0" }
+            ],
+        )?;
+        if enabled {
+            // Re-open the window so previously skipped cost disclosures can be fetched; already
+            // stored PDFs are still skipped via `scalable_known_documents`.
+            db.execute(
+                "DELETE FROM settings WHERE key = ?1",
+                [postbox_last_key(connection_id)],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn scalable_cost_info_enabled(&self, connection_id: i64) -> Result<bool, CoreError> {
+        let db = self.db()?;
+        Ok(
+            Vault::setting_inner(&db, &scalable_cost_info_key(connection_id))?.as_deref()
+                == Some("1"),
+        )
+    }
+
+    /// Stores the short-lived (~2 h) web session cookies of a Scalable Capital browser login
+    /// inside the encrypted vault so follow-up mailbox fetches within that window work without
+    /// opening the browser window again (#4543).
+    pub fn set_scalable_web_session(
+        &self,
+        connection_id: i64,
+        cookies: String,
+    ) -> Result<(), CoreError> {
+        use zeroize::Zeroize;
+        let cookies = crate::secret::SecretString::new(cookies);
+        if !super::scalable_postbox::valid_cookie_header(cookies.expose()) {
+            return Err(CoreError::invalid(tr("Keine Sitzungs-Cookies übergeben")));
+        }
+        let db = self.db()?;
+        let key: String = db
+            .query_row(
+                "SELECT connector FROM bank_connections WHERE id = ?1 AND deleted_ms IS NULL",
+                [connection_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| CoreError::NotFound {
+                what: trf("Bankzugang {0}", &[&connection_id]),
+            })?;
+        if key != super::scalable_postbox::SCALABLE_KEY {
+            return Err(CoreError::invalid(tr(
+                "Web-Sitzung gilt nur für Scalable-Capital-Zugänge.",
+            )));
+        }
+        let mut payload = serde_json::json!({
+            "cookies": cookies.expose(),
+            "saved_unix": jiff::Timestamp::now().as_second(),
+        })
+        .to_string();
+        let res = db.execute(
+            "INSERT INTO settings(key, value, is_secret) VALUES (?1, ?2, 1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, is_secret = 1",
+            params![scalable_web_session_key(connection_id), &payload],
+        );
+        payload.zeroize();
+        res?;
+        Ok(())
+    }
+
+    /// Removes any stored Scalable Capital web session cookies.
+    pub fn clear_scalable_web_session(&self, connection_id: i64) -> Result<(), CoreError> {
+        let db = self.db()?;
+        db.execute(
+            "DELETE FROM settings WHERE key = ?1",
+            [scalable_web_session_key(connection_id)],
+        )?;
+        Ok(())
+    }
+
+    /// Whether a fresh (< 2 h) Scalable Capital web session is stored for `connection_id`.
+    pub fn has_scalable_web_session(&self, connection_id: i64) -> Result<bool, CoreError> {
+        let db = self.db()?;
+        Ok(load_fresh_scalable_cookies(&db, connection_id)?.is_some())
     }
 
     /// Is the PostBox fetch through comdirect's REST API on for this login?
@@ -4329,6 +4503,28 @@ impl Vault {
                 Box::new(super::ing_postbox::IngPostbox::new(known)),
                 since,
             ));
+        } else if !demo
+            && key_str == super::scalable_postbox::SCALABLE_KEY
+            && let Some(since) = self.postbox_since(connection_id, &ctx, postbox, false)?
+        {
+            let cookies = {
+                let db = self.db()?;
+                load_fresh_scalable_cookies(&db, connection_id)?
+            };
+            if let Some(cookies) = cookies {
+                let known = self.scalable_known_documents()?;
+                let cost_info = self.scalable_cost_info_enabled(connection_id)?;
+                connector = Box::new(
+                    super::comdirect_postbox::FintsWithPostbox::with_source(
+                        connector,
+                        Box::new(super::scalable_postbox::ScalablePostbox::new(
+                            known, cost_info, cookies,
+                        )),
+                        since,
+                    )
+                    .with_fallback_accounts(self.c24_fallback_accounts(connection_id)?),
+                );
+            }
         }
         let mut session = SyncSession::new(self.clone(), kind, connector, ctx, history);
         session.c24_window_generation = c24_window_generation;
@@ -4526,6 +4722,25 @@ impl Vault {
     pub(crate) fn c24_known_documents(&self) -> CoreResult<std::collections::HashSet<String>> {
         let db = self.db()?;
         let prefix = super::c24_postbox::SOURCE_PREFIX;
+        let end = format!("{};", prefix.trim_end_matches(':'));
+        let mut st = db.prepare(
+            "SELECT source_url FROM booking_documents
+              WHERE source_url != '' AND source_url >= ?1 AND source_url < ?2",
+        )?;
+        let rows = st.query_map(params![prefix, end], |r| r.get::<_, String>(0))?;
+        let mut known = std::collections::HashSet::new();
+        for source in rows {
+            if let Some(key) = source?.strip_prefix(prefix) {
+                known.insert(key.to_string());
+            }
+        }
+        Ok(known)
+    }
+
+    /// Keys of the Scalable Capital documents already stored (from `source_url`, #4543).
+    pub(crate) fn scalable_known_documents(&self) -> CoreResult<std::collections::HashSet<String>> {
+        let db = self.db()?;
+        let prefix = super::scalable_postbox::SOURCE_PREFIX;
         let end = format!("{};", prefix.trim_end_matches(':'));
         let mut st = db.prepare(
             "SELECT source_url FROM booking_documents

@@ -116,6 +116,44 @@ extension AppModel {
         runCore { try vault.setC24AllAccounts(connectionId: connectionID, all: all) }
     }
 
+    func scalableCostInfoEnabled(_ connectionID: Int64) -> Bool {
+        (try? vault?.scalableCostInfoEnabled(connectionId: connectionID)) ?? false
+    }
+
+    func setScalableCostInfo(_ connectionID: Int64, _ enabled: Bool) {
+        guard let vault else { return }
+        runCore { try vault.setScalableCostInfo(connectionId: connectionID, enabled: enabled) }
+    }
+
+    func hasScalableWebSession(_ connectionID: Int64) -> Bool {
+        (try? vault?.hasScalableWebSession(connectionId: connectionID)) ?? false
+    }
+
+    func clearScalableWebSession(_ connectionID: Int64) {
+        guard let vault else { return }
+        runCore { try vault.clearScalableWebSession(connectionId: connectionID) }
+    }
+
+    func applyScalableWebSession(_ connection: BankConnection, cookies: String) {
+        guard let vault else { return }
+        webLoginConnection = nil
+        do {
+            try vault.setScalableWebSession(connectionId: connection.id, cookies: cookies)
+            if !comdirectPostboxEnabled(connection.id) {
+                setComdirectPostbox(connection.id, true)
+            }
+            if syncingConnectionID == nil {
+                fetchComdirectPostbox(connection)
+            }
+        } catch {
+            if syncRunActive {
+                finishSync(error: error)
+                return
+            }
+            showSingleSyncError(String(localized: "Anmeldung konnte nicht übernommen werden"), describe(error))
+        }
+    }
+
     /// "Postbox jetzt abrufen": syncs the login with the Postbox, however recent the last fetch.
     func fetchComdirectPostbox(_ connection: BankConnection) {
         guard syncingConnectionID == nil else { return }
@@ -195,6 +233,7 @@ extension AppModel {
         // switched off per connection (bank connection dialog): the core would refuse it
         if let cid = account.connectionId, documentsOffConnectionIDs.contains(cid) { return false }
         if c24Connection(account) != nil { return !account.isArchived }
+        if c == .scalableCapital { return !isDemo && account.connectionId != nil && !account.isArchived }
         if c == .advanzia {
             return !isDemo && account.connectionId != nil
                 && (account.kind == .creditCard || account.kind == .savings) && !account.isArchived
@@ -235,6 +274,17 @@ extension AppModel {
         if c24Connection(account) != nil {
             if !comdirectPostboxEnabled(cid) { setComdirectPostbox(cid, true) }
             fetchComdirectPostbox(connection)
+            return
+        }
+        // Scalable Capital documents come from the web mailbox (#4543): reuse a fresh (< 2 h)
+        // web session directly, otherwise open the browser login window.
+        if connection.connector == .scalableCapital {
+            if !comdirectPostboxEnabled(cid) { setComdirectPostbox(cid, true) }
+            if hasScalableWebSession(cid) {
+                fetchComdirectPostbox(connection)
+            } else {
+                webLoginConnection = connection
+            }
             return
         }
         if connection.connector == .advanzia {

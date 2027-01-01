@@ -87,7 +87,7 @@ Die Tabellen unten werden aus dem Konnektor-Katalog erzeugt (`scripts/sync_docs.
 | [quirion](quirion-connector.md) | Browser-Portal (inoffiziell) | ✓ | ✓ | ✓ | ✓ | – | – | ✓ | ✅ Verifiziert |
 | [Raisin / WeltSparen](raisin-connector.md) | Browser-Portal (inoffiziell) | ✓ | ✓ | ✓ | – | – | – | – | 🧪 Test gesucht [#2364](https://github.com/GiroCrab/GiroCrab/issues/2364) |
 | Revolut | PSD2 (Enable Banking) | ✓ | ✓ | – | – | – | – | – | 🧪 Test gesucht [#289](https://github.com/GiroCrab/GiroCrab/issues/289) |
-| [Scalable Capital](scalable-capital-connector.md) | Direkt-API (inoffiziell) | ✓ | ✓ | ✓ | ✓ | – | – | – | 🧪 Test gesucht [#45](https://github.com/GiroCrab/GiroCrab/issues/45) |
+| [Scalable Capital](scalable-capital-connector.md) | Direkt-API (inoffiziell) | ✓ | ✓ | ✓ | ✓ | – | – | ✓ | 🧪 Test gesucht [#45](https://github.com/GiroCrab/GiroCrab/issues/45) [#4543](https://github.com/GiroCrab/GiroCrab/issues/4543) |
 | [Schwäbisch Hall (Bausparen)](schwaebisch-hall-connector.md) | Browser-Portal (inoffiziell) | ✓ | ✓ | – | – | – | – | ✓ | 🧪 Test gesucht [#290](https://github.com/GiroCrab/GiroCrab/issues/290) |
 | [Sharinbox (Société Générale)](sharinbox-connector.md) | Browser-Portal (inoffiziell) | – | ✓ | ✓ | – | – | – | ✓ | 🧪 Test gesucht |
 | [Trade Republic](trade-republic-connector.md) | Direkt-API (inoffiziell) | ✓ | ✓ | ✓ | ✓ | – | – | ✓ | ⚠️ Mit Einschränkungen |
@@ -161,7 +161,7 @@ Weitere deutsche Banken mit FinTS 3.0 (PIN/TAN) lassen sich über BLZ und FinTS-
 | [quirion](quirion-connector.md) | Browser portal (unofficial) | ✓ | ✓ | ✓ | ✓ | – | – | ✓ | ✅ Verified |
 | [Raisin / WeltSparen](raisin-connector.md) | Browser portal (unofficial) | ✓ | ✓ | ✓ | – | – | – | – | 🧪 Testing wanted [#2364](https://github.com/GiroCrab/GiroCrab/issues/2364) |
 | Revolut | PSD2 (Enable Banking) | ✓ | ✓ | – | – | – | – | – | 🧪 Testing wanted [#289](https://github.com/GiroCrab/GiroCrab/issues/289) |
-| [Scalable Capital](scalable-capital-connector.md) | Direct API (unofficial) | ✓ | ✓ | ✓ | ✓ | – | – | – | 🧪 Testing wanted [#45](https://github.com/GiroCrab/GiroCrab/issues/45) |
+| [Scalable Capital](scalable-capital-connector.md) | Direct API (unofficial) | ✓ | ✓ | ✓ | ✓ | – | – | ✓ | 🧪 Testing wanted [#45](https://github.com/GiroCrab/GiroCrab/issues/45) [#4543](https://github.com/GiroCrab/GiroCrab/issues/4543) |
 | [Schwäbisch Hall (Bausparen)](schwaebisch-hall-connector.md) | Browser portal (unofficial) | ✓ | ✓ | – | – | – | – | ✓ | 🧪 Testing wanted [#290](https://github.com/GiroCrab/GiroCrab/issues/290) |
 | [Sharinbox (Société Générale)](sharinbox-connector.md) | Browser portal (unofficial) | – | ✓ | ✓ | – | – | – | ✓ | 🧪 Testing wanted |
 | [Trade Republic](trade-republic-connector.md) | Direct API (unofficial) | ✓ | ✓ | ✓ | ✓ | – | – | ✓ | ⚠️ Limited |

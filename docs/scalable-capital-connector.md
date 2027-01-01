@@ -4,8 +4,8 @@
 > **Hinweis / Note:** Dieser Connector ist ein unabhängiges Community-Projekt und steht in keiner Verbindung zum Anbieter Scalable Capital. Schnittstelle: inoffiziell. Bei inoffiziellen Schnittstellen kann die Nutzung gegen die Nutzungsbedingungen des Anbieters verstoßen.
 > This connector is an independent community project and is not affiliated with Scalable Capital. Interface: unofficial. Using unofficial interfaces may violate the provider's terms of service.
 >
-> **Funktionen / Features:** Umsätze ✓ · Salden ✓ · Depot ✓ · Depot-Aktivitäten ✓ · Überweisung – · Dauerauftrag – · PDF/Postfach –
-> Features: Transactions ✓ · Balances ✓ · Securities ✓ · Securities activity ✓ · Transfers – · Standing orders – · PDF/post box –
+> **Funktionen / Features:** Umsätze ✓ · Salden ✓ · Depot ✓ · Depot-Aktivitäten ✓ · Überweisung – · Dauerauftrag – · PDF/Postfach ✓
+> Features: Transactions ✓ · Balances ✓ · Securities ✓ · Securities activity ✓ · Transfers – · Standing orders – · PDF/post box ✓
 <!-- sync:connector-note:end -->
 
 Living document. Update the **Status** table and the **Change log** whenever work
@@ -25,6 +25,7 @@ layer. Nothing has been verified against the live Scalable backend yet.
 | 4 | Transaction fetch + mapping, de-duplication | ✅ verified live 2026-11-11 (full history, signs, transfers, holdings) |
 | 5 | Wiring: `ConnectorKind`, descriptor, Swift UI, demo data | ✅ done 2026-11-11 (demo seed left unchanged, see below) |
 | 6 | Tests, README/CONTRIBUTING update, release notes | ✅ unit tests green; README/CONTRIBUTING list Scalable Capital as supported (2026-11-11); release notes with the next release |
+| 7 | Optional web mailbox & broker transaction PDFs (`scalable_postbox.rs`, #4543) | ✅ verified live 2027-01-01 (mailbox, broker trade receipts, overnight statements, depot-to-cash booking links) |
 
 Blocking dependency for phases 1–4: a Scalable Capital account with
 **Profile → Security → Agentic Investing** enabled, to validate the flow live.
@@ -46,7 +47,7 @@ Out of scope (now or ever):
 
 - Trading, savings-plan changes, watchlists, price alerts (write operations).
 - Crypto transaction stream (can be added later; separate cursor and types).
-- Transaction documents (not exposed by the API).
+- Transaction documents in the CLI API (not exposed by the CLI endpoint; fetched optionally via the web mailbox `scalable_postbox.rs`, #4543).
 
 ## What the CLI tells us about the API
 
@@ -546,3 +547,4 @@ First live run on 2026-11-11 (macOS, GiroCrab debug build):
 - 2026-12-13 – Fix (#2927): day change of depot positions from `quoteTick.performancesByTimeframe` (`ONE_DAY`, fields as in the CLI's `BrokerQuote`). Filled only when `performance` agrees with `simpleAbsoluteReturn` per piece and the quote is in EUR; the previous value scales `portfolioIsinPerformance.valuation` by the price ratio. If the backend rejects the fields on inventory items, `BrokerHoldings` is asked again without them. The depot log (`GIROCRAB_DEPOT_DEBUG=1`) names the timeframes, `performanceDate` and why positions got no day change.
 - 2026-12-15 – Fix (#2927): the day change reads `INTRADAY` instead of `ONE_DAY`. A live depot log showed that the backend accepts the fields on inventory items but sends no `ONE_DAY` (only `INTRADAY`, `TWO_DAYS`, `ONE_WEEK` … `MAX`, `SINCE_BUY`). `INTRADAY` is measured against the previous close, not the day's opening: in a public capture of a real quote (2026-09-17) `midPrice` minus `simpleAbsoluteReturn` is the chart's `closingReferencePoint` of the evening before. Not yet confirmed on a live depot.
 - 2026-12-21 – Feat (#3397): Wealth portfolios as depots via `WealthPortfolios` / `WealthOverview` (scalable-cli v1.4.0), value only. Verified live.
+- 2027-01-01 – Feat (#4543): Optional web mailbox and broker transaction PDF retrieval (`scalable_postbox.rs` via `PostboxSource`, off by default) using an in-app browser login (`ScalableWebLoginSheet`) whose session cookies are kept encrypted in the vault for up to 2 hours; covers the new Scalable Capital depot (`custodianBank == SCALABLE`), overnight savings, fixed-term and wealth accounts; ex-ante order cost disclosures skipped by default (opt-in toggle). Verified live.

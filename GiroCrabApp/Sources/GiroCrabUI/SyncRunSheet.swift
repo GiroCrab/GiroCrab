@@ -273,6 +273,7 @@ struct WebLoginContent: View {
     var body: some View {
         let c = connection
         if c.connector == .tradeRepublic { WebLoginSheet(connection: c) }
+        else if c.connector == .scalableCapital { ScalableWebLoginSheet(connection: c) }
         else if c.connector == .amazonOrders { AmazonWebSheet(connection: c) }
         else if c.connector == .fnz { FnzWebSheet(connection: c) }
         else if c.connector == .equatePlus { EquatePlusWebSheet(connection: c) }

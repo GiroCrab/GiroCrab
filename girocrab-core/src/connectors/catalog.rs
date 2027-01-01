@@ -819,9 +819,10 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
             Capability::Balances,
             Capability::Securities,
             Capability::SecurityTransactions,
+            Capability::Documents,
         ],
         status: Status::TestingWanted,
-        issues: &[45],
+        issues: &[45, 4543],
     },
     MatrixEntry {
         name: "Bank per PSD2 (Enable Banking)",

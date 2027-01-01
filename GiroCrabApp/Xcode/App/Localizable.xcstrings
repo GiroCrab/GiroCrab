@@ -2437,6 +2437,16 @@
         }
       }
     },
+    "%lld neue Dokumente aus dem Scalable-Postfach" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld new documents from the Scalable mailbox"
+          }
+        }
+      }
+    },
     "%lld neue Dokumente aus der Post-Box" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -24786,6 +24796,16 @@
         }
       }
     },
+    "Im Browser-Fenster neu anmelden …" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sign in again in browser window…"
+          }
+        }
+      }
+    },
     "Im Demo- und Entwicklermodus ändert GiroCrab den Schlüsselbund nicht." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -29013,6 +29033,16 @@
         }
       }
     },
+    "Kontoauszüge, Depotauszüge, Wertpapierabrechnungen und Steuerdokumente aus dem Scalable-Web-Postfach für das neue Scalable-Depot. Nach der Anmeldung und Freigabe im Browser-Fenster schließt es sich automatisch und GiroCrab lädt neue Dokumente im Hintergrund. Die Web-Sitzung wird bis zu zwei Stunden zwischengespeichert. Die Schnittstelle ist inoffiziell." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Account statements, portfolio statements, trade confirmations and tax documents from the Scalable web mailbox for the new Scalable depot. After signing in and approving in the browser window, it closes automatically and GiroCrab fetches new documents in the background. The web session is cached for up to two hours. This interface is unofficial."
+          }
+        }
+      }
+    },
     "Kontoauszüge, Finanzreport und Wertpapierabrechnungen aus der comdirect-Postbox, höchstens einmal pro Woche beim Abruf. Dafür sind Client-ID und Client-Secret der comdirect-API nötig und eine eigene Freigabe in der photoTAN-App. Wertpapierdokumente kommen ans Depot, die übrigen auf das erste Girokonto. Über das Kontextmenü in „Belege & Postbox“ lässt sich ein Dokument einem anderen Konto zuordnen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -31370,6 +31400,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sign in as usual (phone number, PIN, code from the app)."
+          }
+        }
+      }
+    },
+    "Melden Sie sich wie gewohnt bei Scalable Capital an und bestätigen Sie die Freigabe in der Scalable-App. Danach schließt sich das Fenster automatisch." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sign in to Scalable Capital as usual and approve the request in the Scalable app. The window will close automatically afterwards."
           }
         }
       }
@@ -35833,6 +35873,16 @@
         }
       }
     },
+    "Order-Kosteninformationen (Ex-ante) mit abrufen" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Also fetch ex-ante order cost disclosures"
+          }
+        }
+      }
+    },
     "Ordner" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -37081,6 +37131,26 @@
         }
       }
     },
+    "Postfach" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mailbox"
+          }
+        }
+      }
+    },
+    "Postfach abrufen" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fetch mailbox"
+          }
+        }
+      }
+    },
     "Postfach auflisten …" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -37088,6 +37158,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Listing the mailbox …"
+          }
+        }
+      }
+    },
+    "Postfach im Browser-Fenster abrufen …" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fetch mailbox in browser window…"
+          }
+        }
+      }
+    },
+    "Postfach jetzt abrufen" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fetch mailbox now"
           }
         }
       }
@@ -38933,6 +39023,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Collection"
+          }
+        }
+      }
+    },
+    "Scalable Capital – Anmeldung für das Postfach" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scalable Capital – Sign in for Mailbox"
+          }
+        }
+      }
+    },
+    "Scalable-Postfach nicht abgerufen." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scalable mailbox not fetched."
           }
         }
       }
@@ -45805,6 +45915,16 @@
         }
       }
     },
+    "Web-Sitzung löschen" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delete web session"
+          }
+        }
+      }
+    },
     "Webseite & Dokumentation (girocrab.de)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -49151,6 +49271,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "no new documents from the online archive"
+          }
+        }
+      }
+    },
+    "keine neuen Dokumente aus dem Scalable-Postfach" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "no new documents from the Scalable mailbox"
           }
         }
       }

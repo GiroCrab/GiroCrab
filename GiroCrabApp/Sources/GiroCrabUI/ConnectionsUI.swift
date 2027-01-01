@@ -331,6 +331,8 @@ struct ConnectionEditSheet: View {
     /// comdirect via FinTS: Postbox through the bank's API as well (#838).
     @State private var postbox = false
     @State private var c24All = false
+    @State private var scalableCostInfo = false
+    @State private var hasScalableWebSession = false
     /// comdirect logins can switch between FinTS and comdirect's own API.
     /// Consorsbank via FinTS: documents from the Online-Archiv as well (#1024).
     private var isConsorsbankFinTS: Bool {
@@ -342,6 +344,8 @@ struct ConnectionEditSheet: View {
     }
     /// C24 through Enable Banking: statements from the web banking.
     private var isC24: Bool { model.connectionKey(connection) == "enablebanking:DE:C24" }
+    /// Scalable Capital: optional web mailbox and broker PDFs (#4543).
+    private var isScalable: Bool { connection.connector == .scalableCapital }
     private var isComdirect: Bool {
         connection.connector == .comdirect
             || (connection.connector == .finTsGeneric && ["20041111", "20041133", "20041144", "20041155"].contains(connection.bankCode))
@@ -724,6 +728,86 @@ struct ConnectionEditSheet: View {
                         Text("Post-Box").appSectionHeader()
                     } footer: {
                         Text("Kontoauszüge, Abrechnungen und Steuerdokumente aus der Post-Box der ING, höchstens einmal pro Woche beim Abruf. Die ING bietet sie nicht per FinTS an. GiroCrab meldet sich dafür mit Zugangsnummer und PIN dieses Zugangs im Online-Banking an, die Anmeldung bestätigen Sie in der ING App. Die Schnittstelle ist inoffiziell. Gespeicherte Dokumente werden nicht erneut geladen, denn jeder Abruf markiert ein Dokument bei der Bank als gelesen.")
+                            .appFont(.caption).foregroundStyle(Theme.secondary)
+                            .leadingFooter()
+                    }
+                }
+                if isScalable {
+                    Section {
+                        Toggle("Postfach abrufen", isOn: Binding(
+                            get: { postbox },
+                            set: { on in
+                                model.setComdirectPostbox(connection.id, on)
+                                postbox = model.comdirectPostboxEnabled(connection.id)
+                                hasScalableWebSession = model.hasScalableWebSession(connection.id)
+                            }))
+                            .disabled(documentsBlocked)
+                        if documentsBlocked {
+                            Label("Wird nicht abgerufen, solange „Dokumente abrufen“ oben ausgeschaltet ist.", systemImage: "info.circle")
+                                .appFont(.caption).foregroundStyle(Theme.secondary)
+                        }
+                        if postbox {
+                            Toggle("Order-Kosteninformationen (Ex-ante) mit abrufen", isOn: Binding(
+                                get: { scalableCostInfo },
+                                set: { on in
+                                    model.setScalableCostInfo(connection.id, on)
+                                    scalableCostInfo = model.scalableCostInfoEnabled(connection.id)
+                                }))
+                                .disabled(documentsBlocked)
+                            if hasScalableWebSession {
+                                Button {
+                                    guard save() else { return }
+                                    let id = connection.id
+                                    let draft = selection
+                                    Task { @MainActor in
+                                        if await draft.saveIfChanged(model: model, connectionId: id) {
+                                            dismiss()
+                                            model.fetchComdirectPostbox(model.connections.first { $0.id == id } ?? connection)
+                                        } else if let message = draft.error {
+                                            model.showError(String(localized: "Kontenauswahl nicht gespeichert"), message)
+                                        }
+                                    }
+                                } label: { Label("Postfach jetzt abrufen", systemImage: "tray.and.arrow.down") }
+                                    .disabled(model.syncingConnectionID != nil || documentsBlocked || selection.saving)
+                                Button {
+                                    guard save() else { return }
+                                    let id = connection.id
+                                    let draft = selection
+                                    Task { @MainActor in
+                                        if await draft.saveIfChanged(model: model, connectionId: id) {
+                                            dismiss()
+                                            model.webLoginConnection = model.connections.first { $0.id == id } ?? connection
+                                        } else if let message = draft.error {
+                                            model.showError(String(localized: "Kontenauswahl nicht gespeichert"), message)
+                                        }
+                                    }
+                                } label: { Label("Im Browser-Fenster neu anmelden …", systemImage: "safari") }
+                                    .disabled(model.syncingConnectionID != nil || documentsBlocked || selection.saving)
+                                Button("Web-Sitzung löschen", role: .destructive) {
+                                    model.clearScalableWebSession(connection.id)
+                                    hasScalableWebSession = model.hasScalableWebSession(connection.id)
+                                }
+                            } else {
+                                Button {
+                                    guard save() else { return }
+                                    let id = connection.id
+                                    let draft = selection
+                                    Task { @MainActor in
+                                        if await draft.saveIfChanged(model: model, connectionId: id) {
+                                            dismiss()
+                                            model.webLoginConnection = model.connections.first { $0.id == id } ?? connection
+                                        } else if let message = draft.error {
+                                            model.showError(String(localized: "Kontenauswahl nicht gespeichert"), message)
+                                        }
+                                    }
+                                } label: { Label("Postfach im Browser-Fenster abrufen …", systemImage: "tray.and.arrow.down") }
+                                    .disabled(model.syncingConnectionID != nil || documentsBlocked || selection.saving)
+                            }
+                        }
+                    } header: {
+                        Text("Postfach").appSectionHeader()
+                    } footer: {
+                        Text("Kontoauszüge, Depotauszüge, Wertpapierabrechnungen und Steuerdokumente aus dem Scalable-Web-Postfach für das neue Scalable-Depot. Nach der Anmeldung und Freigabe im Browser-Fenster schließt es sich automatisch und GiroCrab lädt neue Dokumente im Hintergrund. Die Web-Sitzung wird bis zu zwei Stunden zwischengespeichert. Die Schnittstelle ist inoffiziell.")
                             .appFont(.caption).foregroundStyle(Theme.secondary)
                             .leadingFooter()
                     }
@@ -1122,8 +1206,12 @@ struct ConnectionEditSheet: View {
         login = connection.loginName
         status = model.connectionStatus(connection.id)
         storePin = status?.hasPin ?? false
-        if isC24 || ((isComdirect || isConsorsbankFinTS || isIngFinTS) && connection.connector == .finTsGeneric) { postbox = model.comdirectPostboxEnabled(connection.id) }
+        if isC24 || isScalable || ((isComdirect || isConsorsbankFinTS || isIngFinTS) && connection.connector == .finTsGeneric) { postbox = model.comdirectPostboxEnabled(connection.id) }
         if isC24 { c24All = model.c24AllAccounts(connection.id) }
+        if isScalable {
+            scalableCostInfo = model.scalableCostInfoEnabled(connection.id)
+            hasScalableWebSession = model.hasScalableWebSession(connection.id)
+        }
         documentsSupported = model.documentsFetchSupported(connection.id)
         documentsFetch = model.documentsFetchEnabled(connection.id)
         initialDocumentsFetch = documentsFetch

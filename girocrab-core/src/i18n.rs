@@ -1395,6 +1395,30 @@ fn english(de: &str) -> Option<&'static str> {
             "Scanned. Now enter your C24 web PIN, you have about 25 seconds."
         }
         "Der QR-Code wurde nicht gescannt." => "The QR code was not scanned.",
+        "Scalable-Postfach" => "Scalable Mailbox",
+        "Scalable Capital: unlesbare Antwort (HTTP {0})." => {
+            "Scalable Capital: unreadable response (HTTP {0})."
+        }
+        "Scalable Capital: unerwartete Antwort ({0})." => {
+            "Scalable Capital: unexpected response ({0})."
+        }
+        "Scalable Capital: Anfrage fehlgeschlagen (HTTP {0})." => {
+            "Scalable Capital: request failed (HTTP {0})."
+        }
+        "Für das Scalable-Postfach ist eine Anmeldung im Browser-Fenster erforderlich." => {
+            "A browser window sign-in is required for the Scalable mailbox."
+        }
+        "Für das Scalable-Postfach fehlt die Benutzerkennung. Bitte zuerst einmal regulär Umsätze und Depot abrufen." => {
+            "The user identifier is missing for the Scalable mailbox. Please run a regular sync of transactions and depot first."
+        }
+        "Die Web-Sitzung für das Scalable-Postfach wurde abgelehnt oder ist abgelaufen. Bitte im Browser-Fenster neu anmelden." => {
+            "The web session for the Scalable mailbox was rejected or has expired. Please sign in again in the browser window."
+        }
+        "Web-Sitzung gilt nur für Scalable-Capital-Zugänge." => {
+            "Web session is only valid for Scalable Capital logins."
+        }
+        "Postbox-Nachricht" => "Mailbox message",
+        "Wertpapierabrechnung" => "Securities statement",
         "Kontoauszug" => "Statement",
         "Kontoauszug {0}" => "Statement {0}",
         "Die heruntergeladene Datei ist kein PDF-Dokument der norisbank." => {

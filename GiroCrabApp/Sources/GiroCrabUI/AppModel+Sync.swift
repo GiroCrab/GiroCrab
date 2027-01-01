@@ -864,6 +864,14 @@ extension AppModel {
                 ? String(localized: "keine neuen Dokumente aus dem Online-Archiv")
                 : String(localized: "\(n) neue Dokumente aus dem Online-Archiv")
         }
+        if c.connector == .scalableCapital {
+            guard let n = s.postboxDocuments else {
+                return ([String(localized: "Scalable-Postfach nicht abgerufen.")] + s.warnings).joined(separator: " ")
+            }
+            return n == 0
+                ? String(localized: "keine neuen Dokumente aus dem Scalable-Postfach")
+                : String(localized: "\(n) neue Dokumente aus dem Scalable-Postfach")
+        }
         guard let n = s.postboxDocuments else {
             if c.connector != .finTsGeneric {
                 return ([String(localized: "Kontoauszüge von C24 nicht abgerufen.")] + s.warnings).joined(separator: " ")

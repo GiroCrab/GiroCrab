@@ -155,6 +155,8 @@ struct Loaded {
     failed: Vec<String>,
     /// Why the PostBox part did not (fully) work, for the sync's warnings.
     warnings: Vec<String>,
+    /// The PostBox login failed with `CoreError::Authentication` (e.g. expired web session).
+    auth_failed: bool,
 }
 
 impl FintsWithPostbox {
@@ -212,6 +214,7 @@ impl FintsWithPostbox {
                 return got;
             }
             Err(e) => {
+                got.auth_failed = matches!(e, CoreError::Authentication { .. });
                 crate::depot_debug::log(&format!(
                     "postbox: login failed ({})",
                     e.to_string().chars().take(60).collect::<String>()
@@ -482,6 +485,7 @@ impl BankConnector for FintsWithPostbox {
         out.postbox_fetched = got.fetched;
         out.postbox_partial = got.partial;
         out.postbox_failed = got.failed;
+        out.postbox_auth_failed = got.auth_failed;
         let label = self.rest.label();
         out.warnings.extend(
             got.warnings

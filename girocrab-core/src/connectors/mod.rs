@@ -68,6 +68,7 @@ pub mod paypal_nvp;
 pub mod quirion;
 pub mod raisin;
 pub mod scalable;
+pub(crate) mod scalable_postbox;
 pub mod schwaebisch_hall;
 pub mod sharinbox;
 pub(crate) mod sparkasse_postfach;

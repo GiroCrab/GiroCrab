@@ -723,6 +723,8 @@ pub struct FetchResult {
     /// The PostBox listing had to leave something out: the documents above are stored,
     /// and the PostBox stays due.
     pub postbox_partial: bool,
+    /// The PostBox web login was rejected as unauthenticated (expired/invalid session).
+    pub postbox_auth_failed: bool,
     /// external_id prefix of provisional bookings (card holds) this fetch
     /// lists completely: stored ones missing from it are removed.
     pub hold_prefix: Option<String>,

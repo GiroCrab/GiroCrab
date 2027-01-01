@@ -4300,6 +4300,12 @@ QtObject {
             return n === 0 ? qsTr("keine neuen Dokumente aus dem Online-Archiv")
                 : qsTr("%1 neue Dokumente aus dem Online-Archiv").arg(n)
         }
+        if (c && c.connector === "ScalableCapital") {
+            if (n === null || n === undefined)
+                return [qsTr("Scalable-Postfach nicht abgerufen.")].concat(s.warnings || []).join(" ")
+            return n === 0 ? qsTr("keine neuen Dokumente aus dem Scalable-Postfach")
+                : qsTr("%1 neue Dokumente aus dem Scalable-Postfach").arg(n)
+        }
         if (c && c.connector !== "FinTsGeneric" && (n === null || n === undefined))
             return [qsTr("Kontoauszüge von C24 nicht abgerufen.")].concat(s.warnings || []).join(" ")
         if (s.postbox_documents === null || s.postbox_documents === undefined)
