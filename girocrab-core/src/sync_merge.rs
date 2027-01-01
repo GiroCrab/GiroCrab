@@ -1083,6 +1083,7 @@ fn synced_state(v: &crate::vault::Vault) -> Vec<String> {
 
 /// ADR 0005 Rule 2 structural gate: no active row (live row on soft-deleted tables, or any row
 /// on hard-deleted link tables) may point at a soft-deleted parent after a write or merge.
+/// A refund link may: it stays and is inactive when read (ADR 0004).
 #[cfg(test)]
 pub(crate) fn assert_no_dangling_refs(v: &crate::vault::Vault) {
     let db = v.db().unwrap();
@@ -1143,13 +1144,6 @@ pub(crate) fn assert_no_dangling_refs(v: &crate::vault::Vault) {
                JOIN transactions t ON t.id = tt.transaction_id
                JOIN tags g ON g.id = tt.tag_id
               WHERE t.deleted_ms IS NULL AND g.deleted_ms IS NOT NULL",
-        ),
-        (
-            "live refund_link -> deleted transaction",
-            "SELECT COUNT(*) FROM refund_links rl
-              WHERE rl.deleted_ms IS NULL
-                AND (EXISTS (SELECT 1 FROM transactions t WHERE t.id = rl.refund_id AND t.deleted_ms IS NOT NULL)
-                  OR EXISTS (SELECT 1 FROM transactions t WHERE t.id = rl.original_id AND t.deleted_ms IS NOT NULL))",
         ),
     ];
     let mut violations = Vec::new();
