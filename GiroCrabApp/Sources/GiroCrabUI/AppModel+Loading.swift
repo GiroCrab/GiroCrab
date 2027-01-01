@@ -2200,7 +2200,7 @@ extension AppModel {
     }
 
     var lastSyncText: String {
-        let latest = connections.compactMap(\.lastSyncUnix).max()
+        let latest = (connections.compactMap(\.lastSyncUnix) + allAccounts.compactMap(\.lastFetchUnix)).max()
         guard let latest else { return String(localized: "Noch nie aktualisiert") }
         let relative = Self.relativeSyncText(latest)
         return String(localized: "Aktualisiert \(relative)")
@@ -2209,19 +2209,21 @@ extension AppModel {
     /// Last fetch shown in the header of a group, bank or "Alle Konten": only the active online accounts of the
     /// selection count, each with its own time (connection sync or its own single fetch, #1716), so fetching one
     /// bank does not make every other group look fresh. `nil` when the selection has no fetched accounts
-    /// (offline only). Views that are not an account list (categories, "Neue Umsätze", …) keep the vault-wide
-    /// `lastSyncText`.
+    /// (offline only) and for "Neue Umsätze". Categories count like "Alle Konten"; the account filter narrows all of
+    /// them, like the figure next to it (`filteredAccountsBandFigure`).
     var headerSyncText: (text: String, help: String?)? {
-        let accounts: [Account]
+        var accounts: [Account]
         switch shownSelection {
         // Order evidence (e.g. shop orders) is no bank account: its import must not mark "Alle Konten" stale.
-        case .allAccounts, .none: accounts = allAccounts.filter { $0.kind != .order }
+        case .allAccounts, .category, .categories, .uncategorized, .none: accounts = allAccounts.filter { $0.kind != .order }
         case .group(let id): accounts = groups.first { $0.id == id }?.accounts ?? []
         case .bank(let key): accounts = bankGroup(for: key)?.accounts ?? []
         case .userGroup(let uuid): let ids = Set(userGroupAccountIDs(uuid)); accounts = allAccounts.filter { ids.contains($0.id) }
         case .accounts(let ids): accounts = ids.compactMap { account(for: $0) }
-        default: return (lastSyncText, nil)
+        default: return nil
         }
+        let chosen = Set(categoryAccountIDs)
+        if !chosen.isEmpty { accounts = accounts.filter { chosen.contains($0.id) } }
         let byID = Dictionary(connections.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         // Per connection: the oldest fetch among its accounts here, i.e. up to when all of them are current.
         var fetched: [Int64: Int64?] = [:]
@@ -2238,13 +2240,13 @@ extension AppModel {
         return Self.syncSpanText(fetched.compactMap { id, t in byID[id].map { ($0.displayName, t) } })
     }
 
-    /// "Aktualisiert vor 2 Minuten", or the span from the oldest to the newest fetch when the connections differ;
-    /// the help lists each connection's exact time, newest first.
-    static func syncSpanText(_ fetches: [(name: String, unix: Int64?)], now: Date = Date()) -> (text: String, help: String?)? {
+    /// Date and time like `lastFetchText(absolute:)`, or the span from the oldest to the newest fetch when the
+    /// connections differ; the help lists each connection's exact time, newest first.
+    static func syncSpanText(_ fetches: [(name: String, unix: Int64?)]) -> (text: String, help: String?)? {
         guard !fetches.isEmpty else { return nil }
         let times = fetches.compactMap(\.unix)
         guard let oldest = times.min(), let newest = times.max() else {
-            return (String(localized: "Noch nie aktualisiert"), nil)
+            return (String(localized: "Noch nie"), nil)
         }
         let help = fetches
             .sorted { ($0.unix ?? 0, $1.name) > ($1.unix ?? 0, $0.name) }
@@ -2254,18 +2256,19 @@ extension AppModel {
                 return "\(f.name): \(when)"
             }
             .joined(separator: "\n")
-        if times.count < fetches.count { return (String(localized: "Teilweise noch nie aktualisiert"), help) }
-        let from = relativeSyncText(oldest, now: now), to = relativeSyncText(newest, now: now)
-        if from == to { return (String(localized: "Aktualisiert \(to)"), help) }
-        return (String(localized: "Aktualisiert \(from) bis \(to)"), help)
+        if times.count < fetches.count { return (String(localized: "Teilweise noch nie"), help) }
+        let from = Date(timeIntervalSince1970: TimeInterval(oldest)), to = Date(timeIntervalSince1970: TimeInterval(newest))
+        let last = to.formatted(date: .numeric, time: .shortened)
+        if from.formatted(date: .numeric, time: .shortened) == last { return (last, help) }
+        return ((from..<to).formatted(date: .numeric, time: .shortened), help)
     }
 
     /// Last fetch of the account (#815, #1716): the later of the connection's last full sync and the account's
     /// own single fetch. The core stores the connection's time per connection, so accounts of one bank show the
     /// same value until one of them is fetched on its own; then that account shows its own time and the tooltip
-    /// says so. `nil` for offline accounts (they are never fetched).
+    /// says so. `nil` for accounts that are never fetched: offline ones and depots without a connection.
     func lastFetchText(for account: Account, absolute: Bool = false) -> (text: String, help: String?)? {
-        guard !isOffline(account.id) else { return nil }
+        guard !isOffline(account.id), account.connectionId != nil || account.lastFetchUnix != nil else { return nil }
         let connection = connections.first(where: { $0.id == account.connectionId })?.lastSyncUnix
         guard let latest = [connection, account.lastFetchUnix].compactMap({ $0 }).max() else {
             return (absolute ? String(localized: "Noch nie") : String(localized: "Noch nie abgerufen"), nil)
