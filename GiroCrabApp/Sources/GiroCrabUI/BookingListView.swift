@@ -2265,8 +2265,8 @@ private struct SelectionScroller: View {
         guard byKeyboard else { return }
         // A far jump (End, Home) aims with estimated heights of rows not yet laid out and can stop
         // short of its target. After a window resize the stack also keeps the old heights of the rows
-        // above and takes an unbuilt target for visible (#3490). So aim again, explicitly, until the
-        // expanded row is in view, unless the selection moved on or the user scrolls.
+        // above and takes an unbuilt target for visible (#3490). So aim again, explicitly, while the
+        // expanded row is not in view, unless the selection moved on or the user scrolls.
         #if os(macOS)
         let userScroll = UserScrollWatch(streamScrollView.view)
         #endif
@@ -2274,11 +2274,16 @@ private struct SelectionScroller: View {
             for (attempt, delay) in [150, 100, 100, 100, 100].enumerated() {
                 try? await Task.sleep(for: .milliseconds(delay))
                 guard model.selectedBookingID == id else { return }
+                let retryAnchor = SelectionScrollAnchor.retryAnchor(density: density, first: anchor, attempt: attempt)
                 #if os(macOS)
                 if userScroll.hasScrolled { return } // aiming on would pull the list back
-                if density == .compact, streamScrollView.showsExpanded(id) { return }
+                if density == .compact {
+                    // not the end of the tries: the stack can lay out once more and take the row away again
+                    if streamScrollView.showsExpanded(id) { continue }
+                    streamScrollView.placeRowsAgain(fromEnd: retryAnchor == .bottom)
+                }
                 #endif
-                proxy.scrollTo(slot, anchor: SelectionScrollAnchor.retryAnchor(density: density, first: anchor, attempt: attempt))
+                proxy.scrollTo(slot, anchor: retryAnchor)
             }
         }
     }
@@ -2297,9 +2302,27 @@ final class StreamScrollView {
         func shows(_ view: NSView) -> Bool {
             guard let marker = view as? ExpandedBookingMarker.Marker else { return view.subviews.contains(where: shows) }
             let row = clip.convert(marker.bounds, from: marker)
-            return marker.id == id && row.intersection(clip.bounds).height > min(row.height, clip.bounds.height) / 10
+            // hidden: left over from a row that the stack has taken away
+            return marker.id == id && !marker.isHiddenOrHasHiddenAncestor && row.intersection(clip.bounds).height > min(row.height, clip.bounds.height) / 10
         }
         return shows(clip)
+    }
+
+    /// Goes to the very top (or end) and back within one pass, so nothing of it shows. Rows that stay in view keep the
+    /// place they had before a resize, while `scrollTo` already aims by the new heights: it then ends at other rows,
+    /// however often it is called. At the first (last) row the stack places its rows anew, and both agree again.
+    func placeRowsAgain(fromEnd: Bool) {
+        guard let view, let content = view.window?.contentView else { return }
+        let clip = view.contentView, start = clip.bounds.minY
+        func end() -> CGFloat { max(0, (view.documentView?.frame.height ?? 0) - clip.bounds.height) }
+        func go(to y: CGFloat) {
+            clip.scroll(to: NSPoint(x: clip.bounds.minX, y: y))
+            view.reflectScrolledClipView(clip)
+            content.layoutSubtreeIfNeeded()
+        }
+        // The rows built there can move the edge.
+        for _ in 0..<3 where abs(clip.bounds.minY - (fromEnd ? end() : 0)) > 1 { go(to: fromEnd ? end() : 0) }
+        go(to: min(start, end()))
     }
 }
 
@@ -2334,7 +2357,7 @@ enum SelectionScrollAnchor {
 
     /// Where a keyboard move aims again. With the old row heights after a resize, the target can count as
     /// being at the top already, and aiming there moves nothing (#4026): every second try aims at the
-    /// bottom, so the list moves and measures the row.
+    /// bottom, so the list moves and measures the row, and places the rows from the end of the list.
     static func retryAnchor(density: BookingDensity, first: UnitPoint?, attempt: Int) -> UnitPoint? {
         #if os(macOS)
         guard density == .compact else { return first }
