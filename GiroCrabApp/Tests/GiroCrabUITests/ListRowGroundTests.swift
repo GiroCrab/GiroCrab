@@ -123,8 +123,8 @@ final class ListRowGroundTests: XCTestCase {
         // the list ends in the row colour
         let rows = count % 2 == 0 ? count + 1 : count
         for look in looks {
-            let standard = try draw(DocumentsView(), model, look, height: 1500)
-            let increased = try withSystemContrast { try draw(DocumentsView(), model, look, height: 1500) }
+            let standard = try withSystemContrast(false) { try draw(DocumentsView(), model, look, height: 1500) }
+            let increased = try withSystemContrast(true) { try draw(DocumentsView(), model, look, height: 1500) }
             for x in [19, 345] as [CGFloat] {
                 let (plain, lined) = try (read(standard, x: x, look), read(increased, x: x, look))
                 XCTAssertEqual(plain.groups, [striped(rows)], "\(look) \(x)")
@@ -136,11 +136,11 @@ final class ListRowGroundTests: XCTestCase {
     }
 
     /// The rows of a `List` read „Kontrast erhöhen“ from the system, not from the environment around the list.
-    private func withSystemContrast<T>(_ body: () throws -> T) throws -> T {
+    private func withSystemContrast<T>(_ increased: Bool, _ body: () throws -> T) throws -> T {
         let getter = try XCTUnwrap(class_getInstanceMethod(NSWorkspace.self, #selector(getter: NSWorkspace.accessibilityDisplayShouldIncreaseContrast)))
-        let increased: @convention(block) (AnyObject) -> Bool = { _ in true }
+        let answer: @convention(block) (AnyObject) -> Bool = { _ in increased }
         func tell() { NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: NSWorkspace.shared) }
-        let original = method_setImplementation(getter, imp_implementationWithBlock(increased))
+        let original = method_setImplementation(getter, imp_implementationWithBlock(answer))
         defer { method_setImplementation(getter, original); tell() }
         tell()
         return try body()
