@@ -204,7 +204,10 @@ fn reset_app() -> R {
     }
     // in the vault's folder, whose files could just be deleted; a log that stays behind must
     // not stop the reset half-way
-    if let Some(e) = crate::app_log::clear() {
+    // a demo run shares that folder with the real vault: its log stays (#4371)
+    if !crate::vault_key::demo_seed_requested()
+        && let Some(e) = crate::app_log::clear()
+    {
         eprintln!("{e}");
     }
     remove_settings_file()?;
@@ -4127,6 +4130,7 @@ mod tests {
             .collect();
         let conf = settings_file();
         let conf_lock = std::path::PathBuf::from(format!("{}.lock", conf.display()));
+        let app_log = data.join("GiroCrab/app_log.json");
 
         let modes: &[(&[&str], Option<&str>)] = &[
             (&["--demo-seed"], None),
@@ -4147,6 +4151,7 @@ mod tests {
             }
             std::fs::write(&conf, "[General]\nhasRealData=true\n").unwrap();
             std::fs::write(&conf_lock, "lock").unwrap();
+            std::fs::write(&app_log, "real-log").unwrap();
 
             assert!(crate::vault_key::demo_seed_requested(), "{args:?}");
             assert!(crate::vault_key::keychain_bypassed(), "{args:?}");
@@ -4180,6 +4185,12 @@ mod tests {
             call_ok("reset_app", json!({}));
             // Also mirror `main`'s post-engine cleanup after `app_was_reset()`.
             remove_settings_file().unwrap();
+
+            assert_eq!(
+                std::fs::read_to_string(&app_log).ok().as_deref(),
+                Some("real-log"),
+                "app log preserved for {args:?}"
+            );
 
             assert!(
                 !dev_vault.exists() && !dev_journal.exists(),
