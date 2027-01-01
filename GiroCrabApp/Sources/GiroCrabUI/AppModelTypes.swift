@@ -1495,9 +1495,11 @@ struct StoppedFetch {
         return run
     }
 
-    /// What is asked for next once the run is over. One that has not begun comes alone too.
+    /// What is asked for next once the run is over. One with a start of its own comes alone: a run that has not begun,
+    /// and Advanzia's flow, which would end the one before.
     mutating func takeNext() -> [RequestedFetch] {
-        let next = starts.first?.login == nil ? Array(starts.prefix(1)) : Array(starts.prefix { $0.login != nil })
+        let queued = starts.prefix { $0.login != nil && $0.start == nil }
+        let next = Array(queued.isEmpty ? starts.prefix(1) : queued)
         starts.removeFirst(next.count)
         return next
     }

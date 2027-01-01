@@ -714,11 +714,15 @@ final class FetchOrOrderTests: XCTestCase {
         model.accountSelectionConnection = nil
     }
 
-    /// A single fetch goes on while a login of a finished run is retried in its window. Both are repeated.
-    func testAFetchBesideARetriedRunIsRepeatedToo() async throws {
+    /// A single fetch goes on while a login of a finished run is retried in its window. Both are repeated, also if the
+    /// run had fetched the single one before.
+    func testAFetchBesideARetriedRunIsRepeatedToo() async throws { try await checkFetchBesideARetriedRun(inRun: false) }
+    func testAFetchOfALoginTheRunHadFetchedIsRepeatedToo() async throws { try await checkFetchBesideARetriedRun(inRun: true) }
+    private func checkFetchBesideARetriedRun(inRun: Bool) async throws {
         let c = model.syncAllConnections()
-        var run = SyncRun(logins: [(c[0].id, c[0].displayName)], vaultRevision: model.vaultRevision)
+        var run = SyncRun(logins: c.prefix(inRun ? 2 : 1).map { ($0.id, $0.displayName) }, vaultRevision: model.vaultRevision)
         run.fail(c[0].id, message: "x")
+        run.finish(c[1].id, imported: 0, detail: nil)
         model.syncRun = run
         model.requestSync(c[1], targets: SyncTargets())
         try await waitUntil("the single one") { fetches.count == 1 && model.activeSession != nil }
@@ -732,6 +736,20 @@ final class FetchOrOrderTests: XCTestCase {
         try await waitUntil("the end of the run") { model.syncRun?.isFinished == true }
         model.closeSyncRun()
         try await checkRepeats([c[1].id], after: 2)
+    }
+
+    /// Two of Advanzia's flows at once: the second would end the first. The others share the queue.
+    func testFetchesWithAStartOfTheirOwnComeBackAlone() {
+        var stopped = StoppedFetch(vaultRevision: 1)
+        for login in 1...5 as ClosedRange<Int64> {
+            var fetch = RequestedFetch(login: login, targets: SyncTargets(), vaultRevision: 1)
+            if login != 3 && login != 4 { fetch.start = {} }
+            stopped.add(fetch)
+        }
+        var rounds: [[Int64?]] = []
+        while !stopped.starts.isEmpty { rounds.append(stopped.takeNext().map(\.login)) }
+        let expected: [[Int64?]] = [[1], [2], [3, 4], [5]]
+        XCTAssertEqual(rounds, expected)
     }
 
     func testAFetchThatWasStoredAfterAllIsNotRepeated() async throws {
@@ -1245,10 +1263,15 @@ final class FetchOrOrderTests: XCTestCase {
         XCTAssertTrue(c.id != other.id && model.setConnectionPin(c.id, "12345"))
         let second = model.syncAllConnections()[1].id
         for (standingOrder, all) in [(true, false), (true, true), (false, false)] {
-            let before = fetches.count
+            var before = fetches.count
             if all { model.requestSyncAll() } else { model.requestSync(other) }
             try await waitUntil("the fetch") { fetches.count == before + 1 }
-            if all { model.syncRun?.skip(c.id, reason: "") }  // else its repeat brings the account
+            if all {  // that login is done, else its repeat brings the account
+                XCTAssertEqual(fetches[before].login, c.id, "control")
+                fetches[before].answer.open(.success(.finished(summary: summary)))
+                before += 1
+                try await waitUntil("the next login") { fetches.count == before + 1 && model.activeSession === fetches[before] }
+            }
             try await refuseAndPause()
             closeForm()
             if standingOrder {
