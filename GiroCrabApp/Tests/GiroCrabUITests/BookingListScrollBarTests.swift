@@ -1,0 +1,49 @@
+// test: serial-defaults (sets the scroll bar style of its own process)
+#if os(macOS)
+import AppKit
+import SwiftUI
+import XCTest
+@testable import GiroCrabUI
+
+/// The booking list under scroll bars that are always visible and take up width.
+@MainActor
+final class BookingListScrollBarTests: XCTestCase {
+    /// If a short list is wider than a long one, the window can lay itself out forever (#4517). The test compares the
+    /// widths in a window high enough for the short list, because the loop itself would hang the run.
+    func testRowsKeepTheirWidthWhetherOrNotTheListNeedsAScrollBar() throws {
+        // only in this process, nothing is stored
+        let defaults = UserDefaults.standard, before = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        defaults.setVolatileDomain(before.merging(["AppleShowScrollBars": "Always"]) { $1 }, forName: UserDefaults.argumentDomain)
+        defer { defaults.setVolatileDomain(before, forName: UserDefaults.argumentDomain) }
+        XCTAssertEqual(NSScroller.preferredScrollerStyle, .legacy, "control: scroll bars take up width")
+
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        model.period = .all
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 1100), styleMask: [.titled],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: BookingStreamView().environment(model))
+        defer { window.close() }
+
+        func rows() throws -> (width: CGFloat, needScrolling: Bool) {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.8))
+            func lists(_ view: NSView) -> [NSScrollView] {
+                (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(lists)
+            }
+            func marker(_ view: NSView) -> NSView? {
+                view is BookingScrollerInsets.Probe ? view : view.subviews.lazy.compactMap(marker).first
+            }
+            let list = try XCTUnwrap(lists(XCTUnwrap(window.contentView)).max { $0.frame.height < $1.frame.height })
+            let content = try XCTUnwrap(list.documentView)
+            return (try XCTUnwrap(marker(content)).frame.width, content.frame.height > list.contentView.bounds.height)
+        }
+        let long = try rows()
+        XCTAssertTrue(long.needScrolling, "control: a long list")
+        model.searchText = "Netflix"
+        let short = try rows()
+        XCTAssertFalse(short.needScrolling, "control: a list that fits")
+        XCTAssertEqual(short.width, long.width)
+        XCTAssertLessThan(long.width, 1000, "room for the scroll bar")
+    }
+}
+#endif

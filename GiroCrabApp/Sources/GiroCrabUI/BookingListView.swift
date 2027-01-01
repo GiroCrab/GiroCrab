@@ -48,7 +48,8 @@ struct BookingStreamView: View {
     @Environment(AppModel.self) private var model
     @FocusState private var focused: Bool
     #if os(macOS)
-    @State private var bookingViewportWidth: CGFloat = .infinity
+    /// Width of the list including its scroll bar.
+    @State private var listWidth: CGFloat?
     #endif
     #if os(iOS)
     /// The scope picker uses the short names only where the width is short (iPhone, a narrow iPad window).
@@ -181,19 +182,17 @@ struct BookingStreamView: View {
                     .frame(maxWidth: .infinity)
                     #if os(macOS)
                     .background(BookingScrollerInsets(stream: streamScrollView).accessibilityHidden(true))
-                    .environment(\.compactBookingWidth, bookingViewportWidth - scrollerInset
+                    .environment(\.compactBookingWidth, (listWidth ?? .infinity) - scrollerInset
                                  - (isNewBookings ? 2 * ViewLayout.streamRowInset : 0))
-                    // One value, so the view re-runs only when a scroller comes or goes, not at every
-                    // step of a resize or sidebar animation.
-                    .onGeometryChange(for: CGFloat.self) { proxy in
-                        proxy.bounds(of: .named(StreamDayTracker.space)).map { max(0, $0.width - proxy.size.width) } ?? 0
-                    } action: { scrollerInset = $0 }
+                    .frame(width: scrollerInset > 0 ? listWidth.map { max(0, $0 - scrollerInset) } : nil)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     #endif
                 }
                 .coordinateSpace(name: StreamDayTracker.space)
                 #if os(macOS)
-                .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.width } action: { _, width in
-                    bookingViewportWidth = width
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { listWidth = $0 }
+                .onReceive(NotificationCenter.default.publisher(for: NSScroller.preferredScrollerStyleDidChangeNotification)) { _ in
+                    scrollerInset = Self.scrollerWidth
                 }
                 #endif
                 .onScrollPhaseChange { _, phase in scrollPhase = phase }
@@ -401,9 +400,18 @@ struct BookingStreamView: View {
         .padding(.trailing, scrollerInset)
     }
 
-    /// macOS: width a scroller takes from the scroll area; the pinned header
-    /// (outside the ScrollView) gets the same trailing inset to stay aligned.
-    @State private var scrollerInset: CGFloat = 0
+    /// macOS: room for a scroll bar that takes up width, kept free in the list and in the pinned header above it even
+    /// while the list is too short for one. If the width of the rows followed the bar, the layout could go back and
+    /// forth between both widths forever (#4517).
+    #if os(macOS)
+    @State private var scrollerInset = Self.scrollerWidth
+    private static var scrollerWidth: CGFloat {
+        guard NSScroller.preferredScrollerStyle == .legacy else { return 0 }
+        return NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
+    }
+    #else
+    private let scrollerInset: CGFloat = 0
+    #endif
     #if os(macOS)
     @State private var streamScrollView = StreamScrollView()
     #endif
@@ -425,7 +433,7 @@ struct BookingStreamView: View {
 #if os(macOS)
 /// Insets the native track in both scroller styles. SwiftUI's indicator margins
 /// can leave the track flush against the header with “Scrollleisten anzeigen: Immer”.
-private struct BookingScrollerInsets: NSViewRepresentable {
+struct BookingScrollerInsets: NSViewRepresentable {
     let stream: StreamScrollView
 
     func makeNSView(context: Context) -> Probe {
@@ -2279,7 +2287,7 @@ private struct SelectionScroller: View {
 #if os(macOS)
 /// The booking stream's own scroll view, to tell its scrolling from the sidebar's (`BookingScrollerInsets` finds it).
 @MainActor
-private final class StreamScrollView {
+final class StreamScrollView {
     weak var view: NSScrollView?
 
     /// Whether a tenth of the expanded row (of the viewport, if the row is taller) is in view; false for a row not
