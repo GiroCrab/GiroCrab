@@ -1,5 +1,4 @@
 import SwiftUI
-import Charts
 import GiroCrabCore
 
 extension BalanceChartStyle {
@@ -17,6 +16,8 @@ struct HeaderChartControls<Unit: View>: View {
     /// The types offered here: a folder of only depots and the value histories in Vermögen have no
     /// pie. A stored type that is not offered shows as the line; the setting itself stays for the other views.
     var styles: [BalanceChartStyle] = BalanceChartStyle.allCases
+    /// In a row that starts with something else (`BookingChartRow`) the types stand at its end.
+    var typesLast = false
     @ViewBuilder var unitMenu: Unit
     @AppStorage(BalanceChartStyle.defaultsKey) private var style: BalanceChartStyle = .line
     #if os(iOS)
@@ -38,14 +39,25 @@ struct HeaderChartControls<Unit: View>: View {
     }
 
     var body: some View {
-        ChartControlsRow(wraps: wraps) {
-            types
-        } menus: {
-            if shownStyle == .pie { PieValueModeMenu() }
-            unitMenu
+        Group {
+            if typesLast {
+                HStack(spacing: 12) {
+                    // too narrow for everything: the menus scroll, the types stay
+                    ScrollView(.horizontal, showsIndicators: false) { HStack(spacing: 8) { menus } }
+                        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                    types
+                }
+            } else {
+                ChartControlsRow(wraps: wraps) { types } menus: { menus }
+            }
         }
         .appFont(.caption)
         .foregroundStyle(BandText.secondary)
+    }
+
+    @ViewBuilder private var menus: some View {
+        if shownStyle == .pie { PieValueModeMenu() }
+        unitMenu
     }
 
     @ViewBuilder private var types: some View {
@@ -213,7 +225,7 @@ struct HeaderPieChart: View {
     let slices: [WealthSlice]
     let emptyText: LocalizedStringKey
     var currency: String = "EUR"
-    /// Click on a legend entry (category slices only).
+    /// Click on a slice or a legend entry (category slices only).
     var onSelect: ((String) -> Void)? = nil
     @Environment(\.textScale) private var textScale
     /// Legend shows the share or the amount; the hover card shows both (#889).
@@ -236,20 +248,10 @@ struct HeaderPieChart: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         } else {
             HStack(alignment: .center, spacing: 14) {
-                Chart(slices) { p in
-                    SectorMark(angle: .value("Betrag", p.cents), innerRadius: .ratio(0.55), angularInset: 1)
-                        .cornerRadius(2)
-                        .foregroundStyle(p.color)
-                        .opacity(hovered == nil || hovered == p.id ? 1 : 0.35)
-                }
-                .chartLegend(.hidden)
-                #if os(iOS)
-                // as in `CompositionRing`: animating the sectors can trap inside Swift Charts (#4038)
-                .transaction { $0.animation = nil }
-                #endif
-                .pieHover(parts: slices.map { ($0.id, $0.cents) }, innerRatio: 0.55, hovered: $hovered, spot: $spot)
-                .aspectRatio(1, contentMode: .fit)
-                .accessibilityHidden(true)
+                PieRing(slices: slices.map { .init(id: $0.id, cents: $0.cents, color: $0.color) }, hovered: $hovered, spot: $spot, tap: open)
+                    .aspectRatio(1, contentMode: .fit)
+                    .sensitive(.amounts) // the size of a slice is its share
+                    .accessibilityHidden(true)
                 legend(total: total)
                 Spacer(minLength: 0)
             }
@@ -261,6 +263,15 @@ struct HeaderPieChart: View {
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Anteile")
         }
+    }
+
+    /// Not every slice is a category: "Sonstige" and the bookings of the category itself open nothing.
+    private func opens(_ id: String) -> Bool { onSelect != nil && Int64(id) != nil }
+
+    func open(_ id: String) -> Bool {
+        guard opens(id) else { return false }
+        onSelect?(id)
+        return true
     }
 
     private func legend(total: Int64) -> some View {
@@ -289,6 +300,8 @@ struct HeaderPieChart: View {
                 case .amount: Text(Money.format(s.cents, currency: currency))
                 }
             }
+            // both, as in the card, which VoiceOver cannot open
+            .accessibilityLabel(Text(verbatim: "\(Money.format(s.cents, currency: currency)), \(PieValueMode.shareText(s.cents, of: total))"))
             .sensitive(.amounts)
             .monospacedDigit()
             .foregroundStyle(BandText.secondary)
@@ -297,8 +310,8 @@ struct HeaderPieChart: View {
         .appFont(.caption2)
         .opacity(hovered == nil || hovered == s.id ? 1 : 0.5)
         .sliceHover(id: s.id, hovered: $hovered, spot: $spot)
-        if let onSelect, Int64(s.id) != nil {
-            Button { onSelect(s.id) } label: { row.contentShape(Rectangle()) }
+        if opens(s.id) {
+            Button { _ = open(s.id) } label: { row.contentShape(Rectangle()) }
                 .buttonStyle(.plain)
         } else {
             row
@@ -318,7 +331,7 @@ struct AccountExpensePie: View {
                 income: model.incomeThisMonth,
                 consumption: model.consumptionThisMonth,
                 invested: model.investedThisMonth
-            ), emptyText: "Keine Buchungen im Zeitraum", currency: model.balanceCurrency)
+            ), emptyText: "Keine Buchungen im Zeitraum", currency: model.shownCurrency)
         }
     }
 

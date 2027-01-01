@@ -127,7 +127,7 @@ extension AppModel {
 
     func startBatch() {
         let draft = batchDraft.snapshot
-        startOrder(approving: { _ = batchDraft.rows }) { [self] in
+        startOrder(errorIn: \.transferError, approving: { _ = batchDraft.rows }) { [self] in
             if let gate = bankingGate(forAccount: draft.accountID) {
                 transferError = gate.message
                 return

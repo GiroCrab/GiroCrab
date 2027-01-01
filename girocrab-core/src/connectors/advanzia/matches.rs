@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::booking_category::{Assignment, Stamp, Stored, write_category};
 use crate::error::{CoreError, CoreResult};
 use crate::vault::Vault;
 
@@ -54,11 +55,10 @@ pub(crate) fn add_category_provenance(conn: &Connection) -> CoreResult<()> {
         .collect::<Result<Vec<_>, _>>()?;
     for (posting, uuid) in pairs {
         if let Some(category) = live_category_id(conn, Some(&uuid))? {
-            conn.execute(
-                "UPDATE transactions SET category_ms=-1
-                 WHERE id=?1 AND category_id=?2 AND category_source='manual' AND category_ms=0",
-                params![posting, category],
-            )?;
+            let stored = Stored::read(conn, posting)?;
+            if (stored.assignment, stored.ms) == (Assignment::Manual(category), 0) {
+                write_category(conn, posting, stored.assignment, COPIED)?;
+            }
         }
     }
     Ok(())
@@ -203,21 +203,21 @@ fn live_category_id(conn: &Connection, uuid: Option<&str>) -> CoreResult<Option<
         .optional()?)
 }
 
+/// Marks a category the posting has from its hold.
+const COPIED: Stamp = Stamp::Exactly(-1);
+
 fn restore_category(conn: &Connection, hold: i64, category: i64, stamp: i64) -> CoreResult<()> {
-    conn.execute(
-        "UPDATE transactions SET category_id=?2, category_source='manual', rule_id=NULL
-         WHERE id=?1 AND category_id IS NULL AND category_ms=?3",
-        params![hold, category, stamp],
-    )?;
+    let stored = Stored::read(conn, hold)?;
+    if (stored.assignment, stored.ms) == (Assignment::None, stamp) {
+        write_category(conn, hold, Assignment::Manual(category), Stamp::Keep)?;
+    }
     Ok(())
 }
 
 fn clear_copied_category(conn: &Connection, posting: i64) -> CoreResult<()> {
-    conn.execute(
-        "UPDATE transactions SET category_id=NULL, category_source='none', rule_id=NULL, category_ms=0
-         WHERE id=?1 AND category_ms=-1",
-        [posting],
-    )?;
+    if Stored::read(conn, posting)?.ms == -1 {
+        write_category(conn, posting, Assignment::None, Stamp::Exactly(0))?;
+    }
     Ok(())
 }
 
@@ -282,21 +282,20 @@ fn reconcile(conn: &Connection, mut pair: Pair, collision: bool) -> CoreResult<(
         pair.category_ms,
     ) {
         if may_write {
-            conn.execute(
-                "UPDATE transactions SET category_id=?2, category_source='manual', rule_id=NULL, category_ms=-1
-                 WHERE id=?1 AND (category_id IS NOT ?2 OR category_source<>'manual' OR category_ms<>-1)",
-                params![pair.posting, category],
-            )?;
+            write_category(conn, pair.posting, Assignment::Manual(category), COPIED)?;
         }
         if may_write || Some(stamp) == pair.initial_category_ms {
             // Clear only the consumed revision, including a rule applied before
             // the link arrived. The original transfer remains consumed after a target edit.
-            conn.execute(
-                "UPDATE transactions SET category_id=NULL, category_source='none', rule_id=NULL
-                 WHERE id=?1 AND category_ms=?2 AND category_id IS NOT NULL
-                   AND (category_source='rule' OR (category_source='manual' AND category_id=?3))",
-                params![pair.hold, stamp, category],
-            )?;
+            let hold = Stored::read(conn, pair.hold)?;
+            let consumed = match hold.assignment {
+                Assignment::None => false,
+                Assignment::Rule { .. } => true,
+                Assignment::Manual(c) => c == category,
+            };
+            if consumed && hold.ms == stamp {
+                write_category(conn, pair.hold, Assignment::None, Stamp::Keep)?;
+            }
         } else {
             // A peer may already have consumed this later revision. Keep (or
             // restore) it on the hold if a direct target edit prevents the copy.

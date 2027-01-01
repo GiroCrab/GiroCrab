@@ -19,16 +19,25 @@ enum DistributionChart {
     /// Room the scale on the right takes from the bars.
     static func plotWidth(_ width: CGFloat, textScale: CGFloat) -> CGFloat { max(0, width - 50 * textScale) }
 
-    /// Scale on the right with dashed guide lines.
+    /// Scale on the right with dashed guide lines. `textScale`: the Mac's text size; Charts does not know it when it measures
+    /// the room for the amounts.
     @AxisContentBuilder
-    static func axis(_ currency: String) -> some AxisContent {
-        AxisMarks(position: .trailing, values: .automatic(desiredCount: 4)) { v in
-            AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [2, 3])).foregroundStyle(Theme.tertiary.opacity(0.45))
-            AxisValueLabel {
-                if let d = v.as(Double.self) {
-                    Text(d, format: .currency(code: currency).precision(.fractionLength(0)))
-                        .sensitive(.amounts).appFont(.caption2, monospacedDigit: true).foregroundStyle(Theme.tertiary).fixedSize()
-                }
+    static func axis(_ currency: String, values: [Double]? = nil, textScale: CGFloat? = nil) -> some AxisContent {
+        if let values {
+            AxisMarks(position: .trailing, values: values) { axisMark($0, currency, textScale) }
+        } else {
+            AxisMarks(position: .trailing, values: .automatic(desiredCount: 4)) { axisMark($0, currency, textScale) }
+        }
+    }
+
+    @AxisMarkBuilder
+    private static func axisMark(_ v: AxisValue, _ currency: String, _ textScale: CGFloat?) -> some AxisMark {
+        AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [2, 3])).foregroundStyle(Theme.tertiary.opacity(0.45))
+        AxisValueLabel {
+            if let d = v.as(Double.self) {
+                Text(d, format: .currency(code: currency).precision(.fractionLength(0)))
+                    .sensitive(.amounts).appFont(.caption2, monospacedDigit: true).foregroundStyle(Theme.tertiary).fixedSize()
+                    .transformEnvironment(\.textScale) { $0 = textScale ?? $0 }
             }
         }
     }
@@ -69,7 +78,10 @@ struct DistributionHint: Equatable {
 struct DistributionHintLines: View {
     let hint: DistributionHint
     /// In the card at the pointer the labels keep their full width; the grid alone measures their column too narrow.
+    /// A long name wraps, so that the amount beside it stays on an iPhone's screen.
     var card = false
+    @Environment(\.textScale) private var textScale
+    private static let longestLabel: CGFloat = 180
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -79,7 +91,11 @@ struct DistributionHintLines: View {
                     GridRow {
                         HStack(spacing: 5) {
                             if let color = line.color { Circle().fill(color).frame(width: 7, height: 7) }
-                            Text(line.label).sensitive(line.kind).lineLimit(1).fixedSize(horizontal: card, vertical: false)
+                            if card {
+                                WidthLimit(width: Self.longestLabel * textScale) { Text(line.label).lineLimit(3) }.sensitive(line.kind)
+                            } else {
+                                Text(line.label).sensitive(line.kind).lineLimit(1)
+                            }
                         }
                         Text(line.value).sensitive(.amounts).monospacedDigit().fixedSize().gridColumnAlignment(.trailing)
                     }
@@ -97,10 +113,9 @@ struct DistributionHintCard: View {
 
     var body: some View {
         DistributionHintLines(hint: hint, card: true)
-            .padding(.horizontal, 8).padding(.vertical, 6)
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.border, lineWidth: 1))
-            .shadow(color: .black.opacity(0.12), radius: 5, y: 2)
+            // larger text would not fit on the screen
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            .hoverCard()
     }
 }
 

@@ -17,29 +17,37 @@ enum SidebarInput {
 }
 
 #if os(macOS)
-/// Handles sidebar double-clicks and select-all without changing row gestures.
+/// Handles sidebar double-clicks, clicks AppKit does not report and select-all without changing row gestures.
 private struct SidebarInputMonitor: NSViewRepresentable {
     let chevronIndent: () -> CGFloat?
     let onDoubleClick: (Bool) -> Void
+    /// Mouse down on the only selected row of the table; what it returns runs once it was a single click.
+    let onOnlySelectedRow: (SidebarItem) -> (() -> Void)?
     let onSelectAll: () -> Bool
 
     final class Coordinator {
         var chevronIndent: () -> CGFloat?
         var onDoubleClick: (Bool) -> Void
+        var onOnlySelectedRow: (SidebarItem) -> (() -> Void)?
         var onSelectAll: () -> Bool
         weak var hostView: NSView?
         private var monitor: Any?
+        private var pendingClick: DispatchWorkItem?
+        /// The click of the latest mouse down, as long as its mouse up may still show that the table did not take it.
+        private var latestClick: DispatchWorkItem?
 
         init(chevronIndent: @escaping () -> CGFloat?, onDoubleClick: @escaping (Bool) -> Void,
+             onOnlySelectedRow: @escaping (SidebarItem) -> (() -> Void)?,
              onSelectAll: @escaping () -> Bool) {
             self.chevronIndent = chevronIndent
             self.onDoubleClick = onDoubleClick
+            self.onOnlySelectedRow = onOnlySelectedRow
             self.onSelectAll = onSelectAll
         }
 
         func install() {
             guard monitor == nil else { return }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .keyDown]) { [weak self] event in
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp, .keyDown]) { [weak self] event in
                 guard let self else { return event }
                 if event.type == .keyDown {
                     guard event.charactersIgnoringModifiers?.lowercased() == "a",
@@ -50,6 +58,11 @@ private struct SidebarInputMonitor: NSViewRepresentable {
                           self.onSelectAll() else { return event }
                     return nil
                 }
+                if event.type == .leftMouseUp {
+                    self.latestClick?.cancel()
+                    return event
+                }
+                self.latestClick = nil
                 self.handle(event)
                 return event
             }
@@ -63,7 +76,9 @@ private struct SidebarInputMonitor: NSViewRepresentable {
         deinit { remove() }
 
         private func handle(_ event: NSEvent) {
-            guard event.clickCount == 2,
+            // a double-click takes back its own first click, not an earlier click on another row
+            if event.clickCount > 1 { pendingClick?.cancel() } else { pendingClick = nil }
+            guard event.clickCount <= 2,
                   let host = hostView,
                   let window = host.window,
                   event.window === window,
@@ -75,6 +90,7 @@ private struct SidebarInputMonitor: NSViewRepresentable {
             let tablePt = table.convert(event.locationInWindow, from: nil)
             let row = table.row(at: tablePt)
             guard row >= 0, table.isRowSelected(row) else { return }
+            guard event.clickCount == 2 else { return handleClick(event, in: table, row: row) }
             guard let indent = chevronIndent() else { return }
             // Leave double-clicks on the disclosure chevron itself to the chevron button.
             if let rowView = table.rowView(atRow: row, makeIfNecessary: false),
@@ -90,6 +106,31 @@ private struct SidebarInputMonitor: NSViewRepresentable {
             }
         }
 
+        /// A click that leaves the table's selection as it is never reaches the List's binding. When the
+        /// table takes a click, it tracks the mouse and swallows the mouse up; the default mode runs again once
+        /// the click or drag is over. A click that only activates the app is not tracked: its mouse up arrives
+        /// here, and it selects nothing, as on any other row. Then wait for a second click, as AppKit does before
+        /// it reduces several selected rows to one.
+        private func handleClick(_ event: NSEvent, in table: NSTableView, row: Int) {
+            guard event.modifierFlags.isDisjoint(with: [.command, .shift, .option, .control]),
+                  table.numberOfSelectedRows == 1,
+                  let rowView = table.rowView(atRow: row, makeIfNecessary: false),
+                  let item = SidebarHighlightOverride.item(in: rowView),
+                  let completeClick = onOnlySelectedRow(item) else { return }
+            let drags = NSPasteboard(name: .drag).changeCount
+            let click = DispatchWorkItem { [weak self] in
+                // the model outlives a window closed meanwhile
+                if self?.hostView?.window?.isVisible == true { completeClick() }
+            }
+            latestClick = click
+            RunLoop.main.perform(inModes: [.default]) { [weak self] in
+                guard let self, !click.isCancelled, NSEvent.pressedMouseButtons & 1 == 0,
+                      NSPasteboard(name: .drag).changeCount == drags else { return }
+                self.pendingClick = click
+                DispatchQueue.main.asyncAfter(deadline: .now() + NSEvent.doubleClickInterval, execute: click)
+            }
+        }
+
         private func enclosingTableView(from host: NSView, windowPoint: NSPoint) -> NSTableView? {
             var v = host.window?.contentView?.hitTest(windowPoint)
             while let cur = v {
@@ -102,7 +143,8 @@ private struct SidebarInputMonitor: NSViewRepresentable {
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(chevronIndent: chevronIndent, onDoubleClick: onDoubleClick, onSelectAll: onSelectAll)
+        Coordinator(chevronIndent: chevronIndent, onDoubleClick: onDoubleClick,
+                    onOnlySelectedRow: onOnlySelectedRow, onSelectAll: onSelectAll)
     }
 
     func makeNSView(context: Context) -> NSView {
@@ -116,6 +158,7 @@ private struct SidebarInputMonitor: NSViewRepresentable {
         context.coordinator.hostView = nsView
         context.coordinator.chevronIndent = chevronIndent
         context.coordinator.onDoubleClick = onDoubleClick
+        context.coordinator.onOnlySelectedRow = onOnlySelectedRow
         context.coordinator.onSelectAll = onSelectAll
     }
 
@@ -422,7 +465,10 @@ struct SidebarView: View {
                         .buttonStyle(.borderless)
                 } else {
                     Image(systemName: "lock.fill")
-                    Text("Verschlüsselt · \(model.lastSyncText)")
+                    // redrawn every minute: the text ages without any change in the model (#4295)
+                    TimelineView(.everyMinute) { _ in
+                        Text("Verschlüsselt · \(model.lastSyncText)")
+                    }
                 }
                 Spacer(minLength: 0)
                 #if os(macOS)
@@ -515,7 +561,7 @@ struct SidebarView: View {
             // Plain rows instead of List sections: macOS would otherwise
             // restore its own saved collapse state for sidebar sections.
             SectionHeader(
-                name: group.name, sfSymbol: group.sfSymbol, balanceCents: UsedCreditDisplay.adjust(group.balanceCents, accounts: group.accounts.filter(\.inTotal), enabled: usedCreditIDs),
+                name: group.name, sfSymbol: group.sfSymbol, balances: AppModel.displaySectionBalances(group.accounts, enabled: usedCreditIDs),
                 item: .group(group.id),
                 isLoanGroup: !group.accounts.isEmpty && group.accounts.allSatisfy { $0.kind == .loan },
                 isOrderSection: !group.accounts.isEmpty && group.accounts.allSatisfy { $0.kind == .order },
@@ -553,7 +599,7 @@ struct SidebarView: View {
                     }
                 }
                 SectionHeader(
-                    name: group.name, sfSymbol: group.sfSymbol, balanceCents: UsedCreditDisplay.adjust(group.balanceCents, accounts: group.accounts.filter(\.inTotal), enabled: usedCreditIDs),
+                    name: group.name, sfSymbol: group.sfSymbol, balances: AppModel.displaySectionBalances(group.accounts, enabled: usedCreditIDs),
                     item: .bank(group.id),
                     isLoanGroup: !group.accounts.isEmpty && group.accounts.allSatisfy { $0.kind == .loan },
                     isOrderSection: !group.accounts.isEmpty && group.accounts.allSatisfy { $0.kind == .order },
@@ -960,7 +1006,11 @@ private struct SidebarBadge: ViewModifier {
 /// Keep List's selection, keyboard navigation and accessibility. Only suppress the
 /// system highlight that AppKit paints above the row background, in this table alone.
 struct SidebarHighlightOverride: NSViewRepresentable {
+    var item: SidebarItem?
+
     final class Probe: NSView {
+        var item: SidebarItem?
+
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
         override func viewDidMoveToWindow() {
@@ -976,7 +1026,15 @@ struct SidebarHighlightOverride: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> Probe { Probe() }
-    func updateNSView(_ view: Probe, context: Context) { view.apply() }
+    func updateNSView(_ view: Probe, context: Context) {
+        view.item = item
+        view.apply()
+    }
+
+    /// The item a selected row shows, from the row itself: row numbers shift while the outline changes.
+    static func item(in view: NSView) -> SidebarItem? {
+        (view as? Probe)?.item ?? view.subviews.lazy.compactMap { item(in: $0) }.first
+    }
 }
 
 private struct SidebarRowFill: View {
@@ -1008,7 +1066,7 @@ private struct SidebarItemStyle: ViewModifier {
             .foregroundStyle(SidebarInk.primary)
             .environment(\.selectedSidebarPalette, selected ? palette : nil)
             .background {
-                if selected { SidebarHighlightOverride().allowsHitTesting(false).accessibilityHidden(true) }
+                if selected { SidebarHighlightOverride(item: item).allowsHitTesting(false).accessibilityHidden(true) }
             }
             .listRowBackground(selected ? SidebarRowFill(palette: palette) : nil)
     }
@@ -1049,8 +1107,9 @@ private struct SidebarSelectionList<Content: View>: View {
         let groupWidths = model.userGroups.flatMap { group in
             model.displayUserGroupBalances(group, enabled: usedCreditIDs).map { amountWidth($0.cents, currency: $0.currency) }
         }
-        let sectionWidths = model.groups.map { amountWidth(UsedCreditDisplay.adjust($0.balanceCents, accounts: $0.accounts.filter(\.inTotal), enabled: usedCreditIDs)) }
-            + model.bankGroups.map { amountWidth(UsedCreditDisplay.adjust($0.balanceCents, accounts: $0.accounts.filter(\.inTotal), enabled: usedCreditIDs)) }
+        let sectionWidths = (model.groups.map(\.accounts) + model.bankGroups.map(\.accounts)).flatMap { accounts in
+            AppModel.displaySectionBalances(accounts, enabled: usedCreditIDs).map { amountWidth($0.cents, currency: $0.currency) }
+        }
         func categoryWidth(_ nodes: [CategoryNode]) -> CGFloat {
             nodes.reduce(0) { widest, node in
                 max(widest, amountWidth(node.category.totalCents, currency: model.categorySumCurrency),
@@ -1077,11 +1136,14 @@ private struct SidebarSelectionList<Content: View>: View {
 
     var body: some View {
         #if os(macOS)
-        // a set, so ⌘ and ⇧ click pick several accounts (#3884)
+        // a set, so ⌘ and ⇧ click pick several accounts (#3884) or several categories
         let list = List(selection: Binding(
             get: { Set(model.sidebarSelection?.rows ?? []) },
             set: { rows in
-                guard let item = SidebarItem.combining(rows, previous: model.sidebarSelection) else { return }
+                let selected = model.sidebarSelection
+                guard let item = SidebarItem.combining(
+                    rows, previous: selected, hidden: Set((selected?.categoryIDs ?? []).filter { !model.isShownInSidebar(category: $0) }.map(SidebarItem.category)),
+                    extends: !ClickModifiers.ofCurrentEvent.isDisjoint(with: [.command, .shift])) else { return }
                 model.selectFromSidebar(item)
             })) {
             // The first row starts at the height of the middle column's heading (#1544), e.g. „Belege & Postbox“:
@@ -1104,6 +1166,7 @@ private struct SidebarSelectionList<Content: View>: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { sidebarWidth = $0 }
         .focused($focused)
         .onChange(of: focused) { _, focused in model.sidebarHasKeyboardFocus = focused }
+        .onAppear { ClickModifiers.install() }
         // locked: the state goes with the view, without a change
         .onDisappear { model.sidebarHasKeyboardFocus = false }
         // One flat list style for both densities: no inset panel exposing a differently
@@ -1116,6 +1179,11 @@ private struct SidebarSelectionList<Content: View>: View {
                     withAnimation(Motion.animation(.easeInOut(duration: 0.15))) {
                         model.toggleSelectedSidebarNode(recursive: recursive)
                     }
+                },
+                // the other picked accounts are out of sight (folded group, search, archived): the table sees no change
+                onOnlySelectedRow: { item in
+                    guard let before = model.sidebarSelection, before != item, before.rows.contains(item) else { return nil }
+                    return { if model.sidebarSelection == before { model.selectFromSidebar(item) } }
                 },
                 onSelectAll: {
                     guard model.sidebarHasKeyboardFocus, MainColumn(model.sidebarSelection) == .bookings else { return false }
@@ -1276,7 +1344,7 @@ struct SectionHeader: View {
     @AppStorage(SidebarDensity.defaultsKey) private var density: SidebarDensity = .defaultValue
     let name: String
     let sfSymbol: String
-    let balanceCents: Int64
+    let balances: [CurrencyAmount]
     /// The header's own sidebar item. Its selection flag (`sidebarRowSelection(for:)`) is read
     /// here, so a selection change re-runs only the old and the new header, not
     /// `SidebarView.body` (the whole outline).
@@ -1294,7 +1362,7 @@ struct SectionHeader: View {
 
     private var selected: Bool { model.sidebarRowSelection(for: item).isSelected }
 
-    private var sumColor: AnyShapeStyle {
+    private func sumColor(_ balanceCents: Int64) -> AnyShapeStyle {
         if balanceCents >= 0 || isOrderSection { return AnyShapeStyle(Theme.secondary) }
         if isLoanGroup { return AnyShapeStyle(Theme.loan) }
         return AnyShapeStyle(Theme.negative)
@@ -1302,7 +1370,7 @@ struct SectionHeader: View {
 
     /// An order section's sum is evidence (order sum after credits): shown
     /// positive, without a minus that would read like debt (#337).
-    private var displayCents: Int64 { isOrderSection ? abs(balanceCents) : balanceCents }
+    private func displayCents(_ balanceCents: Int64) -> Int64 { isOrderSection ? abs(balanceCents) : balanceCents }
 
     var body: some View {
         HStack(alignment: .sidebarTreeTitle, spacing: DisclosureChevron.gap) {
@@ -1354,12 +1422,17 @@ struct SectionHeader: View {
             .foregroundStyle(SidebarInk.primary)
     }
 
+    /// One amount per currency, stacked as in `UserGroupHeader`.
     private var groupAmount: some View {
-        Text(Money.format(displayCents))
-            .sensitive(.amounts)
-            .appFont(.footnote, weight: .semibold, monospacedDigit: true)
-            .fixedSize()
-            .foregroundStyle(selected ? AnyShapeStyle(SidebarInk.primary) : sumColor)
+        VStack(alignment: .trailing, spacing: 1) {
+            ForEach(balances, id: \.currency) { balance in
+                Text(Money.format(displayCents(balance.cents), currency: balance.currency))
+                    .sensitive(.amounts)
+                    .appFont(.footnote, weight: .semibold, monospacedDigit: true)
+                    .fixedSize()
+                    .foregroundStyle(selected ? AnyShapeStyle(SidebarInk.primary) : sumColor(balance.cents))
+            }
+        }
     }
 
 }

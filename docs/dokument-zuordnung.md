@@ -8,8 +8,10 @@ der Geldbuchung auf dem Verrechnungskonto erscheinen.
   gehören ans Depot. Kontoauszüge und Zinsbelege gehören ans Verrechnungskonto. Eine mitgelieferte
   Buchungskennung verknüpft den Beleg auch über diese beiden Konten hinweg.
 - comdirect verwendet Titel, IBAN oder Kontonummer aus dem PDF. REST und FinTS mit PostBox
-  verwenden dafür dieselbe Zuordnung. Ohne eindeutigen Hinweis dient das einzige Girokonto
-  als Ablage. Bei mehreren Girokonten bleibt das Ablagekonto offen.
+  verwenden dafür dieselbe Zuordnung. Hat der Zugang ein Depot, geht ein Wertpapierdokument nur
+  an das Depot, dessen Nummer im PDF steht. Hat er keins, gilt wie bei anderen Dokumenten das
+  eine Konto, dessen IBAN oder Kontonummer im PDF steht. Ohne eindeutigen Treffer bleibt das
+  Dokument ohne Konto (#4112).
 - FNZ und Quirion verwenden die gemeinsamen Titelregeln für Dokumenttypen. Ihre Ablage
   folgt weiterhin dem Bankabruf.
 

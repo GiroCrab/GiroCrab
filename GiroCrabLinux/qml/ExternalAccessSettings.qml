@@ -238,7 +238,7 @@ ScrollView {
                     onToggled: pane.setField(modelData.key, checked)
                 }
             }
-            Note { text: qsTr("Beträge, Daten, Kategorien und Salden werden immer geteilt. Ohne IBANs und Kontonummern werden auch lange Ziffernfolgen in Texten unkenntlich gemacht. Die Suche steht nur zur Verfügung, wenn alle vier Felder geteilt sind.") }
+            Note { text: qsTr("Beträge, Daten, Kategorien und Salden werden immer geteilt. Ohne IBANs und Kontonummern werden auch lange Ziffernfolgen in Texten unkenntlich gemacht. Die Suche findet nur, was geteilt ist.") }
         }
 
         // editsSection
@@ -263,7 +263,7 @@ ScrollView {
                 checked: !!pane.scope && pane.scope.allow_rule_edits
                 onToggled: pane.setField("allow_rule_edits", checked)
             }
-            Note { text: qsTr("Programme können dann neue Regeln anlegen, die nur für geteilte Konten gelten und nur geteilte Felder durchsuchen. Dafür müssen auch IBANs und Kontonummern geteilt sein, weil eine Regel die vollständigen Texte durchsucht. Neue Regeln kommen nach Ihren eigenen und können sofort Buchungen ohne Kategorie zuordnen. Bestehende Regeln und gesetzte Kategorien bleiben unverändert.") }
+            Note { text: qsTr("Programme können neue Regeln für geteilte Konten anlegen. Solange IBANs und Kontonummern nicht geteilt sind, gehen aus Sicherheitsgründen nur Stichwörter ohne Ziffern.\n\nNeue Regeln stehen in der Liste unter den vorhandenen. Passen mehrere Regeln, bestimmt die obere die Kategorie, Ihre bisherigen haben also Vorrang. Tags fügt jede passende Regel hinzu. Neue Regeln können sofort Buchungen ohne Kategorie zuordnen. Bestehende Regeln und gesetzte Kategorien bleiben unverändert.") }
         }
 
         // tokenSection

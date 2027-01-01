@@ -378,7 +378,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
                                 if let gain { Text(gain).foregroundStyle(PositionInk.gain(p.gain?.cents ?? 0)) }
                                 Text(share).foregroundStyle(PositionInk.secondary)
                             }
-                            .sensitive()
+                            .sensitive(.amounts)
                         }
                         .appFont(.caption, monospacedDigit: true)
                     }

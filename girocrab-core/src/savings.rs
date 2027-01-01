@@ -11,7 +11,7 @@
 //! from the account key and the credit date, so two devices that compute the
 //! same credit create the same booking and the vault merge keeps one.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use jiff::civil::Date;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -373,14 +373,14 @@ fn simulate(ledger: &Ledger, setup: &SavingsSetup, account_key: &str, upto: Date
     }
 }
 
-/// Stores one due credit as an ordinary manual booking of the account.
+/// Stores one due credit as an ordinary manual booking of the account; its id.
 fn insert_credit(
     conn: &Connection,
     account_id: i64,
     date: Date,
     amount_cents: i64,
     key: &str,
-) -> CoreResult<()> {
+) -> CoreResult<i64> {
     let setup = crate::offline::ManualBookingSetup {
         booking_date: iso(date),
         amount_cents,
@@ -389,8 +389,7 @@ fn insert_credit(
         category_id: None,
         note: String::new(),
     };
-    crate::offline::insert_booking(conn, account_id, &setup, Some(key))?;
-    Ok(())
+    crate::offline::insert_booking(conn, account_id, &setup, Some(key))
 }
 
 fn status_in(conn: &Connection, account_id: i64) -> CoreResult<SavingsStatus> {
@@ -411,16 +410,18 @@ fn status_in(conn: &Connection, account_id: i64) -> CoreResult<SavingsStatus> {
     })
 }
 
-/// Books all credits whose period has ended. Returns the number of new bookings.
-fn post_due_in(conn: &Connection, account_id: i64) -> CoreResult<u32> {
+/// Books all credits whose period has ended. Returns the ids of the new bookings.
+fn post_due_in(conn: &Connection, account_id: i64) -> CoreResult<Vec<i64>> {
     let setup = require_setup(conn, account_id)?;
     let key = crate::sync_merge::account_key(conn, account_id)?;
     let ledger = load_ledger(conn, account_id)?;
     let sim = simulate(&ledger, &setup, &key, today());
-    for (date, amount) in &sim.due {
-        insert_credit(conn, account_id, *date, *amount, &credit_id(&key, *date))?;
-    }
-    Ok(sim.due.len() as u32)
+    sim.due
+        .iter()
+        .map(|(date, amount)| {
+            insert_credit(conn, account_id, *date, *amount, &credit_id(&key, *date))
+        })
+        .collect()
 }
 
 fn validate(setup: &SavingsSetup) -> CoreResult<SavingsSetup> {
@@ -513,22 +514,22 @@ fn next_revision(conn: &Connection, account_id: i64) -> CoreResult<i64> {
 /// Posts all due credits of these accounts inside the caller's transaction,
 /// recomputes their balances and runs the rules over the new credits.
 fn post_due_many(conn: &Connection, ids: &[i64]) -> CoreResult<u32> {
-    let mut booked = 0u32;
+    let mut booked = HashSet::new();
     for &id in ids {
-        let n = post_due_in(conn, id)?;
-        if n > 0 {
+        let credits = post_due_in(conn, id)?;
+        if !credits.is_empty() {
             // `recompute`: an account whose opening balance was cleared still
             // gets the credits in its balance (sum of all bookings).
             crate::opening_balance::recompute(conn, id)?;
-            booked += n;
+            booked.extend(credits);
         }
     }
-    if booked > 0 {
+    if !booked.is_empty() {
         // rules may categorise the new "Zinsgutschrift" bookings, in the same
         // transaction as the credits
-        Vault::apply_rules_inner(conn, true)?;
+        Vault::apply_rules_to_new(conn, &booked)?;
     }
-    Ok(booked)
+    Ok(booked.len() as u32)
 }
 
 #[uniffi::export]
@@ -668,6 +669,8 @@ struct MergeCredit {
     key: String,
     date: Date,
     amount_cents: i64,
+    /// corrected by the user (`amount_ms`)
+    corrected: bool,
     live: bool,
 }
 
@@ -709,15 +712,22 @@ fn load_merge_sides(
         }
     }
     let mut st = conn.prepare(&format!(
-        "SELECT account_id, external_id, booking_date, amount_cents, deleted_ms IS NULL
+        "SELECT account_id, external_id, booking_date, amount_cents, amount_ms > 0, deleted_ms IS NULL
            FROM {schema}.transactions WHERE external_id LIKE 'savings-interest-%'"
     ))?;
-    let rows: Vec<(i64, String, String, i64, bool)> = st
+    let rows: Vec<(i64, String, String, i64, bool, bool)> = st
         .query_map([], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
         })?
         .collect::<Result<_, _>>()?;
-    for (oid, key, date, amount_cents, live) in rows {
+    for (oid, key, date, amount_cents, corrected, live) in rows {
         let Some(id) = map_id(oid) else { continue };
         let Some(date) = parse_iso(&date) else {
             continue;
@@ -726,6 +736,7 @@ fn load_merge_sides(
             key,
             date,
             amount_cents,
+            corrected,
             live,
         });
     }
@@ -813,11 +824,12 @@ fn resolve_merged_credits(conn: &Connection, sides: &MergeSides) -> CoreResult<(
         };
         // One row per account and day: differing amounts converge on the
         // winning schedule's amount, or on the larger one without a winner.
+        // For one the user corrected, the booking merge has already decided.
         for l in local.credits.iter().filter(|c| c.live) {
             let Some(o) = other.credits.iter().find(|c| c.live && c.key == l.key) else {
                 continue;
             };
-            if l.amount_cents == o.amount_cents {
+            if l.amount_cents == o.amount_cents || l.corrected || o.corrected {
                 continue;
             }
             let amount = match winner_loser {
@@ -828,12 +840,19 @@ fn resolve_merged_credits(conn: &Connection, sides: &MergeSides) -> CoreResult<(
                     .map_or(l.amount_cents.max(o.amount_cents), |w| w.amount_cents),
                 None => l.amount_cents.max(o.amount_cents),
             };
-            conn.execute(
-                "UPDATE transactions SET amount_cents = ?3
-                  WHERE account_id = ?1 AND external_id = ?2 AND deleted_ms IS NULL
-                    AND amount_cents <> ?3",
-                params![acc, l.key, amount],
-            )?;
+            let changed: Option<i64> = conn
+                .query_row(
+                    "UPDATE transactions SET amount_cents = ?3
+                      WHERE account_id = ?1 AND external_id = ?2 AND deleted_ms IS NULL
+                        AND amount_cents <> ?3
+                      RETURNING id",
+                    params![acc, l.key, amount],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(id) = changed {
+                crate::planning::drop_unfit_parts(conn, id)?;
+            }
         }
         if let Some((winner, loser)) = winner_loser {
             let winner_live: Vec<(Date, Date)> = winner
@@ -850,12 +869,16 @@ fn resolve_merged_credits(conn: &Connection, sides: &MergeSides) -> CoreResult<(
                 if winner_live
                     .iter()
                     .any(|&(start, end)| periods_overlap(period, (start, end)))
+                    && let Some(id) = conn
+                        .query_row(
+                            "SELECT id FROM transactions
+                              WHERE account_id = ?1 AND external_id = ?2 AND deleted_ms IS NULL",
+                            params![acc, c.key],
+                            |r| r.get::<_, i64>(0),
+                        )
+                        .optional()?
                 {
-                    conn.execute(
-                        "UPDATE transactions SET deleted_ms = ?3
-                          WHERE account_id = ?1 AND external_id = ?2 AND deleted_ms IS NULL",
-                        params![acc, c.key, crate::dates::now_ms()],
-                    )?;
+                    crate::sync_merge::soft_delete_booking(conn, id)?;
                 }
             }
         }

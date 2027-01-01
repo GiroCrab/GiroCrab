@@ -1,0 +1,130 @@
+{
+  "connector": "fints",
+  "description": "Standardfall aus dem Katalog in #3042, frei erfundene Daten: Umbuchung zwischen zwei eigenen Konten, deren Eingang einen Tag später kommt und keine Gegen-IBAN nennt. Der Abgang nennt die IBAN des eigenen Sparkontos und zählt schon nach dem ersten Abruf als Umbuchung. Nach dem zweiten Abruf zählt auch der Eingang als Umbuchung, nicht als Einnahme. Gegenprobe: Eine Kartenzahlung und das Geld einer anderen Person haben ebenfalls den gleichen Betrag, passende Tage und keine Gegen-IBAN. Weil auch der Text keinen Hinweis gibt, bleiben sie Ausgabe und Einnahme. Den Übertrag mit IBAN auf beiden Seiten zeigt comdirect/fints-umbuchung-giro-verrechnungskonto.",
+  "fetches": [
+    {
+      "accounts": [
+        {
+          "external_ref": "giro",
+          "name": "Girokonto",
+          "owner": "Alex Beispiel",
+          "iban": "DE90999999990000004711",
+          "account_number": "4711",
+          "currency": "EUR",
+          "kind": "checking",
+          "balance_cents": 138000,
+          "balance_date": "2026-03-10"
+        },
+        {
+          "external_ref": "sparen",
+          "name": "Sparkonto",
+          "owner": "Alex Beispiel",
+          "iban": "DE63999999990000004712",
+          "account_number": "4712",
+          "currency": "EUR",
+          "kind": "savings",
+          "balance_cents": 200000,
+          "balance_date": "2026-03-10"
+        }
+      ],
+      "transactions": [
+        {
+          "account_ref": "giro",
+          "external_id": "camt:giro-1",
+          "booking_date": "2026-03-10",
+          "value_date": "2026-03-10",
+          "amount_cents": -50000,
+          "currency": "EUR",
+          "counterparty": "Alex Beispiel",
+          "counterparty_iban": "DE63999999990000004712",
+          "purpose": "Rücklage Urlaub",
+          "booking_text": "Überweisung"
+        },
+        {
+          "account_ref": "giro",
+          "external_id": "camt:giro-2",
+          "booking_date": "2026-03-10",
+          "value_date": "2026-03-10",
+          "amount_cents": -12000,
+          "currency": "EUR",
+          "counterparty": "Fahrradwerkstatt Beispiel",
+          "purpose": "Kartenzahlung 10.03.",
+          "booking_text": "Kartenzahlung"
+        }
+      ]
+    },
+    {
+      "accounts": [
+        {
+          "external_ref": "giro",
+          "name": "Girokonto",
+          "owner": "Alex Beispiel",
+          "iban": "DE90999999990000004711",
+          "account_number": "4711",
+          "currency": "EUR",
+          "kind": "checking",
+          "balance_cents": 138000,
+          "balance_date": "2026-03-11"
+        },
+        {
+          "external_ref": "sparen",
+          "name": "Sparkonto",
+          "owner": "Alex Beispiel",
+          "iban": "DE63999999990000004712",
+          "account_number": "4712",
+          "currency": "EUR",
+          "kind": "savings",
+          "balance_cents": 262000,
+          "balance_date": "2026-03-11"
+        }
+      ],
+      "transactions": [
+        {
+          "account_ref": "giro",
+          "external_id": "camt:giro-1",
+          "booking_date": "2026-03-10",
+          "value_date": "2026-03-10",
+          "amount_cents": -50000,
+          "currency": "EUR",
+          "counterparty": "Alex Beispiel",
+          "counterparty_iban": "DE63999999990000004712",
+          "purpose": "Rücklage Urlaub",
+          "booking_text": "Überweisung"
+        },
+        {
+          "account_ref": "giro",
+          "external_id": "camt:giro-2",
+          "booking_date": "2026-03-10",
+          "value_date": "2026-03-10",
+          "amount_cents": -12000,
+          "currency": "EUR",
+          "counterparty": "Fahrradwerkstatt Beispiel",
+          "purpose": "Kartenzahlung 10.03.",
+          "booking_text": "Kartenzahlung"
+        },
+        {
+          "account_ref": "sparen",
+          "external_id": "camt:sparen-1",
+          "booking_date": "2026-03-11",
+          "value_date": "2026-03-11",
+          "amount_cents": 50000,
+          "currency": "EUR",
+          "counterparty": "Alex Beispiel",
+          "purpose": "Rücklage Urlaub",
+          "booking_text": "Gutschrift"
+        },
+        {
+          "account_ref": "sparen",
+          "external_id": "camt:sparen-2",
+          "booking_date": "2026-03-11",
+          "value_date": "2026-03-11",
+          "amount_cents": 12000,
+          "currency": "EUR",
+          "counterparty": "Kim Muster",
+          "purpose": "Konzertkarten",
+          "booking_text": "Gutschrift"
+        }
+      ]
+    }
+  ]
+}

@@ -286,6 +286,30 @@ fn rule_links_rates_and_drives_the_account_balance() {
     drop(v);
 }
 
+/// Unlinking one booking asks the loans' expressions about this one only (#2957).
+#[test]
+fn unlinking_a_booking_links_no_other_one() {
+    let (v, _dir) = temp_vault();
+    let (giro, rates, _) = seed(&v);
+    let loan = v
+        .create_manual_loan(setup("2026-07-31", 8_400_00, None, "Kreditvertrag"))
+        .unwrap();
+    v.db()
+        .unwrap()
+        .execute(
+            "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose)
+             VALUES (?1, 'r3', '2026-11-01', -30000, 'Autobank AG', 'Rate Kreditvertrag 4711')",
+            [giro],
+        )
+        .unwrap();
+    v.set_booking_loan(rates[2], None).unwrap();
+    let links = v.list_loan_links().unwrap();
+    let mut linked: Vec<i64> = links.iter().map(|l| l.transaction_id).collect();
+    linked.sort_unstable();
+    assert_eq!(linked, rates[..2]);
+    assert_eq!(balance(&v, loan).0, -7_800_00);
+}
+
 #[test]
 fn bookings_of_loan_accounts_cannot_be_linked() {
     let (v, _dir) = temp_vault();
@@ -336,6 +360,43 @@ fn deleting_the_paying_account_refreshes_the_loan() {
     v.delete_account(loan).unwrap();
     assert!(v.list_manual_loans().unwrap().is_empty());
     drop(v);
+}
+
+/// However payments are deleted, they no longer count towards the loan.
+#[test]
+fn deleting_payments_in_the_booking_list_or_with_their_bank_refreshes_the_loan() {
+    type Delete = fn(&Vault, i64, i64);
+    let ways: [Delete; 3] = [
+        |v, _, rate| assert_eq!(v.delete_bookings(vec![rate]).unwrap(), 1),
+        |v, giro, rate| {
+            // a booking of the bank: the bank may bring it back
+            let sql = "INSERT INTO bank_connections(id, connector, display_name, login_name)
+                       VALUES (77, 'fints:1', 'B', 'x')";
+            v.db().unwrap().execute(sql, []).unwrap();
+            let sql = "UPDATE accounts SET connection_id = 77 WHERE id = ?1";
+            v.db().unwrap().execute(sql, [giro]).unwrap();
+            assert_eq!(v.delete_bookings(vec![rate]).unwrap(), 1);
+        },
+        |v, giro, _| {
+            let sql = "INSERT INTO bank_connections(id, connector, display_name, login_name)
+                       VALUES (77, 'fints:1', 'B', 'x')";
+            v.db().unwrap().execute(sql, []).unwrap();
+            let sql = "UPDATE accounts SET connection_id = 77 WHERE id = ?1";
+            v.db().unwrap().execute(sql, [giro]).unwrap();
+            v.delete_bank_connection(77).unwrap();
+        },
+    ];
+    for (i, delete) in ways.iter().enumerate() {
+        let (v, _d) = temp_vault();
+        let (giro, rates, _) = seed(&v);
+        let id = v
+            .create_manual_loan(setup("2026-07-31", 8_400_00, None, ""))
+            .unwrap();
+        v.set_booking_loan(rates[0], Some(id)).unwrap();
+        assert_eq!(balance(&v, id).0, -8_100_00);
+        delete(&v, giro, rates[0]);
+        assert_eq!(balance(&v, id).0, -8_400_00, "way {i}");
+    }
 }
 
 #[test]

@@ -532,6 +532,7 @@ fn fold_inner(conn: &Connection, twin: i64, bank: i64) -> CoreResult<()> {
          DROP TABLE IF EXISTS other.transaction_splits;
          DROP TABLE IF EXISTS other.tags;
          DROP TABLE IF EXISTS other.transaction_tags;
+         DROP TABLE IF EXISTS other.hidden_part_tags;
          DROP TABLE IF EXISTS other.refund_links;
          CREATE TABLE other.accounts AS SELECT * FROM main.accounts WHERE id = {twin};
          CREATE TABLE other.transactions AS SELECT * FROM main.transactions WHERE account_id = {twin};
@@ -539,6 +540,8 @@ fn fold_inner(conn: &Connection, twin: i64, bank: i64) -> CoreResult<()> {
              WHERE transaction_id IN (SELECT id FROM other.transactions);
          CREATE TABLE other.tags AS SELECT * FROM main.tags;
          CREATE TABLE other.transaction_tags AS SELECT * FROM main.transaction_tags
+             WHERE transaction_id IN (SELECT id FROM other.transactions);
+         CREATE TABLE other.hidden_part_tags AS SELECT * FROM main.hidden_part_tags
              WHERE transaction_id IN (SELECT id FROM other.transactions);
          CREATE TABLE other.refund_links AS SELECT * FROM main.refund_links
              WHERE refund_id IN (SELECT id FROM other.transactions) OR original_id IN (SELECT id FROM other.transactions)
@@ -757,6 +760,8 @@ fn fold_inner(conn: &Connection, twin: i64, bank: i64) -> CoreResult<()> {
     crate::loans::conditions::pass_on(conn, twin, bank)?;
     crate::loans::match_rule::pass_on(conn, twin, bank)?;
     crate::loans::rate_history::pass_on(conn, twin, bank)?;
+    // and the notes on unclear standing orders (#4314)
+    crate::standing_orders::unclear::pass_on(conn, twin, bank)?;
     super::soft_delete_account(conn, twin)?;
     // unmoved loan links on the deleted twin's bookings may affect manual loan balances (#2345)
     crate::loans::refresh_all(conn)?;

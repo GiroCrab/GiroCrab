@@ -375,7 +375,11 @@ pub fn form_differs_from_rule(form: &RuleForm, saved: &Rule, categories: &[Categ
     let name = form.name.trim();
     let name = if name.is_empty() { pattern } else { name };
     let saved_name = saved.name.trim();
-    let saved_name = if saved_name.is_empty() { saved_pattern } else { saved_name };
+    let saved_name = if saved_name.is_empty() {
+        saved_pattern
+    } else {
+        saved_name
+    };
     let Ok(min) = parse_bound(&form.min_amount, "Mindestbetrag") else {
         return true;
     };
@@ -514,6 +518,7 @@ mod tests {
             last_collected: last.map(String::from),
             next_sequence: if last.is_some() { "RCUR" } else { "FRST" }.into(),
             unclear_due: None,
+            unclear_dues: Vec::new(),
         }
     }
 

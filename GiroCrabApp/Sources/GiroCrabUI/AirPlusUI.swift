@@ -277,6 +277,7 @@ struct AirPlusWebSheet: View {
                 let snapshot = try await collect()
                 collecting = false
                 let summary = try await pin.run { try $0.importAirplusSnapshot(connectionId: connectionId, snapshotJson: snapshot) }
+                model.webLoginImportedInSyncRun(connection, summary)
                 guard model.isCurrent(pin) else { running = false; return }
                 let done = String(localized: "AirPlus: \(summary.accountsUpdated) Konten aktualisiert, \(summary.transactionsImported) neue Buchungen.")
                 model.toast = done

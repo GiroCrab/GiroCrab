@@ -156,6 +156,8 @@ struct CategorySumChart: View {
             }
             .accessibilityLabel("Summen der Kategorie")
             .accessibilityChartDescriptor(Descriptor(bars: bars, unit: unit, flip: flip, currency: currency))
+            // the height of the bars gives the amounts away; the menu below stays usable
+            .sensitive(.amounts)
             .contextMenu {
                 ChartStyleInlinePicker()
                 unitPicker

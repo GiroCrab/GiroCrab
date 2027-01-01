@@ -71,6 +71,35 @@ extension AppModel {
         return try? await vaultOffMain { try $0.splitEditorState(transactionId: id) }
     }
 
+    /// What goes when the split of `booking` is removed; `nil`: could not be read.
+    func categoryReplacement(for booking: Booking) -> CategoryReplacement? {
+        try? vault?.categoryReplacement(transactionIds: [booking.id])
+    }
+
+    /// What goes with the parts of `booking` that `rows` no longer has, besides what the sheet shows of
+    /// them; `nil`: could not be read. A change after this makes the split state outdated, so
+    /// `saveSplits` refuses it (#4049).
+    func lostWithRemovedParts(_ rows: [TransactionSplitInput], for booking: Booking) -> [String]? {
+        guard let vault, let stored = try? vault.splitEditorState(transactionId: booking.id),
+              let links = try? vault.refundLinks(transactionId: booking.id).filter({ !$0.inactive }) else { return nil }
+        let refunds = Set(links.map { $0.refundId == booking.id ? $0.refundPart : $0.originalPart })
+        let shown = bookings.first { $0.id == booking.id } ?? booking
+        let loans = Set(shown.parts.filter { $0.loanAccountId != nil }.map(\.uuid))
+        let removed = stored.parts.filter { part in !rows.contains { $0.uuid == part.uuid } }
+        // the core hands the identity of a linked part on to the only new one with its amount (ADR 0004)
+        let gone = removed.filter { part in
+            !(refunds.union(loans).contains(part.uuid)
+                && removed.filter { $0.amountCents == part.amountCents }.count == 1
+                && rows.filter { $0.uuid == nil && $0.amountCents == part.amountCents }.count == 1)
+        }.map(\.uuid)
+        let staying = Set(stored.parts.filter { !gone.contains($0.uuid) }.flatMap { stored.tagsByUuid[$0.uuid] ?? [] } + stored.commonTagIds)
+        var lost: [String] = []
+        if !refunds.isDisjoint(with: gone) { lost.append(String(localized: "Erstattungszuordnungen")) }
+        if !loans.isDisjoint(with: gone) { lost.append(String(localized: "Darlehenszuordnungen")) }
+        if !gone.allSatisfy({ staying.isSuperset(of: stored.tagsByUuid[$0] ?? []) }) { lost.append(String(localized: "Tags")) }
+        return lost
+    }
+
     /// Error text, or `nil` on success. `splitState`: the one of the `splitEditorState` the edit is
     /// based on; when the stored split is another one by now, the core saves nothing (#4049).
     func saveSplits(_ parts: [TransactionSplitInput], for booking: Booking, basedOn splitState: String) -> String? {
@@ -211,6 +240,7 @@ enum BudgetTone {
 }
 
 struct BudgetBar: View {
+    @Environment(\.reportRedaction) private var redaction
     let percent: Double
     var body: some View {
         GeometryReader { geo in
@@ -221,17 +251,18 @@ struct BudgetBar: View {
             }
         }
         .frame(height: 6)
+        .sensitive(.amounts)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text("Budgetverbrauch"))
-        .accessibilityValue(Self.spokenValue(percent))
+        .accessibilityValue(Self.spokenValue(percent, redaction: redaction))
     }
 
-    /// "85 % des Budgets verbraucht"; over budget (red bar) is never spoken as 100 %.
-    static func spokenValue(_ percent: Double) -> Text {
+    /// "85 % des Budgets verbraucht"; over budget (red bar) is never spoken as 100 %. Hidden with the amounts.
+    static func spokenValue(_ percent: Double, redaction: ReportRedaction) -> String {
         let rounded = Int(percent.rounded())
-        return percent > 100
-            ? Text("\(max(rounded, 101)) % des Budgets verbraucht, überschritten")
-            : Text("\(min(rounded, 100)) % des Budgets verbraucht")
+        return redaction.masking(percent > 100
+            ? String(localized: "\(max(rounded, 101)) % des Budgets verbraucht, überschritten")
+            : String(localized: "\(min(rounded, 100)) % des Budgets verbraucht"), .amounts)
     }
 }
 
@@ -241,6 +272,7 @@ struct BudgetBar: View {
 /// hover state of either.
 struct BudgetRow: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.reportRedaction) private var redaction
     let s: CategoryBudgetStatus
     /// The month the budget is measured for; the drilldown shows it (the budget
     /// counts this month's bookings).
@@ -267,7 +299,7 @@ struct BudgetRow: View {
             }
             .buttonStyle(.plain)
             // the button merges its children; keep the bar's value
-            .accessibilityValue(BudgetBar.spokenValue(s.percent))
+            .accessibilityValue(BudgetBar.spokenValue(s.percent, redaction: redaction))
             .accessibilityHint(Text("Buchungen dieser Kategorie anzeigen"))
             .accessibilityAction(named: Text("Budget bearbeiten …"), editBudget)
             .onHover { inside in
@@ -388,6 +420,7 @@ struct BudgetEditorSheet: View {
                     .appFont(.body, monospacedDigit: true).frame(maxWidth: 160)
                 Text("€ pro Monat").foregroundStyle(BandText.secondary)
             }
+            .sensitive(.amounts)
             Text("Ausgaben der Unterkategorien zählen mit.").appFont(.caption).foregroundStyle(BandText.tertiary)
             HStack {
                 if category?.budgetCents != nil {
@@ -419,23 +452,16 @@ enum ChartColorPalette: String, CaseIterable, Identifiable {
         }
     }
 
-    private var hexes: (income: (String, String), expense: (String, String)) {
+    private var hexes: (income: String, expense: String) {
         switch self {
-        case .girocrab: (("#38BDF8", "#0284C7"), ("#F97316", "#EA580C"))
-        case .profi: (("#3B82F6", "#2563EB"), ("#64748B", "#475569"))
-        case .emerald: (("#10B981", "#059669"), ("#F43F5E", "#E11D48"))
+        case .girocrab: ("#38BDF8", "#F97316")
+        case .profi: ("#3B82F6", "#64748B")
+        case .emerald: ("#10B981", "#F43F5E")
         }
     }
 
-    private func gradient(_ h: (String, String)) -> LinearGradient {
-        LinearGradient(colors: [Color(hex: h.0).opacity(0.95), Color(hex: h.1).opacity(0.45)],
-                       startPoint: .top, endPoint: .bottom)
-    }
-
-    var incomeGradient: LinearGradient { gradient(hexes.income) }
-    var expenseGradient: LinearGradient { gradient(hexes.expense) }
-    var incomeDot: Color { Color(hex: hexes.income.0) }
-    var expenseDot: Color { Color(hex: hexes.expense.0) }
+    var income: Color { Color(hex: hexes.income) }
+    var expense: Color { Color(hex: hexes.expense) }
 }
 
 /// The clicked cashflow bar. Keep its calculation context even if the sidebar changes.
@@ -744,8 +770,6 @@ private struct CashflowBookingDetailSheet: View {
 
 struct CashflowCard: View {
     @Environment(AppModel.self) private var model
-    /// On the list's header band the hover plate is dark grey like the balance chart's.
-    @Environment(\.onHeaderBand) private var onBand
     @AppStorage("chartColorPalette") private var paletteRaw = ChartColorPalette.girocrab.rawValue
     @State private var granularity: PeriodGranularity = .month
     @State private var rows: [PeriodCashflow] = []
@@ -754,105 +778,58 @@ struct CashflowCard: View {
     @State private var loadedContext: String?
     @State private var loadedGranularity: PeriodGranularity?
     @AppStorage(ViewLayout.cashflowCollapsedKey) private var collapsed = true
-    /// Period (x label) under the pointer and where the pointer is (#889).
-    @State private var hovered: String?
-    @State private var spot: HoverCardSpot?
+    @State private var pointer = ColumnPointer()
     @State private var selectedBar: CashflowBarSelection?
-
-    private struct Bar: Identifiable {
-        let id = UUID()
-        let period: String
-        let kind: String
-        let euros: Double
-    }
 
     private func label(_ key: String) -> String {
         (loadedGranularity ?? granularity) == .month
             ? DateText.monthLabel(key) : key
     }
 
-    private func legendDot(_ color: Color, _ title: String) -> some View {
-        HStack(spacing: 5) { Circle().fill(color).frame(width: 8, height: 8); Text(title) }
+    /// The bookings behind one column.
+    private func open(_ column: PeriodColumns.Piece) {
+        guard loadedContext == calculationContext else { return }
+        selectedBar = CashflowBarSelection(granularity: granularity, key: column.period,
+                                           displayLabel: label(column.period), income: Self.isIncome(column),
+                                           expectedCents: column.cents,
+                                           vaultRevision: model.vaultRevision,
+                                           accountIds: accountIds,
+                                           respectInTotal: model.sidebarSelection?.usesTotalsContext ?? true)
     }
 
-    /// The period whose group of bars lies under the pointer; nil above or beside the plot.
-    private static func period(atX x: CGFloat, y: CGFloat, proxy: ChartProxy, geo: GeometryProxy) -> String? {
-        guard let plot = proxy.plotFrame else { return nil }
-        let frame = geo[plot]
-        guard frame.contains(CGPoint(x: x, y: y)) else { return nil }
-        return proxy.value(atX: x - frame.origin.x, as: String.self)
+    /// Income left, expenses right.
+    static func pieces(_ row: PeriodCashflow, palette: ChartColorPalette) -> [PeriodColumns.Piece] {
+        [.init(period: row.key, lane: 0, name: String(localized: "Einnahmen"), cents: row.incomeCents, color: palette.income),
+         .init(period: row.key, lane: 1, name: String(localized: "Ausgaben"), cents: row.expenseCents, color: palette.expense)]
     }
 
-    /// Resolve a click to one of the two clustered bars, not just its month.
-    /// The x half selects income/expense; the y test ignores empty space above bars.
-    private func bar(at point: CGPoint, proxy: ChartProxy, geo: GeometryProxy) -> CashflowBarSelection? {
-        guard loadedContext == calculationContext else { return nil }
-        guard let plot = proxy.plotFrame else { return nil }
-        let frame = geo[plot]
-        guard frame.contains(point) else { return nil }
-        let x = point.x - frame.minX
-        let y = point.y - frame.minY
-        guard let period = proxy.value(atX: x, as: String.self),
-              let row = rows.first(where: { label($0.key) == period }),
-              let center = proxy.position(forX: period),
-              let zeroY = proxy.position(forY: 0.0) else { return nil }
-        let groupWidth: CGFloat
-        if rows.count > 1,
-           let a = proxy.position(forX: label(rows[0].key)),
-           let b = proxy.position(forX: label(rows[1].key)) {
-            groupWidth = abs(b - a)
-        } else {
-            groupWidth = frame.width / CGFloat(max(rows.count, 1))
+    static func isIncome(_ column: PeriodColumns.Piece) -> Bool { column.lane == 0 }
+
+    /// The key of the period a day is in, as in `PeriodCashflow.key`.
+    static func key(of day: String, _ granularity: PeriodGranularity) -> String {
+        let year = String(day.prefix(4)), month = Int(day.dropFirst(5).prefix(2)) ?? 1
+        return switch granularity {
+        case .month: String(day.prefix(7))
+        case .quarter: "\(year)-Q\((month + 2) / 3)"
+        case .year: year
         }
-        let isIncome = x < center
-        // Swift Charts places two clustered bars in the left and right halves.
-        let barCenter = center + groupWidth * (isIncome ? -0.2 : 0.2)
-        guard abs(x - barCenter) <= groupWidth * 0.2 else { return nil }
-        let cents = isIncome ? row.incomeCents : row.expenseCents
-        guard cents != 0,
-              let valueY = proxy.position(forY: Double(cents) / 100.0),
-              y >= min(zeroY, valueY),
-              y <= max(zeroY, valueY) else { return nil }
-        return CashflowBarSelection(granularity: granularity, key: row.key,
-                                    displayLabel: label(row.key), income: isIncome,
-                                    expectedCents: cents,
-                                    vaultRevision: model.vaultRevision,
-                                    accountIds: accountIds,
-                                    respectInTotal: model.sidebarSelection?.usesTotalsContext ?? true)
     }
 
     /// Income, expenses and the balance of one period, at the pointer.
-    static func hoverCard(_ r: PeriodCashflow, title: String, income: String, expense: String, currency: String, onBand: Bool) -> some View {
-        let net = r.incomeCents - r.expenseCents
-        func line(_ title: String, _ cents: Int64, _ color: BandText) -> some View {
-            HStack(spacing: 10) {
-                Text(title).foregroundStyle(BandText.secondary)
-                Spacer(minLength: 0)
-                Text(verbatim: Money.format(cents, currency: currency)).sensitive(.amounts).foregroundStyle(color)
-            }
-            .appFont(.caption, monospacedDigit: true)
-        }
-        return VStack(alignment: .leading, spacing: 2) {
-            Text(title).appFont(.caption, weight: .semibold)
-            line(income, r.incomeCents, .inflow)
-            line(expense, r.expenseCents, BandText(spec: Theme.outflowSpec))
-            line(String(localized: "Saldo"), net, net >= 0 ? .inflow : BandText(spec: Theme.outflowSpec))
-        }
-        .padding(.horizontal, 8).padding(.vertical, 6)
-        .frame(minWidth: 150, alignment: .leading)
-        .fixedSize()
-        // Transient hover readout: a flat plate, no tile or drop shadow.
-        .background(onBand ? Theme.bandBarHover : Theme.systemSurface)
+    static func hint(_ r: PeriodCashflow, title: String, currency: String, palette: ChartColorPalette) -> DistributionHint {
+        let money = { (cents: Int64) in Money.format(cents, currency: currency) }
+        return DistributionHint(title: title, lines: [
+            .init(label: String(localized: "Einnahmen"), value: money(r.incomeCents), color: palette.income),
+            .init(label: String(localized: "Ausgaben"), value: money(r.expenseCents), color: palette.expense),
+            .init(label: String(localized: "Saldo"), value: money(r.incomeCents - r.expenseCents), strong: true),
+        ])
     }
 
     var body: some View {
         let palette = ChartColorPalette(rawValue: paletteRaw) ?? .girocrab
         let income = String(localized: "Einnahmen")
         let expense = String(localized: "Ausgaben")
-        let bars = rows.flatMap { r in
-            [Bar(period: label(r.key), kind: income, euros: Double(r.incomeCents) / 100),
-             Bar(period: label(r.key), kind: expense, euros: Double(r.expenseCents) / 100)]
-        }
+        let running = Self.key(of: DateText.iso(Date()), loadedGranularity ?? granularity)
         VStack(alignment: .leading, spacing: ViewLayout.sectionSpacing) {
             CardHeader(title: "Cashflow", collapsed: $collapsed) {
                 if collapsed {
@@ -888,57 +865,18 @@ struct CashflowCard: View {
                 }
             }
             if !collapsed {
-            Chart(bars) { b in
-                BarMark(x: .value("Zeitraum", b.period), y: .value("Betrag", b.euros))
-                    .foregroundStyle(by: .value("Art", b.kind))
-                    .position(by: .value("Art", b.kind))
-                    .clipShape(RoundedRectangle(cornerRadius: 5))
-                    .opacity(hovered == nil || hovered == b.period ? 1 : 0.4)
+            HStack(spacing: 14) {
+                ColumnLegendItem(color: palette.income) { Text(income) }
+                ColumnLegendItem(color: palette.expense) { Text(expense) }
             }
-            .chartForegroundStyleScale([income: palette.incomeGradient, expense: palette.expenseGradient])
-            .chartOverlay { proxy in
-                GeometryReader { geo in
-                    Color.clear.contentShape(Rectangle())
-                        .onTapGesture { point in
-                            if let bar = bar(at: point, proxy: proxy, geo: geo) {
-                                selectedBar = bar
-                            }
-                        }
-                        .onContinuousHover { phase in
-                            switch phase {
-                            case .active(let point):
-                                let period = Self.period(atX: point.x, y: point.y, proxy: proxy, geo: geo)
-                                if hovered != period { hovered = period }
-                                let origin = geo.frame(in: .named(HoverCardSpace.name)).origin
-                                spot = period.map { HoverCardSpot(id: $0, point: CGPoint(x: origin.x + point.x, y: origin.y + point.y)) }
-                            case .ended:
-                                if hovered != nil { hovered = nil }
-                                if spot != nil { spot = nil }
-                            }
-                        }
-                }
-            }
-            .chartLegend(.hidden)
-            .chartYAxis {
-                AxisMarks(position: .leading) { v in
-                    AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [3, 3]))
-                        .foregroundStyle(Theme.border)
-                    AxisValueLabel {
-                        if let d = v.as(Double.self) { Text(d, format: .number.precision(.fractionLength(0))).appFont(.caption2).fixedSize().sensitive(.amounts) }
-                    }
-                }
-            }
-            .chartXAxis {
-                AxisMarks { v in
-                    AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [3, 3]))
-                        .foregroundStyle(Theme.border)
-                    // Where the names do not all fit, the newer period keeps its own.
-                    AxisValueLabel(collisionResolution: .greedy(priority: Double(v.index), minimumSpacing: 0)) {
-                        Text(verbatim: v.as(String.self) ?? "").appFont(.caption2).fixedSize()
-                    }
-                }
-            }
-            .frame(height: 124)
+            .foregroundStyle(BandText.secondary)
+            .accessibilityHidden(true)   // the chart descriptor names both series
+            PeriodColumns(
+                periods: rows.map { .init(key: $0.key, title: label($0.key), isRunning: $0.key == running) },
+                pieces: rows.flatMap { Self.pieces($0, palette: palette) },
+                lanes: 2, currency: currency, pointer: pointer, tap: open
+            )
+            .columnChartHeight(least: 124)
             .accessibilityLabel("Cashflow")
             .accessibilityChartDescriptor(BarChartDescriptor(
                 title: String(localized: "Cashflow"),
@@ -952,17 +890,13 @@ struct CashflowCard: View {
                     .init(name: expense, values: rows.map { Double($0.expenseCents) / 100 }),
                 ]
             ))
-            HStack(spacing: 14) {
-                legendDot(palette.incomeDot, income)
-                legendDot(palette.expenseDot, expense)
-            }
-            .appFont(.caption).foregroundStyle(BandText.secondary)
-            .accessibilityHidden(true)   // the chart descriptor names both series
+            // the height of the columns gives the amounts away; hidden, VoiceOver does not read them either
+            .sensitive(.amounts)
             }
         }
-        .hoverCardHost(spot) { period in
-            if let row = rows.first(where: { label($0.key) == period }) {
-                Self.hoverCard(row, title: period, income: income, expense: expense, currency: currency, onBand: onBand)
+        .columnCard(pointer) { period in
+            if let row = rows.first(where: { $0.key == period }) {
+                DistributionHintCard(hint: Self.hint(row, title: label(period), currency: currency, palette: palette))
             }
         }
         .capturableSheet(item: $selectedBar) { selection in
@@ -981,8 +915,6 @@ struct CashflowCard: View {
             rows = []
             loadedContext = nil
             loadedGranularity = nil
-            hovered = nil
-            spot = nil
         }
         .task(id: calculationContext) {
             let context = calculationContext
@@ -999,8 +931,6 @@ struct CashflowCard: View {
                 currency = model.flowCurrency(forAccounts: ids)
                 loadedContext = context
                 loadedGranularity = requestedGranularity
-                hovered = nil
-                spot = nil
             }
         }
     }
@@ -1167,12 +1097,11 @@ struct SplitSheet: View {
     @FocusState private var focusedPart: UUID?
     /// The part the share buttons fill: the one typed in last, else the last part.
     @State private var pickTarget: UUID?
-    /// Removing a split whose parts carry loan links asks first (#2345).
+    /// Removing a split whose parts carry refund or loan links asks first (#2345).
     @State private var confirmRemoveSplit = false
-
-    private var hasPartLoanLinks: Bool {
-        booking.parts.contains { $0.loanAccountId != nil }
-    }
+    @State private var lostLinks: CategoryReplacement?
+    /// Saving without some of the stored parts asks first when more goes with them than the sheet shows (#4049).
+    @State private var confirmRemovedParts: (rows: [TransactionSplitInput], lost: [String])?
 
     /// The booking was deleted or merged while the sheet is open (#2710): nothing can be saved.
     private var gone: Bool { model.goneBookingIDs.contains(booking.id) }
@@ -1331,7 +1260,13 @@ struct SplitSheet: View {
             HStack {
                 if hasSplits {
                     Button("Aufteilung aufheben", role: .destructive) {
-                        if hasPartLoanLinks {
+                        // as stored now: this sheet does not show the links
+                        guard let lost = model.categoryReplacement(for: booking) else {
+                            error = String(localized: "Die bestehende Aufteilung konnte nicht geladen werden.")
+                            return
+                        }
+                        lostLinks = lost
+                        if !lost.lostLinks.isEmpty {
                             confirmRemoveSplit = true
                         } else {
                             store([])
@@ -1347,9 +1282,24 @@ struct SplitSheet: View {
                     let inputs = zip(parts, toSave).map { part, cents in
                         TransactionSplitInput(uuid: part.uuid, categoryId: part.categoryID, amountCents: cents, note: part.note)
                     }
-                    store(inputs)
+                    guard let lost = model.lostWithRemovedParts(inputs, for: booking) else {
+                        error = String(localized: "Die bestehende Aufteilung konnte nicht geladen werden.")
+                        return
+                    }
+                    if lost.isEmpty { store(inputs) } else { confirmRemovedParts = (inputs, lost) }
                 }
                 .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).disabled(!loaded || toSave == nil || !canWrite)
+                .alert("Teile entfernen?",
+                       isPresented: Binding(get: { confirmRemovedParts != nil }, set: { if !$0 { confirmRemovedParts = nil } }),
+                       presenting: confirmRemovedParts) { request in
+                    Button("Teile entfernen", role: .destructive) {
+                        guard canWrite else { return }
+                        store(request.rows)
+                    }
+                    Button("Abbrechen", role: .cancel) {}
+                } message: { request in
+                    Text("Mit den entfernten Teilen gehen auch verloren: \(request.lost.formatted(.list(type: .and))).")
+                }
             }
         }
         .padding(22)
@@ -1361,7 +1311,11 @@ struct SplitSheet: View {
             }
             Button("Abbrechen", role: .cancel) {}
         } message: {
-            Text("Mindestens ein Teil dieser Buchung ist einem Darlehen zugeordnet. Wenn Sie die Aufteilung aufheben, fällt die Darlehenszuordnung weg.")
+            if let lostLinks, lostLinks.refunds {
+                Text("Damit gehen auch verloren: \(lostLinks.lostLinks.formatted(.list(type: .and))).")
+            } else {
+                Text("Mindestens ein Teil dieser Buchung ist einem Darlehen zugeordnet. Wenn Sie die Aufteilung aufheben, fällt die Darlehenszuordnung weg.")
+            }
         }
         // "50 %" becomes the amount once the field is left (#1663)
         .onChange(of: focusedPart) { old, new in
@@ -1647,6 +1601,7 @@ struct TransferTemplatesMenu: View {
             Button("Löschen", role: .destructive) { model.deleteTransferTemplate(t.id); Task { templates = await model.transferTemplates() } }
             Button("Abbrechen", role: .cancel) {}
         }
+        .focusesAlertField(isPresented: naming)
         .alert("Vorlage speichern", isPresented: $naming) {
             TextField("Name der Vorlage", text: $name)
             Button("Speichern") { model.saveTransferTemplate(named: name, standing: standing); Task { templates = await model.transferTemplates() } }

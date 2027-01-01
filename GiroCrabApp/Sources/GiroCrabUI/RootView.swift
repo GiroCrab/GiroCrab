@@ -278,6 +278,9 @@ public struct GiroCrabRootView: View {
             splashHold = false
         }
         .onChange(of: scenePhase) { _, phase in CloudSyncManager.shared.sceneChanged(phase) }
+        .onChange(of: CloudSyncManager.shared.clockNote) { old, note in
+            if old == nil, let note { model.showToast(note, notice: true) }
+        }
     }
 }
 
@@ -287,7 +290,13 @@ struct AutoLockOnBackground: ViewModifier {
     let model: AppModel
     @Environment(\.scenePhase) private var phase
     @State private var backgroundedAt: Date?
-    private let timeout: TimeInterval = 60
+    static let timeout: TimeInterval = 60
+
+    /// Someone comes back to the app. They are about to unlock again, so the file is not made
+    /// smaller now (#4113): on iPhone and iPad only locking by hand does that.
+    static func cameBack(to model: AppModel, backgroundedAt: Date?, now: Date = Date()) {
+        if let backgroundedAt, now.timeIntervalSince(backgroundedAt) >= timeout { model.lock() }
+    }
 
     func body(content: Content) -> some View {
         #if os(iOS)
@@ -296,7 +305,7 @@ struct AutoLockOnBackground: ViewModifier {
             case .background:
                 backgroundedAt = Date()
             case .active:
-                if let t = backgroundedAt, Date().timeIntervalSince(t) >= timeout, model.holdsRealData { model.lock() }
+                Self.cameBack(to: model, backgroundedAt: backgroundedAt)
                 backgroundedAt = nil
             default: break
             }
@@ -654,6 +663,7 @@ struct MainSplitView: View {
                             ideal: showInspector && model.showsBookingInspector ? 700 + InspectorWidth.standard * textScale : 700)
         }
         .navigationSplitViewStyle(.balanced)
+        .modifier(BookingListCommands())
         .containerBackground(Theme.surfaces(surfaceStyle).row.color, for: .window)
         .background(Theme.row)
         .toolbarBackground(Theme.surfaces(surfaceStyle).row.color, for: .windowToolbar)
@@ -842,6 +852,8 @@ struct MainSplitView: View {
         .onChange(of: model.showAddBank) { _, shown in if shown { showsAccounts = false } }
         .onChange(of: model.offlineStore.showNewAccount) { _, shown in if shown { showsAccounts = false } }
         .onChange(of: model.cryptoStore.showNewAccount) { _, shown in if shown { showsAccounts = false } }
+        // the sheet would cover why no own account can be added
+        .onChange(of: model.ownVaultRefusals) { showsAccounts = false }
     }
 
     private var mobileTabs: some View {
@@ -1124,6 +1136,7 @@ struct MainSplitView: View {
         #if os(iOS)
         .capturableSheet(isPresented: $model.showRuleEditor) {
             RuleEditorView()
+                .toastOverlay() // instead of the root's, which is behind the sheet
                 .environment(model)
         }
         #endif
@@ -1186,8 +1199,7 @@ struct MainSplitView: View {
         .overlay {
             // the transfer sheet closes on sending; until the bank answers (a TAN request, the name check)
             // nothing else would show that the app is working
-            if model.transferBusy || model.orderEnding, !model.showTransferSheet && !model.showBatchSheet && !model.showStandingSheet
-                && !model.showCollectionSheet {  // a collection's click that still waits: nothing was sent yet
+            if model.transferBusy || model.orderEnding, !model.showsOrderSheet {  // a collection's click that still waits: nothing was sent yet
                 HStack(spacing: 10) {
                     ProgressView().controlSize(.small)
                     Text(model.orderEnding ? "Der abgebrochene Auftrag wird noch beendet …" : "Auftrag wird an die Bank übermittelt …").appFont(.callout)
@@ -1235,12 +1247,7 @@ struct MainSplitView: View {
                 .environment(model)
                 .interactiveDismissDisabled()
         }
-        .capturableSheet(item: outsideSyncRun(\.webLoginConnection), onDismiss: {
-            // "Alle Konten abrufen": the next login once this window is really gone
-            let next = model.afterWebLoginDismiss
-            model.afterWebLoginDismiss = nil
-            next?()
-        }) { c in
+        .capturableSheet(item: outsideSyncRun(\.webLoginConnection), onDismiss: { model.loginPromptDismissed() }) { c in
             WebLoginContent(connection: c)
                 // "Alle Konten abrufen": where the batch stands, and a way to end it from here
                 .safeAreaInset(edge: .top, spacing: 0) {
@@ -1256,12 +1263,13 @@ struct MainSplitView: View {
                 }
                 .environment(model)
         }
-        .capturableSheet(item: outsideSyncRun(\.setupRequest)) { req in
-            BankSetupSheet(request: req)
+        .capturableSheet(item: outsideSyncRun(\.setupRequest), onDismiss: { model.loginPromptDismissed() }) { req in
+            BankSetupSheet(request: req).id(req.id)
                 .environment(model)
         }
-        .capturableSheet(item: outsideSyncRun(\.pendingLogin)) { login in
-            PinSheet(connection: login.connection)
+        .capturableSheet(item: outsideSyncRun(\.pendingLogin), onDismiss: { model.loginPromptDismissed() }) { login in
+            // another login's prompt can take its place: never with the PIN typed for this one
+            PinSheet(connection: login.connection).id(login.id)
                 .environment(model)
         }
         #if os(iOS)
@@ -1297,7 +1305,7 @@ struct MainSplitView: View {
             cancelNoticeShown = false
             guard model.transferCancelNotice != nil else { return }
             // Over a form opened meanwhile, the iPhone would show neither: the notice waits until it is closed.
-            repeat { try? await Task.sleep(for: .milliseconds(600)) } while model.orderFormShown && !Task.isCancelled
+            repeat { try? await Task.sleep(for: .milliseconds(600)) } while model.showsOrderSheet && !Task.isCancelled
             cancelNoticeShown = !Task.isCancelled
         }
         .alert("Stornierung nicht bestätigt", isPresented: $cancelNoticeShown) {
@@ -1345,7 +1353,7 @@ struct MainSplitView: View {
                 }
                 .dialogSuppressionToggle(isSuppressed: $enableBankingNoticeSuppressed)
         }
-        .toastOverlay()
+        .toastOverlay(behindSheet: model.showRuleEditor)
     }
 }
 
@@ -1363,6 +1371,9 @@ private struct AccountColumn: View {
             if let account = model.selectedTangibleAccount { TangibleAccountDetailView(account: account).id(account.id) }
         case .bookings:
             BookingStreamView()
+                #if os(macOS)
+                .task(id: model.groupingRequest) { await model.loadGroupedPage() }
+                #endif
         }
     }
 }
@@ -1468,6 +1479,16 @@ enum ToolbarSearch {
 /// Toolbar search of the booking list (macOS), a capsule in the style of `PillSearchField`:
 /// `.searchable(placement: .toolbar)` gets AppKit's square `NSSearchFieldCell` bezel drawn over
 /// any rounding. ⌘F focuses it (`ToolbarSearch`), Escape clears it and gives up the focus.
+/// Whether the toolbar's search field has the focus: each density of the toolbar builds its own field (#4159).
+@MainActor
+final class ToolbarSearchFocus {
+    var held = false
+}
+
+extension EnvironmentValues {
+    @Entry var toolbarSearchFocus: ToolbarSearchFocus?
+}
+
 struct ToolbarSearchField: View {
     @Binding var text: String
     let showsLiteralSearch: Bool
@@ -1477,6 +1498,8 @@ struct ToolbarSearchField: View {
     /// claim ⌘F, or the search over the list never opens.
     @State private var onScreen = false
     @Environment(\.textScale) private var textScale
+    @Environment(\.toolbarSearchFocus) private var keptFocus
+    @State private var host = SearchHostView()
 
     var body: some View {
         HStack(spacing: 6) {
@@ -1519,18 +1542,52 @@ struct ToolbarSearchField: View {
         .frame(minWidth: 130 * textScale, idealWidth: 208 * textScale, maxWidth: 208 * textScale)
         .background { SearchFieldBackdrop { focused = true }.accessibilityHidden(true) }
         .modifier(SearchCapsule())
-        .onAppear { onScreen = true }
+        .background(SearchHostReader(host: host))
+        .onAppear {
+            onScreen = true
+            if keptFocus?.held == true { takeOverFocus() }
+        }
         .onDisappear { onScreen = false }
+        // a field that leaves the screen loses the focus too: that one must not forget it
+        .onChange(of: focused) { _, now in if onScreen { keptFocus?.held = now } }
         .onReceive(NotificationCenter.default.publisher(for: ToolbarSearch.focusRequest)) { _ in
             guard onScreen else { return }
             ToolbarSearch.fieldHandled = true
             focused = true
         }
     }
+
+    /// Focusing selects the whole query; the cursor goes to its end so typing continues it.
+    private func takeOverFocus() {
+        DispatchQueue.main.async {
+            focused = true
+            DispatchQueue.main.async {
+                (host.view?.window?.firstResponder as? NSTextView)?.moveToEndOfDocument(nil)
+            }
+        }
+    }
+}
+
+/// A search row above `content`, which moves down instead of being covered (#4158).
+struct ToolbarSearchRow<Bar: View>: ViewModifier {
+    let shown: Bool
+    @ViewBuilder let bar: () -> Bar
+
+    func body(content: Content) -> some View {
+        content.safeAreaInset(edge: .top, spacing: 0) {
+            if shown {
+                bar()
+                    .padding(8)
+                    .frame(maxWidth: .infinity)
+                    .background(.bar)
+                    .overlay(alignment: .bottom) { Divider() }
+            }
+        }
+    }
 }
 
 /// ⌘F while the toolbar search field is not on screen (overflow of a narrow window, #3225):
-/// shows the same field as an overlay at the top of the list and focuses it. It also shows while a search is active
+/// shows the same field in its own row above the list and focuses it. It also shows while a search is active
 /// and the whole toolbar is hidden.
 struct ToolbarSearchFallback: ViewModifier {
     @Binding var text: String
@@ -1544,32 +1601,29 @@ struct ToolbarSearchFallback: ViewModifier {
     func body(content: Content) -> some View {
         content
             .background(SearchHostReader(host: host))
-            .overlay(alignment: .top) {
-                if shown {
-                    HStack(spacing: 8) {
-                        ToolbarSearchField(text: $text, showsLiteralSearch: showsLiteralSearch,
-                                           searchLiterally: searchLiterally)
-                            .background(.regularMaterial, in: Capsule())
-                        Button {
-                            // no filtered list without a visible search field
-                            text = ""
-                            shown = false
-                        } label: {
-                            Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.tertiary)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Schließen")
+            .modifier(ToolbarSearchRow(shown: shown) {
+                HStack(spacing: 8) {
+                    ToolbarSearchField(text: $text, showsLiteralSearch: showsLiteralSearch,
+                                       searchLiterally: searchLiterally)
+                        .background(.regularMaterial, in: Capsule())
+                    // text, not a second ✕ next to the field's clear button
+                    Button("Schließen") {
+                        // no filtered list without a visible search field
+                        text = ""
+                        shown = false
                     }
-                    .padding(8)
+                    .buttonStyle(.borderless)
+                    .appFont(.callout)
+                    .fixedSize()
                 }
-            }
+            })
             // nothing filters unseen, also while the whole toolbar is hidden
             .onChange(of: !toolbarShown && !text.isEmpty, initial: true) { _, unseen in if unseen { shown = true } }
             .onChange(of: toolbarShown) { _, visible in if visible { shown = false } }
             .onReceive(NotificationCenter.default.publisher(for: ToolbarSearch.fallbackRequest)) { request in
                 guard ToolbarSearch.isRequest(request, from: host.view?.window) else { return }
                 shown = true
-                // the overlay field exists after this pass: it takes the focus then
+                // the row's field exists after this pass: it takes the focus then
                 DispatchQueue.main.async {
                     NotificationCenter.default.post(name: ToolbarSearch.focusRequest, object: nil)
                 }

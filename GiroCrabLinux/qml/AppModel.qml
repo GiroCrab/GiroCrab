@@ -480,7 +480,7 @@ QtObject {
     /// Real data may exist in the (encrypted, hence unreadable while locked) vault.
     /// Without a stored answer, an existing vault file counts as real data.
     function vaultMayHoldRealData() {
-        if (defaults.hasRealData !== "") return defaults.hasRealData === "true"
+        if (!optionDemoSeed && defaults.hasRealData !== "") return defaults.hasRealData === "true"
         return vaultInfo.size > 0
     }
 
@@ -554,7 +554,7 @@ QtObject {
             celebrationTimer.next = () => {
                 if (r.account_count === 0 && !r.has_connections) {
                     // Nothing synced yet: show demo bookings so the UI can be judged.
-                    defaults.hasRealData = "false"
+                    if (!optionDemoSeed) defaults.hasRealData = "false"
                     openDemo(true)
                     toast = qsTr("Ihr Tresor ist noch leer – Sie sehen Demo-Daten")
                 } else {
@@ -601,7 +601,7 @@ QtObject {
         selectFirstBookingOnLoad = true
         reloadAll(() => {
             demoActive = demo
-            if (!demo) defaults.hasRealData = "true"
+            if (!demo && !optionDemoSeed) defaults.hasRealData = "true"
             // nothing of the demo stays clickable under the own accounts: spinner until the list is there
             showSelectionPlaceholder()
             page = null; bookings = []; rebuildStream()
@@ -625,6 +625,7 @@ QtObject {
     }
     /// A different vault is in front (or none): answers still on their way belong to the old one.
     function vaultSwitched() {
+        cancelOrderStart()   // the click was made for the vault before
         vaultGeneration++
         // a report the core still builds belongs to the previous vault: it is dropped with its
         // notice (printReport drops its answer)
@@ -2473,7 +2474,12 @@ QtObject {
                                             merchantRecognitionEnabled = core("merchant_recognition_enabled") }) }
     property string fintsProductIDSource: ""
     function settingEntry(key) { return settings.find(e => e.key === key) || null }
-    function saveSetting(key, value) { run(() => core("set_setting", { key: key, value: value })); reloadSettings() }
+    /// False when the vault did not take it (`errorMessage` says why).
+    function saveSetting(key, value) {
+        const stored = run(() => { core("set_setting", { key: key, value: value }); return true }) === true
+        reloadSettings()
+        return stored
+    }
     /// Erstattungen mit der Ursprungsbuchung verrechnen (#714, refunds/offsets.rs): off by default.
     property bool netRefundsInStats: false
     function setNetRefundsInStats(on) {
@@ -2594,12 +2600,13 @@ QtObject {
     /// login with anyway.
     property var newLoginHistory: null
     /// Adds a login at any FinTS 3.0 bank once the banking policy is fresh and allows it.
-    function addFinTsConnection(name, blz, url, login, tanMedium) {
+    /// `customerID`: only for banks that issue one besides the user ID (#3859).
+    function addFinTsConnection(name, blz, url, login, tanMedium, customerID) {
         // taken now: adding may wait for the policy, after the assistant closed
         const history = newLoginHistory
         withFreshBankingPolicy(() => {
             if (!isMagicDemoLogin(login) && !bankingAllowsAdding(bankingGateForKey("fints:" + (blz || "").trim()))) return
-            addFinTsConnectionChecked(name, blz, url, login, tanMedium, history)
+            addFinTsConnectionChecked(name, blz, url, login, tanMedium, customerID, history)
         })
     }
     function addConnection(kind, login) {
@@ -2616,9 +2623,15 @@ QtObject {
             addEnableBankingConnectionChecked(aspsp, country, name, label, history)
         })
     }
-    function addFinTsConnectionChecked(name, blz, url, login, tanMedium, history) {
+    function addFinTsConnectionChecked(name, blz, url, login, tanMedium, customerID, history) {
         if (demoActive && hasOwnVault) useVault(false)
         const id = run(() => core("add_fints_connection", { blz: blz, url: url, display_name: name, login_name: login, tan_medium: tanMedium || "" }))
+        if (id !== undefined && (customerID || "").trim() !== ""
+            && !setFinTsCustomerID({ id: id, connector: "FinTsGeneric", bank_code: blz.trim() }, login, customerID)) {
+            // not stored (the error is shown): no login without it, the bank could lock the access
+            reloadAccounts()
+            return
+        }
         afterAddWithHistory(id, history)
     }
     function addConnectionChecked(kind, login, history) {
@@ -2692,7 +2705,25 @@ QtObject {
         run(() => core("switch_comdirect_access", { connection_id: id })); reloadAll()
         return true
     }
-    function updateConnection(id, name, login) { run(() => core("update_bank_connection", { connection_id: id, display_name: name, login_name: login })); reloadAccounts() }
+    /// False when the vault did not take it (the error is shown).
+    function updateConnection(id, name, login) {
+        const ok = run(() => { core("update_bank_connection", { connection_id: id, display_name: name, login_name: login }); return true }) === true
+        reloadAccounts()
+        return ok
+    }
+    /// Whether the login still exists: a changed login name can merge it into an older one.
+    /// Null when the list could not be read: that says nothing about the login.
+    function connectionExists(id) {
+        const list = coreOrNull("list_bank_connections")
+        return list === null ? null : list.some(c => c.id === id)
+    }
+    /// Kunden-ID of a FinTS login (#3859). `login` as just saved: the login may have been merged into an
+    /// older one, which then gets it (dispatch.rs). False when it was not stored (the error is shown).
+    function setFinTsCustomerID(c, login, customerID) {
+        return run(() => { core("set_fints_customer_id", { connection_id: c.id, login: login, connector: c.connector,
+                                                           bank_code: c.bank_code, customer_id: customerID }); return true }) === true
+    }
+    function finTsCustomerID(id) { return revealSetting("fints.customer_id." + id) }
     /// False when the vault did not take it (`errorMessage` says why).
     function setConnectionPin(id, pin) { return run(() => { core("set_connection_pin", { connection_id: id, pin: pin }); return true }) === true }
     /// Enable Banking application of one login (#824): its own, else the default one.
@@ -3029,7 +3060,7 @@ QtObject {
         // A scheduled sync never asks for a login: the bank wants a new
         // consent, so stop quietly – the connection view shows it.
         if (quietSyncConnectionID === connection.id && (step.NeedsChallenge || step.StillWaiting)) {
-            logSync(connection.id, "Cancelled", qsTr("Automatischer Abruf übersprungen: Die Bank verlangt eine neue Freigabe."), 0, "Automatic")
+            logSync(connection.id, "Skipped", qsTr("Automatischer Abruf übersprungen: Die Bank verlangt eine neue Freigabe."), 0, "Automatic")
             quietSyncConnectionID = null
             const s = activeSession
             activeSession = null
@@ -3067,7 +3098,7 @@ QtObject {
             const s = step.Finished.summary
             // what the bank would not give is no success (#1627)
             logSync(connection.id, s.warnings.length > 0 ? "Partial" : "Ok",
-                    connection.connector === "TradeRepublic" ? syncLogMessage(s) : s.warnings.concat(s.hints).join(" / "),
+                    connection.connector === "TradeRepublic" ? syncLogMessage(s) : syncLogNotes(s),
                     s.transactions_imported, syncLogSource(connection.id))
             setHistoryIncomplete(connection.id, s.history_incomplete ? { remaining: s.history_remaining, total: s.history_total } : null)
             activeChallenge = null
@@ -3142,6 +3173,8 @@ QtObject {
     function syncLogMessage(s) {
         const parts = [s.transactions_imported === 0 ? qsTr("Keine neuen Buchungen") : qsTr("%1 neue Buchungen").arg(s.transactions_imported)]
         if (s.documents_imported > 0) parts.push(qsTr("%1 neue Dokumente").arg(s.documents_imported))
+        // content the vault already had under another name: not stored again (#4111)
+        if (s.documents_duplicate > 0) parts.push(duplicatesText(s))
         if (s.security_transactions > 0) parts.push(qsTr("%1 Wertpapiergeschäfte").arg(s.security_transactions))
         if (s.holdings > 0) parts.push(qsTr("%1 Positionen").arg(s.holdings))
         // the log must show why no document came: the retrieval is switched off for this login
@@ -3151,6 +3184,14 @@ QtObject {
             parts.push(qsTr("Historie noch nicht vollständig") + (progress ? " (" + progress + ")" : ""))
         }
         return parts.concat(s.warnings, s.hints).join(" · ")
+    }
+    /// SyncLog.syncLogNotes: the log text of a sync other than Trade Republic, skipped duplicates
+    /// (#4111) before the warnings and hints.
+    function syncLogNotes(s) {
+        return (s.documents_duplicate > 0 ? [duplicatesText(s)] : []).concat(s.warnings, s.hints).join(" / ")
+    }
+    function duplicatesText(s) {
+        return qsTr("%1 Dubletten übersprungen").arg(s.documents_duplicate)
     }
     /// „Historie neu aufbauen“: the next syncs read bookings, activities and missing documents again.
     function resetTradeRepublicHistory(id) {
@@ -4238,6 +4279,8 @@ QtObject {
             return n === 0 ? qsTr("keine neuen Dokumente aus dem Online-Archiv")
                 : qsTr("%1 neue Dokumente aus dem Online-Archiv").arg(n)
         }
+        if (c && c.connector !== "FinTsGeneric" && (n === null || n === undefined))
+            return [qsTr("Kontoauszüge von C24 nicht abgerufen.")].concat(s.warnings || []).join(" ")
         if (s.postbox_documents === null || s.postbox_documents === undefined)
             return qsTr("Postbox nicht abgerufen. Bitte Client-ID und Client-Secret der comdirect-API prüfen.")
         return s.postbox_documents === 0 ? qsTr("keine neuen Postbox-Dokumente")
@@ -4882,11 +4925,17 @@ QtObject {
         if (!booking) { done(null); return }   // not known (any more)
         coreAsync("split_editor_data", { transaction_id: booking.id }, done, () => done(null))
     }
-    /// Error text, or "" on success. Through `run()`, so the held bookings show the new parts;
+    /// What a save of `parts` would lose, for the question before it (`SplitLosses` of the core,
+    /// #4049); `null` when it can't be read.
+    function splitLosses(parts, booking) {
+        return coreOrNull("split_losses", { transaction_id: booking.id, splits: parts })
+    }
+    /// Error text, or "" on success. `splitState` is the one of the `splitEditorData` the edit is
+    /// based on (#4049). Through `run()`, so the held bookings show the new parts;
     /// the error goes to the sheet, not the alert.
-    function saveSplits(parts, booking) {
+    function saveSplits(parts, booking, splitState) {
         let failed = ""
-        run(() => { try { core("set_transaction_splits", { transaction_id: booking.id, splits: parts }) } catch (e) { failed = e.message } })
+        run(() => { try { core("set_transaction_splits", { transaction_id: booking.id, splits: parts, split_state: splitState }) } catch (e) { failed = e.message } })
         if (failed !== "") return failed
         refundLinksRevision++
         reloadBookings(); reloadCategories(); reloadAccounts(); reloadPlanning()
@@ -5573,12 +5622,12 @@ QtObject {
         function onVaultStateChanged() { if (model.vaultState === "open") model.resumePaymentLink() }
         function onSyncingConnectionIDChanged() { if (model.syncingConnectionID === null) model.resumePaymentLink() }
         function onActiveTransferChanged() { if (model.activeTransfer === null) model.resumePaymentLink() }
-        function onShowTransferSheetChanged() { if (!model.showTransferSheet) model.resumePaymentLink() }
+        function onShowTransferSheetChanged() { if (!model.showTransferSheet) { model.cancelOrderStart(); model.resumePaymentLink() } }
     }
     property Connections paymentLinkResumeOrders: Connections {
         target: Payments
-        function onShowBatchSheetChanged() { if (!Payments.showBatchSheet) model.resumePaymentLink() }
-        function onShowStandingSheetChanged() { if (!Payments.showStandingSheet) model.resumePaymentLink() }
+        function onShowBatchSheetChanged() { if (!Payments.showBatchSheet) { model.cancelOrderStart(); model.resumePaymentLink() } }
+        function onShowStandingSheetChanged() { if (!Payments.showStandingSheet) { model.cancelOrderStart(); model.resumePaymentLink() } }
     }
 
     /// AppModel+Batch.swift: any own account other than a sender can receive an Umbuchung.
@@ -5615,15 +5664,58 @@ QtObject {
     function knownRecipients(query) { return core("list_known_recipients", { query: query }) }
     function setRecipientHidden(iban, hidden) { run(() => core("set_recipient_hidden", { iban: iban, hidden: hidden })) }
 
-    function startTransfer() {
+    /// AppModel+Transfer.swift › startOrder (#3854): a click on „freigeben“ waits here for the banking
+    /// policy, busy and one at a time: { approved, action } or null. Dropping it drops order and PIN.
+    property var waitingOrder: null
+    readonly property bool orderStartWaiting: waitingOrder !== null
+    /// An order is with the bank: the sheets stay open. A click that only waits can still be cancelled.
+    readonly property bool orderRunning: transferBusy && waitingOrder === null
+    /// `approved()` describes what the click approves: if it differs once the check is back, nothing is
+    /// sent and `changed(message)` says so. `action` gets copies made at the click, never the drafts.
+    function startOrder(approved, action, changed) {
+        if (waitingOrder !== null || activeTransfer !== null) return
+        // An order cancelled before may still go out, and this may be the same payment (#4048)
+        if (transferCancelsPending > 0) { changed(qsTr("Der abgebrochene Auftrag wird noch beendet …")); return }
+        if (transferCancelNotice !== null) {
+            changed(qsTr("Dieser Auftrag wurde nicht gesendet, weil der vorige, abgebrochene Auftrag vielleicht noch ausgeführt wird. Bitte zuerst dessen Status prüfen."))
+            return
+        }
+        const click = { approved: approved(), action: action }
+        waitingOrder = click
+        transferBusy = true
         withFreshBankingPolicy(() => {
-            const gate = bankingGateForAccount(transferDraft.account_id)
-            if (gate) { transferError = gate.message; return }
-            startTransferChecked()
+            // cancelled meanwhile: nothing to start, and a later click is not this one's to end
+            if (waitingOrder !== click) return
+            waitingOrder = null
+            transferBusy = false   // the order sets it again when it goes out
+            if (approved() === click.approved) click.action()
+            else changed(qsTr("Die Angaben haben sich während der Prüfung geändert. Es wurde nichts gesendet. Bitte prüfen und erneut freigeben."))
         })
     }
-    function startTransferChecked() {
-        const d = transferDraft
+    /// Ends a click that still waits: „Zurück“, a closed sheet, a lock or another vault. The PIN typed for it
+    /// leaves the form too; without a waiting click it stays. True when one did.
+    function cancelOrderStart() {
+        if (waitingOrder === null) return false
+        // the check still on its way holds this click: PIN and order go now, not with its answer
+        waitingOrder.approved = null
+        waitingOrder.action = null
+        waitingOrder = null
+        transferBusy = false
+        setDraft({ pin: "" })
+        Payments.setBatch({ pin: "" })
+        Payments.setStanding({ pin: "" })
+        return true
+    }
+
+    function startTransfer() {
+        const draft = transferDraft   // setDraft replaces it, this copy stays
+        startOrder(() => JSON.stringify(transferDraft), () => {
+            const gate = bankingGateForAccount(draft.account_id)
+            if (gate) { transferError = gate.message; return }
+            startTransferChecked(draft)
+        }, message => { transferError = message })
+    }
+    function startTransferChecked(d) {
         const accID = d.account_id
         if (accID === null || !canSendTransfer(accID)) return
         const account = accountsByID[accID]
@@ -5786,15 +5878,17 @@ QtObject {
     function cancelTransferSession(session, confirmedMessage) {
         if (session === null || session === undefined) return
         transferCancelsPending++
+        const generation = vaultGeneration
         coreAsync("session_cancel", { session: session },
-                  r => settleTransferCancel(session, r ? r.outcome : null, confirmedMessage),
-                  () => settleTransferCancel(session, null, confirmedMessage))
+                  r => settleTransferCancel(session, r ? r.outcome : null, confirmedMessage, generation),
+                  () => settleTransferCancel(session, null, confirmedMessage, generation))
     }
-    function settleTransferCancel(session, outcome, confirmedMessage) {
+    function settleTransferCancel(session, outcome, confirmedMessage, generation) {
         transferCancelsPending = Math.max(0, transferCancelsPending - 1)
         if (outcome === null || outcome === undefined || outcome === "Cancelled") {
             transferCancelNotice = null
-            if (confirmedMessage) { transferError = confirmedMessage; showTransferSheet = true }
+            // in another vault there is no form to go back to
+            if (confirmedMessage && generation === vaultGeneration) { transferError = confirmedMessage; showTransferSheet = true }
         } else {
             transferError = ""
             transferCancelNotice = { session: session, outcome: outcome, busy: false }
@@ -5864,13 +5958,19 @@ QtObject {
         payeeCheck = null; activeChallenge = null; activeTransfer = null; transferBusy = false
         setDraft({ pin: "" })
         transferError = parseCoreError(err).message
-        if (activeTransferIsDebit) { activeTransferIsDebit = false; transferError = ""; DirectDebits.failRun(parseCoreError(err).message) }
+        if (activeTransferIsDebit) {
+            activeTransferIsDebit = false; transferError = ""
+            // refused by the core (a mandate changed meanwhile): the files must not be saved, marked or sent again either
+            if (parseCoreError(err).kind === "BankingBlocked") DirectDebits.collectionFiles = []
+            DirectDebits.failRun(parseCoreError(err).message)
+        }
         else if (activeTransferIsStanding) { activeTransferIsStanding = false; Payments.failStandingOrder() }
         else if (activeTransferIsBatch) { activeTransferIsBatch = false; Payments.failBatch() }
         else showTransferSheet = true
     }
     /// endBankDialogsForLock (transfer part): no session keeps running, no PIN stays in memory.
     function endTransferForLock() {
+        cancelOrderStart()
         pollTimer.stop()
         const t = activeTransfer
         if (t !== null) activeChallenge = null
@@ -6262,7 +6362,7 @@ QtObject {
             syncLogVersion++
         } catch (e) { /* the log must never get in the way of a sync */ }
     }
-    readonly property var syncLogOutcomeTitles: ({ Ok: qsTr("Erfolgreich"), Partial: qsTr("Teilweise"), Error: qsTr("Fehler"), Cancelled: qsTr("Abgebrochen") })
+    readonly property var syncLogOutcomeTitles: ({ Ok: qsTr("Erfolgreich"), Partial: qsTr("Teilweise"), Error: qsTr("Fehler"), Cancelled: qsTr("Abgebrochen"), Skipped: qsTr("Übersprungen") })
     readonly property var syncLogSourceTitles: ({ Manual: qsTr("Manuell"), Automatic: qsTr("Automatisch"), Statements: qsTr("Kontoauszüge") })
     /// CSV of the rows the log window shows.
     function syncLogCSV(entries) {
@@ -6519,6 +6619,11 @@ QtObject {
     // profile and, for Trade Republic, in the vault; QML never sees them.
     function cardUsesEnableBanking(optIn, hasApp, hasKey) { return (optIn || "").trim() === "1" && hasApp && hasKey }
     function enableBankingOptInKey(kind) { return kind === "AmazonVisa" ? "enablebanking.use.amazonvisa" : "enablebanking.use.amex" }
+    /// Portals without a login page here yet (#4195): not offered for adding, and a fetch says so
+    /// instead of opening an empty window. Every portal of the core is either in this list or in
+    /// `portalURL` and `portalHosts` (tested in src/web_login.rs).
+    readonly property var unsupportedPortals: ["AirPlus", "AxaShareplan", "BerghausCie", "CommerzbankCards", "Edenred", "Raisin", "Sharinbox"]
+    function isUnsupportedPortal(kind) { return unsupportedPortals.indexOf(kind) >= 0 }
     /// ConnectorKind.portalURL (+ the Trade Republic login page of WebLoginSheet).
     function portalURL(kind) {
         switch (kind) {
@@ -6583,6 +6688,7 @@ QtObject {
     /// under "Erweitert" *and* the credentials are set (PortalUI.swift › usesPortal).
     function usesPortalLogin(c) {
         if (isMagicDemoLogin(c.login_name)) return false
+        if (!isDemo && isUnsupportedPortal(c.connector)) return true
         if (!isDemo && ["Advanzia", "AmazonOrders", "Fnz", "Quirion", "SchwaebischHall", "EquatePlus", "UnionInvestment"].indexOf(c.connector) >= 0) return true
         if (isDemo || (c.connector !== "AmericanExpress" && c.connector !== "AmazonVisa")) return false
         const optIn = settingEntry(enableBankingOptInKey(c.connector))
@@ -6591,13 +6697,19 @@ QtObject {
         return !cardUsesEnableBanking(optIn ? optIn.value : "", !!(app && app.application_id), !!(app && app.has_key))
     }
 
-    /// Not opened while the banking policy blocks this login (security lock); a lock
-    /// or vault switch ends the browser login like every other bank dialog.
+    /// Not opened for a portal without a login page (#4195) or while the banking policy blocks this
+    /// login (security lock); a lock or vault switch ends the browser login like every other bank dialog.
     property Connections webLoginWatch: Connections {
         target: model
         function onWebLoginConnectionChanged() {
             const c = model.webLoginConnection
             if (!c) return
+            if (model.isUnsupportedPortal(c.connector)) {
+                model.cancelWebLogin()
+                model.errorTitle = qsTr("Abruf von „%1“ fehlgeschlagen").arg(c.display_name)
+                model.errorMessage = qsTr("Dieser Bankzugang lässt sich unter Linux noch nicht abrufen. Seine Konten und Buchungen bleiben erhalten.")
+                return
+            }
             const gate = model.bankingGate(c)
             if (gate) {
                 model.webLoginConnection = null

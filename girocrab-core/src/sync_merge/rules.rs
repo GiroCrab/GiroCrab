@@ -8,6 +8,7 @@ use super::{
     ACCOUNT_KEY_SEP, account_key, merge_deletion, pick_match, rule_target_key,
     rule_uuid_for_content, rules_have_tags, survivor,
 };
+use crate::booking_category::{clear_categories, redirect_rule};
 use crate::error::CoreResult;
 use crate::schema::has_table;
 
@@ -419,17 +420,10 @@ pub(crate) fn merge_rules(
         let id = ids[&r.uuid];
         match rule_survivor(&state, &r.uuid) {
             Some(s) => {
-                conn.execute(
-                    "UPDATE transactions SET rule_id = ?2 WHERE rule_id = ?1",
-                    [id, ids[s]],
-                )?;
+                redirect_rule(conn, id, ids[s])?;
             }
             None => {
-                conn.execute(
-                    "UPDATE transactions SET category_id = NULL, category_source = 'none', rule_id = NULL
-                     WHERE rule_id = ?1",
-                    [id],
-                )?;
+                clear_categories(conn, "rule_id = ?1", [id])?;
             }
         }
     }

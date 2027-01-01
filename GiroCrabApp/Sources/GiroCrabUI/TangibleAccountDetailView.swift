@@ -56,7 +56,7 @@ struct TangibleAccountDetailView: View {
             content: { wide in
                 if let message = classificationError { classificationFailure(message) }
                 if Self.showsAssetList(classificationLoaded: classificationLoaded, hasError: classificationError != nil) {
-                    TangibleAssetsList(account: account, query: query, keys: compositionFilter, classified: classified, wide: wide,
+                    TangibleAssetsList(account: account, query: query, keys: classificationError == nil ? DepotComposition.effective(compositionFilter, in: heldAssets) : nil, classified: classified, wide: wide,
                                        editingClassification: $editingClassification, deleting: $deleting)
                 } else {
                     DelayedLoadingIndicator()
