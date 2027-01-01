@@ -160,6 +160,7 @@ struct BugReportView: View {
             if let base {
                 MaskEditorScreen(image: base, masks: masks, canUndo: canUndo,
                                  onAdd: addMask, onUndo: { undoManager?.undo(); undoTick &+= 1 })
+                    .countedAsOpen()
             }
         }
         #endif
@@ -651,7 +652,7 @@ struct BugReportButton: View {
         Button { showing = true } label: {
             Label("Problem melden", systemImage: "ladybug")
         }
-        .sheet(isPresented: $showing) { BugReportSheet().environment(model) } // report: not captured (the report itself)
+        .sheet(isPresented: $showing) { BugReportSheet().environment(model).countedAsOpen() } // report: not captured (the report itself)
         #endif
     }
 }

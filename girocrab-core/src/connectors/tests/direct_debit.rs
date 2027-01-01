@@ -33,7 +33,7 @@ impl BankConnector for Accepting {
         if self.unknown {
             TransferResult::Unknown { reason: "x".into() }
         } else {
-            TransferResult::default()
+            TransferResult::Executed { instant: false }
         }
     }
 }

@@ -307,6 +307,13 @@ struct SubscriptionsView: View {
         .padding(.bottom, 18)
     }
 
+    /// The rows of one group; the row tints start again in every group.
+    private func rows(of members: [SubscriptionItem]) -> some View {
+        ForEach(Array(members.enumerated()), id: \.element.id) { index, item in
+            SubscriptionRow(item: item, basis: basis, index: index)
+        }
+    }
+
     @ViewBuilder private func sections(_ part: [SubscriptionItem]) -> some View {
         switch grouping {
         case .rhythm:
@@ -314,7 +321,7 @@ struct SubscriptionsView: View {
                 let members = sort.sorted(part.filter { $0.group == group })
                 if !members.isEmpty {
                     SubscriptionGroupHeader(title: group.title, items: members, basis: basis, rhythm: group)
-                    ForEach(members) { SubscriptionRow(item: $0, basis: basis) }
+                    rows(of: members)
                 }
             }
         case .activity:
@@ -323,11 +330,11 @@ struct SubscriptionsView: View {
                 if !members.isEmpty {
                     SubscriptionGroupHeader(title: active ? String(localized: "Aktiv") : String(localized: "Inaktiv"),
                                             items: members, basis: basis, rhythm: nil)
-                    ForEach(members) { SubscriptionRow(item: $0, basis: basis) }
+                    rows(of: members)
                 }
             }
         case .none:
-            ForEach(sort.sorted(part)) { SubscriptionRow(item: $0, basis: basis) }
+            rows(of: sort.sorted(part))
         }
     }
 }

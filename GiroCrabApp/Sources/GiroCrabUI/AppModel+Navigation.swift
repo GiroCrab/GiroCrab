@@ -22,9 +22,9 @@ extension AppModel {
         navigationHistory.visit(location)
     }
 
-    /// Another vault (unlock, lock, demo): nothing visited before belongs to it.
+    /// Another vault (unlock, lock, demo): nothing visited or opened before belongs to it.
     func resetNavigationHistory() {
-        grouping = BookingGrouping()
+        grouping = rememberedGrouping()
         groupedPage = nil
         navigationHistory = NavigationHistory(current: viewLocation)
         arrival = nil
@@ -49,6 +49,7 @@ extension AppModel {
         case .accounts(let ids): ids.allSatisfy { account(for: $0) != nil }
         case .category(let id): categoryTree.node(id) != nil
         case .categories(let ids): ids.allSatisfy { categoryTree.node($0) != nil }
+        case .tag(let id): tags.contains { $0.id == id }
         case .group(let id): !(groups.first { $0.id == id }?.accounts.isEmpty ?? true)
         case .bank(let key): bankGroup(for: key) != nil
         case .userGroup(let uuid): userGroups.contains { $0.uuid == uuid }
@@ -119,7 +120,7 @@ extension AppModel {
     /// The history above the booking list belongs to what the list shows.
     var hasBalanceChart: Bool {
         switch shownSelection {
-        case .newBookings, .uncategorized, .categories: false // the balance chart would not be theirs
+        case .newBookings, .uncategorized, .categories, .tag: false // the balance chart would not be theirs
         default: (demoActive || !allAccounts.isEmpty) && !isOrderSelection && searchText.isEmpty
         }
     }

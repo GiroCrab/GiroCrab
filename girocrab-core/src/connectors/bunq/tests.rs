@@ -1732,6 +1732,26 @@ async fn already_approved_draft_cannot_be_cancelled() {
     );
 }
 
+#[tokio::test]
+async fn draft_approved_in_the_app_counts_as_executed() {
+    let (base, _) = scripted_server(vec![Some((200, PENDING)), Some((200, ACCEPTED))]).await;
+    let mut c = connector_with_draft(base);
+    let ctx = ConnectContext::default();
+    let phase = c.respond(&ctx, ChallengeResponse::Poll).await.unwrap();
+    assert!(matches!(phase, Phase::Pending(_)), "{phase:?}");
+    assert!(matches!(
+        c.transfer_result(),
+        TransferResult::Unknown { .. }
+    ));
+    let phase = c.respond(&ctx, ChallengeResponse::Poll).await.unwrap();
+    assert!(matches!(phase, Phase::Ready), "{phase:?}");
+    assert!(c.draft.is_none());
+    assert_eq!(
+        c.transfer_result(),
+        TransferResult::Executed { instant: false }
+    );
+}
+
 /// The bunq connector without its login, which would go to the real bunq.
 struct LoggedIn(BunqConnector);
 

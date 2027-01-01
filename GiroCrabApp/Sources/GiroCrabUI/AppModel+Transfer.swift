@@ -270,11 +270,11 @@ extension AppModel {
     /// The view of an order sheet owes this, which no test sees:
     /// - Back and whatever else leaves the approving step call `cancelOrderStart()`;
     /// - approve button and PIN field are `.disabled(model.transferBusy)`, the sheet `.interactiveDismissDisabled`;
-    /// - it shows `OrderStartWaitingLine` while `orderStartWaiting`;
+    /// - it shows `OrderStartWaitingLine` while `orderStartWaiting`, and `OrderRefusalLine`;
     /// - its flag is in `showsOrderSheet`, which the overlay and the alert in `RootView` read.
     func startOrder(errorIn error: ReferenceWritableKeyPath<AppModel, String?>, approving shown: () -> Void = {},
                     _ action: @escaping @MainActor () -> Void) {
-        guard !orderUsesBankDialog, !refusesOrder(errorIn: error) else { return }
+        guard !orderUsesBankDialog, !refusesOrder() else { return }
         // An order may have gone out and nobody has read it: iOS can drop that alert, and a sheet can cover it.
         // This click is told so here instead of sending; a later one sends.
         let now = uptime()
@@ -297,28 +297,35 @@ extension AppModel {
             guard let click = waitingOrderStart, click.id == id else { return }
             waitingOrderStart = nil
             transferBusy = false  // `action` sets it again when the order goes out
-            if refusesOrder(errorIn: error) { return }  // a fetch may have started during the wait
+            if refusesOrder() { return }  // a fetch may have started during the wait
             advanziaWorkflow?.showPrompt = false  // a failed one: it would come up before the order's TAN prompt
             click.action()
         }
     }
 
-    /// No order beside a fetch: says so in the form, which stays filled. A warning already there stays too
-    /// (files of a collection that went out before this one).
-    private func refusesOrder(errorIn error: ReferenceWritableKeyPath<AppModel, String?>) -> Bool {
-        guard fetchUsesBankDialog else { return false }
-        // After a rejected login it waits for the user without a time limit, behind this form: "danach" may never come.
-        let text = advanziaWorkflow?.usesBank == true
-            ? String(localized: "Der Advanzia-Abruf ist noch nicht fertig. Dieser Auftrag wurde nicht gesendet. Bitte das Formular schließen, den Abruf beenden oder abbrechen und den Auftrag dann erneut freigeben.")
-            : String(localized: "Gerade läuft ein Abruf. Dieser Auftrag wurde nicht gesendet. Bitte danach erneut freigeben.")
-        let shown = self[keyPath: error] ?? ""
-        if !shown.contains(text) { self[keyPath: error] = shown.isEmpty ? text : shown + " " + text }
-        return true
+    /// No order beside a fetch: the form says so (`orderRefusal`) and stays filled.
+    private func refusesOrder() -> Bool {
+        orderRefused = fetchUsesBankDialog
+        return orderRefused
+    }
+
+    /// Why the last click in the form on screen sent nothing. Beside the form's error, and gone with the fetch.
+    var orderRefusal: String? {
+        guard orderRefused, fetchUsesBankDialog else { return nil }
+        // it ends already, or is about to begin: nothing to offer, nothing to promise
+        if !canPauseFetch {
+            return String(localized: "Der Auftrag wurde nicht gesendet, weil gerade ein Abruf läuft. Bitte warten Sie einen Moment und geben Sie den Auftrag dann noch einmal frei.")
+        }
+        // its login begins anew, and the user has to approve it again
+        return advanziaWorkflow?.usesBank == true
+            ? String(localized: "Der Auftrag wurde nicht gesendet, weil der Advanzia-Abruf noch nicht fertig ist. Unterbrechen Sie ihn, und geben Sie den Auftrag dann noch einmal frei. Der Abruf beginnt danach von vorn, mit einer neuen Anmeldung bei Advanzia.")
+            : String(localized: "Der Auftrag wurde nicht gesendet, weil gerade ein Abruf läuft. Warten Sie ihn ab oder unterbrechen Sie ihn, und geben Sie den Auftrag dann noch einmal frei. Ein unterbrochener Abruf startet danach von selbst neu.")
     }
 
     /// Ends a click still waiting in `startOrder`, dropping its order and PIN at once. Call it from whatever
     /// takes away what the click approved.
     func cancelOrderStart() {
+        if orderRefused { orderRefused = false }
         guard waitingOrderStart != nil else { return }
         waitingOrderStart = nil
         transferBusy = false

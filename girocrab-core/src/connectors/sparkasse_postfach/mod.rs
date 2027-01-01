@@ -479,9 +479,8 @@ pub(crate) struct PostfachFetchResult {
 /// Fetches statements/documents from the Sparkasse myif e-Postfach for the
 /// FinTS accounts listed in `wanted_refs` (each an `external_ref` of `accounts`)
 /// over an abstract [`Portal`] (`HttpPortal` in production, mock in unit tests).
-/// `default_account` is the login's sole Girokonto (if unambiguous, mirroring
-/// `comdirect_postbox` / `norisbank_postbox`) and receives general mailbox
-/// documents that name no account; `None` leaves them unassigned.
+/// General mailbox documents that name no account stay without one, also in a
+/// login with a single Girokonto (#4112).
 ///
 /// Updates `state` immediately after login (so trust cookies survive a later
 /// download error) and after each downloaded page.
@@ -491,7 +490,6 @@ pub(crate) async fn fetch_with_portal(
     portal: &dyn Portal,
     accounts: &[LoginAccount],
     wanted_refs: &[&str],
-    default_account: Option<&str>,
     state: &mut Option<PostfachState>,
 ) -> CoreResult<PostfachFetchResult> {
     check_cancelled(ctx)?;
@@ -531,7 +529,6 @@ pub(crate) async fn fetch_with_portal(
         portal,
         accounts,
         wanted_refs: wanted_refs.iter().copied().collect(),
-        default_account,
         state: &mut working,
         logout_page: None,
         approved: false,
@@ -575,9 +572,6 @@ struct Runner<'a> {
     portal: &'a dyn Portal,
     accounts: &'a [LoginAccount],
     wanted_refs: HashSet<&'a str>,
-    /// Login's sole Girokonto (if unambiguous); general mailbox documents without
-    /// "zu Konto …" land here, otherwise unassigned (`""`).
-    default_account: Option<&'a str>,
     state: &'a mut PostfachState,
     logout_page: Option<String>,
     /// A TAN or push approval was given during this login.
@@ -1358,21 +1352,17 @@ impl<'a> Runner<'a> {
     }
 
     /// Classifies which account a mailbox row belongs to:
-    /// - `RowAccount::Assigned(r)`: resolved to an account of this login, or a
-    ///   general notice without `"zu Konto …"` mapped to the login's sole Girokonto.
-    /// - `RowAccount::General`: no account named and no sole Girokonto (stays unassigned).
+    /// - `RowAccount::Assigned(r)`: resolved to an account of this login.
+    /// - `RowAccount::General`: no account named (stays unassigned, #4112).
     /// - `RowAccount::UnresolvedNamed`: row explicitly names an account that does not
-    ///   belong to this login (never assigned to `default_account` and not fetched).
+    ///   belong to this login (never assigned and not fetched).
     fn classify_row(&self, row: &InboxRow) -> RowAccount {
         match row.account_number.as_deref() {
             Some(n) => match LoginAccount::resolve(self.accounts, self.blz, n) {
                 Some(r) => RowAccount::Assigned(r),
                 None => RowAccount::UnresolvedNamed,
             },
-            None => match self.default_account {
-                Some(def) => RowAccount::Assigned(def.to_string()),
-                None => RowAccount::General,
-            },
+            None => RowAccount::General,
         }
     }
 
@@ -1457,14 +1447,8 @@ impl<'a> Runner<'a> {
             self.follow_binary(ctx, r).await?
         };
 
-        let (mut docs, mut covered) = extract_documents(
-            self.blz,
-            self.accounts,
-            self.default_account,
-            &raw.bytes,
-            &raw.content_type,
-            rows,
-        )?;
+        let (mut docs, covered) =
+            extract_documents(self.blz, self.accounts, &raw.bytes, &raw.content_type, rows)?;
         crate::depot_debug::log(&format!(
             "sparkasse postfach: rows={} files={} rows_covered={}",
             rows.len(),
@@ -1476,10 +1460,8 @@ impl<'a> Runner<'a> {
         // filter as rows (`row_wanted`).
         let parsed = docs.len();
         docs.retain(|d| self.account_ref_wanted(ctx, &d.account_ref));
-        // a dropped document is never stored: its row must not wait for it
-        for urls in covered.values_mut() {
-            urls.retain(|u| docs.iter().any(|d| &d.source_url == u));
-        }
+        // `covered` keeps the URLs of dropped files too: they are not stored, so the next delete
+        // forgets their rows, and a fetch for their account asks for them again (#4112)
         crate::depot_debug::log(&format!(
             "sparkasse postfach: kept={} dropped_other_account={} unassigned={}",
             docs.len(),
@@ -2732,21 +2714,13 @@ fn clean_title(raw: &str) -> String {
     no_ctrl.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Resolves the destination `account_ref` for a row/file:
-/// - If an account number is explicitly named (`Some(n)`), resolve strictly
-///   against the login's accounts (returning `""` if unresolved/ambiguous —
-///   NEVER falling back to `default_account`).
-/// - Only when NO account number is named (`None`) may `default_account` apply.
-fn resolve_doc_account(
-    accounts: &[LoginAccount],
-    blz: &str,
-    named_number: Option<&str>,
-    default_account: Option<&str>,
-) -> String {
-    match named_number {
-        Some(n) => LoginAccount::resolve(accounts, blz, n).unwrap_or_default(),
-        None => default_account.unwrap_or_default().to_string(),
-    }
+/// Resolves the destination `account_ref` for a row/file: the one account of
+/// the login the named number resolves to, else `""` (unresolved, ambiguous or
+/// no number named: never the login's only Girokonto, #4112).
+fn resolve_doc_account(accounts: &[LoginAccount], blz: &str, named_number: Option<&str>) -> String {
+    named_number
+        .and_then(|n| LoginAccount::resolve(accounts, blz, n))
+        .unwrap_or_default()
 }
 
 /// Extracts PDF documents from a bulk-download ZIP or single PDF and pairs each
@@ -2756,7 +2730,6 @@ fn resolve_doc_account(
 fn extract_documents(
     blz: &str,
     accounts: &[LoginAccount],
-    default_account: Option<&str>,
     bytes: &[u8],
     content_type: &str,
     rows: &[&InboxRow],
@@ -2821,12 +2794,7 @@ fn extract_documents(
     if single_pdf && valid_files.len() == 1 && rows.len() == 1 {
         let (safe_name, _, data) = valid_files.pop().expect("checked len");
         let row = rows[0];
-        let account_ref = resolve_doc_account(
-            accounts,
-            blz,
-            row.account_number.as_deref(),
-            default_account,
-        );
+        let account_ref = resolve_doc_account(accounts, blz, row.account_number.as_deref());
         let source_url = broker_documents::content_source_url("spk-postfach", "", &data);
         let doc_type = account_document_type(&row.title).into();
         let covered = HashMap::from([(row.id.clone(), vec![source_url.clone()])]);
@@ -2874,12 +2842,9 @@ fn extract_documents(
         let (title, date, account_ref, row_id) = match matched {
             Some(ri) => {
                 let r = rows[ri];
-                let acc = resolve_doc_account(
-                    accounts,
-                    blz,
-                    r.account_number.as_deref(),
-                    default_account,
-                );
+                // a row naming no account takes the one in the file name (#4112)
+                let named = r.account_number.clone().or_else(|| file_account(&stem));
+                let acc = resolve_doc_account(accounts, blz, named.as_deref());
                 (r.title.clone(), r.date.clone(), acc, Some(r.id.clone()))
             }
             None => {
@@ -2897,8 +2862,10 @@ fn extract_documents(
                             resolve_doc_account(
                                 accounts,
                                 blz,
-                                r.account_number.as_deref(),
-                                default_account,
+                                r.account_number
+                                    .clone()
+                                    .or_else(|| file_account(&stem))
+                                    .as_deref(),
                             ),
                             Some(r.id.clone()),
                         )
@@ -2912,8 +2879,7 @@ fn extract_documents(
                             })
                             .unwrap_or_default();
                         let named = file_account(&stem);
-                        let acc =
-                            resolve_doc_account(accounts, blz, named.as_deref(), default_account);
+                        let acc = resolve_doc_account(accounts, blz, named.as_deref());
                         (date, acc, None)
                     });
                 (

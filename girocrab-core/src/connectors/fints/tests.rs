@@ -5766,10 +5766,14 @@ async fn sparkasse_messages_without_account_stay_unassigned() {
     }
 }
 
-#[tokio::test]
-async fn sparkasse_statements_fall_back_to_e_postfach_when_fints_offers_none() {
-    // #2633: Sparkasse BLZ (29050101) whose HIUPD omits HKEKA/HKEKP falls back
-    // directly to the myif e-Postfach instead of returning the "no statements" hint.
+/// A sync of a Sparkasse login with one Girokonto whose HIUPD omits HKEKA/HKEKP,
+/// so statements come from the e-Postfach, whose inbox holds one row titled `row`.
+async fn fetch_via_e_postfach(
+    row: &str,
+) -> (
+    FetchResult,
+    std::sync::Arc<std::sync::Mutex<Vec<Vec<String>>>>,
+) {
     use crate::connectors::sparkasse_postfach::{Binary, Page, PostfachState};
     use std::collections::VecDeque;
     use std::sync::Mutex;
@@ -5780,10 +5784,10 @@ async fn sparkasse_statements_fall_back_to_e_postfach_when_fints_offers_none() {
             <button type="submit" name="dl" disabled>Herunterladen</button>
             <tr class="postbox-message-row"><td>
                 <input type="checkbox" name="cb" value="t1">
-                <a class="postbox-message" href="/doc1">Kontoauszug 11/2026 vom 01.12.2026 zu Konto 12345678</a>
+                <a class="postbox-message" href="/doc1">ROW</a>
             </td></tr>
         </form></body></html>"##
-        .to_string();
+        .replace("ROW", row);
     let sammel = r#"<html><body data-wfid="NBF_POSTBOX_MULTIDOWNLOAD">
         <form action="/de/home/onlinebanking/e_postfach/sammeldownload.html?sp:ac=m1" method="post">
             <input type="submit" name="s" value="Senden">
@@ -5834,7 +5838,16 @@ async fn sparkasse_statements_fall_back_to_e_postfach_when_fints_offers_none() {
         documents: crate::connectors::Documents::StatementsOnly(iban.to_string()),
         ..test_ctx()
     };
-    let r = c.fetch(&ctx).await.unwrap();
+    (c.fetch(&ctx).await.unwrap(), seen)
+}
+
+#[tokio::test]
+async fn sparkasse_statements_fall_back_to_e_postfach_when_fints_offers_none() {
+    // #2633: Sparkasse BLZ (29050101) whose HIUPD omits HKEKA/HKEKP falls back
+    // directly to the myif e-Postfach instead of returning the "no statements" hint.
+    let iban = "DE93290501010012345678";
+    let (r, seen) =
+        fetch_via_e_postfach("Kontoauszug 11/2026 vom 01.12.2026 zu Konto 12345678").await;
     assert_eq!(r.documents.len(), 1);
     assert_eq!(r.documents[0].account_ref, iban);
     assert_eq!(r.documents[0].doc_type, "kontoauszug");
@@ -5848,6 +5861,14 @@ async fn sparkasse_statements_fall_back_to_e_postfach_when_fints_offers_none() {
     // Persisted FinTsState keeps the downloaded doc id inside `postfach`.
     let saved: FinTsState = r.state.unwrap().decode().unwrap();
     assert_eq!(saved.postfach.unwrap().documents.len(), 1);
+}
+
+#[tokio::test]
+async fn e_postfach_notice_naming_no_account_stays_without_one() {
+    // the login has a single Girokonto, but the notice names none: no account (#4112)
+    let (r, _) = fetch_via_e_postfach("Kundeninformation vom 01.12.2026").await;
+    assert_eq!(r.documents.len(), 1);
+    assert_eq!(r.documents[0].account_ref, "");
 }
 
 #[tokio::test]

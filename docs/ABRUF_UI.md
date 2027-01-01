@@ -68,6 +68,15 @@ Fenster und Hinweise.
   Ergebnis, laufen sie wieder und ändern die Liste nicht. „Erneut versuchen“ und Zusatzaktionen
   warten, bis ein gerade laufender automatischer Abruf fertig und sein Bankdialog beendet ist.
   „Alle abbrechen“ beendet auch ihn.
+- Automatische Abrufe holen alle fälligen Zugänge direkt nacheinander, ohne Fenster (#1997). Ein
+  Fehler oder eine verlangte Freigabe beendet nur den einen Zugang. Ein selbst gestarteter Abruf
+  kommt als Nächster dran, die übrigen fälligen Zugänge folgen dann beim nächsten Durchgang
+  (alle 15 Minuten).
+- „Abruf unterbrechen“ in einem Auftragsformular beendet den Lauf und nimmt das Fenster weg. Ist das
+  Formular zu und der Ausgang des Auftrags gelesen, kommt es wieder und holt nur die Zugänge, die noch
+  fehlen. Ein Abruf, den der Nutzer selbst startet oder abbricht, oder das Sperren des Tresors verwirft
+  diese Wiederholung. Ein Abruf, den die App von sich aus startet (nach einem neuen Dauerauftrag oder
+  Bankzugang), tut das nicht.
 
 ## Ein weiterer Abruf, während schon einer läuft
 
@@ -98,6 +107,18 @@ Weg: Einstellungen, „Speichern & abrufen“, Seitenleiste, neuer Bankzugang, �
   gefragt hat. Jede neue Frage beginnt mit einem leeren Feld.
 - Advanzia hat ein eigenes Fenster und eine eigene Anmeldung: Andere Abrufe warten nicht darauf.
   „Anmelden & Abrufen“ in den Einstellungen eines Portals öffnet dessen Browser-Fenster ohne zu warten.
+
+### Während eines Auftrags
+
+- „Abruf unterbrechen“ hält auch die wartenden Abrufe an. Neben dem Auftrag startet keiner von ihnen. Danach
+  kommen alle in derselben Reihenfolge zurück, jeder mit dem, wofür er angefordert war. Was inzwischen
+  gelöscht wurde, entfällt.
+- Ausnahme: Startet die Nutzerin oder der Nutzer vorher selbst einen Abruf oder bricht einen ab, entfällt die
+  ganze Wiederholung, auch für die Zugänge, die nur gewartet haben.
+- Nach einem Lauf kommen zuerst dessen offene Zugänge. Was außerhalb des Laufs wartete, kommt einzeln, sobald
+  das Fenster des Laufs geschlossen ist.
+- Der Auftrag lässt sich erst freigeben, wenn die Sitzung des unterbrochenen Abrufs beendet ist, und auch die
+  eines davor abgebrochenen. Nach dem Sperren des Tresors gilt das nicht.
 
 ## Was es ersetzt
 

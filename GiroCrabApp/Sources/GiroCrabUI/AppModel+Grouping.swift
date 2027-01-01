@@ -37,10 +37,36 @@ extension AppModel {
         }
     }
 
+    // MARK: remembered choice
+
+    static let groupsShownKey = "bookings.groupsShown"
+    static let groupByKey = "bookings.groupBy"
+
+    /// Developer launches (pictures, tests) always start alike and leave the user's choice alone.
+    private var remembersGrouping: Bool { !options.demoSeed && !options.freshVault }
+
+    /// What a vault starts with: the chart and „Gruppieren nach“ as last chosen, no group opened.
+    func rememberedGrouping() -> BookingGrouping {
+        guard remembersGrouping else { return BookingGrouping() }
+        let store = AppDefaults.store
+        var remembered = BookingGrouping(storedChoices: store.dictionary(forKey: Self.groupByKey) ?? [:])
+        if store.bool(forKey: Self.groupsShownKey) { remembered.setShown(true, in: groupingScope) }
+        return remembered
+    }
+
+    /// The categories arrive after the vault: only now is it known whether they divide the bookings.
+    func settleGrouping() {
+        guard grouping.isShown else { return }
+        grouping.setShown(true, in: groupingScope)
+        navigationHistory.note(grouping.place)
+    }
+
     // MARK: user actions
 
     /// The groups as they were left, or another chart above the list of the whole selection.
     func showGroups(_ shown: Bool) {
+        // also when ‹ › already show this chart: they do not change what is remembered
+        if remembersGrouping { AppDefaults.store.set(shown, forKey: Self.groupsShownKey) }
         guard shown != grouping.isShown else { return }
         let path = grouping.path
         grouping.setShown(shown, in: groupingScope)
@@ -49,6 +75,7 @@ extension AppModel {
 
     func groupBookings(by dimension: GroupingDimension) {
         grouping.group(by: dimension, in: groupingScope)
+        if remembersGrouping { AppDefaults.store.set(grouping.storedChoices, forKey: Self.groupByKey) }
         navigationHistory.note(grouping.place)
     }
 

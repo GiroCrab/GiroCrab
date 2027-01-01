@@ -217,6 +217,7 @@ public struct GiroCrabRootView: View {
                     // redaction environment, so it can report what was built
                     .background(ReportWindowTracker(role: .main))
                     .transformEnvironment(\.reportRedaction) { $0.formUnion(model.reportRedaction.union(LaunchOptions.current.redaction)) }
+                    .modifier(TagSumsLoader())
                     .onAppear { StartupClock.mark("MainSplitView appear") }
                     #if os(macOS)
                     .onChange(of: model.ruleEditorRequest, initial: true) {

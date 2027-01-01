@@ -451,6 +451,20 @@ final class BookingGroupingModelTests: XCTestCase {
         XCTAssertTrue(hidden.contains("Ausgaben") || hidden.contains("Expenses"), hidden)
     }
 
+    /// The path to an opened group starts with the tag from the sidebar, whose name can be a person's.
+    func testThePathHidesTheNameOfATag() async throws {
+        let model = demo(), tag = try XCTUnwrap(model.tags.first { $0.name == "Auto" })
+        model.sidebarSelection = .tag(tag.id)
+        await settle(model)
+        let group = try await openLargest(.category, model)
+        let name = group.title(uncategorized: model.uncategorizedLabel).filter { !$0.isWhitespace }
+        let shown = try await text([], of: model)
+        XCTAssertTrue(shown.contains("Auto") && shown.contains(name), shown)
+        let hidden = try await text(.tagNames, of: model)
+        XCTAssertFalse(hidden.contains("Auto"), hidden)
+        XCTAssertTrue(hidden.contains(name), "control, a category is no tag: \(hidden)")
+    }
+
     /// Read off the picture of a window: `DrawnContent` leaves out scroll views.
     private func text(_ hidden: ReportRedaction, of model: AppModel) async throws -> String {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 220), styleMask: [.titled], backing: .buffered, defer: false)
@@ -813,12 +827,169 @@ final class BookingGroupingModelTests: XCTestCase {
         XCTAssertEqual(whole.side, .expenses)
         XCTAssertEqual(model.grouping.place.side, .expenses)
     }
+}
 
-    func testAnotherVaultStartsUngrouped() {
-        let model = demo()
+/// The chosen chart and „Gruppieren nach“ outlast the app and the lock, an opened group does not.
+@MainActor
+final class RememberedGroupingTests: XCTestCase {
+    private let shownKey = "bookings.groupsShown", groupByKey = "bookings.groupBy"
+    private let realDataKey = "girocrab.hasRealData"
+    private var hadRealData: Any?
+    private var dir: URL!
+
+    override func setUp() async throws {
+        hadRealData = AppDefaults.store.object(forKey: realDataKey)
+        forget()
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent("groups-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+
+    override func tearDown() async throws {
+        AppDefaults.store.set(hadRealData, forKey: realDataKey)
+        forget()
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    private func forget() { for key in [shownKey, groupByKey] { AppDefaults.store.removeObject(forKey: key) } }
+
+    private func makeVault(_ name: String = "own") throws -> Vault {
+        try AppModel.openSeededDemoVault(at: dir.appendingPathComponent("\(name).girocrab"), key: Data(repeating: 7, count: 32))
+    }
+
+    private func unlock(_ model: AppModel, _ vault: Vault) async {
+        model.vaultState = .unlocking
+        await model.adoptOpenedOwnVault(vault, isEmpty: false)
+        model.stopAutoSync()
+        XCTAssertEqual(model.vaultState, .open)
+        XCTAssertFalse(model.isDemo)
+    }
+
+    /// The app started normally, with `vault` unlocked.
+    private func launch(_ vault: Vault) async -> AppModel {
+        let model = AppModel(options: LaunchOptions(arguments: [], environment: [:]))
+        await unlock(model, vault)
+        return model
+    }
+
+    private func openLargest(_ model: AppModel) async throws {
+        await model.loadGroupedPage()
+        let page = try XCTUnwrap(model.groupedPage)
+        model.openGroup(try XCTUnwrap(page.groups.groups.first), in: page, uncategorized: model.uncategorizedLabel)
+        await model.selectionLoadTask?.value
+        XCTAssertEqual(model.grouping.path.count, 1)
+    }
+
+    func testTheChoiceOutlastsTheAppAnOpenedGroupDoesNot() async throws {
+        let vault = try makeVault(), first = await launch(vault)
+        XCTAssertFalse(first.showsGroups, "nothing chosen yet")
+        first.showGroups(true)
+        first.groupBookings(by: .account)
+        try await openLargest(first)
+        // kinds only: no name, no id, no direction
+        XCTAssertEqual(AppDefaults.store.object(forKey: shownKey) as? Bool, true)
+        XCTAssertEqual(AppDefaults.store.dictionary(forKey: groupByKey) as? [String: String], ["top.subcategories": "account"])
+
+        let second = await launch(vault)
+        XCTAssertTrue(second.showsGroups)
+        XCTAssertEqual(second.grouping.dimension, .account)
+        XCTAssertTrue(second.grouping.path.isEmpty)
+        XCTAssertNil(second.groupedPage)
+    }
+
+    /// The vault opens before its categories are read: the groups must not stay with the recipients.
+    func testRememberedGroupsStartWithTheCategories() async throws {
+        AppDefaults.store.set(true, forKey: shownKey)
+        let model = await launch(try makeVault())
+        XCTAssertTrue(model.showsGroups)
+        XCTAssertEqual(model.grouping.dimension, .category)
+        XCTAssertEqual(model.navigationHistory.current?.grouping, model.grouping.place, "‹ › bring back the same")
+    }
+
+    func testAfterALockAndInAnotherVaultNoGroupIsOpen() async throws {
+        let vault = try makeVault(), model = await launch(vault)
         model.showGroups(true)
-        model.resetNavigationHistory()
-        XCTAssertFalse(model.grouping.isShown)
+        for next in [vault, try makeVault("other")] {
+            try await openLargest(model)
+            model.lock()
+            XCTAssertEqual(model.vaultState, .locked)
+            XCTAssertTrue(model.grouping.path.isEmpty)
+            await unlock(model, next)
+            XCTAssertTrue(model.showsGroups)
+            XCTAssertEqual(model.grouping.dimension, .category)
+            XCTAssertTrue(model.grouping.path.isEmpty)
+            XCTAssertFalse(model.canGoBack)
+        }
+    }
+
+    func testAnotherChartIsRememberedToo() async throws {
+        let vault = try makeVault(), first = await launch(vault)
+        first.showGroups(true)
+        first.showGroups(false)
+        XCTAssertEqual(AppDefaults.store.object(forKey: shownKey) as? Bool, false)
+        let second = await launch(vault)
+        XCTAssertFalse(second.showsGroups)
+    }
+
+    /// „Aus“ is a setting of its own and hides whichever chart is chosen, also after a restart.
+    func testOffStaysOffWithGroupsBehindIt() async throws {
+        let store = AppDefaults.store, hidden = store.object(forKey: ViewLayout.compactHeaderKey)
+        defer { store.set(hidden, forKey: ViewLayout.compactHeaderKey) }
+        let vault = try makeVault(), first = await launch(vault)
+        first.showGroups(true)
+        store.set(true, forKey: ViewLayout.compactHeaderKey)
+        let second = await launch(vault)
+        XCTAssertTrue(store.bool(forKey: ViewLayout.compactHeaderKey))
+        XCTAssertTrue(second.showsGroups, "what shows when the diagram is switched on again")
+    }
+
+    func testBackAndForwardDoNotChangeWhatIsRemembered() async throws {
+        let model = await launch(try makeVault())
+        model.sidebarSelection = .documents
+        model.sidebarSelection = .allAccounts
+        model.showGroups(true)
+        model.goBack()
+        model.goBack()
+        XCTAssertFalse(model.grouping.isShown, "the list as it was before")
+        XCTAssertEqual(AppDefaults.store.object(forKey: shownKey) as? Bool, true)
+        // choosing the chart ‹ already shows is a choice
+        model.showGroups(false)
+        XCTAssertEqual(AppDefaults.store.object(forKey: shownKey) as? Bool, false)
+        model.goForward()
+        model.goForward()
+        XCTAssertTrue(model.grouping.isShown)
+        XCTAssertEqual(AppDefaults.store.object(forKey: shownKey) as? Bool, false)
+    }
+
+    func testDamagedValuesFallBackToTheDefault() async throws {
+        let vault = try makeVault()
+        AppDefaults.store.set(["kaputt"], forKey: shownKey)
+        AppDefaults.store.set("kaputt", forKey: groupByKey)
+        let plain = await launch(vault)
+        XCTAssertFalse(plain.showsGroups)
+        plain.showGroups(true)
+        XCTAssertEqual(plain.grouping.dimension, .category)
+
+        // what is readable counts
+        AppDefaults.store.set(["top.subcategories": "account", "category": "kaputt", "category.subcategories": 7, "x": "account"],
+                              forKey: groupByKey)
+        let partly = await launch(vault)
+        XCTAssertEqual(partly.grouping.dimension, .account)
+        partly.sidebarSelection = .category(try XCTUnwrap(partly.categoryTree.first { $0.children?.isEmpty == false }).id)
+        XCTAssertEqual(partly.grouping.dimension, .category)
+    }
+
+    /// Pictures and tests start alike, and leave the user's choice alone.
+    func testADemoLaunchNeitherReadsNorChangesTheChoice() {
+        AppDefaults.store.set(true, forKey: shownKey)
+        AppDefaults.store.set(["top.subcategories": "account"], forKey: groupByKey)
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        XCTAssertFalse(model.showsGroups)
+        model.showGroups(true)
+        XCTAssertEqual(model.grouping.dimension, .category)
+        model.groupBookings(by: .counterparty)
+        model.showGroups(false)
+        XCTAssertEqual(AppDefaults.store.object(forKey: shownKey) as? Bool, true)
+        XCTAssertEqual(AppDefaults.store.dictionary(forKey: groupByKey) as? [String: String], ["top.subcategories": "account"])
     }
 }
 #endif

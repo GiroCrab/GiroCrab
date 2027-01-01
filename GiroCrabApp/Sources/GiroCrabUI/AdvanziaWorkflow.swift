@@ -343,9 +343,17 @@ final class AdvanziaWorkflow {
     }
     func restart() {
         guard mayRun(), let model else { return }  // else this one stays, to try again later
+        pause(in: model).start?()
+    }
+    /// Ends it. What it returns begins from the start, with a new login at the bank.
+    func pause(in model: AppModel) -> RequestedFetch {
         cancel()
-        model.startAdvanzia(connection, statementAccount: statementAccount, months: months,
-                            refreshAccountID: refreshAccountID)
+        let targets = SyncTargets(statementsAccountID: statementAccount, advanziaAccountID: refreshAccountID)
+        return RequestedFetch(login: connection.id, targets: targets, vaultRevision: model.vaultRevision) {
+            [weak model, connection, statementAccount, months, refreshAccountID] in
+            model?.startAdvanzia(connection, by: .app, statementAccount: statementAccount, months: months,
+                                 refreshAccountID: refreshAccountID)
+        }
     }
     func cancel() {
         guard !stopped else { return }
