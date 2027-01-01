@@ -768,7 +768,11 @@ data class StandingOrderRun(
 )
 
 /** SEPA scheme of a mandate, as the core stores it (`MandateScheme`). */
-enum class MandateScheme(val label: String) { Core("CORE"), Cor1("COR1"), B2b("B2B") }
+enum class MandateScheme(val label: String, val uiLabel: String) {
+    Core("CORE", "Basislastschrift"),
+    Cor1("COR1", "Basislastschrift (COR1)"),
+    B2b("B2B", "Firmenlastschrift"),
+}
 
 /**
  * A SEPA direct-debit mandate. The fields are the core's `Mandate`: the debtor is the counterpart

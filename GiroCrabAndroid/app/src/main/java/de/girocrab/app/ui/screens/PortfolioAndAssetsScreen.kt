@@ -408,7 +408,7 @@ private fun LoanEditorDialog(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     "Für Kredite ohne eigenes Konto bei der Bank, z. B. einen Autokredit. Die Restschuld gilt " +
-                        "zum Stichtag; Raten danach zieht der Kern ab.",
+                        "zum Stichtag; Raten nach dem Stichtag werden abgezogen.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

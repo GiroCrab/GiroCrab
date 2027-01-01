@@ -840,7 +840,7 @@ fun GiroCrabRoot(
         val ids = state.undoCheckedIds
         if (ids.isEmpty()) return@LaunchedEffect
         val result = snackbarHostState.showSnackbar(
-            message = "${ids.size} Umsätze als gelesen markiert",
+            message = if (ids.size == 1) "1 Buchung als geprüft markiert" else "${ids.size} Buchungen als geprüft markiert",
             actionLabel = "Rückgängig",
             withDismissAction = true,
         )
