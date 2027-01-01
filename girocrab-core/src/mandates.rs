@@ -27,7 +27,7 @@ pub use collect::{CollectionItem, DebitFile, DirectDebitRequest};
 pub use csv::{
     MandateCsvColumn, MandateCsvImport, MandateCsvRow, MandateImportResult, parse_mandate_csv,
 };
-pub(crate) use merge::merge_attached;
+pub(crate) use merge::{merge_attached, merge_collection_uncertain};
 pub use returns::{MandateBooking, return_reason};
 pub(crate) use returns::{mandate_return_ack, merge_ack};
 pub(crate) use unclear::{CollectionStatus, recover_sending};

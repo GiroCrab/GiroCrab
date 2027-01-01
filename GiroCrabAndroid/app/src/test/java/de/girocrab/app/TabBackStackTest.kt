@@ -77,4 +77,18 @@ class TabBackStackTest {
         assertEquals(emptyList<MainTab>(), nextPop.second)
         assertNull(TabBackStack.pop(nextPop.second, nextPop.first))
     }
+
+    @Test
+    fun bookingsTabStateKeySeparatesVaultsAndTabs() {
+        // Tab-Zustand im SaveableStateHolder: ein anderer Tresor darf den Zustand des
+        // bisherigen Tresors nie wiederherstellen (CodeRabbit, Umsatzfilter).
+        val vaultA = bookingsTabStateKey("vault-a", MainTab.Bookings)
+        val vaultB = bookingsTabStateKey("vault-b", MainTab.Bookings)
+        val paymentsA = bookingsTabStateKey("vault-a", MainTab.Payments)
+        assert(vaultA != vaultB)
+        assert(vaultA != paymentsA)
+        assertEquals(vaultA, bookingsTabStateKey("vault-a", MainTab.Bookings))
+        // Ohne Tresor-Identität (locked/demo) bleibt der Key stabil und null-sicher.
+        assertEquals("tab-Bookings-none", bookingsTabStateKey(null, MainTab.Bookings))
+    }
 }

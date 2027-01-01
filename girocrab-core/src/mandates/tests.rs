@@ -825,6 +825,70 @@ fn first_account(v: &Vault) -> i64 {
         .id
 }
 
+#[test]
+fn merge_carries_uncertain_collection_locks_with_mapped_account_ids() {
+    let (a, _da) = vault();
+    let (b, _db) = vault();
+    // Shift a's account ids so b's numeric id cannot accidentally be the local target.
+    for i in 0..3 {
+        a.create_offline_account(
+            format!("Lokal {i}"),
+            crate::models::AccountKind::Checking,
+            "EUR".into(),
+            0,
+        )
+        .unwrap();
+    }
+    let theirs = b
+        .create_offline_account(
+            "Geteilt".into(),
+            crate::models::AccountKind::Checking,
+            "EUR".into(),
+            0,
+        )
+        .unwrap();
+    b.set_setting("collection.uncertain".into(), theirs.to_string())
+        .unwrap();
+    let local = a
+        .create_offline_account(
+            "Lokal gesperrt".into(),
+            crate::models::AccountKind::Checking,
+            "EUR".into(),
+            0,
+        )
+        .unwrap();
+    a.set_setting("collection.uncertain".into(), local.to_string())
+        .unwrap();
+
+    merge(&a, &b);
+
+    let shared = a
+        .list_accounts()
+        .unwrap()
+        .into_iter()
+        .find(|account| account.name == "Geteilt")
+        .unwrap()
+        .id;
+    assert_ne!(
+        shared, theirs,
+        "the other vault's account id must be remapped"
+    );
+    let stored = a
+        .get_setting("collection.uncertain".into())
+        .unwrap()
+        .unwrap();
+    let ids: Vec<i64> = stored.split(',').map(|id| id.parse().unwrap()).collect();
+    assert!(ids.contains(&local), "local lock survives: {stored}");
+    assert!(
+        ids.contains(&shared),
+        "remote lock survives under the local id: {stored}"
+    );
+    assert!(
+        !ids.contains(&theirs),
+        "never keep the other vault's raw id: {stored}"
+    );
+}
+
 fn by_ref(v: &Vault, reference: &str) -> Option<Mandate> {
     v.list_mandates(None)
         .unwrap()

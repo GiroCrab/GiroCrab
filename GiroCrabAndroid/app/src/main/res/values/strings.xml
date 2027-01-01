@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">GiroCrab</string>
+    <string name="documents_back">Zurück</string>
+    <string name="documents_add">Beleg hinzufügen</string>
+    <string name="documents_mark_all_read">Alle als gelesen</string>
 </resources>
