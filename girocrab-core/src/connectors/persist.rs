@@ -3191,6 +3191,7 @@ fn store_fetch_inner(
                 state,
             )?;
             fints::keep_listed_of_stored(&tx, connection_id, state)?;
+            fints::keep_statements_in_vault(&tx, state)?;
             crate::vault::connections::store_state(&tx, connection_id, state)?;
         }
         // one account: the others are as old as before (automatic sync, freshness);

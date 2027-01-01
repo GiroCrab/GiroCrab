@@ -6366,6 +6366,90 @@ async fn a_wrong_or_missing_tan_ends_the_fetch_by_number() {
     }
 }
 
+/// An app approval whose status query the bank answers with a new TAN demand (0030) is no
+/// approval: no further statement is asked for.
+#[tokio::test]
+async fn a_tan_still_demanded_after_the_approval_ends_the_fetch_by_number() {
+    const APPROVAL: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+3060::Bitte beachten Sie die enthaltenen Hinweise.'HIRMS:3:2:4+3955::Sicherheitsfreigabe erfolgt ueber anderen Kanal.'HITAN:4:6:4+4++TASK1+Bitte in der App freigeben.'";
+    const STILL_DEMANDED: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'HIRMS:3:2:3+0030::TAN erforderlich.'";
+    let state = STATEMENTS_STATE
+        .replace(r#""sec_func": "999""#, r#""sec_func": "946""#)
+        .replace(r#""HKQTG": [1]"#, r#""HKQTG": [1], "HKTAN": [6]"#)
+        .replace(
+            r#""tan_required": {}"#,
+            r#""tan_required": {"HKEKA": true}"#,
+        );
+    let (url, seen) = mock_bank_with(
+        vec![EKA_NONE, KAU, APPROVAL, STILL_DEMANDED, EKA_9],
+        statement_label,
+    );
+    let mut c = statements_connector(&url, &state, &["HKSAL", "HKEKA", "HKKAU"]);
+    let (prompt, _asked) = answering_prompt(|_| Some(crate::connectors::PromptAnswer::Poll));
+    let ctx = ConnectContext {
+        prompt: Some(prompt),
+        ..statements_ctx()
+    };
+    let r = c.fetch(&ctx).await.unwrap();
+    drop(ctx);
+    assert!(r.documents.is_empty());
+    assert_eq!(
+        r.warnings,
+        ["Ältere Kontoauszüge konnten nicht vollständig geladen werden."]
+    );
+    assert_eq!(
+        orders(&seen.lock().unwrap()),
+        ["HKEKA /", "HKKAU", "HKEKA 10/2026"]
+    );
+}
+
+/// A statement asked for by number that comes without a PDF is reported and asked for again.
+#[tokio::test]
+async fn a_statement_by_number_without_a_pdf_is_reported() {
+    let (url, seen) = mock_bank_with(vec![EKA_NONE, KAU, EKA_NONE, EKA_9], statement_label);
+    let mut c = statements_connector(&url, STATEMENTS_STATE, &["HKSAL", "HKEKA", "HKKAU"]);
+    let r = c.fetch(&statements_ctx()).await.unwrap();
+    assert_eq!(r.documents.len(), 1);
+    assert_eq!(
+        r.warnings,
+        ["Ältere Kontoauszüge konnten nicht vollständig geladen werden."]
+    );
+    assert_eq!(
+        orders(&seen.lock().unwrap()),
+        ["HKEKA /", "HKKAU", "HKEKA 10/2026", "HKEKA 9/2026"]
+    );
+    let known = &c.st.statement_sources[IBAN_A];
+    assert!(!known.contains_key("2026/10") && known.contains_key("2026/9"));
+}
+
+/// A statement by number on two pages (3040): the second page is read before the number counts
+/// as fetched.
+#[tokio::test]
+async fn a_statement_by_number_is_read_to_its_last_page() {
+    const PAGE_1: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'HIRMS:3:2:3+3040::Fortsetzung:next'HIEKA:4:5:3+3+20261001:20261031+20261031+2026+10+@8@%PDF-1.7+++++++++@2@ab'";
+    const PAGE_2: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'HIEKA:3:5:3+3+20261001:20261031+20261031+2026+10+@9@%PDF-1.7x+++++++++@2@ac'";
+    let (url, seen) = mock_bank_with(vec![EKA_NONE, KAU, PAGE_1, PAGE_2, EKA_9], |s| {
+        match (s.id(), s.get(6, 0)) {
+            ("HKEKA", "next") => format!("{} next", statement_label(s)),
+            _ => statement_label(s),
+        }
+    });
+    let mut c = statements_connector(&url, STATEMENTS_STATE, &["HKSAL", "HKEKA", "HKKAU"]);
+    let r = c.fetch(&statements_ctx()).await.unwrap();
+    assert_eq!(r.documents.len(), 3);
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert_eq!(
+        orders(&seen.lock().unwrap()),
+        [
+            "HKEKA /",
+            "HKKAU",
+            "HKEKA 10/2026",
+            "HKEKA 10/2026 next",
+            "HKEKA 9/2026"
+        ]
+    );
+    assert_eq!(c.st.statement_sources[IBAN_A]["2026/10"].len(), 2);
+}
+
 /// A bank may name a wrong TAN with a general code (9210): after a TAN any refusal ends it.
 #[tokio::test]
 async fn a_refusal_after_a_tan_ends_the_fetch_by_number() {
@@ -6501,6 +6585,56 @@ async fn a_deleted_statement_is_fetched_by_number_again() {
         orders(&seen.lock().unwrap()),
         ["HKEKA /", "HKKAU", "HKEKA 10/2026"]
     );
+}
+
+/// #3020: a statement deleted while a fetch runs is not remembered again when that fetch is stored.
+#[tokio::test]
+async fn a_statement_deleted_during_a_fetch_stays_forgotten() {
+    let dir = crate::test_support::TempDir::new("girocrab-eka-deleted-meanwhile");
+    let path = dir.join("v.db").to_string_lossy().to_string();
+    let v = crate::vault::Vault::open(path, vec![7u8; 32]).unwrap();
+    let conn = v
+        .add_fints_connection(
+            "50010517".into(),
+            "https://bank.example/fints".into(),
+            "Musterbank".into(),
+            "kennung".into(),
+            String::new(),
+        )
+        .unwrap();
+    let (url, _seen) = mock_bank(vec![EKA_NONE, KAU, EKA_10, EKA_9]);
+    let mut c = statements_connector(&url, STATEMENTS_STATE, &["HKSAL", "HKEKA", "HKKAU"]);
+    let r = c.fetch(&statements_ctx()).await.unwrap();
+    let state = r
+        .state
+        .as_ref()
+        .unwrap()
+        .decode::<serde_json::Value>()
+        .unwrap();
+    crate::connectors::store_fetch(&v, crate::ConnectorKind::FinTsGeneric, conn, r).unwrap();
+
+    // the next fetch starts from that state; statement 10 is deleted before it is stored
+    let (url, _seen) = mock_bank(vec![EKA_NONE, KAU]);
+    let mut c = statements_connector(&url, &state.to_string(), &["HKSAL", "HKEKA", "HKKAU"]);
+    let r = c.fetch(&statements_ctx()).await.unwrap();
+    let id: i64 = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT id FROM booking_documents WHERE source_url LIKE '%20261001%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    v.delete_document(id).unwrap();
+    crate::connectors::store_fetch(&v, crate::ConnectorKind::FinTsGeneric, conn, r).unwrap();
+    let stored: String = v
+        .db()
+        .unwrap()
+        .query_row("SELECT state_json FROM bank_connections", [], |r| r.get(0))
+        .unwrap();
+    assert!(!stored.contains("2026/10"), "{stored}");
+    assert!(stored.contains("2026/9"), "{stored}");
 }
 
 #[tokio::test]

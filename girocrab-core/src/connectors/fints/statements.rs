@@ -817,42 +817,33 @@ impl FinTsConnector {
         }
         let mut refused = 0;
         for e in entries.iter().take(MAX_BY_NUMBER) {
-            let seg = SegmentBuilder::new("HKEKA", 3, self.version("HKEKA"))
-                .raw(&self.statement_account(acc, false))
-                .raw("3")
-                .raw(&e.number.to_string())
-                .raw(&e.year.to_string())
-                .build();
-            let r = match self.request(ctx, "HKEKA", seg).await {
-                Ok(r) => r,
+            let before = out.documents.len();
+            let got = self
+                .statement_by_number(ctx, acc, label, e, &mut out.documents)
+                .await;
+            let err = match got {
+                Ok(true) => {
+                    let sources = out.documents[before..].iter();
+                    let sources = sources.map(|d| d.source_url.clone()).collect();
+                    self.st
+                        .statement_sources
+                        .entry(label.to_string())
+                        .or_default()
+                        .insert(e.key(), sources);
+                    continue;
+                }
+                // no PDF, or pages left after the page limit: asked for again next time
+                Ok(false) => None,
                 Err(err) => {
                     log_statement_error("HKEKA", &err);
-                    out.warning = Some(older_incomplete());
-                    refused += 1;
-                    // one statement may not be available; more than that is no reason to go on
-                    if refused < MAX_REFUSED && self.may_ask_on("HKEKA", &err) {
-                        continue;
-                    }
-                    break;
+                    Some(err)
                 }
             };
-            let before = out.documents.len();
-            for s in r.all("HIEKA") {
-                crate::depot_debug::log(&format!(
-                    "statements: HIEKA v{} layout: {}",
-                    s.version(),
-                    segment_layout(s)
-                ));
-                Self::statement_documents(s, false, label, &mut out.documents);
-            }
-            if out.documents.len() > before {
-                let sources = out.documents[before..].iter();
-                let sources = sources.map(|d| d.source_url.clone()).collect();
-                self.st
-                    .statement_sources
-                    .entry(label.to_string())
-                    .or_default()
-                    .insert(e.key(), sources);
+            out.warning = Some(older_incomplete());
+            refused += 1;
+            // one statement may not be available; more than that is no reason to go on
+            if refused >= MAX_REFUSED || err.is_some_and(|err| !self.may_ask_on("HKEKA", &err)) {
+                break;
             }
         }
         crate::depot_debug::log(&format!(
@@ -860,6 +851,53 @@ impl FinTsConnector {
             out.documents.len()
         ));
         out
+    }
+
+    /// One statement of the overview by its number, all pages (3040), into `docs`. `Ok(true)`
+    /// once the bank sent its last page with a PDF among them. A reply that still demands a TAN
+    /// or an approval is an error: no further statement may be asked for then.
+    async fn statement_by_number(
+        &mut self,
+        ctx: &ConnectContext,
+        acc: &SepaAccount,
+        label: &str,
+        e: &OverviewEntry,
+        docs: &mut Vec<crate::documents::RemoteDocument>,
+    ) -> CoreResult<bool> {
+        let before = docs.len();
+        let mut touchdown: Option<String> = None;
+        for _page in 0..12 {
+            // account, format 3 (PDF), number, year, max entries, touchdown
+            let mut b = SegmentBuilder::new("HKEKA", 3, self.version("HKEKA"))
+                .raw(&self.statement_account(acc, false))
+                .raw("3")
+                .raw(&e.number.to_string())
+                .raw(&e.year.to_string());
+            if let Some(t) = &touchdown {
+                b = b.raw("").de(&[t]);
+            }
+            let r = self.request(ctx, "HKEKA", b.build()).await?;
+            if super::dialog::demands_sca(&r) {
+                // never shown: only the code goes to the log, the user sees the warning
+                return Err(CoreError::Bank {
+                    code: "0030".into(),
+                    message: String::new(),
+                });
+            }
+            for s in r.all("HIEKA") {
+                crate::depot_debug::log(&format!(
+                    "statements: HIEKA v{} layout: {}",
+                    s.version(),
+                    segment_layout(s)
+                ));
+                Self::statement_documents(s, false, label, docs);
+            }
+            touchdown = r.code("3040").and_then(|c| c.3.first().cloned());
+            if touchdown.is_none() {
+                return Ok(docs.len() > before);
+            }
+        }
+        Ok(false)
     }
 
     /// Non-sensitive trace whether the bank offers PDF statements (HIEKAS), e.g.

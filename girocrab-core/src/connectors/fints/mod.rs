@@ -222,6 +222,38 @@ pub(crate) fn keep_listed_of_stored(
     Ok(())
 }
 
+/// `state` is being stored: a statement fetched by number stays remembered only while all of its
+/// documents are in the vault. One deleted while the fetch ran was forgotten in the stored state
+/// only, and the fetch's copy must not bring it back (#3020). Also for the state of a failed fetch.
+pub(crate) fn keep_statements_in_vault(
+    db: &rusqlite::Connection,
+    state: &mut SecretJson,
+) -> CoreResult<()> {
+    let Ok(mut st) = state.decode::<FinTsState>() else {
+        return Ok(()); // another connector's state
+    };
+    let mut changed = false;
+    for known in st.statement_sources.values_mut() {
+        let before = known.len();
+        let mut kept = std::collections::BTreeMap::new();
+        for (key, sources) in std::mem::take(known) {
+            let mut stored = true;
+            for source in &sources {
+                stored &= crate::documents::source_known(db, source)?;
+            }
+            if stored {
+                kept.insert(key, sources);
+            }
+        }
+        changed |= kept.len() != before;
+        *known = kept;
+    }
+    if changed {
+        *state = SecretJson::encode(&st)?;
+    }
+    Ok(())
+}
+
 /// Persisted between syncs (in bank_connections.state_json).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct FinTsState {
