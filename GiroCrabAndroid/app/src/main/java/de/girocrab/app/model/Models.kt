@@ -174,6 +174,8 @@ data class Account(
     val includeInTotal: Boolean = true,
     /** Das wirksame `inTotal` aus Kern: eigener Schalter, Gruppe und Archiv. */
     val effectiveInTotal: Boolean = true,
+    /** Das wirksame `inHistory` aus Kern: wie `inTotal`, aber archivierte Konten bleiben drin. */
+    val inHistory: Boolean = effectiveInTotal,
     /** False = die IBAN kommt von der Bank und laesst sich nicht aendern (`iban_editable`). */
     val ibanEditable: Boolean = true,
     /** Account holder (#587). */
@@ -808,6 +810,19 @@ data class CryptoPositionRow(
     val purchasePriceEur: Double?,
     val priceEur: Double?,
     val valueCents: Long,
+)
+
+/** 4.7 / #3927: one day of the total wealth history (`Vault::wealth_history`). */
+data class WealthHistoryPointRow(
+    val date: String,
+    val grossCents: Long,
+    val netCents: Long,
+)
+
+/** #3927: one foreign-currency total wealth history series. */
+data class CurrencyWealthHistoryRow(
+    val currency: String,
+    val points: List<WealthHistoryPointRow>,
 )
 
 /** One day of the depot value history (`Vault::depot_value_history_aggregate`, #3927). */

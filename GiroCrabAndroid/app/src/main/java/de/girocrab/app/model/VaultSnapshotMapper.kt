@@ -218,6 +218,7 @@ object VaultSnapshotMapper {
         // würde den Schalter in der Kontobearbeitung falsch vorbelegen.
         includeInTotal = row.includeInTotal,
         effectiveInTotal = row.inTotal,
+        inHistory = row.inHistory,
         ibanEditable = row.ibanEditable,
         note = row.note,
         colorHex = color(row.colorHex, 0xFF607D8B),
