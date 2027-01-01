@@ -4,17 +4,24 @@ import SwiftUI
 import XCTest
 @testable import GiroCrabUI
 
+/// Scroll bars that take up width, whatever the system setting; the result puts the setting back.
+/// AppKit reads the setting once per process, so this answers in its place.
+@MainActor
+func alwaysShowScrollBars() throws -> () -> Void {
+    let style = try XCTUnwrap(class_getClassMethod(NSScroller.self, #selector(getter: NSScroller.preferredScrollerStyle)))
+    let always: @convention(block) (AnyObject) -> Int = { _ in NSScroller.Style.legacy.rawValue }
+    let system = method_setImplementation(style, imp_implementationWithBlock(always))
+    return { method_setImplementation(style, system) }
+}
+
 /// The booking list under scroll bars that are always visible and take up width.
 @MainActor
 final class BookingListScrollBarTests: XCTestCase {
     /// If a short list is wider than a long one, the window can lay itself out forever (#4517). The test compares the
     /// widths in a window high enough for the short list, because the loop itself would hang the run.
     func testRowsKeepTheirWidthWhetherOrNotTheListNeedsAScrollBar() throws {
-        // AppKit reads the system setting once per process, so the test answers in its place.
-        let style = try XCTUnwrap(class_getClassMethod(NSScroller.self, #selector(getter: NSScroller.preferredScrollerStyle)))
-        let always: @convention(block) (AnyObject) -> Int = { _ in NSScroller.Style.legacy.rawValue }
-        let system = method_setImplementation(style, imp_implementationWithBlock(always))
-        defer { method_setImplementation(style, system) }
+        let restoreStyle = try alwaysShowScrollBars()
+        defer { restoreStyle() }
         XCTAssertEqual(NSScroller.preferredScrollerStyle, .legacy, "control: scroll bars take up width")
 
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
