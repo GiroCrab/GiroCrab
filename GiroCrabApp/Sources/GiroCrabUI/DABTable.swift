@@ -33,7 +33,8 @@ enum DABTable {
           const visible = el => el.getClientRects().length && getComputedStyle(el).visibility === "visible";
           const tables = Array.from(root.querySelectorAll("table#depotOverviewTable")).filter(visible);
           if (tables.length !== 1) return {error:"D02"};
-          const rows = Array.from(tables[0].rows).filter(r => r.cells?.length !== 0);
+          // A hidden row left by an AJAX update is not part of the visible depot.
+          const rows = Array.from(tables[0].rows).filter(r => visible(r) && r.cells?.length !== 0);
           const text = node => (node?.textContent || "").replace(/[\u200B-\u200D\uFEFF]/g,"").replace(/−/g,"-").replace(/\s+/g," ").trim();
           const values = (node, selector) => Array.from(node.querySelectorAll(selector), text);
           const number = /^[-+]?(?:\d{1,12}|\d{1,3}(?:\.\d{3}){1,3})(?:,\d{1,8})?$/;
@@ -177,16 +178,19 @@ enum DABTable {
       if (location.origin !== "https://b2b.dab-bank.de" ||
           !/^\/tradingcenter(?:\/|$)/i.test(location.pathname)) return null;
       const visible = e => e.getClientRects().length && getComputedStyle(e).visibility === "visible";
-      const matches = [];
+      let match = null;
       for (const table of document.querySelectorAll("table")) {
-        if (!visible(table) || table.rows.length > 5003) continue;
+        if (!visible(table)) continue;
         const rows = Array.from(table.rows).filter(visible);
         if (!/^Saldo\s+per\s/i.test(rows[0]?.cells[0]?.innerText.trim() || "")) continue;
-        if (matches.length) return null;
-        matches.push(rows.map((row,index) => Array.from(row.cells, (cell,i) =>
-          i === 4 && index !== 1 ? "" : cell.innerText.trim())));
+        if (match) return null;
+        match = rows;
       }
-      return matches.length === 1 ? matches[0] : null;
+      // An oversized visible candidate still proves ambiguity. The extraction
+      // bound applies only to the rows of the single selected table.
+      if (!match || match.length > 5003) return null;
+      return match.map((row,index) => Array.from(row.cells, (cell,i) =>
+        i === 4 && index !== 1 ? "" : cell.innerText.trim()));
     })()
     """#
 }

@@ -105,6 +105,23 @@ final class DABTableTests: XCTestCase {
         XCTAssertEqual(result?.count, 4)
         XCTAssertEqual(result?[1][4], "Aktion")
         XCTAssertEqual(result?[2][4], "")
+
+        // Hidden rows do not consume the 5,003-row allowance.
+        js.evaluateScript("table.rows.splice(3,0,...Array(5000).fill(hidden))")
+        XCTAssertEqual(rows(), result)
+        js.evaluateScript("table.rows.splice(3,5000)")
+
+        // A visible second candidate is ambiguous even if too large to read.
+        js.evaluateScript("const oversized=show({rows:[table.rows[0],...Array(5003).fill(table.rows[2])]});tables.push(oversized)")
+        XCTAssertTrue(js.evaluateScript(DABTable.script)!.isNull)
+        js.evaluateScript("tables.reverse()")
+        XCTAssertTrue(js.evaluateScript(DABTable.script)!.isNull)
+        js.evaluateScript("tables.pop()")
+        XCTAssertTrue(js.evaluateScript(DABTable.script)!.isNull)
+        js.evaluateScript("oversized.rows.pop()")
+        XCTAssertEqual(rows()?.count, 5003)
+        js.evaluateScript("tables[0]=table")
+
         js.evaluateScript("tables.push(table)")
         XCTAssertTrue(js.evaluateScript(DABTable.script)!.isNull)
         js.evaluateScript("tables.pop();table.hidden=true")
@@ -141,10 +158,13 @@ final class DABTableTests: XCTestCase {
             js.evaluateScript(DABTable.snapshotScript)?.toDictionary()
         }
         XCTAssertEqual(result()?["number"] as? String, "000000001234")
-        XCTAssertEqual(result()?["cash"] as? [[String]], [
+        let expected = [
             ["Saldo per 01.03.2026","0,00","EUR"],
             ["Buchungssaldo per 01.02.2026","0,00","EUR"]
-        ])
+        ]
+        XCTAssertEqual(result()?["cash"] as? [[String]], expected)
+        js.evaluateScript("cash.rows.unshift(...Array(5001).fill(hiddenHeading))")
+        XCTAssertEqual(result()?["cash"] as? [[String]], expected)
         js.evaluateScript("depot.hidden=false")
         XCTAssertTrue(js.evaluateScript(DABTable.snapshotScript)!.isNull)
         js.evaluateScript("cash.hidden=true;cashSelector.hidden=true;depotSelector.hidden=false")
@@ -160,13 +180,14 @@ final class DABTableTests: XCTestCase {
         const location = {origin:"https://b2b.dab-bank.de", pathname:"/Tradingcenter/Depot/Depotuebersicht/index.xhtml"};
         const node = textContent => ({textContent});
         const cell = map => ({querySelectorAll:s=>(map[s]||[]).map(node),querySelector:s=>node((map[s]||[])[0])});
-        const pos = (id,amount,ccy,units="10 Stück",kind="Aktie") => ({classList:{contains:()=>false},cells:[
+        const show=el=>({...el,getClientRects:()=>[1],hidden:false});
+        const pos = (id,amount,ccy,units="10 Stück",kind="Aktie") => show({classList:{contains:()=>false},cells:[
          cell({".bestand_cols .link_pfeil":["Beispiel AG"],".bestand_cols .bez":[id,units]}),
          cell({".inakt":[ccy,"01.01.2020",kind],".betrag":["10,50","105,00"]}),
          cell({".inakt":[ccy],".betrag strong":["14,00"]}),
          cell({".betrag":[amount,"+35,00","+33,33%"]}), {}]});
-        const footer = {classList:{contains:s=>s==="saldo_btm"},cells:[node("Summe in Wertpapierart (Alle):")],querySelectorAll:s=>[node("240,00 EUR")]};
-        const rows=[{querySelector:()=>true},pos("TEST01","140,00","EUR"),pos("TEST02","100,00","CAD"),footer];
+        const footer = show({classList:{contains:s=>s==="saldo_btm"},cells:[node("Summe in Wertpapierart (Alle):")],querySelectorAll:s=>[node("240,00 EUR")]});
+        const rows=[show({querySelector:()=>true}),pos("TEST01","140,00","EUR"),pos("TEST02","100,00","CAD"),footer];
         const getComputedStyle = el => ({visibility:el.hidden ? "hidden" : "visible"});
         const table = {rows,getClientRects:()=>[1],hidden:false};
         const document={querySelectorAll:()=>[table]};
@@ -176,6 +197,17 @@ final class DABTableTests: XCTestCase {
         }
         let positions = snapshot()!
         XCTAssertTrue(positions.count == 2 && positions[1][9] == "CAD" && positions[1][10] == "100,00")
+
+        // Hidden stale rows neither add a zero position nor duplicate a WKN.
+        depot.evaluateScript("rows.splice(1,0,pos('STALE1','0,00','EUR'));rows[1].hidden=true")
+        XCTAssertEqual(snapshot(), positions)
+        depot.evaluateScript("rows[1]=pos('TEST01','0,00','EUR');rows[1].hidden=true")
+        XCTAssertEqual(snapshot(), positions)
+        // If the displayed total is not the sum of the visible positions,
+        // refuse to import rather than reconstructing it with hidden rows.
+        depot.evaluateScript("rows[1]=pos('STALE1','0,01','EUR');rows[1].hidden=true;footer.querySelectorAll=()=>[node('240,01 EUR')]")
+        XCTAssertEqual(depot.evaluateScript(DABTable.depotScript)?.toDictionary()?["error"] as? String, "D12")
+        depot.evaluateScript("rows.splice(1,1);footer.querySelectorAll=()=>[node('240,00 EUR')]")
 
         // The balances reconcile even with invalid quantities, so validate
         // the holding itself, for shares as well as EUR nominal bonds.
