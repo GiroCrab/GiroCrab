@@ -1013,6 +1013,11 @@ private fun AssetsTab(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (canEdit && state.vaultState == de.girocrab.app.model.VaultState.Own && !m) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            TextButton(onClick = { onOpenHistory(a) }) { Text("Verlauf") }
+                        }
+                    }
                 }
             }
         }

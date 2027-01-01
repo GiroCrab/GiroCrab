@@ -1088,6 +1088,9 @@ class AppViewModel(
             ++depotHistoryGen
             ++cryptoRefreshGen
             ++assetHistoryGen
+            // 4.7: eine laufende Klassifikationsabfrage darf ihren Stand nicht in den nächsten
+            // Tresor tragen (#4529 review).
+            ++classificationGen
             // 4.8b: dasselbe für das Händler-Logo.
             invalidateMerchantLogoLocked()
             // Ein anderer Tresor heißt: der alte Abruf gehört niemandem mehr (#2660 review). Ohne
@@ -1143,6 +1146,14 @@ class AppViewModel(
                     cryptoLoading = if (sameHandle) it.cryptoLoading else false,
                     cryptoRefreshing = if (sameHandle) it.cryptoRefreshing else false,
                     cryptoError = if (sameHandle) it.cryptoError else null,
+                    classificationHoldingId = null,
+                    classificationKey = null,
+                    classificationAssetClass = "",
+                    classificationAssetClassSource = "",
+                    classificationInstrument = "",
+                    classificationInstrumentSource = "",
+                    classificationLoading = false,
+                    classificationError = null,
                     // Ein anderer Tresor-Handle beginnt mit einem leeren Beleg-Abzeichen.
                     unseenDocuments = if (sameHandle) it.unseenDocuments else 0,
                     backgroundLocked = locked || it.backgroundLocked,

@@ -93,6 +93,7 @@ class DirectDebitPreselectionTest {
         val storedEdited = collectionLines(listOf(mandate("51")), "1", today).single().copy(
             included = true,
             amountText = "9,99",
+            cents = 999,
             purpose = "Eigener Zweck",
         )
         val merged = mergeStoredCollectionLines(listOf(storedEdited), source).single()
@@ -106,6 +107,7 @@ class DirectDebitPreselectionTest {
         assertTrue("a deliberate re-check after the hold appeared stays selected", kept.included)
         assertEquals(hold, kept.holdReason)
         assertEquals("9,99", kept.amountText)
+        assertEquals("the edited amount reaches the core", 999L, collectionItems(listOf(kept)).single().amountCents)
 
         assertTrue("an uncertain account shows no stored lines",
             mergeStoredCollectionLines(listOf(storedEdited), source, uncertain = true).isEmpty())

@@ -546,19 +546,26 @@ fun GiroCrabRoot(
     var bookingScopeBeforePortfolio by rememberSaveable(stateSaver = bookingScopeSaver) {
         mutableStateOf<Scope?>(null)
     }
+    // Der gemerkte Scope gehört zu genau diesem Tresor; nach einem Tresorwechsel darf er nicht
+    // als Konto-ID im neuen Tresor landen (CodeRabbit review).
+    var bookingScopeVaultKey by rememberSaveable { mutableStateOf<String?>(null) }
     val restoreBookingScope: () -> Unit = {
-        bookingScopeBeforePortfolio?.let { scope ->
-            when (scope) {
+        val savedScope = bookingScopeBeforePortfolio
+        val savedVaultKey = bookingScopeVaultKey
+        if (savedScope != null && savedVaultKey == state.currentVaultKey) {
+            when (savedScope) {
                 Scope.All -> vm.selectAll()
-                is Scope.Group -> vm.selectGroup(scope.groupId)
-                is Scope.OneAccount -> vm.selectAccount(scope.accountId)
+                is Scope.Group -> vm.selectGroup(savedScope.groupId)
+                is Scope.OneAccount -> vm.selectAccount(savedScope.accountId)
             }
         }
         bookingScopeBeforePortfolio = null
+        bookingScopeVaultKey = null
     }
     val enterPortfolio: () -> Unit = {
         if (tab != MainTab.Portfolio) {
             bookingScopeBeforePortfolio = state.scope
+            bookingScopeVaultKey = state.currentVaultKey
             vm.selectAll()
         }
     }
