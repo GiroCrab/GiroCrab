@@ -1997,7 +1997,7 @@ fn hold_sql(legacy: bool) -> &'static str {
 /// Settles holds whose posted booking has arrived: same amount, posted from
 /// [`SETTLE_DAYS_BEFORE`] days before to [`SETTLE_DAYS_AFTER`] days after the charge,
 /// stored after the hold, each posted booking settles one hold. Category, note and
-/// check mark go to the posted booking when it has none; the hold is deleted (syncs).
+/// check mark go to the posted booking when it has none, tags are added; the hold is deleted (syncs).
 /// A pre-#629 copy of a charge that is a hold again merges into that hold.
 /// Holds with splits or documents stay (user work). Returns the number settled.
 pub(crate) fn resolve_holds(
@@ -2153,6 +2153,7 @@ fn convert_legacy_copies(db: &rusqlite::Connection, account_id: i64) -> Result<u
         ))?;
         if let Some(survivor) = survivor {
             crate::refunds::move_booking(db, *id, survivor)?;
+            crate::tags::copy_tags(db, *id, survivor)?; // `tags_ms` came with the row
         }
         // the row under the hold id, just made or there before
         let under_hold_id: Option<i64> = db
@@ -2406,6 +2407,7 @@ pub(crate) fn fold_imported_parts(
 
 /// Moves category, note and check mark from `from` to `to` where `to` has none,
 /// except what the user cleared there, with the time it was entered (as in `copy_hold_entries`),
+/// and adds the tags (`hand_over_hold_tags`),
 /// then deletes `from` (tombstone, so other devices drop it too).
 pub(crate) fn hand_over(db: &rusqlite::Connection, from: i64, to: i64) -> Result<(), CoreError> {
     let (source, target) = (Stored::read(db, from)?, Stored::read(db, to)?);
@@ -2430,6 +2432,7 @@ pub(crate) fn hand_over(db: &rusqlite::Connection, from: i64, to: i64) -> Result
             AND (SELECT checked FROM transactions WHERE id = ?1) = 1",
         [from, to],
     )?;
+    crate::tags::hand_over_hold_tags(db, from, to)?;
     crate::refunds::move_booking(db, from, to)?;
     crate::document_links::hand_over(db, from, to)?;
     crate::sync_merge::soft_delete_booking(db, from)
@@ -6872,6 +6875,90 @@ mod hold_tests {
         assert_eq!(left, (None, String::new(), false));
     }
 
+    /// Tags like category, note and check mark: the hold's go to the posting, also when a rule tagged
+    /// that before; a posting whose tags the user cleared stays without.
+    #[test]
+    fn a_settled_hold_hands_over_its_tags() {
+        // tags set by hand on the hold and on the posting, and what is left
+        for (on_hold, on_post, expected) in [
+            (Some(vec!["Urlaub"]), None, vec!["Karte", "Shop", "Urlaub"]),
+            (
+                Some(vec!["Urlaub"]),
+                Some(vec!["Arbeit"]),
+                vec!["Arbeit", "Urlaub"],
+            ),
+            (Some(vec!["Urlaub"]), Some(vec![]), vec![]),
+        ] {
+            let (v, conn, _dir) = vault();
+            let tag = |name: &str| Vault::ensure_tag(&v.db().unwrap(), name).unwrap();
+            let id = |external: &str| -> i64 {
+                v.db()
+                    .unwrap()
+                    .query_row(
+                        "SELECT id FROM transactions WHERE external_id = ?1",
+                        [external],
+                        |r| r.get(0),
+                    )
+                    .unwrap()
+            };
+            for (pattern, name) in [("SHOP", "Karte"), ("CITY", "Shop")] {
+                v.save_rule(crate::models::Rule {
+                    id: 0,
+                    name: name.into(),
+                    category_id: 0,
+                    field: crate::models::RuleField::Any,
+                    match_kind: crate::models::MatchKind::Keyword,
+                    pattern: pattern.into(),
+                    case_sensitive: false,
+                    min_amount_cents: None,
+                    max_amount_cents: None,
+                    account_ids: Vec::new(),
+                    priority: 10,
+                    enabled: true,
+                    match_count: 0,
+                    tag_ids: vec![tag(name)],
+                })
+                .unwrap();
+            }
+            let set = |booking: i64, names: &[&str]| {
+                let tags = names.iter().map(|n| tag(n)).collect();
+                v.set_booking_tags(booking, tags).unwrap();
+            };
+            let p = pending("P1", "2026-01-05", "10,00", "SHOP B");
+            sync(&v, conn, &body(&[], Some(&[p]))).unwrap();
+            let hold = id(&format!("{HOLD_PREFIX}id:P1"));
+            if let Some(names) = &on_hold {
+                set(hold, names);
+            }
+            // a receipt keeps the hold open beside the posting
+            let receipt = on_post.as_ref().map(|_| {
+                v.attach_document_to_booking(hold, "beleg.pdf".into(), b"%PDF-1.4 Beleg".to_vec())
+                    .unwrap()
+            });
+            let b = body(
+                &[posted("AT9", "2026-01-06", "10,00", "SHOP B CITY")],
+                Some(&[]),
+            );
+            sync(&v, conn, &b).unwrap();
+            let post = id("id:AT9");
+            if let (Some(names), Some(receipt)) = (&on_post, receipt) {
+                set(post, names);
+                v.link_document(receipt, Some(post)).unwrap();
+                sync(&v, conn, &b).unwrap();
+            }
+            assert_eq!(ids(&v), ["id:AT9"], "the hold is settled");
+            let mut names: Vec<String> = crate::tags::tags_for_bookings(&v.db().unwrap(), &[post])
+                .unwrap()
+                .remove(&post)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|t| t.name)
+                .collect();
+            names.sort();
+            assert_eq!(names, expected, "{on_hold:?}, {on_post:?}");
+        }
+    }
+
     #[test]
     fn merchant_keys() {
         assert_eq!(
@@ -7141,6 +7228,10 @@ mod hold_tests {
              SELECT id, 'id:P3', '2026-01-07', '2026-01-07', -500, 'EUR', 'SHOP', '', '', 'Kartenumsatz'
                FROM accounts;",
         );
+        let copy = "SELECT id FROM transactions WHERE external_id = 'id:P2'";
+        let copy: i64 = v.db().unwrap().query_row(copy, [], |r| r.get(0)).unwrap();
+        let tag = v.create_tag("Urlaub".into(), String::new()).unwrap().id;
+        v.set_booking_tags(copy, vec![tag]).unwrap();
         // P1 posts under a new id; P2 is gone without a posting; P3 is still pending
         let b = body(
             &[old, posted("AT9", "2026-01-07", "1,87", "SHOP   CITY")],
@@ -7172,6 +7263,15 @@ mod hold_tests {
             (text.as_str(), old_deleted),
             ("Kartenumsatz (vorgemerkt)", true)
         );
+        let tagged: i64 = db
+            .query_row(
+                "SELECT count(*) FROM transaction_tags x JOIN transactions h ON h.id = x.transaction_id
+                  WHERE h.external_id = 'pending-hold-portal-id:P2'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tagged, 1, "with its tag");
         drop(db);
         let note: String = v
             .db()
