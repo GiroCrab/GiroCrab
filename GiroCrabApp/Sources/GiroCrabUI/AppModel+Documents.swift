@@ -243,9 +243,11 @@ extension AppModel {
                 guard isCurrent(pin) else { return }
                 if let gate = bankingGate(for: connection) { showError(gate.title, gate.detail) }
                 // beside a fetch that began meanwhile: it has a window and a login of its own. A click on the whole login
-                // that still waits brings the statements as well.
+                // that still waits, for the policy or behind that fetch, brings the statements as well; a run leaves it out.
                 else if advanziaWorkflow == nil,
-                        !fetchesStarting.contains(where: { $0.fetch.login == connection.id && $0.fetch.targets == SyncTargets() }) {
+                        !fetchesStarting.contains(where: { $0.fetch.login == connection.id && $0.fetch.targets == SyncTargets() })
+                            && (syncRunActive || !syncQueue.contains { $0.id == connection.id }
+                                || queuedSyncTargets[connection.id]?.contains(SyncTargets()) != true) {
                     startAdvanzia(connection, by: .user, statementAccount: account.id, months: months)
                 }
             }

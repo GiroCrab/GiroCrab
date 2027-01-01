@@ -1905,17 +1905,23 @@ final class FetchOrOrderTests: XCTestCase {
         let login = click(advanzia), one = [c[0].id], all = c.map(\.id)
         for (clicks, logins) in [([statements, login], []), ([login, statements], []), ([click(c[0]), statements, login], one),
                                  ([clickAll, login], all), ([login, clickAll], all), ([clickAll, statements, login], all),
-                                 ([statements, clickAll, login], all)] as [([Click], [Int64])] {
+                                 ([statements, clickAll, login], all), ([click(c[0]), login, statements], one)] as [([Click], [Int64])] {
             let what = clicks.map { $0.name == login.name ? "Advanzia" : $0.name }.joined(separator: ", ")
             try await whilePolicyIsHeld(clicks)
-            if what != "login \(c[0].id), Advanzia statements, Advanzia" {
+            if clicks[0].name != click(c[0]).name {
                 XCTAssertEqual(try endAdvanzia(what), SyncTargets(), what)
                 try await checkFetches(logins, inRun: logins.count > 1, what)
             } else {  // behind a single fetch it waits, as it does without the check
+                try await settle()
                 XCTAssertTrue(model.advanziaWorkflow == nil && model.syncQueue.map(\.id) == [advanzia.id], what)
+                XCTAssertTrue(model.toastIsNotice && model.toast != nil, "a notice promises it (\(what))")
                 fetches[fetchesBefore].answer.open(.success(.finished(summary: summary)))
                 try await waitUntil("its turn (\(what))") { model.advanziaWorkflow != nil }
                 XCTAssertEqual(try endAdvanzia(what), SyncTargets(), what)
+                try await settle()
+                XCTAssertTrue(model.advanziaWorkflow == nil && !model.fetchUsesBankDialog, "one login at Advanzia (\(what))")
+                XCTAssertTrue(model.syncQueue.isEmpty && fetches.count == fetchesBefore + 1, what)
+                model.toast = nil
             }
         }
     }
