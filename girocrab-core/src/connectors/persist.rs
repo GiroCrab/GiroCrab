@@ -4507,19 +4507,12 @@ impl Vault {
     pub(crate) fn c24_known_documents(&self) -> CoreResult<std::collections::HashSet<String>> {
         let db = self.db()?;
         let prefix = super::c24_postbox::SOURCE_PREFIX;
-        let end = format!("{};", prefix.trim_end_matches(':'));
-        let mut st = db.prepare(
-            "SELECT source_url FROM booking_documents
-              WHERE source_url != '' AND source_url >= ?1 AND source_url < ?2",
-        )?;
-        let rows = st.query_map(params![prefix, end], |r| r.get::<_, String>(0))?;
-        let mut known = std::collections::HashSet::new();
-        for source in rows {
-            if let Some(key) = source?.strip_prefix(prefix) {
-                known.insert(key.to_string());
-            }
-        }
-        Ok(known)
+        // also the further names of stored copies (#4111)
+        let rows = crate::documents::sources_with_prefix(&db, prefix)?;
+        Ok(rows
+            .iter()
+            .filter_map(|s| s.strip_prefix(prefix).map(str::to_string))
+            .collect())
     }
 
     /// `source_url` of the comdirect PostBox documents already stored.

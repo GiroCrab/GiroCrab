@@ -477,3 +477,23 @@ fn a_receipt_found_as_a_copy_links_to_its_later_booking() {
         .unwrap();
     assert!(linked.is_some(), "linked through the bank's name");
 }
+
+/// A C24 statement found as a stored copy counts as known: it is not downloaded again (#4111).
+#[test]
+fn a_c24_statement_found_as_a_copy_is_known() {
+    let (_dir, v) = vault("girocrab-dedup-c24");
+    let c = connection(&v);
+    imported(&v, None, None);
+    let data = FetchResult {
+        accounts: vec![account("giro")],
+        documents: vec![fetched("giro", "c24:statement:1:2026-11-30:auszug")],
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::Ffb, c, data).unwrap();
+    assert_eq!(stored(&v).len(), 1);
+    assert!(
+        v.c24_known_documents()
+            .unwrap()
+            .contains("1:2026-11-30:auszug")
+    );
+}
