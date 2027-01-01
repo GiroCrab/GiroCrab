@@ -58,6 +58,17 @@ final class ThemeContrastTests: XCTestCase {
         }
     }
 
+    /// A switched-on year chip has only its fill: it has to differ from the card below it.
+    func testPlatesStandOutFromTheCard() {
+        for style in AppSurfaceStyle.allCases {
+            let plate = Theme.surfaces(style).cardPlate
+            for (plate, card) in [(plate.light, Theme.cardSpec.light), (plate.dark, Theme.cardSpec.dark)] {
+                let (a, b) = (ReadableColor.luminance(hex: plate), ReadableColor.luminance(hex: card))
+                XCTAssertGreaterThan((max(a, b) + 0.05) / (min(a, b) + 0.05), 1.03, "\(style) \(plate)")
+            }
+        }
+    }
+
     /// One colour choice: Graphit = Neutral surfaces, Schiefer = tinted; the default is Schiefer + Akzent.
     func testColourLookCoversEveryCombinationAndDefaultsToSlateAccent() {
         XCTAssertEqual(AppColorLook.defaultValue, AppColorLook(surface: .tinted, emphasis: .accent))
