@@ -97,7 +97,7 @@ anhand der verfügbaren Breite zwischen breitem und kompaktem Layout – nicht a
 
 **Kopf (macOS):** Name, Wert und eine Zusatzzeile stehen auf dem Kopfband (`docs/KOPFBAND_UI.md`). Untertitel, Hinweise, Wertverlauf,
 Zeitraum, Kennzahlen und Zusammensetzung liegen darunter auf dem neutralen Seitengrund. Ohne Wertverlauf wandert die Zeitraumwahl in die Fußzeile des Kopfs. Der Farbstil (Schiefer oder Graphit, jeweils Akzent oder Dezent) unter Einstellungen › Darstellung färbt das Band. Darunter folgt der graue Fenstergrund (`Theme.systemBackground`) mit der Tabelle. Tabellenzeilen (Positionen, verkaufte Positionen, Aktivitäten, Depotliste in `Vermögen › Wertpapiere`)
-wechseln zwischen `Theme.row` und `Theme.rowAlternate`; Spaltenkopf und Summenzeile liegen im Tagesband
+wechseln zwischen `Theme.row` und `Theme.rowAlternate`, mit „Kontrast erhöhen“ trennt sie auch eine Linie (`TableRowGround`); Spaltenkopf und Summenzeile liegen im Tagesband
 (`Theme.dayBand`). iPhone/iPad: kein Kopfband, die Zeilenfarben gelten.
 
 ## Rechenlogik (rein, getestet)

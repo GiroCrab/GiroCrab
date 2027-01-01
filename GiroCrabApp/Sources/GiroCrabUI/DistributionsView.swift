@@ -733,7 +733,7 @@ struct DistributionsView: View {
         }
         .padding(.vertical, 8).padding(.horizontal, 10)
         .frame(minHeight: 44)
-        .background(Theme.rowAlternate, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .background(Theme.cardPlate, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .contentShape(Rectangle())
         .contextMenu { paymentMenu(t) }
     }
