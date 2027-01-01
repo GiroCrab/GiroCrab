@@ -268,6 +268,7 @@
   "Schlüsselbund-Fehler: %1": "Keyring error: %1",
   "Schlüsseldatei": "Key File",
   "Sichern Sie das Passwort jetzt in Ihrem Passwortmanager. Die Zwischenablage wird nach 60 Sekunden geleert.": "Save the password in your password manager now. The clipboard is cleared after 60 seconds.",
+  "Sicherheitskopie des Tresors nicht angelegt (Dateifehler, Code 28)": "Safety copy of the vault not made (file error, code 28)",
   "Signaturschlüssel": "Signature key",
   "Sitzung abgelaufen – bitte neu anmelden (Haken bei „Angemeldet bleiben“ setzen).": "Session expired – please sign in again (tick “Keep me signed in”).",
   "Sortieren": "Sort",
@@ -288,6 +289,7 @@
   "Tags zusammenführen": "Merge Tags",
   "Tastaturkürzel": "Keyboard Shortcuts",
   "Tresor ist gesperrt": "Vault is locked",
+  "Tresor nicht geöffnet (Zugriff verweigert)": "Vault not opened (access denied)",
   "Tresor wird geöffnet – Buchungen werden geladen …": "Opening vault – loading transactions…",
   "Tresor-Schlüssel": "Vault Key",
   "Tresor-Schlüssel übernommen": "Vault key applied",
@@ -403,6 +405,7 @@
   "Nach Anlageklasse aufgeteilt, mit Legende als Filter": "Split by asset class, with the legend as a filter",
   "Der Bankzugang ist nicht mehr vorhanden.": "The bank connection no longer exists.",
   "Im Privatmodus sind vorgeschlagene Passwörter verdeckt. Schalten Sie ihn aus, um eines zu sehen und zu verwenden, oder geben Sie ein eigenes ein.": "In privacy mode, suggested passwords are hidden. Turn it off to see and use one, or enter your own.",
+  "Die Kunden-ID ließ sich keinem Bankzugang eindeutig zuordnen. Bitte tragen Sie sie im passenden Bankzugang erneut ein.": "The customer ID could not be matched to one bank login. Please enter it again in the right bank login.",
   "Die Angaben haben sich während der Prüfung geändert. Es wurde nichts gesendet. Bitte prüfen und erneut freigeben.": "The details changed during the check. Nothing was sent. Please review them and approve again.",
   "Dieser Auftrag wurde nicht gesendet, weil der vorige, abgebrochene Auftrag vielleicht noch ausgeführt wird. Bitte zuerst dessen Status prüfen.": "This order was not sent because the previous, cancelled order may still be carried out. Please check its status first."
 }

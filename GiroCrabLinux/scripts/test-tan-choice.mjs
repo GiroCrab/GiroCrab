@@ -108,13 +108,14 @@ test("a failed TAN write leaves the period of the next fetch unchanged", () => {
     m.failing = true;
     const s = {
         isFinTs: true, tanChoice: "910", initialTanChoice: "", fullHistory: "max", initialFullHistory: "",
-        connection: { id: 7 }, AppModel: m, closed: 0, close() { s.closed++ },
+        connection: { id: 7 }, mergedAway: false, AppModel: m, closed: 0, close() { s.closed++ },
     };
     vm.createContext(s);
     vm.runInContext([
         fn("saveFullHistoryIfChanged(force)", sheet),
         fn("saveTanChoiceIfChanged()", sheet),
         fn("save()", sheet),
+        fn("saveSteps()", sheet),
         fn("saveAll(thenSync)", sheet),
         fn("saveThen(action, fetches)", sheet),
     ].join("\n"), s);
@@ -125,4 +126,42 @@ test("a failed TAN write leaves the period of the next fetch unchanged", () => {
     assert.deepEqual(periods, [], "nothing stored before the TAN method");
     assert.equal(s.initialFullHistory, "");
     assert.equal(s.closed, 0, "the sheet stays open with the draft");
+});
+
+test("a step that fails after the merge closes the sheet, before it the draft stays (#3859)", () => {
+    const run = (fails, merged) => {
+        const did = [];
+        const step = name => (...a) => { did.push(name); return name !== fails; };
+        const s = vm.createContext({
+            saveTanChoiceIfChanged: () => true, saveFullHistoryIfChanged: () => true, isFinTs: true, tanMedium: "", initialTanMedium: "",
+            documentsSupported: false, syncSchedule: 0, initialSyncSchedule: 0, isTR: false, kind: "", login: "x", name: "", connection: { id: 1, login_name: "y" },
+            mergedAway: false, usesPin: true, storePin: true, pin: "1", keys: ["url"], advancedKeys: [], postboxKeys: [], values: { url: "neu" }, initialValues: "{}",
+            customerID: " K1 ", initialCustomerID: "", isEBAppKey: () => false, isPayPalKey: () => false, closed: 0, close() { s.closed++ },
+            AppModel: { updateConnection: step("login"), connectionExists: () => !merged, setConnectionPin: step("pin"), saveSetting: step("setting"),
+                        settingEntry: () => null, setFinTsCustomerID: step("customer") }
+        });
+        vm.runInContext(["save()", "saveSteps()", "saveSettings(list)"].map(f => fn(f, sheet)).join("\n"), s);
+        return { stored: s.save(), closed: s.closed, did, kept: s.initialCustomerID };
+    };
+    for (const merged of [true, false]) {
+        for (const fails of ["pin", "setting", "customer"]) {
+            const r = run(fails, merged);
+            assert.deepEqual([r.stored, r.closed], [false, merged ? 1 : 0], fails);
+            assert.equal(r.did[r.did.length - 1], fails, "nothing after the failed step");
+            assert.equal(r.kept, "");
+        }
+        assert.deepEqual(run("", merged), { stored: true, closed: 0, did: ["login", "pin", "setting", "customer"], kept: "K1" });
+    }
+    // a refused login update stops the save: no PIN, setting or customer ID after it
+    assert.deepEqual(run("login", true), { stored: false, closed: 0, did: ["login"], kept: "" });
+});
+
+test("an unreadable list does not count as a login that is gone (#3859)", () => {
+    const exists = list => {
+        const m = vm.createContext({ coreOrNull: () => list });
+        vm.runInContext(fn("connectionExists(id)", appModel), m);
+        return m.connectionExists(1);
+    };
+    assert.deepEqual([exists([{ id: 1 }]), exists([{ id: 2 }]), exists(null)], [true, false, null]);
+    assert.match(sheet, /mergedAway = AppModel\.connectionExists\(connection\.id\) === false\n/);
 });

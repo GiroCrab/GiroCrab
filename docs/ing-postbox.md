@@ -24,9 +24,11 @@ Post-Box. Bleibt sie fünf Minuten aus oder lassen Sie sie aus, fehlen nur die D
 - Alle Post-Boxen des Zugangs, auch die von Gemeinschaftskonten.
 - Gespeicherte Dokumente werden nicht noch einmal geladen. Jeder Download markiert das Dokument bei der Bank als
   gelesen.
-- Das Konto ergibt sich aus der IBAN oder Kontonummer in der Zeile, sonst aus dem PDF. Ein Wertpapierdokument geht nur
-  an das Depot, dessen Nummer dort steht. Ohne eindeutigen Treffer bleibt das Dokument ohne Konto und lässt sich von
-  Hand zuordnen (Belege › „Ohne Konto“).
+- Das Konto ergibt sich aus der IBAN oder Kontonummer in der Zeile, sonst aus dem PDF. Hat der Zugang ein Depot, geht
+  ein Wertpapierdokument nur an das Depot, dessen Nummer dort steht; hat er keins, an das eine Konto, das dort genannt
+  ist. Nennt die Zeile ein Konto oder das PDF eine Depotnummer, die der Zugang nicht hat, bleibt ein Wertpapierdokument
+  ohne Konto, auch in einem Zugang ohne Depot. Ohne eindeutigen Treffer bleibt das Dokument ohne Konto und lässt sich
+  von Hand zuordnen (Belege › „Ohne Konto“).
 
 ## Grenzen
 
