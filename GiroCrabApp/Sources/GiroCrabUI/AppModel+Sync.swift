@@ -1347,6 +1347,8 @@ extension AppModel {
                 ? String(localized: "Einzug abgebrochen – die TAN wurde nicht bestätigt. Bereits freigegebene Dateien bitte unter „Geplant“ prüfen, bevor Sie erneut einreichen.")
                 : activeTransferIsBatch
                 ? String(localized: "Sammelüberweisung abgebrochen – es wurde nichts gesendet, solange die TAN nicht bestätigt wurde.")
+                : activeTransferIsScheduled
+                ? String(localized: "Terminüberweisung abgebrochen – es wurde nichts gesendet, solange die TAN nicht bestätigt wurde.")
                 : activeTransferIsStanding
                 ? String(localized: "Dauerauftrag abgebrochen – es wurde nichts gesendet, solange die TAN nicht bestätigt wurde.")
                 : String(localized: "Überweisung abgebrochen – es wurde nichts gesendet, solange die TAN nicht bestätigt wurde."))
@@ -1467,7 +1469,7 @@ extension AppModel {
     /// Nor is any other sheet open, which would cover that prompt.
     private var mayRepeatFetch: Bool {
         !fetchUsesBankDialog && !orderUsesBankDialog && !showsOrderSheet && !transferKindSwitching && !transferBusy
-            && transferCancelNotice == nil && transferUnknown == nil && standingUnknown == nil
+            && transferCancelNotice == nil && transferUnknown == nil && standingUnknown == nil && scheduledUnknown == nil
             && errorMessage == nil && toast == nil && !showSettings && OpenSheets.shared.ids.isEmpty
             && !syncRunPromptShown && webLoginConnection == nil  // asked for, but its sheet is not up yet
             && syncQueue.isEmpty && fetchesEnding == 0  // others are still to come

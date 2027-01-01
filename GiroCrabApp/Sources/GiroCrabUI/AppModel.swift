@@ -1236,6 +1236,15 @@ public final class AppModel {
     /// What the bank of the order being edited allows (nil = unknown, the form offers everything).
     var standingLimits: StandingOrderLimits?
     var activeTransferIsStanding = false
+    /// Terminüberweisungen ändern/löschen: sheet, the order being edited, the bank's orders, whether the running session is one.
+    var showScheduledSheet = false {
+        didSet { if showScheduledSheet != oldValue { cancelOrderStart() }; if !showScheduledSheet { resumePaymentLink() } }
+    }
+    var scheduledDraft = ScheduledDraft()
+    var scheduledTransfers: [ScheduledTransferInfo] = []
+    var activeTransferIsScheduled = false
+    /// Set when the bank's answer to a scheduled-transfer request was unclear (alert text).
+    var scheduledUnknown: String?
     /// Set when the bank's answer to a standing-order request was unclear (alert text).
     var standingUnknown: String?
     /// Bumped whenever a sync wrote a row to the Abrufprotokoll (#238); the log window reloads on it.
@@ -2612,7 +2621,7 @@ public final class AppModel {
     /// Active sheet, form draft or bank dialog that an automatic vault switch must not discard.
     private var hasActiveModalOrDraft: Bool {
         showSettings || showRuleEditor || showTagManager || showTransferSheet
-            || showBatchSheet || showStandingSheet || showCollectionSheet || mandateDraft != nil || refundPickerBookingID != nil || refundGroupIDs != nil
+            || showBatchSheet || showStandingSheet || showScheduledSheet || showCollectionSheet || mandateDraft != nil || refundPickerBookingID != nil || refundGroupIDs != nil
             || splitBookingID != nil || customRecurringBookingID != nil
             || webLoginConnection != nil || activeChallenge != nil || pendingLogin != nil
             || setupRequest != nil || payeeCheck != nil || advanziaWorkflow != nil
@@ -2995,11 +3004,14 @@ public final class AppModel {
         showTransferSheet = false
         showBatchSheet = false
         showStandingSheet = false
+        showScheduledSheet = false
         // the whole draft: name, IBAN and amount are personal too (#881)
         transferDraft = TransferDraft()
         batchDraft.pin = ""
         standingDraft = StandingDraft()
         standingOrders = []
+        scheduledDraft = ScheduledDraft()
+        scheduledTransfers = []
     }
 
     /// Another vault, or other contents of this one: ids of accounts, standing orders and mandates repeat, so a form
