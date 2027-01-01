@@ -1840,6 +1840,108 @@ final class FetchOrOrderTests: XCTestCase {
         try await noRepeat("refused is refused", fetches: before)
     }
 
+    /// Advanzia's flow runs only outside the demo: a login of it with a card, and two others with a stored PIN that are
+    /// all of "Alle abrufen". Its window is made, but contacts nobody (`showAddBank`).
+    private func setUpAdvanzia() throws -> (logins: [BankConnection], click: Click) {
+        let id = try XCTUnwrap(model.vault).addBankConnection(connector: .advanzia, displayName: "", loginName: "test-user")
+        model.reloadAll()
+        model.demoActive = false
+        model.showAddBank = true
+        let logins = Array(model.connections.filter {
+            !model.usesPortal($0) && !model.usesFileImport($0) && $0.connector != .tradeRepublic && $0.connector != .bitcoinCore
+                && $0.id != id && model.missingSettings(for: $0).isEmpty && !$0.allAccountsArchived
+        }.prefix(2))
+        for c in model.connections { model.setSyncSchedule(c.id, logins.contains(c) ? 24 : AutoSync.never) }
+        for c in logins { XCTAssertTrue(model.setConnectionPin(c.id, "12345")) }
+        XCTAssertTrue(logins.count == 2 && model.syncAllConnections().map(\.id) == logins.map(\.id), "control")
+        var card = try XCTUnwrap(model.allAccounts.first)
+        (card.connector, card.connectionId) = (.advanzia, id)
+        return (logins, ("Advanzia statements", { [self, card] in model.fetchStatements(for: card) }))
+    }
+
+    /// Advanzia has a window and a login of its own: its statements and a fetch that was clicked before or after them
+    /// run side by side, and neither ends the other.
+    func testAdvanziaStatementsAndAFetchClickedTogetherBothBegin() async throws {
+        let (c, statements) = try setUpAdvanzia()
+        let one = [c[0].id], all = c.map(\.id)
+        for (clicks, logins) in [([click(c[0]), statements], one), ([statements, click(c[0])], one),
+                                 ([clickAll, statements], all), ([statements, clickAll], all),
+                                 ([click(c[0]), statements, clickAll], all)] {
+            let what = clicks.map(\.name).joined(separator: ", ")
+            try await whilePolicyIsHeld(clicks)
+            let flow = model.advanziaWorkflow
+            XCTAssertTrue(flow?.usesBank == true && model.syncingConnectionID == logins[0], what)
+            XCTAssertTrue(model.statementsAccountID == nil && model.syncAccountID == nil, "the fetch is of the whole login (\(what))")
+            let stopped = flow?.pause(in: model)
+            XCTAssertEqual(stopped?.targets, SyncTargets(statementsAccountID: model.allAccounts.first?.id), what)
+            XCTAssertNil(model.advanziaWorkflow, what)
+            try await checkFetches(logins, inRun: logins.count > 1, what)
+        }
+    }
+
+    /// The TAN goes to the login that asked. The end of its fetch leaves Advanzia's flow alone, which still keeps an
+    /// order back.
+    func testAdvanziaStatementsBesideAFetchThatAsksForATan() async throws {
+        let (c, statements) = try setUpAdvanzia()
+        try await whilePolicyIsHeld([click(c[0]), statements])
+        fetches[0].answer.open(.success(.needsChallenge(challenge: challenge(.code))))
+        try await waitUntil("the TAN prompt") { model.activeChallenge != nil }
+        let flow = try XCTUnwrap(model.advanziaWorkflow)
+        XCTAssertEqual(model.activeChallenge?.connection.id, c[0].id)
+        model.submitCode("111111")
+        try await settle()
+        XCTAssertEqual(fetches[0].codes, ["111111"])
+        model.cancelSync()
+        try await waitUntil("the end of the fetch") { model.syncingConnectionID == nil && model.fetchesEnding == 0 }
+        XCTAssertTrue(model.advanziaWorkflow === flow && flow.usesBank)
+        fillTransfer()
+        model.startTransfer()
+        XCTAssertTrue(orders.isEmpty && model.waitingOrderStart == nil && model.orderRefusal != nil)
+        flow.cancel()
+        XCTAssertFalse(model.fetchUsesBankDialog)
+    }
+
+    /// The order that is clicked first goes out alone; one clicked after a fetch is refused, and Advanzia's flow begins.
+    func testAnOrderAndAdvanziaStatementsClickedTogetherExcludeEachOther() async throws {
+        let (c, statements) = try setUpAdvanzia()
+        let order: Click = ("order", { [self] in
+            fillTransfer()
+            model.transferDraft.pin = "12345"
+            model.startTransfer()
+        })
+        for clicks in [[click(c[0]), order, statements], [statements, order]] {
+            let what = clicks.map(\.name).joined(separator: ", ")
+            try await whilePolicyIsHeld(clicks)
+            XCTAssertTrue(orders.isEmpty && !model.transferBusy && model.orderRefusal != nil, what)
+            XCTAssertEqual(model.advanziaWorkflow?.usesBank, true, what)
+            model.showTransferSheet = false
+            model.cancelAllSync()
+            try await waitUntil("the end (\(what))") { !model.fetchUsesBankDialog && model.fetchesEnding == 0 }
+        }
+        let before = fetches.count
+        try await whilePolicyIsHeld([order, statements])
+        XCTAssertTrue(orders.count == 1 && model.activeTransfer === orders[0] && model.advanziaWorkflow == nil)
+        XCTAssertTrue(fetches.count == before && model.toast == AppModel.skippedByOrder)
+    }
+
+    func testZProbe() async throws { // TEMP
+        let (c, statements) = try setUpAdvanzia()
+        let adv = try XCTUnwrap(model.connections.first { $0.connector == .advanzia && $0.loginName == "test-user" })
+        var card2 = model.allAccounts[1]; (card2.connector, card2.connectionId) = (.advanzia, adv.id)
+        let second: Click = ("statements 2", { [self, card2] in model.fetchStatements(for: card2) })
+        for clicks in [[click(c[0]), statements], [statements, click(c[0])], [clickAll, statements], [statements, clickAll],
+                       [click(adv), clickAll], [clickAll, click(adv)], [click(adv), click(c[0])], [click(c[0]), click(adv)],
+                       [click(adv), statements], [statements, click(adv)], [statements, second]] {
+            try await whilePolicyIsHeld(clicks)
+            let what = clicks.map { $0.name == "login \(adv.id)" ? "Advanzia login" : $0.name }.joined(separator: ", ")
+            var n = 0
+            while n < 12, let f = model.activeSession as? FetchSession { f.answer.open(.success(.finished(summary: summary))); n += 1; try await settle(); try await settle() }
+            let r = model.syncRun?.entries.map { "\($0.name.prefix(8)):\($0.status)" }.joined(separator: " | ") ?? "no run"
+            print("ZP [\(what)] fetched \(fetches.count - fetchesBefore) advanzia \(model.advanziaWorkflow.map { _ in "flow" } ?? "none") account \(model.advanziaWorkflow?.pause(in: model).targets.statementsAccountID ?? -1) \(r)")
+            model.cancelAllSync(); try await settle(); model.closeSyncRun(); model.toast = nil; model.errorMessage = nil
+        }
+    } // TEMP
+
     /// Every entry point to a bank shares this: in the order of the clicks, each once and none before the check is
     /// over. What an action asks for itself comes after those that wait.
     func testWhatWaitsForThePolicyRunsInTheOrderOfTheClicks() async throws {
