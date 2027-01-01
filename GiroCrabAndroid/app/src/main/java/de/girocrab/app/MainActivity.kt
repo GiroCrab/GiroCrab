@@ -952,6 +952,7 @@ fun GiroCrabRoot(
                             bookings = visible,
                             onSearch = vm::setSearch,
                             onFilter = vm::setFilter,
+                            onSearchAndFilter = vm::setSearchAndFilter,
                             onFetch = {
                                 val accountId = (state.scope as? Scope.OneAccount)?.accountId
                                 if (accountId != null) vm.startAccountSync(accountId) else vm.requestSyncAll()
@@ -962,7 +963,15 @@ fun GiroCrabRoot(
                             onMarkAllChecked = vm::markAllChecked,
                             selectedIds = state.selectedBookingIds,
                             onToggleSelection = vm::toggleBookingSelection,
+                            onAddSelection = vm::addBookingSelection,
                             onClearSelection = vm::clearSelection,
+                            onScope = { scope ->
+                                when (scope) {
+                                    Scope.All -> vm.selectAll()
+                                    is Scope.Group -> vm.selectGroup(scope.groupId)
+                                    is Scope.OneAccount -> vm.selectAccount(scope.accountId)
+                                }
+                            },
                             onApplySuggestion = vm::setCategory,
                             onSetCategory = vm::setCategoryForBookings,
                             onClearScope = vm::selectAll,

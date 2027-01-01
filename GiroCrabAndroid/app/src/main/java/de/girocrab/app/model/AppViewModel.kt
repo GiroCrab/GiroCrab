@@ -919,6 +919,7 @@ class AppViewModel(
     var streamTotalsLoad: Job? = null
     @Volatile private var analyticsGen = 0
     @Volatile private var selectionKpiGen = 0
+    private var selectionKpiDebounce: Job? = null
     /** Zählt die Händler-Historie-Reads: eine späte Antwort darf keine neuere Buchung überschreiben. */
     @Volatile private var merchantHistoryGen = 0
     /** #3927: Zählt die Depotverlauf-Reads; eine späte Antwort gehört nicht in den neuen Tresor. */
@@ -3206,6 +3207,30 @@ class AppViewModel(
         }
     }
 
+    /**
+     * Setzt Suchtext und Filter in einem Schritt. Eine explizite Kategorie oder „ohne Kategorie“
+     * gewinnt; sonst wird die Kategorie aus dem Suchtext neu aufgelöst und bei leerer Suche
+     * wieder entfernt (CodeRabbit review).
+     */
+    fun setSearchAndFilter(text: String, filter: BookingFilter) {
+        val state = _state.value
+        val derived = SearchQueryParser.analyze(text, state.data.categories).categoryId
+        val explicit = filter.categoryId != null || filter.uncategorizedOnly
+        val nextCategory = if (explicit) filter.categoryId else derived
+        val applied = if (!explicit && nextCategory != null && nextCategory == derived) derived else null
+        _state.update { s ->
+            s.copy(
+                search = text,
+                filter = filter.copy(categoryId = nextCategory),
+                searchAppliedCategoryId = applied,
+                selectedBookingIds = emptySet(),
+            )
+        }
+        refreshSelectionKpi()
+        reloadFlowTotals()
+        reloadSplitShownCents()
+    }
+
     fun setRecoveryKey(key: String?) = _state.update { it.copy(recoveryKey = key) }
 
     /** Wie iOS: selection_flow hängt an Konten und Zeitraum, nicht an der lokalen Suche. */
@@ -3257,6 +3282,7 @@ class AppViewModel(
 
     /** Long-Press/erkannter Tap: die Buchung kommt zur Auswahl hinzu oder fällt heraus. */
     fun toggleBookingSelection(id: String) {
+        selectionKpiDebounce?.cancel()
         _state.update { s ->
             val next = if (id in s.selectedBookingIds) s.selectedBookingIds - id else s.selectedBookingIds + id
             s.copy(selectedBookingIds = next)
@@ -3264,13 +3290,30 @@ class AppViewModel(
         refreshSelectionKpi()
     }
 
+    /** Auswahl um eine Buchung erweitern, ohne eine bereits markierte abzuwählen. */
+    fun addBookingSelection(id: String) {
+        if (id in _state.value.selectedBookingIds) return
+        _state.update { s ->
+            if (id in s.selectedBookingIds) s
+            else s.copy(selectedBookingIds = s.selectedBookingIds + id)
+        }
+        // Drag selection adds many rows per second; coalesce the KPI read to the final set.
+        selectionKpiDebounce?.cancel()
+        selectionKpiDebounce = viewModelScope.launch {
+            delay(150)
+            refreshSelectionKpi()
+        }
+    }
+
     /** Auswahl auf genau diese Buchung setzen (iOS `selectBooking`). */
     fun selectBooking(id: String) {
+        selectionKpiDebounce?.cancel()
         _state.update { it.copy(selectedBookingIds = setOf(id)) }
         refreshSelectionKpi()
     }
 
     fun clearSelection() {
+        selectionKpiDebounce?.cancel()
         _state.update { it.copy(selectedBookingIds = emptySet()) }
         refreshSelectionKpi()
     }

@@ -6,6 +6,7 @@ import android.content.Context
 import android.graphics.BitmapFactory
 import android.widget.Toast
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.shape.CircleShape
@@ -21,6 +22,8 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -35,6 +38,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -50,6 +54,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.AlertDialog
@@ -871,8 +876,8 @@ private fun CategorySelector(
             OutlinedButton(onClick = { open = true }) {
                 Text(selected?.name ?: "Keine Kategorie")
             }
-            if (byRule && selected != null) {
-                AssistChip(onClick = {}, label = { Text("per Regel") })
+            if (showRuleBadge(byRule, selected != null)) {
+                RuleOriginBadge()
             }
             DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
                 DropdownMenuItem(text = { Text("Keine Kategorie") }, onClick = { onSelect(null); open = false })
@@ -884,6 +889,31 @@ private fun CategorySelector(
                         )
                     }
             }
+        }
+    }
+}
+
+internal fun showRuleBadge(byRule: Boolean, hasSelectedCategory: Boolean): Boolean =
+    byRule && hasSelectedCategory
+
+internal fun ruleBadgeLabel(): String = "per Regel"
+
+/** Reine Herkunftsanzeige: keine AssistChip mit leerem onClick (Ripple/Fokus ohne Aktion). */
+@Composable
+private fun RuleOriginBadge() {
+    val colors = AssistChipDefaults.assistChipColors()
+    Surface(
+        modifier = Modifier.heightIn(min = AssistChipDefaults.Height),
+        shape = AssistChipDefaults.shape,
+        color = colors.containerColor,
+        contentColor = colors.labelColor,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Box(
+            modifier = Modifier.padding(horizontal = 12.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Text(ruleBadgeLabel(), style = MaterialTheme.typography.labelLarge)
         }
     }
 }

@@ -49,11 +49,6 @@ class DocumentUiTest {
         compose.waitForIdle()
     }
 
-    private fun scrollToControls() {
-        compose.onNodeWithTag("documents-list").performScrollToKey("document-controls")
-        compose.waitForIdle()
-    }
-
     private fun doc(
         id: Long,
         title: String,
@@ -109,7 +104,6 @@ class DocumentUiTest {
         compose.onNodeWithText("Link-Beleg").assertExists()
 
         // Scope „Belege“: eigene Belege und Link-Belege, keine Bankdokumente.
-        scrollToControls()
         compose.onNodeWithTag("document-scope-Receipts").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Kassenbeleg").assertExists()
@@ -118,7 +112,6 @@ class DocumentUiTest {
         compose.onNodeWithText("Kontoauszug").assertDoesNotExist()
 
         // Scope „Postbox“: nur Bankdokumente.
-        scrollToControls()
         compose.onNodeWithTag("document-scope-Postbox").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Kontoauszug").assertExists()
@@ -237,7 +230,7 @@ class DocumentUiTest {
         }
         compose.waitForIdle()
 
-        compose.onNodeWithTag("document-import").performScrollTo().performClick()
+        compose.onNodeWithTag("document-import").performClick()
         compose.waitForIdle()
         assertEquals("der Import-Einstieg meldet sich", 1, imported.size)
 
