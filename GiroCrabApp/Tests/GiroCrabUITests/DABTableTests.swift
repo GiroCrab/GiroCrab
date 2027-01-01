@@ -288,6 +288,26 @@ final class DABTableTests: XCTestCase {
         nominalTest('1.000 EUR','Anleihe');
         """)
         XCTAssertTrue(snapshot()?[0][2] == "1.000 EUR" && snapshot()?[1][2] == "10")
+
+        // A visible plain quote remains usable when old bold quotes are hidden.
+        let nominalPositions = snapshot()
+        depot.evaluateScript("""
+        rows[1].cells[2]=cell({".inakt":["EUR"],".betrag strong":[ghost("99,00")],".betrag":["14,00"]});
+        """)
+        XCTAssertEqual(snapshot(), nominalPositions)
+        depot.evaluateScript("""
+        rows[1].cells[2]=cell({".inakt":["EUR"],".betrag strong":[ghost("99,00"),ghost("98,00")],".betrag":["14,00"]});
+        """)
+        XCTAssertEqual(snapshot(), nominalPositions)
+        depot.evaluateScript("""
+        rows[1].cells[2]=cell({".inakt":["EUR"],".betrag strong":["14,00"],".betrag":["99,00"]});
+        """)
+        XCTAssertEqual(snapshot(), nominalPositions)
+        depot.evaluateScript("""
+        rows[1].cells[2]=cell({".inakt":["EUR"],".betrag strong":[ghost("99,00")],".betrag":[ghost("14,00")]});
+        """)
+        XCTAssertEqual(error(), "D09")
+        depot.evaluateScript("nominalTest('1.000 EUR','Anleihe')")
         for change in ["nominalTest('10 EUR','Aktie')","nominalTest('10 USD','Anleihe')","nominalTest('10.00 EUR','Anleihe')"] {
             depot.evaluateScript(change)
             XCTAssertTrue(depot.evaluateScript(DABTable.depotScript)?.toDictionary()?["error"] as? String == "D09")

@@ -69,8 +69,8 @@ enum DABTable {
             const titles = values(stock,".bestand_cols .link_pfeil",1), links = values(stock,".bestand_cols a",1);
             const ids = values(stock,".bestand_cols .bez",2), dates = values(buy,".inakt",3), buys = values(buy,".betrag",2);
             const currencies = values(quote,".inakt",1), strong = values(quote,".betrag strong",1);
-            const prices = strong?.length ? strong : values(quote,".betrag",1), sums = values(value,".betrag",3);
-            if ([ids,dates,buys,currencies,strong,prices,sums].includes(null)) return {error:"D06",line};
+            const prices = strong?.[0] ? strong : values(quote,".betrag",1), sums = values(value,".betrag",3);
+            if ([ids,dates,buys,currencies,prices,sums].includes(null)) return {error:"D06",line};
             const name = titles?.[0] || links?.[0];
             const [wkn,units] = ids;
             const holding = (units || "").match(/^(.+?) (Stück|EUR)$/);
