@@ -155,6 +155,7 @@ struct StandingOrderSheet: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 20).padding(.vertical, 8)
             }
+            OrderRefusalLine()
             if model.orderStartWaiting { OrderStartWaitingLine() }
             Divider()
             buttons.padding(14)

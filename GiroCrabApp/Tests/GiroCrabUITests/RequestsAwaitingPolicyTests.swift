@@ -416,7 +416,7 @@ final class RequestsAwaitingPolicyTests: XCTestCase {
         let prompt = PendingLogin(connection: login)
         model.pendingLogin = prompt
         held.release()
-        try await waitUntil("the end of the check") { model.fetchesStarting == 0 }
+        try await waitUntil("the end of the check") { model.fetchesStarting.isEmpty }
         XCTAssertNil(model.syncRun)
         XCTAssertNil(model.syncingConnectionID)
         XCTAssertEqual(model.pendingLogin?.id, prompt.id)
@@ -604,7 +604,7 @@ final class RequestsAwaitingPolicyTests: XCTestCase {
         try await waitUntil("policy download") { held.calls == 1 }
         model.pendingLogin = PendingLogin(connection: postboxLogin)
         held.release()
-        try await waitUntil("the end of the check") { model.fetchesStarting == 0 }
+        try await waitUntil("the end of the check") { model.fetchesStarting.isEmpty }
         XCTAssertEqual(model.syncQueue.map(\.id), [login.id])
         model.cancelPendingLogin()
         try await waitUntil("fetch") { model.syncingConnectionID != nil }
