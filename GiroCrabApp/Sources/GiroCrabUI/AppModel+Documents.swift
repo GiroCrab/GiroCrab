@@ -142,10 +142,9 @@ extension AppModel {
             if !comdirectPostboxEnabled(connection.id) {
                 setComdirectPostbox(connection.id, true)
             }
-            if syncingConnectionID == nil {
-                scalableWebSessionJustAppliedID = connection.id
-                fetchComdirectPostbox(connection)
-            }
+            scalableWebSessionJustAppliedID = connection.id
+            // Queue behind any running sync instead of dropping the requested postbox fetch.
+            requestSync(connection, by: .user, targets: SyncTargets(postboxConnectionID: connection.id))
         } catch {
             scalableWebSessionJustAppliedID = nil
             if syncRunActive {

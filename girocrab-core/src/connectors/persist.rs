@@ -3566,14 +3566,24 @@ fn c24_window_reset_key(connection_id: i64) -> String {
 
 /// Forgets the C24 statement window, also for a retrieval that is running.
 pub(crate) fn reset_c24_window(db: &rusqlite::Connection, connection_id: i64) -> CoreResult<()> {
-    db.execute(
-        "DELETE FROM settings WHERE key = ?1",
-        [postbox_last_key(connection_id)],
-    )?;
+    reset_postbox_window(db, connection_id)?;
     db.execute(
         "INSERT INTO settings(key, value) VALUES (?1, '1')
          ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1",
         [c24_window_reset_key(connection_id)],
+    )?;
+    Ok(())
+}
+
+/// Deletes the saved PostBox cutoff date so the next fetch reopens the document window
+/// (e.g. after reactivating an archived Scalable account, #4543).
+pub(crate) fn reset_postbox_window(
+    db: &rusqlite::Connection,
+    connection_id: i64,
+) -> CoreResult<()> {
+    db.execute(
+        "DELETE FROM settings WHERE key = ?1",
+        [postbox_last_key(connection_id)],
     )?;
     Ok(())
 }
@@ -4514,6 +4524,13 @@ impl Vault {
                     )
                     .with_fallback_accounts(self.c24_fallback_accounts(connection_id)?),
                 );
+            } else if postbox == PostboxMode::Now {
+                return Err(CoreError::BrowserLoginRequired {
+                    message: tr(
+                        "Für das Scalable-Postfach ist eine Anmeldung im Browser-Fenster erforderlich.",
+                    )
+                    .into(),
+                });
             }
         }
         let mut session = SyncSession::new(self.clone(), kind, connector, ctx, history);

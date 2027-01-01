@@ -1047,6 +1047,49 @@ fn scalable_postbox_switches_and_cost_info_reopens_window() {
 }
 
 #[test]
+fn scalable_postbox_now_without_cookies_asks_for_browser_and_unarchive_reopens_window() {
+    let (_dir, v) = vault("scalable-now-unarchive");
+    let c = connection(&v, "scalable");
+    v.set_comdirect_postbox(c, true).unwrap();
+
+    // PostboxMode::Now without stored cookies returns BrowserLoginRequired instead of skipping
+    let err = v
+        .clone()
+        .fetch_comdirect_postbox(c, String::new(), false)
+        .err()
+        .expect("missing web cookies should ask for browser login");
+    assert!(matches!(err, CoreError::BrowserLoginRequired { .. }));
+
+    // Reactivating an archived Scalable account clears the saved cutoff so skipped PDFs return
+    store_fetch(
+        &v,
+        ConnectorKind::ScalableCapital,
+        c,
+        FetchResult {
+            accounts: vec![RemoteAccount {
+                external_ref: "sc:overnight:ov1".into(),
+                name: "Tagesgeld".into(),
+                owner: String::new(),
+                iban: String::new(),
+                account_number: String::new(),
+                currency: "EUR".into(),
+                kind: AccountKind::Savings,
+                balance_cents: 0,
+                balance_date: "2026-12-20".into(),
+            }],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let account_id = v.list_accounts().unwrap()[0].id;
+    v.set_account_archived(account_id, true).unwrap();
+    v.set_setting(postbox_last_key(c), "2026-12-20".into())
+        .unwrap();
+    v.set_account_archived(account_id, false).unwrap();
+    assert_eq!(v.get_setting(postbox_last_key(c)).unwrap(), None);
+}
+
+#[test]
 fn scalable_second_fetch_links_known_receipt_to_new_cash_booking() {
     let (_dir, v) = vault("girocrab-postbox-scalable-late-link");
     let c = connection(&v, crate::connectors::scalable_postbox::SCALABLE_KEY);

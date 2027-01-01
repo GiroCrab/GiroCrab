@@ -122,6 +122,8 @@ pub(crate) struct ScalablePostbox {
     /// `source_url` -> target `account.external_ref` (`None` = intentionally unassigned).
     targets: HashMap<String, Option<String>>,
     incomplete: bool,
+    auth_failed: bool,
+    products_partial: bool,
     client: Option<reqwest::Client>,
     cancelled: super::CancelFlag,
 }
@@ -140,6 +142,8 @@ impl ScalablePostbox {
             active: ActiveAccounts::default(),
             targets: HashMap::new(),
             incomplete: false,
+            auth_failed: false,
+            products_partial: false,
             client: None,
             cancelled: Default::default(),
         }
@@ -194,18 +198,22 @@ impl ScalablePostbox {
             || status == reqwest::StatusCode::FORBIDDEN
             || status.is_redirection()
         {
+            self.auth_failed = true;
             return Err(session_expired_error());
         }
-        let v: Value = serde_json::from_slice(&bytes).map_err(|_| {
-            if bytes.iter().copied().find(|b| !b.is_ascii_whitespace()) == Some(b'<') {
-                session_expired_error()
-            } else {
-                CoreError::protocol(trf(
+        let v: Value = match serde_json::from_slice(&bytes) {
+            Ok(v) => v,
+            Err(_) => {
+                if bytes.iter().copied().find(|b| !b.is_ascii_whitespace()) == Some(b'<') {
+                    self.auth_failed = true;
+                    return Err(session_expired_error());
+                }
+                return Err(CoreError::protocol(trf(
                     "Scalable Capital: unlesbare Antwort (HTTP {0}).",
                     &[&status.as_u16()],
-                ))
+                )));
             }
-        })?;
+        };
         if let Some(errs) = v["errors"].as_array().filter(|a| !a.is_empty()) {
             let code = errs[0]["extensions"]["code"].as_str().unwrap_or("");
             Self::log(&format!(
@@ -213,6 +221,7 @@ impl ScalablePostbox {
                 status.as_u16()
             ));
             if code == "UNAUTHENTICATED" {
+                self.auth_failed = true;
                 return Err(session_expired_error());
             }
             return Err(CoreError::protocol(trf(
@@ -413,6 +422,7 @@ impl PostboxSource for ScalablePostbox {
         self.person_id.clear();
         self.targets.clear();
         self.incomplete = false;
+        self.auth_failed = false;
 
         if !valid_cookie_header(self.cookies.expose()) {
             return Err(CoreError::Authentication {
@@ -425,12 +435,11 @@ impl PostboxSource for ScalablePostbox {
 
         let state_pid = ctx.state.with_value(|v| str_of(&v["person_id"]));
         if state_pid.is_empty() {
-            return Err(CoreError::Authentication {
-                message: tr(
-                    "Für das Scalable-Postfach fehlt die Benutzerkennung. Bitte zuerst einmal regulär Umsätze und Depot abrufen.",
-                )
-                .into(),
-            });
+            // Do not classify a missing local identifier as rejected web authentication: valid
+            // web cookies stay stored while the user completes a regular CLI sync first.
+            return Err(CoreError::protocol(tr(
+                "Für das Scalable-Postfach fehlt die Benutzerkennung. Bitte zuerst einmal regulär Umsätze und Depot abrufen.",
+            )));
         }
 
         let v = self
@@ -465,6 +474,11 @@ impl PostboxSource for ScalablePostbox {
         let person_id = self.person_id.clone();
         if person_id.is_empty() || self.cancelled.is_set() {
             return None;
+        }
+        if self.products_partial {
+            // At least one CLI product fetch (overnight, fixed-term, wealth) failed in this sync,
+            // so its accounts may be absent from `self.active`: keep the postbox window open.
+            self.incomplete = true;
         }
         let scalable_broker_pids = match self.active_scalable_broker_pids(&person_id).await {
             Some(pids) => pids,
@@ -536,13 +550,27 @@ impl PostboxSource for ScalablePostbox {
             .header("Referer", COCKPIT_URL);
         cookie_header.zeroize();
         let resp = req.send().await.ok()?;
-        if !resp.status().is_success() {
-            Self::log(&format!("download HTTP {}", resp.status().as_u16()));
+        let status = resp.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED
+            || status == reqwest::StatusCode::FORBIDDEN
+            || status.is_redirection()
+        {
+            Self::log(&format!("download auth rejected HTTP {}", status.as_u16()));
+            self.auth_failed = true;
+            return None;
+        }
+        if !status.is_success() {
+            Self::log(&format!("download HTTP {}", status.as_u16()));
             return None;
         }
         let bytes = read_body_limited(resp, MAX_DOC_BYTES).await.ok()?;
         if bytes.len() < 5 || !bytes.starts_with(b"%PDF-") {
-            Self::log("download rejected: not a PDF");
+            if bytes.iter().copied().find(|b| !b.is_ascii_whitespace()) == Some(b'<') {
+                Self::log("download auth rejected: HTML response");
+                self.auth_failed = true;
+            } else {
+                Self::log("download rejected: not a PDF");
+            }
             return None;
         }
         doc.bytes = bytes;
@@ -589,6 +617,15 @@ impl PostboxSource for ScalablePostbox {
 
     fn listing_incomplete(&self) -> bool {
         self.incomplete
+    }
+
+    fn auth_error_message(&self) -> Option<String> {
+        self.auth_failed
+            .then(|| session_expired_error().to_string())
+    }
+
+    fn set_products_partial(&mut self) {
+        self.products_partial = true;
     }
 
     async fn finish(&mut self, _ctx: &ConnectContext) {
@@ -679,13 +716,7 @@ fn download_id_from_path(path: &str, fallback_id: &str) -> Option<String> {
 
 fn iso_date_prefix(s: &str) -> String {
     let s = s.trim();
-    if s.len() >= 10
-        && s.as_bytes()[4] == b'-'
-        && s.as_bytes()[7] == b'-'
-        && s.as_bytes()[..4].iter().all(u8::is_ascii_digit)
-        && s.as_bytes()[5..7].iter().all(u8::is_ascii_digit)
-        && s.as_bytes()[8..10].iter().all(u8::is_ascii_digit)
-    {
+    if s.len() >= 10 && crate::dates::parse_iso(&s[..10]).is_some() {
         s[..10].to_string()
     } else {
         String::new()
@@ -1210,5 +1241,26 @@ mod tests {
         let ctx = ConnectContext::default();
         let err = pb.begin(&ctx).await.unwrap_err();
         assert!(matches!(err, CoreError::Authentication { .. }));
+    }
+
+    #[tokio::test]
+    async fn begin_without_person_id_returns_protocol_not_auth_error() {
+        let mut pb = ScalablePostbox::new(
+            HashSet::new(),
+            false,
+            SecretString::new("session=valid".into()),
+        );
+        let ctx = ConnectContext::default();
+        let err = pb.begin(&ctx).await.unwrap_err();
+        assert!(matches!(err, CoreError::Protocol { .. }));
+    }
+
+    #[test]
+    fn iso_date_prefix_validates_calendar_dates() {
+        assert_eq!(iso_date_prefix("2026-12-31T10:00:00Z"), "2026-12-31");
+        assert_eq!(iso_date_prefix("2024-02-29"), "2024-02-29");
+        assert_eq!(iso_date_prefix("2026-02-29"), "");
+        assert_eq!(iso_date_prefix("2026-02-30"), "");
+        assert_eq!(iso_date_prefix("2026-13-01"), "");
     }
 }

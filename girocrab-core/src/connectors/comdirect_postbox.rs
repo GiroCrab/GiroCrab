@@ -69,6 +69,14 @@ pub(crate) trait PostboxSource: Send {
     fn listing_incomplete(&self) -> bool {
         false
     }
+    /// Set when an authentication rejection happened after `begin` (during `list` or `download`).
+    /// Propagated to `FetchResult::postbox_auth_failed` so stored web cookies are purged immediately.
+    fn auth_error_message(&self) -> Option<String> {
+        None
+    }
+    /// Called before `load_postbox` when the inner connector had partial product failures so the
+    /// postbox keeps its cutoff open instead of advancing past temporarily absent accounts.
+    fn set_products_partial(&mut self) {}
     async fn finish(&mut self, ctx: &ConnectContext);
     /// The connection's active accounts, told before `list`; `complete` =
     /// the fetch read all of them.
@@ -227,11 +235,22 @@ impl FintsWithPostbox {
             return got;
         }
         let Some(entries) = self.rest.list(&self.since).await else {
+            if let Some(msg) = self.rest.auth_error_message() {
+                got.auth_failed = true;
+                got.warnings.push(msg);
+                return got;
+            }
             crate::depot_debug::log("postbox: listing failed");
             got.warnings
                 .push(tr("Die Liste der Dokumente konnte nicht gelesen werden.").into());
             return got;
         };
+        if let Some(msg) = self.rest.auth_error_message() {
+            got.auth_failed = true;
+            got.partial = true;
+            got.warnings.push(msg);
+            return got;
+        }
         crate::depot_debug::log(&format!(
             "postbox: {} documents since '{}'",
             entries.len(),
@@ -342,7 +361,17 @@ impl FintsWithPostbox {
                     crate::depot_debug::log("postbox: cancelled, no further download");
                     return false;
                 }
+                let docs_before = got.docs.len();
                 self.load_document(ctx, &entries[next], got).await;
+                if let Some(msg) = self.rest.auth_error_message() {
+                    // Drop the stub of the auth-rejected document so it is not counted as a
+                    // per-document retry failure; the expired session is purged on store.
+                    got.docs.truncate(docs_before);
+                    got.auth_failed = true;
+                    got.partial = true;
+                    got.warnings.push(msg);
+                    return false;
+                }
                 next += 1;
             }
         }
@@ -464,7 +493,19 @@ impl BankConnector for FintsWithPostbox {
             .filter(|a| !ctx.skipped_accounts.contains(&a.external_ref))
             .collect();
         self.rest.set_accounts(&accounts, out.accounts_complete);
-        let mut got = self.load_postbox(ctx).await;
+        if out.partial_products {
+            self.rest.set_products_partial();
+        }
+        // Pass the updated state returned by the inner connector (e.g. `person_id` learned on a
+        // first Scalable CLI sync) into the postbox login.
+        let postbox_ctx = if let Some(ref state) = out.state {
+            let mut updated = ctx.clone();
+            updated.state = state.clone();
+            updated
+        } else {
+            ctx.clone()
+        };
+        let mut got = self.load_postbox(&postbox_ctx).await;
         let mut matched = 0usize;
         for d in &mut got.docs {
             if let Some(a) = self.rest.assign(d, &accounts) {

@@ -2966,9 +2966,11 @@ impl BankConnector for ScalableConnector {
         // Tagesgeld und Festgeld vor den Broker-Detail-Pässen abrufen, damit ein
         // 429-Ratenlimit bei transactionDetails sie nicht still mitreißt.
         if let Err(e) = self.fetch_overnight(since, &account_id, &mut out).await {
+            out.partial_products = true;
             log(&format!("overnight fetch failed: {e}"));
         }
         if let Err(e) = self.fetch_fixed_term(&account_id, &mut out).await {
+            out.partial_products = true;
             log(&format!("fixed-term fetch failed: {e}"));
         }
         // Erst Basisdaten aller Broker-Portfolios abrufen; Detail-Anreicherung folgt
@@ -2990,6 +2992,7 @@ impl BankConnector for ScalableConnector {
         // Wealth erst nach den Broker-Basisdaten: Ein Ratenlimit bricht dort den ganzen Abruf
         // ab, bei Wealth und den Details nicht.
         if self.fetch_wealth(ctx, &account_id, &mut out).await.is_err() {
+            out.partial_products = true;
             // without the error text, see `loggable_error`
             log("wealth fetch incomplete");
             out.warnings.push(

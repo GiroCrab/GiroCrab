@@ -725,6 +725,10 @@ pub struct FetchResult {
     pub postbox_partial: bool,
     /// The PostBox web login was rejected as unauthenticated (expired/invalid session).
     pub postbox_auth_failed: bool,
+    /// One or more optional product sub-requests failed during this fetch (e.g. Scalable overnight,
+    /// fixed-term or wealth); tells a postbox wrapper not to advance its cutoff past accounts that
+    /// were temporarily absent (#4543).
+    pub(crate) partial_products: bool,
     /// external_id prefix of provisional bookings (card holds) this fetch
     /// lists completely: stored ones missing from it are removed.
     pub hold_prefix: Option<String>,

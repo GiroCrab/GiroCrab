@@ -13,14 +13,17 @@ import GiroCrabCore
 struct ScalableWebLoginSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.reportRedaction) private var redaction
     let connection: BankConnection
 
-    @State private var store = WKWebsiteDataStore.nonPersistent()
+    @State private var webHolder = ScalableWebHolder()
     @State private var currentURL: URL?
     @State private var foundCookies: String?
     @State private var info = String(localized: "Melden Sie sich wie gewohnt bei Scalable Capital an und bestätigen Sie die Freigabe in der Scalable-App. Danach schließt sich das Fenster automatisch.")
 
     @MainActor private static var lastAutoApply: [Int64: Date] = [:]
+
+    private var hidden: Bool { !redaction.effective.isDisjoint(with: [.personal, .amounts]) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -28,7 +31,12 @@ struct ScalableWebLoginSheet: View {
                 SymbolTile(symbol: "safari", tint: connection.connector.tint, size: 28)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Scalable Capital – Anmeldung für das Postfach").appFont(.headline)
-                    Text(info).appFont(.caption).foregroundStyle(Theme.secondary)
+                    if hidden {
+                        Text("Der Privatmodus verdeckt die Portalseite. Schalten Sie ihn aus, um sich anzumelden.")
+                            .appFont(.caption).foregroundStyle(Theme.warning)
+                    } else {
+                        Text(info).appFont(.caption).foregroundStyle(Theme.secondary)
+                    }
                 }
                 Spacer()
                 SyncBatchProgressLabel()
@@ -42,11 +50,20 @@ struct ScalableWebLoginSheet: View {
             }
             .padding(14)
             Divider()
-            ScalableWebView(
-                url: URL(string: "https://de.scalable.capital/secure-login")!,
-                store: store,
-                onURLChanged: { currentURL = $0 }
-            )
+            // Taken out of the window while privacy mode hides personal data or amounts, keeping
+            // the WKWebView alive in `webHolder` so toggling privacy mode does not reload login.
+            Group {
+                if hidden {
+                    Color.clear
+                } else {
+                    ScalableWebView(
+                        holder: webHolder,
+                        url: URL(string: "https://de.scalable.capital/secure-login")!,
+                        onURLChanged: { currentURL = $0 }
+                    )
+                }
+            }
+            .sensitive([.personal, .amounts])
             .macFrame(minWidth: 760, minHeight: 640)
             Divider()
             SyncPromptButtons(cancel: { model.cancelWebLogin() }) {
@@ -63,10 +80,12 @@ struct ScalableWebLoginSheet: View {
         }
         .task {
             while !Task.isCancelled {
-                if Self.isCockpitURL(currentURL), await Self.scalableCookies(in: store) != nil {
+                if Self.isCockpitURL(currentURL), await Self.scalableCookies(in: webHolder.store) != nil {
+                    guard !Task.isCancelled else { return }
                     let recent = Self.lastAutoApply[connection.id].map { Date().timeIntervalSince($0) < 120 } ?? false
                     if recent {
-                        if let fresh = await Self.scalableCookies(in: store) {
+                        if let fresh = await Self.scalableCookies(in: webHolder.store) {
+                            guard !Task.isCancelled else { return }
                             foundCookies = fresh
                             info = String(localized: "Sitzung gefunden – bitte „Sitzung übernehmen“ wählen.")
                             return
@@ -77,7 +96,8 @@ struct ScalableWebLoginSheet: View {
                         guard !Task.isCancelled else { return }
                         // Re-verify the web view is still in the cockpit/broker area (not bounced
                         // back to /secure-login) and read fresh cookies after the settle pause.
-                        if Self.isCockpitURL(currentURL), let fresh = await Self.scalableCookies(in: store) {
+                        if Self.isCockpitURL(currentURL), let fresh = await Self.scalableCookies(in: webHolder.store) {
+                            guard !Task.isCancelled else { return }
                             foundCookies = fresh
                             Self.lastAutoApply[connection.id] = Date()
                             handOver(cookies: fresh)
@@ -181,42 +201,47 @@ final class ScalableWebCoordinator: NSObject, WKNavigationDelegate {
     }
 }
 
+/// Owns the non-persistent `WKWebView` for the lifetime of the sheet so toggling privacy mode
+/// hides and restores the view without tearing down or reloading an in-progress login.
+@MainActor
+final class ScalableWebHolder {
+    let store = WKWebsiteDataStore.nonPersistent()
+    private var webView: WKWebView?
+    private var coordinator: ScalableWebCoordinator?
+
+    func webView(url: URL, onURLChanged: @escaping @MainActor (URL?) -> Void) -> WKWebView {
+        if let existing = webView { return existing }
+        let coord = ScalableWebCoordinator(onURLChanged: onURLChanged)
+        let v = WKWebView(frame: .zero, configuration: ScalableWebCoordinator.makeConfiguration(store: store))
+        v.navigationDelegate = coord
+        coord.attach(to: v)
+        v.load(URLRequest(url: url))
+        self.coordinator = coord
+        self.webView = v
+        return v
+    }
+}
+
 #if os(macOS)
 struct ScalableWebView: NSViewRepresentable {
+    let holder: ScalableWebHolder
     let url: URL
-    let store: WKWebsiteDataStore
     let onURLChanged: @MainActor (URL?) -> Void
 
-    func makeCoordinator() -> ScalableWebCoordinator {
-        ScalableWebCoordinator(onURLChanged: onURLChanged)
-    }
-
     func makeNSView(context: Context) -> WKWebView {
-        let v = WKWebView(frame: .zero, configuration: ScalableWebCoordinator.makeConfiguration(store: store))
-        v.navigationDelegate = context.coordinator
-        context.coordinator.attach(to: v)
-        v.load(URLRequest(url: url))
-        return v
+        holder.webView(url: url, onURLChanged: onURLChanged)
     }
 
     func updateNSView(_ nsView: WKWebView, context: Context) {}
 }
 #else
 struct ScalableWebView: UIViewRepresentable {
+    let holder: ScalableWebHolder
     let url: URL
-    let store: WKWebsiteDataStore
     let onURLChanged: @MainActor (URL?) -> Void
 
-    func makeCoordinator() -> ScalableWebCoordinator {
-        ScalableWebCoordinator(onURLChanged: onURLChanged)
-    }
-
     func makeUIView(context: Context) -> WKWebView {
-        let v = WKWebView(frame: .zero, configuration: ScalableWebCoordinator.makeConfiguration(store: store))
-        v.navigationDelegate = context.coordinator
-        context.coordinator.attach(to: v)
-        v.load(URLRequest(url: url))
-        return v
+        holder.webView(url: url, onURLChanged: onURLChanged)
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {}
