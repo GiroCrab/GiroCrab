@@ -4,7 +4,8 @@ import XCTest
 import GiroCrabCore
 @testable import GiroCrabUI
 
-/// Undo of "Darlehen anlegen" deletes only a loan nobody changed since (#4049).
+/// Undo of "Darlehen anlegen" deletes only a loan nobody changed since, undo of "Darlehen ändern"
+/// overwrites nothing newer (#4049).
 @MainActor
 final class LoanCreationUndoTests: XCTestCase {
     private var model: AppModel!
@@ -82,6 +83,35 @@ final class LoanCreationUndoTests: XCTestCase {
         undo.undo()
         XCTAssertNil(try account(again.id))
         XCTAssertNil(model.errorMessage)
+    }
+
+    /// The rate goes back, the name set since stays: the change did not touch it.
+    func testUndoOfAChangeLeavesOtherValuesAlone() throws {
+        let id = try step { try model.saveLoan(setup(), accountId: nil) }
+        var changed = setup()
+        changed.interestRatePpm = 49_900
+        _ = try step { try model.saveLoan(changed, accountId: id) }
+        let vault = try XCTUnwrap(model.vault)
+        try vault.renameAccount(accountId: id, name: "Vom iPhone")
+        undo.undo()
+        var now = try XCTUnwrap(vault.listManualLoans().first { $0.accountId == id }).setup
+        XCTAssertEqual(now.name, "Vom iPhone")
+        XCTAssertNil(now.interestRatePpm)
+        XCTAssertNil(model.errorMessage)
+        undo.redo()
+        now = try XCTUnwrap(vault.listManualLoans().first { $0.accountId == id }).setup
+        XCTAssertEqual(now.name, "Vom iPhone")
+        XCTAssertEqual(now.interestRatePpm, 49_900)
+    }
+
+    func testUndoOfAChangeKeepsANewerValue() throws {
+        let id = try step { try model.saveLoan(setup(), accountId: nil) }
+        _ = try step { try model.saveLoan(setup("Am Mac"), accountId: id) }
+        try XCTUnwrap(model.vault).renameAccount(accountId: id, name: "Vom iPhone")
+        undo.undo()
+        XCTAssertEqual(try account(id)?.name, "Vom iPhone")
+        XCTAssertNotNil(model.errorMessage, "says why nothing happened")
+        XCTAssertFalse(undo.canRedo)
     }
 }
 #endif

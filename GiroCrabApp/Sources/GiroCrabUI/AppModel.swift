@@ -162,7 +162,9 @@ public final class AppModel {
     @ObservationIgnored var otherCurrenciesTask: Task<Void, Never>?
     /// Live tags in list order with their booking counts (#228).
     var tags: [GiroCrabCore.Tag] = []
-    var categoryTree: [CategoryNode] = []
+    var categoryTree: [CategoryNode] = [] {
+        didSet { if oldValue.isEmpty != categoryTree.isEmpty { settleGrouping() } }
+    }
     var bookings: [Booking] = [] {
         didSet {
             advanziaHoldRevision &+= 1
