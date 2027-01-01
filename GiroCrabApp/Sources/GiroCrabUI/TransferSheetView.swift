@@ -202,6 +202,7 @@ struct TransferSheetView: View {
             // "Als normale Überweisung senden" waits with the form open: nothing on it changes until the
             // order is built. The buttons below stay live: Cancel and "Weiter" end the click.
             .disabled(step == .form && model.transferBusy)
+            OrderRefusalLine()
             if model.orderStartWaiting { OrderStartWaitingLine() }
             Divider()
             buttons.padding(14)
@@ -877,6 +878,27 @@ struct RecipientIBANLine: View {
         .foregroundStyle(Theme.secondary)
         .lineLimit(1)
         .sensitive()
+    }
+}
+
+/// Says in an order sheet that a fetch kept the order from being sent, and offers to stop it (`pauseFetch`).
+struct OrderRefusalLine: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if let text = model.orderRefusal {
+            VStack(alignment: .leading, spacing: 8) {
+                Label(text, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(Theme.negative).appFont(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+                if model.canPauseFetch {
+                    Button("Abruf unterbrechen") { model.pauseFetch() }
+                        .buttonStyle(.bordered)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 20).padding(.vertical, 8)
+        }
     }
 }
 

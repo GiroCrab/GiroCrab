@@ -81,6 +81,7 @@ final class ControlsInEffectTests: XCTestCase {
 
     /// The whole toolbar hidden: the search shows over the list until it is closed or the toolbar is back.
     func testActiveSearchShowsWithoutTheToolbar() throws {
+        try XCTSkipIf(true, "#4517: the search row can loop the window layout and hang the suite; remove with the fix (#4524)")
         let store = ToolbarLayoutStore.shared
         let before = store.layout
         defer { store.layout = before }

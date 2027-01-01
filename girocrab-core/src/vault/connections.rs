@@ -607,6 +607,11 @@ fn deduplicate_inner(conn: &Connection, mut renamed: Option<i64>) -> CoreResult<
         let Some(kind) = ConnectorKind::from_str(&kind_s) else {
             continue;
         };
+        // A DAB access label can coincide with another independent access
+        // after vault sync. Never fold those rows using this display label.
+        if kind == ConnectorKind::Dab {
+            continue;
+        }
         let norm = normalize_login(kind, &login);
         if norm.is_empty() {
             continue;
@@ -690,7 +695,9 @@ impl Vault {
         let baseline = crate::sync_merge::key_of_connection(&kind, &old_login, &bank_code);
         let kind = ConnectorKind::from_str(&kind).ok_or_else(|| CoreError::invalid(kind))?;
         let login = normalize_login(kind, &login_name);
-        if kind == ConnectorKind::Dab {
+        // Synced independent DAB accesses may already share a label. Reject
+        // new collisions, but allow edits that preserve the normalized label.
+        if kind == ConnectorKind::Dab && login.to_lowercase() != old_login.trim().to_lowercase() {
             crate::connectors::dab::check_access_label(&tx, &login, Some(connection_id))?;
         }
         let generic = crate::connectors::descriptor(kind).name;

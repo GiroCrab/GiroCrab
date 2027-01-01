@@ -58,10 +58,10 @@ struct FileCommands: Commands {
         CommandMenu("Konten") {
             Button("Alle Konten abrufen") { model.requestSyncAll() }
                 .keyboardShortcut("r", modifiers: .command)
-                .disabled(!model.isUnlocked || model.bankingBlocksAll)
+                .disabled(!model.isUnlocked || model.bankingBlocksAll || model.showsOrderSheet)  // the reason would show behind the form
             Button("Ausgewähltes Konto abrufen") { model.requestSelectedAccountSync() }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
-                .disabled(model.selectedAccountForSync == nil)
+                .disabled(model.selectedAccountForSync == nil || model.showsOrderSheet)
             Divider()
             Button("Regeln …") { model.openRuleEditor() }
                 .keyboardShortcut("k", modifiers: [.command, .option])

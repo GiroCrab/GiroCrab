@@ -216,6 +216,8 @@ extension AppModel {
             // so does one that waits for the banking policy: after this fetch started, "Alle Konten
             // abrufen" and "Ausgewähltes Konto abrufen" would do nothing
             && requestsAwaitingPolicy == 0
+            // it would keep the order in this form from being approved
+            && !showsOrderSheet
     }
 
     /// Last fetch or scheduled attempt (Unix seconds, 0 = neither), as `AutoSync.isDue` counts it.

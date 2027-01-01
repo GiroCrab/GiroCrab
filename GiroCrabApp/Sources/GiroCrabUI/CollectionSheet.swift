@@ -89,6 +89,7 @@ struct CollectionSheet: View {
                 errorLabel.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.top, 8)
                 handedInLabel.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.top, 8)
             }
+            OrderRefusalLine()
             if model.orderStartWaiting { OrderStartWaitingLine() }
             if !largeText {
                 Divider()

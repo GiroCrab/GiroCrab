@@ -8681,6 +8681,85 @@ fn concurrent_login_edits_converge_and_a_later_edit_wins() {
     }
 }
 
+/// SQLite gives a new login the id of a removed one: nothing stored under that id may
+/// reach it, whether it is added here, with a TAN medium of its own, or by a merge.
+#[test]
+fn a_new_login_starts_without_settings_left_under_its_id() {
+    let dir = temp_dir("left-settings");
+    let peer = open(&dir, "peer.db");
+    add_login_with_booking(&peer, "neu", "N");
+    for way in ["added", "with TAN medium", "merged"] {
+        let v = open(&dir, &format!("{way}.db"));
+        let first = add_login_with_booking(&v, "erste", "E");
+        v.set_connection_pin(first, Some("pin-erste".into()))
+            .unwrap();
+        let id = first + 1;
+        for key in [
+            "pin.conn.{}",
+            "pin.conn.{}.login",
+            "fints.tan_medium.{}",
+            "fints.tan_function.{}",
+            "fints.customer_id.{}",
+            "fints.rah10.private.{}",
+            "fints.rah10.counter.{}",
+            "fints.rah10.bank_keys.{}",
+            "paypal.client_id.conn.{}",
+            "paypal.client_secret.conn.{}",
+            "enablebanking.application_id.{}",
+            "enablebanking.private_key_pem.{}",
+            "web.secret_cookies.{}",
+            "web.portal_store.{}",
+            "documents.fetch.{}",
+            "documents.fetch.off_since.{}",
+            "documents.fetch.catchup.{}",
+            "sharinbox.rights.{}",
+            "sync.history.{}",
+            "comdirect.postbox.{}",
+            "comdirect.postbox.last.{}",
+            "comdirect.postbox.failed.{}",
+            "sync.schedule.{}",
+            "sync.all_excluded.{}",
+            "sync.all_includes_portal.{}",
+            "autoSync.attempt.{}",
+            "autoSync.sca_block.{}",
+        ] {
+            let key = key.replace("{}", &id.to_string());
+            v.set_setting(key, "rest".into()).unwrap();
+        }
+        match way {
+            "added" => {
+                add_login_with_booking(&v, "neu", "N");
+            }
+            "merged" => {
+                merge(&v, &peer);
+            }
+            _ => {
+                let url = "https://fints.example.com/fints".to_string();
+                v.add_fints_connection(
+                    "33020000".into(),
+                    url,
+                    "Bank".into(),
+                    "neu".into(),
+                    "Handy".into(),
+                )
+                .unwrap();
+            }
+        }
+        let new = n(
+            &v,
+            "SELECT id FROM bank_connections WHERE login_name = 'neu'",
+        );
+        assert_eq!(new, id, "{way}: the id is used again");
+        let left = uuids(&v, "SELECT key FROM settings WHERE value = 'rest'");
+        // the browser data of the removed login is listed for the app to delete (#3001)
+        assert_eq!(left, ["web.portal_store.removed"], "{way}");
+        let own = v.get_setting(format!("fints.tan_medium.{id}")).unwrap();
+        assert_eq!(own.is_some(), way == "with TAN medium");
+        let pin = v.get_setting(format!("pin.conn.{first}")).unwrap();
+        assert_eq!(pin.as_deref(), Some("pin-erste"), "{way}");
+    }
+}
+
 #[test]
 fn reusing_a_login_after_an_edit_creates_a_distinct_connection_on_both_devices() {
     let dir = temp_dir("reused-login");
@@ -9288,4 +9367,118 @@ fn sync_bank_code_change_keeps_accounts_and_bookings_in_their_bank() {
             2
         );
     }
+}
+
+#[test]
+fn dab_creation_key_is_independent_even_for_demo_label() {
+    let dir = temp_dir("dab-creation-demo-key");
+    let v = open(&dir, "a.db");
+    let db = v.db().unwrap();
+    for label in ["demo", " Demo ", "DAB"] {
+        let a = new_connection_key(&db, "dab", label, "70120400").unwrap();
+        let b = new_connection_key(&db, "dab", label, "70120400").unwrap();
+        assert_ne!(a, b);
+    }
+}
+
+#[test]
+fn dab_independent_accesses_with_same_label_stay_separate() {
+    // Includes legacy experimental rows with identical label-derived keys,
+    // and both blank and nonempty labels. A copied origin still matches.
+    for (tag, label) in [
+        ("named", "Same label"),
+        ("blank", ""),
+        ("magic", "demo"),
+        ("magic-spaced", " Demo "),
+    ] {
+        let dir = temp_dir(&format!("dab-label-{tag}"));
+        let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+        let add = |v: &Vault, reference: &str| {
+            let db = v.db().unwrap();
+            let key = key_of_connection("dab", label, "70120400");
+            db.execute(
+                "INSERT INTO bank_connections(connector,display_name,login_name,bank_code,created_ms,sync_key,sync_origins)
+                 VALUES ('dab','DAB',?1,'70120400',1,?2,json_array(lower(hex(randomblob(16)))))",
+                params![label,key],
+            ).unwrap();
+            let id = db.last_insert_rowid();
+            db.execute(
+                "INSERT OR IGNORE INTO account_groups(id,name) VALUES (1,'G')",
+                [],
+            )
+            .unwrap();
+            db.execute("INSERT INTO accounts(connection_id,group_id,external_ref,name) VALUES (?1,1,?2,?2)", params![id,reference]).unwrap();
+        };
+        add(&a, "cash:1234567890");
+        add(&b, "cash:2345678901");
+        both_ways(&a, &b);
+        let count = |v: &Vault| {
+            n(
+                v,
+                "SELECT COUNT(*) FROM bank_connections WHERE connector='dab' AND deleted_ms IS NULL",
+            )
+        };
+        assert_eq!(count(&a), 2);
+        assert_eq!(count(&b), 2);
+        assert_eq!(
+            n(
+                &a,
+                "SELECT COUNT(DISTINCT connection_id) FROM accounts WHERE deleted_ms IS NULL"
+            ),
+            2
+        );
+        assert_eq!(
+            crate::vault::connections::deduplicate(&a.db().unwrap()).unwrap(),
+            0
+        );
+        both_ways(&a, &b);
+        assert_eq!(count(&a), 2);
+        assert_eq!(count(&b), 2);
+    }
+}
+
+#[test]
+fn dab_same_label_after_sync_can_edit_display_name() {
+    let dir = temp_dir("dab-rename-same-label");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    for v in [&a, &b] {
+        let id = v
+            .add_bank_connection(
+                crate::models::ConnectorKind::Dab,
+                "DAB".into(),
+                "demo".into(),
+            )
+            .unwrap();
+        v.update_bank_connection(id, "DAB".into(), "Übung".into())
+            .unwrap();
+    }
+    both_ways(&a, &b);
+    let connections = a.list_bank_connections().unwrap();
+    assert_eq!(connections.len(), 2);
+    let first = connections[0].id;
+    let second = connections[1].id;
+    a.update_bank_connection(first, "Renamed".into(), "Übung".into())
+        .unwrap();
+    a.update_bank_connection(first, "Renamed again".into(), " üBUNG ".into())
+        .unwrap();
+    let connections = a.list_bank_connections().unwrap();
+    assert_eq!(connections.len(), 2);
+    assert_eq!(connections[0].display_name, "Renamed again");
+    assert_eq!(connections[0].login_name, "üBUNG");
+    assert_eq!(connections[1].display_name, "DAB");
+    assert_eq!(connections[1].login_name, "Übung");
+
+    a.update_bank_connection(second, "Other".into(), "Other label".into())
+        .unwrap();
+    assert!(
+        a.update_bank_connection(second, "Rejected".into(), " ÜBUNG ".into())
+            .is_err()
+    );
+    let connections = a.list_bank_connections().unwrap();
+    assert_eq!(connections.len(), 2);
+    assert_eq!(connections[1].display_name, "Other");
+    assert_eq!(connections[1].login_name, "Other label");
+    both_ways(&a, &b);
+    assert_eq!(a.list_bank_connections().unwrap().len(), 2);
+    assert_eq!(b.list_bank_connections().unwrap().len(), 2);
 }

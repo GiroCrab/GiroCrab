@@ -2345,6 +2345,7 @@ fn store_fetch_inner(
         // every booking this fetch inserted or adopted from an import (settles planned
         // payments, #1881)
         let mut inserted_ids = HashSet::new();
+        let mut booked_holds = Vec::new();
         // Stored bookings that are as good as new to the rules (#2957): this fetch brings them
         // back, gives them another text (the recipient of a comdirect direct debit comes later)
         // or puts them in the place of a duplicate.
@@ -2825,7 +2826,13 @@ fn store_fetch_inner(
                 }
                 // other banks' hold ids are built from the content, not from a reference
                 let reference_prefix = (kind == ConnectorKind::EnableBanking).then_some(prefix);
-                take_over_hold_entries(&tx, &vanished, &inserted_ids, reference_prefix, &like)?;
+                booked_holds.extend(take_over_hold_entries(
+                    &tx,
+                    &vanished,
+                    &inserted_ids,
+                    reference_prefix,
+                    &like,
+                )?);
                 // FinTS card holds stored as bookings by older versions (#2113): the
                 // ones still open came again above as holds, the rest are booked or gone.
                 // The stored columns can't tell such a row from a booked payment whose
@@ -3226,6 +3233,9 @@ fn store_fetch_inner(
         // any other stored booking keeps its category, or none (#2957)
         inserted_ids.extend(renewed_ids);
         let categorized = Vault::apply_rules_to_new(&tx, &inserted_ids)?;
+        for (hold, booking) in booked_holds {
+            crate::tags::hand_over_hold_tags(&tx, hold, booking)?;
+        }
         if let Some(state) = &mut data.state {
             fints::drop_tan_medium_emptied_meanwhile(
                 &tx,
@@ -5468,12 +5478,13 @@ fn settle_by_new_holds(tx: &rusqlite::Connection, holds: Vec<NewHold>) -> CoreRe
 const MAY_BE_HOLD: &str = "b.booking_date BETWEEN date(h.booking_date, '-7 days') AND date(h.booking_date, '+31 days')
     AND upper(COALESCE(NULLIF(b.currency, ''), a.currency)) = upper(COALESCE(NULLIF(h.currency, ''), a.currency))";
 
-/// The category and note the user set on a hold that `vanished` from one account go to the
+/// The category, note and check mark the user set on a hold that `vanished` from one account go to the
 /// booking in its place (#3232), but only when there is no doubt which: the booking with
 /// the hold's bank reference, whatever its amount (#4045), unless that differs and another
 /// new booking that may be the hold's (`MAY_BE_HOLD`) has the hold's amount. Most banks link the
 /// two by no reference; then one vanished hold of that amount, and one new booking of it from the
 /// hold's day to a week later. What the booking already has of the user's stays.
+/// Returns the pairs of hold and booking: the tags follow once the rules have run.
 fn take_over_hold_entries(
     tx: &rusqlite::Connection,
     vanished: &[i64],
@@ -5482,10 +5493,10 @@ fn take_over_hold_entries(
     reference_prefix: Option<&str>,
     // LIKE pattern of the connector's open holds: never the booking
     open_like: &str,
-) -> CoreResult<()> {
+) -> CoreResult<Vec<(i64, i64)>> {
     let mut read = tx.prepare_cached(
         "SELECT account_id, amount_cents, currency, booking_date,
-                category_source = 'manual' OR note <> '' OR checked = 1
+                category_source = 'manual' OR note <> '' OR checked = 1 OR tags_ms > 0
            FROM transactions WHERE id = ?1",
     )?;
     let holds = vanished
@@ -5514,6 +5525,7 @@ fn take_over_hold_entries(
             }
         }
     }
+    let mut booked_as = Vec::new();
     for (hold, account, amount, date, has_entries) in &holds {
         if !has_entries {
             continue;
@@ -5537,6 +5549,7 @@ fn take_over_hold_entries(
                     .any(|id| inserted.contains(id) && !linked.values().any(|b| *b == (*id, true)));
             if !doubt {
                 copy_hold_entries(tx, *hold, booking)?;
+                booked_as.push((*hold, booking));
             }
             continue;
         }
@@ -5561,8 +5574,9 @@ fn take_over_hold_entries(
             continue;
         }
         copy_hold_entries(tx, *hold, booking)?;
+        booked_as.push((*hold, booking));
     }
-    Ok(())
+    Ok(booked_as)
 }
 
 /// The booking with the bank reference of a hold, in the same direction, and whether it

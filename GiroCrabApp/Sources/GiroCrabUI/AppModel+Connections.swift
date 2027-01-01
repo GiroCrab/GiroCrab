@@ -151,7 +151,7 @@ extension AppModel {
             reloadAccounts()
             if let id = newID, let conn = connections.first(where: { $0.id == id }) {
                 toast = String(localized: "\(conn.displayName) hinzugefügt")
-                requestSync(conn)
+                requestSync(conn, by: .app)
             }
         }
     }
@@ -180,7 +180,7 @@ extension AppModel {
             reloadAccounts()
             if let id = newID, let conn = connections.first(where: { $0.id == id }) {
                 toast = String(localized: "\(conn.displayName) hinzugefügt")
-                requestSync(conn)
+                requestSync(conn, by: .app)
             }
         }
     }
@@ -208,7 +208,7 @@ extension AppModel {
         reloadAccounts()
         if let connection = connections.first(where: { $0.id == id }) {
             syncEnableBankingLogins(.force(id))
-            requestSync(connection)
+            requestSync(connection, by: .app)
         }
     }
 
@@ -245,7 +245,7 @@ extension AppModel {
             reloadAccounts()
             if let id = newID, let conn = connections.first(where: { $0.id == id }) {
                 toast = String(localized: "\(conn.displayName) hinzugefügt")
-                requestSync(conn)
+                requestSync(conn, by: .app)
             }
         }
     }
@@ -397,7 +397,7 @@ extension AppModel {
                     if let secret, !secret.isEmpty, self.bankingGate(for: c) == nil {
                         self.startSync(c, secret: secret, targets: targets)
                     } else {
-                        self.requestSync(c, targets: targets)
+                        self.requestSync(c, by: .app, targets: targets)
                     }
                 }))
             }
@@ -437,7 +437,7 @@ extension AppModel {
         setupRequest = nil
         let still = missingSettings(for: request.connection)
         if still.isEmpty {
-            requestSync(request.connection)
+            requestSync(request.connection, by: .app)
         } else {
             setupRequest = SetupRequest(connection: request.connection, keys: still)
         }

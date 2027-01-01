@@ -127,6 +127,16 @@ final class NewBookingsTests: XCTestCase {
         XCTAssertNil(model.headerBalance)
     }
 
+    /// Same row tints as in the booking list; every account starts with the untinted row.
+    func testRowTintsAlternateWithinEachAccount() throws {
+        let (accounts, base) = try samples()
+        let bookings = (1...3).map { booking(base, id: $0, account: accounts[0].id) }
+            + (4...5).map { booking(base, id: $0, account: accounts[1].id) }
+        let items = NewBookingsStreamItem.flatten(NewBookings.sections(bookings: bookings, accounts: accounts))
+        let stripes: [Bool] = items.compactMap { if case .row(_, _, let striped) = $0 { striped } else { nil } }
+        XCTAssertEqual(stripes, [false, true, false, false, true])
+    }
+
     func testSectionsSkipCheckedBookings() throws {
         let (accounts, base) = try samples()
         var done = booking(base, id: 2, account: accounts[0].id)
