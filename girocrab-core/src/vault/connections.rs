@@ -316,6 +316,10 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
     )?;
     // the value history would go with the deleted account's cascade (#578)
     crate::depot_values::move_account(conn, dup, keep)?;
+    // the local fallback lock (`collection.uncertain`) references account row ids:
+    // a lock on `dup` must protect `keep` from here on; locks on other accounts
+    // and the union with a lock that was already on `keep` stay untouched
+    transfer_uncertain_lock(conn, keep, dup)?;
     // direct debit and order data (#143, #239, #240): the caller deletes `dup`, and
     // these tables reference it without a cascade (a leftover row would fail the delete)
     conn.execute(
@@ -341,6 +345,45 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
     conn.execute("DELETE FROM standing_orders WHERE account_id = ?1", [dup])?;
     // the notes on unclear ones are not
     crate::standing_orders::unclear::pass_on(conn, dup, keep)?;
+    Ok(())
+}
+
+/// Carries the account-level fallback lock (`collection.uncertain`, the ids of
+/// accounts whose collection outcome was not certainly stored) from `dup` to
+/// `keep` before `dup` is deleted. Unrelated ids stay.
+fn transfer_uncertain_lock(conn: &Connection, keep: i64, dup: i64) -> CoreResult<()> {
+    let value: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'collection.uncertain'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(value) = value else {
+        return Ok(());
+    };
+    let ids: Vec<i64> = value
+        .split(',')
+        .filter_map(|id| id.trim().parse::<i64>().ok())
+        .filter(|id| *id > 0)
+        .collect();
+    if !ids.contains(&dup) {
+        return Ok(());
+    }
+    let mut ids: Vec<i64> = ids.into_iter().filter(|id| *id != dup).collect();
+    if !ids.contains(&keep) {
+        ids.push(keep);
+    }
+    ids.sort_unstable();
+    let value = ids
+        .into_iter()
+        .map(|id| id.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    conn.execute(
+        "UPDATE settings SET value = ?1 WHERE key = 'collection.uncertain'",
+        [value],
+    )?;
     Ok(())
 }
 
@@ -1292,6 +1335,60 @@ mod tests {
                 assert!(links.is_empty());
             }
         }
+    }
+
+    #[test]
+    fn duplicate_account_fold_carries_local_uncertain_lock_to_kept_account() {
+        // a local fallback lock was written for the duplicate account before the
+        // login converged; the fold must protect the kept account instead
+        let dir = crate::test_support::TempDir::new("uncertain-lock-fold");
+        let v = Vault::open(dir.join("v.db").to_string_lossy().into(), vec![6; 32]).unwrap();
+        let keep = v
+            .create_offline_account(
+                "Keep".into(),
+                crate::models::AccountKind::Cash,
+                "EUR".into(),
+                0,
+            )
+            .unwrap();
+        let dup = v
+            .create_offline_account(
+                "Duplicate".into(),
+                crate::models::AccountKind::Cash,
+                "EUR".into(),
+                0,
+            )
+            .unwrap();
+        let unrelated = v
+            .create_offline_account(
+                "Unrelated".into(),
+                crate::models::AccountKind::Cash,
+                "EUR".into(),
+                0,
+            )
+            .unwrap();
+        v.set_setting("collection.uncertain".into(), format!("{dup},{unrelated}"))
+            .unwrap();
+        {
+            let db = v.db().unwrap();
+            let tx = db.unchecked_transaction().unwrap();
+            merge_duplicate_account(&tx, keep, dup).unwrap();
+            tx.execute("DELETE FROM accounts WHERE id=?1", [dup])
+                .unwrap();
+            tx.commit().unwrap();
+        }
+        let ids: std::collections::HashSet<i64> = v
+            .get_setting("collection.uncertain".into())
+            .unwrap()
+            .unwrap_or_default()
+            .split(',')
+            .filter_map(|id| id.trim().parse::<i64>().ok())
+            .collect();
+        assert_eq!(
+            ids,
+            std::collections::HashSet::from([keep, unrelated]),
+            "the lock on the folded-away account must protect the kept one, unrelated ids stay"
+        );
     }
 
     #[test]

@@ -6343,6 +6343,21 @@ class AppViewModel(
     private fun collectionReconcilingMessage(): String =
         "Der letzte Einzug wird noch mit dem Tresor abgeglichen. Bitte gleich erneut versuchen."
 
+    /**
+     * The error line of the collection sheet once the persisted locks have loaded: the stale
+     * "locks are still loading" placeholder gives way to the selected account's current state
+     * (reconciling or uncertain) — or to nothing. Any other message stays untouched.
+     */
+    private fun collectionErrorAfterLocksLoaded(s: AppUiState): String? {
+        val accountId = s.collectionAccountId ?: return null
+        val current = when {
+            accountId in s.collectionReconcilingAccountIds -> collectionReconcilingMessage()
+            accountId in s.collectionUncertainAccountIds -> collectionUncertainMessage()
+            else -> null
+        }
+        return if (s.collectionError == collectionLocksPendingMessage()) current else s.collectionError
+    }
+
     /** Blocks new builds/submissions until the just-finished run has published its result. */
     private fun beginCollectionReconciliation(accountId: String?) {
         if (accountId == null) return
@@ -6715,6 +6730,12 @@ class AppViewModel(
                             it.copy(
                                 creditorId = id,
                                 collectionBusy = if (clearBusy) false else it.collectionBusy,
+                                // A successful read ends the wait the sheet opened with: the stale
+                                // "locks still loading" placeholder gives way to the account's
+                                // current state; an unrelated collectionError stays untouched.
+                                collectionError = if (it.collectionLocksLoaded) {
+                                    collectionErrorAfterLocksLoaded(it)
+                                } else it.collectionError,
                             )
                         }
                     },
@@ -7271,10 +7292,17 @@ class AppViewModel(
         saveWarning: Boolean = false,
         expectedUnclear: Pair<LocalDate, Set<Long>>? = null,
     ) {
+        var completed = false
         try {
-            reloadDebitMandatesInner(vault, accountId, saveWarning, expectedUnclear)
+            // A completed reload must store the fresh snapshot (or its fallback lock) even when
+            // privacy mode retires the payment driver while the reload waits for the write lock.
+            // Cancellation before this block starts still leaves the reconciliation guard in place.
+            withContext(NonCancellable) {
+                reloadDebitMandatesInner(vault, accountId, saveWarning, expectedUnclear)
+                completed = true
+            }
         } finally {
-            endCollectionReconciliation(vault, accountId)
+            if (completed) endCollectionReconciliation(vault, accountId)
         }
     }
 
@@ -9899,6 +9927,12 @@ class AppViewModel(
                                     useOwnFintsId = rows.second == FINTS_MODE_OWN,
                                     collectionUncertainAccountIds = it.collectionUncertainAccountIds + persistedLocks,
                                     collectionLocksLoaded = true,
+                                    // On the false→true transition the stale "locks still loading"
+                                    // placeholder gives way to the account's current state; an
+                                    // unrelated collectionError stays untouched.
+                                    collectionError = if (!it.collectionLocksLoaded) {
+                                        collectionErrorAfterLocksLoaded(it)
+                                    } else it.collectionError,
                                 )
                             }
                         }
