@@ -449,6 +449,8 @@ struct BookingScrollerInsets: NSViewRepresentable {
 
     final class Probe: NSView {
         weak var stream: StreamScrollView?
+        private weak var observed: NSScrollView?
+        private var observation: NSKeyValueObservation?
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -466,12 +468,24 @@ struct BookingScrollerInsets: NSViewRepresentable {
             DispatchQueue.main.async { [weak self] in
                 guard let self, let scrollView = enclosingScrollView else { return }
                 stream?.view = scrollView
-                var insets = scrollView.scrollerInsets
-                guard insets.top != 4 || insets.bottom != 4 else { return }
-                insets.top = 4
-                insets.bottom = 4
-                scrollView.scrollerInsets = insets
+                if observed !== scrollView {
+                    observed = scrollView
+                    // SwiftUI sets the insets back whenever it updates the scroll view, often without a change of any
+                    // frame (a selected booking). Put right within the same update, so no frame is drawn without them.
+                    observation = scrollView.observe(\.scrollerInsets) { scrollView, _ in
+                        MainActor.assumeIsolated { Self.leaveRoom(in: scrollView) }
+                    }
+                }
+                Self.leaveRoom(in: scrollView)
             }
+        }
+
+        private static func leaveRoom(in scrollView: NSScrollView) {
+            var insets = scrollView.scrollerInsets
+            guard insets.top != 4 || insets.bottom != 4 else { return }
+            insets.top = 4
+            insets.bottom = 4
+            scrollView.scrollerInsets = insets
         }
     }
 }

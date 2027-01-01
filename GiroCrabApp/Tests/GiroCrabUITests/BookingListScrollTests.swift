@@ -450,6 +450,18 @@ final class BookingListScrollTests: XCTestCase {
         }
     }
 
+    /// SwiftUI takes the room away with every update of the list, also when the height of the rows stays the same.
+    func testNativeScrollbarKeepsItsRoomWhenABookingIsSelected() async throws {
+        try await openStream()
+        try await show(.allAccounts)
+        model.moveSelection(1)
+        _ = try await pathDuringAllTries()
+        try await wait(for: "room above and below the scroll bar") {
+            guard let insets = self.findList()?.scrollerInsets else { return false }
+            return insets.top == 4 && insets.bottom == 4
+        }
+    }
+
     func test_new_bookings_scroll_with_selection() async throws {
         try await openStream()
         try await show(.newBookings)
