@@ -15,6 +15,8 @@
 //!   credentials, keys or documents
 //!   (`accounts` uses `list_accounts`, which may refresh stale derived asset
 //!   values, as on every app reload).
+//! - A search finds only what the client may read: hidden fields and masked numbers
+//!   are not searched.
 //! - Only the accounts in the scope are visible, also through search, loan views
 //!   and sums: a payment linked to an unshared loan reads as `transfer`. A
 //!   booking to an unshared *own* account stays a `transfer` too (else savings
@@ -51,6 +53,8 @@ const SCOPE_SETTING: &str = "local_api.scope";
 
 const DEFAULT_PAGE: u32 = 100;
 const MAX_PAGE: u32 = 500;
+/// Most different words of a search over the shown texts: each is looked up in every booking.
+const MAX_SEARCH_TERMS: usize = 50;
 /// Longest `summary` range (three years).
 const MAX_SUMMARY_DAYS: i64 = 3 * 366;
 
@@ -794,7 +798,13 @@ impl Vault {
         let db = self.db()?;
         let shared = shared_account_ids(&db, scope)?;
         let accounts = requested_accounts(&shared, &p.account_ids)?;
-        let search = check_search(scope, p.search)?;
+        let search = p.search.filter(|s| !s.trim().is_empty());
+        // The booking search reads every text, also hidden ones, so it runs only when all are shared.
+        // Otherwise the answers themselves are searched: a hit tells nothing the client cannot read.
+        let (search, shown_terms) = match search {
+            Some(q) if !shares_every_text(scope) => (None, Some(search_terms(&q)?)),
+            q => (q, None),
+        };
         let direction = match p.direction.as_deref() {
             None | Some("all") => BookingDirection::All,
             Some("income") => BookingDirection::Income,
@@ -816,14 +826,30 @@ impl Vault {
         let after = p.cursor.as_deref().map(parse_cursor).transpose()?;
         let limit = p.limit.unwrap_or(DEFAULT_PAGE).clamp(1, MAX_PAGE);
         // One extra row tells whether another page follows.
-        let mut rows = self.booking_page_after(
-            &db,
-            &filter,
-            &accounts,
-            &shared,
-            after.as_ref().map(|(d, id)| (d.as_str(), *id)),
-            limit + 1,
-        )?;
+        let page = |after: Option<&(String, i64)>, size: u32| {
+            let after = after.map(|(d, id)| (d.as_str(), *id));
+            self.booking_page_after(&db, &filter, &accounts, &shared, after, size)
+        };
+        let mut rows = match &shown_terms {
+            None => page(after.as_ref(), limit + 1)?,
+            Some(terms) => {
+                let own_numbers = own_numbers(&db)?;
+                let (mut hits, mut after) = (Vec::new(), after);
+                loop {
+                    let batch = page(after.as_ref(), MAX_PAGE)?;
+                    let more = batch.len() == MAX_PAGE as usize;
+                    after = batch.last().map(|t| (t.booking_date.clone(), t.id));
+                    hits.extend(
+                        batch
+                            .into_iter()
+                            .filter(|t| shown_match(scope, t, &own_numbers, terms)),
+                    );
+                    if !more || hits.len() > limit as usize {
+                        break hits;
+                    }
+                }
+            }
+        };
         let next_cursor = if rows.len() > limit as usize {
             rows.truncate(limit as usize);
             rows.last().map(|t| format!("{}:{}", t.booking_date, t.id))
@@ -1078,25 +1104,86 @@ fn parse_cursor(cursor: &str) -> ApiResult<(String, i64)> {
     Ok((date.to_string(), id.parse().map_err(|_| bad())?))
 }
 
-/// The booking search also matches the fields the scope can hide (counterparty,
-/// purpose, own and counterparty IBANs and account numbers, also with
-/// letters-only terms such as a bank code, and the notes of a booking and of its
-/// parts), so it needs all of them shared.
-fn check_search(scope: &ShareScope, search: Option<String>) -> ApiResult<Option<String>> {
-    let Some(q) = search.filter(|s| !s.trim().is_empty()) else {
-        return Ok(None);
-    };
-    if !(scope.share_counterparty
+/// Whether the client sees everything the booking search reads: counterparty,
+/// purpose, own and counterparty IBANs and account numbers (also with
+/// letters-only terms such as a bank code), and the notes of a booking and of its parts.
+fn shares_every_text(scope: &ShareScope) -> bool {
+    scope.share_counterparty
         && scope.share_purpose
         && scope.share_account_numbers
-        && scope.share_notes)
-    {
-        return Err(ApiError::new(
-            ApiErrorCode::NotShared,
-            "search needs counterparty, purpose, account numbers and notes to be shared",
-        ));
+        && scope.share_notes
+}
+
+/// The different words of a search in lower case, each with the amount it can stand for.
+fn search_terms(search: &str) -> ApiResult<BTreeMap<String, Option<u64>>> {
+    let amount = |s: &str| {
+        let cents = crate::money::parse_cents(s).ok()?.unsigned_abs();
+        s.contains(|c: char| c.is_ascii_digit()).then_some(cents)
+    };
+    let terms: BTreeMap<_, _> = search
+        .split_whitespace()
+        .map(|s| (s.to_lowercase(), amount(s)))
+        .collect();
+    if terms.len() > MAX_SEARCH_TERMS {
+        return Err(ApiError::invalid(format!(
+            "at most {MAX_SEARCH_TERMS} words per search"
+        )));
     }
-    Ok(Some(q))
+    Ok(terms)
+}
+
+/// IBAN and account number of every account.
+fn own_numbers(db: &rusqlite::Connection) -> ApiResult<HashMap<i64, [String; 2]>> {
+    let mut stmt = db
+        .prepare("SELECT id, IFNULL(iban, ''), IFNULL(account_number, '') FROM accounts")
+        .map_err(CoreError::from)?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get(0)?, [r.get(1)?, r.get(2)?])))
+        .map_err(CoreError::from)?;
+    Ok(rows.collect::<Result<_, _>>().map_err(CoreError::from)?)
+}
+
+/// Whether every one of the lower-case `terms` is in a text of the booking as the client gets
+/// it, or is its amount. Only what [`api_transaction`] and `accounts` show may be looked at
+/// here: anything else could be read back by searching for it.
+fn shown_match(
+    scope: &ShareScope,
+    t: &Booking,
+    own_numbers: &HashMap<i64, [String; 2]>,
+    terms: &BTreeMap<String, Option<u64>>,
+) -> bool {
+    let shown = |on: bool, text: &str| shared_text(scope, on, text).unwrap_or_default();
+    let mut texts = vec![
+        shown(scope.share_counterparty, &t.counterparty),
+        shown(scope.share_purpose, &t.purpose),
+        shown(scope.share_purpose, &t.booking_text),
+        shown(
+            scope.share_counterparty && scope.share_purpose,
+            &t.merchant_name,
+        ),
+        shown(scope.share_notes, &t.note),
+        shown(true, &t.account_name),
+        t.category_name.clone(),
+    ];
+    if scope.share_account_numbers {
+        texts.push(t.counterparty_iban.clone());
+        texts.extend(
+            own_numbers
+                .get(&t.account_id)
+                .into_iter()
+                .flatten()
+                .cloned(),
+        );
+    }
+    for part in &t.parts {
+        texts.push(shown(scope.share_notes, &part.note));
+        texts.push(part.category_name.clone());
+    }
+    texts.iter_mut().for_each(|s| *s = s.to_lowercase());
+    terms.iter().all(|(term, amount)| {
+        texts.iter().any(|s| s.contains(term.as_str()))
+            || *amount == Some(t.amount_cents.unsigned_abs())
+    })
 }
 
 /// Text field as shared: `None` when switched off. Unless account numbers are
