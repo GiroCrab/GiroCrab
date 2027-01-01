@@ -10,10 +10,12 @@ import androidx.compose.foundation.background
 import android.app.LocaleManager
 import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.Intent
 import android.content.res.Configuration
 import android.content.res.Resources
 import android.os.Build
 import android.os.SystemClock
+import android.provider.Settings
 import android.os.Bundle
 import java.util.Locale
 import androidx.compose.ui.text.style.TextOverflow
@@ -49,6 +51,7 @@ import de.girocrab.app.ui.screens.ManualBookingRequest
 import de.girocrab.app.ui.screens.ManualBookingSheet
 import de.girocrab.app.ui.screens.OfflineAccountSheet
 import de.girocrab.app.ui.screens.ImportPasswordDialog
+import de.girocrab.app.ui.screens.RestoreQuestionDialog
 import de.girocrab.app.ui.screens.RestoreKeyDialog
 import de.girocrab.app.ui.screens.BookingStreamScreen
 import de.girocrab.app.ui.screens.CategoryManagerDialog
@@ -245,6 +248,13 @@ class MainActivity : FragmentActivity() {
                     ImportPasswordDialog(
                         fileName = name,
                         onSubmit = { vm.restoreBackup(it) },
+                        onDismiss = vm::cancelBackupRestore,
+                    )
+                }
+                backup.restoreQuestion?.let { question ->
+                    RestoreQuestionDialog(
+                        question = question,
+                        onConfirm = { vm.confirmRestore() },
                         onDismiss = vm::cancelBackupRestore,
                     )
                 }
@@ -651,6 +661,8 @@ fun GiroCrabRoot(
     var setupMode by rememberSaveable { mutableStateOf(false) }
     var keyRestoreAvailable by remember { mutableStateOf(false) }
     var showRestoreKey by remember { mutableStateOf(false) }
+    // Only the enrollment is missing: the lock screen offers the way to the system settings.
+    var offerEnrollment by remember { mutableStateOf(false) }
     // Der pending key liegt im ViewModel (#1472): Activity-Rekreation darf den Dialog nicht
     // verlieren, aber ein Bundle darf den Schlüssel nie enthalten.
 
@@ -766,6 +778,20 @@ fun GiroCrabRoot(
         }
     }
 
+    var documentExportRequest by remember { mutableStateOf<Pair<List<Long>, String>?>(null) }
+    val pickDocumentFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        val request = documentExportRequest
+        documentExportRequest = null
+        if (uri == null || request == null) return@rememberLauncherForActivityResult
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+        }
+        vm.exportDocuments(context, uri, request.first, request.second)
+    }
+
     if (state.loading && state.vaultState == VaultState.Locked) {
         Box(Modifier.fillMaxSize())
         return
@@ -866,7 +892,13 @@ fun GiroCrabRoot(
                                 Icon(t.icon, contentDescription = t.label)
                             }
                         },
-                        label = { Text(t.label, fontSize = 11.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
+                        label = {
+                            Text(
+                                t.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
+                            )
+                        },
                     )
                 }
             }
@@ -1055,6 +1087,10 @@ fun GiroCrabRoot(
                             onDeleteAsset = vm::deleteAsset,
                             onScope = { id -> if (id == null) vm.selectAll() else vm.selectAccount(id) },
                             onDepotHistoryDays = vm::setDepotHistoryDays,
+                            onLoadCrypto = vm::loadCryptoPositions,
+                            onRefreshCrypto = vm::refreshCryptoPrices,
+                            onSaveCrypto = vm::saveCryptoPosition,
+                            onDeleteCrypto = vm::deleteCryptoPosition,
                           )
                         }
                         MainTab.More -> if (showDocuments) {
@@ -1068,6 +1104,14 @@ fun GiroCrabRoot(
                                 onImport = {
                                     runCatching { pickDocument.launch("*/*") }
                                         .onFailure { vm.setNotice("Keine Dateiauswahl verfügbar.") }
+                                },
+                                onExport = { ids, subfolder ->
+                                    documentExportRequest = ids to subfolder
+                                    runCatching { pickDocumentFolder.launch(null) }
+                                        .onFailure {
+                                            documentExportRequest = null
+                                            vm.setNotice("Keine Ordnerauswahl verfügbar.")
+                                        }
                                 },
                                 onLinkDocuments = vm::linkDocuments,
                                 onUnlinkDocuments = vm::unlinkDocuments,
@@ -1113,6 +1157,7 @@ fun GiroCrabRoot(
                             onAddBank = { dialog = ManagementDialog.AddBank },
                             onDeleteBank = vm::deleteBankConnection,
                             onSaveBankEdit = vm::updateBankConnection,
+                            onSaveBankDocumentsFetch = vm::setBankDocumentsFetch,
                             onTanChoice = vm::openTanChoice,
                             onSaveTanChoice = vm::saveTanChoice,
                             onCloseTanChoice = vm::closeTanChoice,
@@ -1420,6 +1465,7 @@ fun GiroCrabRoot(
                 } else {
                     unlockMessage = null
                     request.setup { result ->
+                        offerEnrollment = (result as? UnlockResult.BiometricsMissing)?.canEnroll == true
                         val opened = result as? UnlockResult.Opened
                         unlockMessage = if (opened != null) {
                             offerSetup = false
@@ -1444,6 +1490,7 @@ fun GiroCrabRoot(
             onKeyRestoreRequest = if (lockPreview || state.backgroundLocked || !keyRestoreAvailable) null else {{
                 showRestoreKey = true
             }},
+            onEnrollBiometrics = if (!offerEnrollment) null else {{ openBiometricEnrollment(context) }},
         )
         pendingBackup?.let { file ->
             ImportPasswordDialog(
@@ -1456,6 +1503,7 @@ fun GiroCrabRoot(
                     } else {
                         unlockMessage = "Sicherung wird eingespielt …"
                         request.import(file.path, password) { result ->
+                            offerEnrollment = (result as? ImportResult.BiometricsMissing)?.canEnroll == true
                             try {
                                 unlockMessage = if (result is ImportResult.Imported) {
                                     adoptOwnSnapshot(
@@ -1496,6 +1544,7 @@ fun GiroCrabRoot(
                     } else {
                         unlockMessage = "Tresor-Schlüssel wird wiederhergestellt …"
                         request.importKey(text) { result ->
+                            offerEnrollment = (result as? UnlockResult.BiometricsMissing)?.canEnroll == true
                             unlockMessage = if (result is UnlockResult.Opened) {
                                 keyRestoreAvailable = false
                                 adoptOwnSnapshot(vm, result.vault, "Schlüssel wiederhergestellt, Inhalt aber nicht lesbar")
@@ -1766,7 +1815,31 @@ private fun describeImport(result: ImportResult): String = when (result) {
     }
     ImportResult.RefusedByUser -> "Import abgebrochen — es wurde nichts geschrieben."
     ImportResult.Unavailable -> "Import ist auf diesem Gerät nicht verfügbar."
+    is ImportResult.BiometricsMissing -> describeMissingBiometrics(result.canEnroll)
     is ImportResult.Failed -> result.message
+}
+
+private fun describeMissingBiometrics(canEnroll: Boolean): String = if (canEnroll) {
+    "Der Tresor wird mit Fingerabdruck oder Gesicht geschützt, auf diesem Gerät ist aber noch nichts Passendes " +
+        "eingerichtet. Richte es in den Einstellungen ein und versuche es dann noch einmal."
+} else {
+    "Dieses Gerät hat keinen Fingerabdruck- oder Gesichtssensor, der für den Tresor sicher genug ist. " +
+        "Eine PIN allein reicht nicht."
+}
+
+/** Android 11 and later open the enrollment itself, older versions the security settings. */
+private fun openBiometricEnrollment(context: Context) {
+    val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        Intent(Settings.ACTION_BIOMETRIC_ENROLL)
+            .putExtra(Settings.EXTRA_BIOMETRIC_AUTHENTICATORS_ALLOWED, AndroidCipherPrompt.AUTHENTICATORS)
+    } else {
+        Intent(Settings.ACTION_SECURITY_SETTINGS)
+    }
+    try {
+        context.startActivity(intent)
+    } catch (_: ActivityNotFoundException) {
+        context.startActivity(Intent(Settings.ACTION_SETTINGS))
+    }
 }
 
 private fun describe(result: UnlockResult): String? = when (result) {
@@ -1798,6 +1871,7 @@ private fun describe(result: UnlockResult): String? = when (result) {
     UnlockResult.KeyInvalidated ->
         "Der Geräteschlüssel ist ungültig: neue Biometrie oder zurückgesetzte Gerätesperre. " +
             "Ohne ihn sind die Daten nicht lesbar — spiele eine Sicherung vom Desktop ein."
+    is UnlockResult.BiometricsMissing -> describeMissingBiometrics(result.canEnroll)
     UnlockResult.VaultMissing ->
         "Die Tresordatei fehlt auf diesem Gerät. Nur eine Sicherung vom Desktop bringt die Daten zurück."
     // The soft lock is only a window: no message, the screen simply goes away.

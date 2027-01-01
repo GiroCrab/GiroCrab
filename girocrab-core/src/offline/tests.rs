@@ -535,11 +535,157 @@ fn loan_payment_replays_are_rejected_and_sync_to_one_booking() {
 
     a.delete_manual_booking(payment).unwrap();
     b.merge_other_vault(a.file_path(), vec![7; 32]).unwrap();
-    assert!(
-        b.mirror_offline_loan_payment(b_source, b_loan, 500_00)
-            .is_err()
-    );
+    assert_eq!(live_count(&b, b_loan), 0);
     assert_eq!(balance(&b, b_loan), -5_000_00);
+}
+
+/// The rate of 600.00 and the loan with 5,000.00 left that `vault_with_rate` made.
+fn rate_and_loan(v: &Vault) -> (i64, i64) {
+    v.db()
+        .unwrap()
+        .query_row(
+            "SELECT (SELECT t.id FROM transactions t JOIN accounts a ON a.id = t.account_id
+                      WHERE a.kind = 'cash' AND t.counterparty = 'Bank'),
+                    (SELECT id FROM accounts WHERE kind = 'loan')",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+}
+
+fn vault_with_rate(tag: &str) -> Arc<Vault> {
+    let v = vault(tag);
+    let cash = v
+        .create_offline_account("Source".into(), AccountKind::Cash, "EUR".into(), 0)
+        .unwrap();
+    v.create_offline_loan("Loan".into(), "EUR".into(), 10_000_00, 5_000_00)
+        .unwrap();
+    v.save_manual_booking(cash, None, setup("2026-11-26", -600_00, "Bank"))
+        .unwrap();
+    v
+}
+
+fn take_over(v: &Vault, principal: i64) -> Result<i64, CoreError> {
+    let (rate, loan) = rate_and_loan(v);
+    v.mirror_offline_loan_payment(rate, loan, principal)
+}
+
+/// The live repayments, after checking that the remaining debt is right and, while there is
+/// one, that the same rate is refused.
+fn repayments(v: &Vault) -> Vec<i64> {
+    let (_, loan) = rate_and_loan(v);
+    let live: Vec<i64> = v
+        .db()
+        .unwrap()
+        .prepare(
+            "SELECT amount_cents FROM transactions WHERE account_id = ?1 AND deleted_ms IS NULL",
+        )
+        .unwrap()
+        .query_map([loan], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(balance(v, loan), -5_000_00 + live.iter().sum::<i64>());
+    if !live.is_empty() {
+        let refused = take_over(v, 100_00).unwrap_err().to_string();
+        assert!(
+            refused.contains(
+                "Für diese Rate wurde bereits eine Tilgung auf dieses Darlehenskonto übernommen."
+            ),
+            "{refused}"
+        );
+    }
+    live
+}
+
+/// #4465: a repayment deleted because of a wrong share can be taken over again, any number of
+/// times, whichever way it was deleted.
+#[test]
+fn a_deleted_loan_payment_can_be_taken_over_again() {
+    for bulk in [false, true] {
+        let v = vault_with_rate("loan-payment-again");
+        for principal in [500_00, 450_00, 450_00, 600_00] {
+            let payment = take_over(&v, principal).unwrap();
+            assert_eq!(repayments(&v), [principal]);
+            if bulk {
+                assert_eq!(v.delete_bookings(vec![payment]).unwrap(), 1);
+            } else {
+                v.delete_manual_booking(payment).unwrap();
+            }
+            assert_eq!(repayments(&v), [0i64; 0]);
+        }
+    }
+}
+
+/// #4465: device A deletes the repayment and takes the rate over again with another share,
+/// while device B still has the old one and does something with it, too.
+#[test]
+fn a_loan_payment_taken_over_again_survives_the_sync() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum OnB {
+        Nothing,
+        Edit,
+        Delete,
+        DeleteAndTakeOver,
+    }
+    for on_b in [OnB::Nothing, OnB::Edit, OnB::Delete, OnB::DeleteAndTakeOver] {
+        for a_first in [true, false] {
+            let a = vault_with_rate("loan-payment-again-a");
+            let b = vault("loan-payment-again-b");
+            let old = take_over(&a, 500_00).unwrap();
+            b.merge_other_vault(a.file_path(), vec![7; 32]).unwrap();
+            assert_eq!(repayments(&b), [500_00]);
+
+            a.delete_manual_booking(old).unwrap();
+            take_over(&a, 450_00).unwrap();
+            let (_, b_loan) = rate_and_loan(&b);
+            let b_old: i64 = b
+                .db()
+                .unwrap()
+                .query_row(
+                    "SELECT id FROM transactions WHERE account_id = ?1",
+                    [b_loan],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            if on_b == OnB::Edit {
+                let edited = setup("2026-11-27", 480_00, "Bank B");
+                b.save_manual_booking(b_loan, Some(b_old), edited).unwrap();
+            } else if on_b != OnB::Nothing {
+                b.delete_manual_booking(b_old).unwrap();
+            }
+            if on_b == OnB::DeleteAndTakeOver {
+                take_over(&b, 450_00).unwrap();
+            }
+
+            let (first, second) = if a_first { (&a, &b) } else { (&b, &a) };
+            for (into, from) in [(first, second), (second, first), (first, second)] {
+                into.merge_other_vault(from.file_path(), vec![7; 32])
+                    .unwrap();
+                assert_eq!(repayments(into), [450_00], "{on_b:?}, a first: {a_first}");
+            }
+
+            // B deletes the new one: it is gone on both, and A can take the rate over once more.
+            let b_new: i64 = b
+                .db()
+                .unwrap()
+                .query_row(
+                    "SELECT id FROM transactions WHERE account_id = ?1 AND deleted_ms IS NULL",
+                    [b_loan],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            b.delete_manual_booking(b_new).unwrap();
+            a.merge_other_vault(b.file_path(), vec![7; 32]).unwrap();
+            assert_eq!(repayments(&a), [0i64; 0]);
+            take_over(&a, 470_00).unwrap();
+            for (into, from) in [(&b, &a), (&a, &b)] {
+                into.merge_other_vault(from.file_path(), vec![7; 32])
+                    .unwrap();
+                assert_eq!(repayments(into), [470_00], "{on_b:?}, a first: {a_first}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -597,7 +743,61 @@ fn mirrored_payment_stays_unique_after_source_external_id_changes() {
     a.merge_other_vault(b.file_path(), vec![7; 32]).unwrap();
     assert_eq!(live_count(&a, loan), 0);
     assert_eq!(balance(&a, loan), -5_000_00);
-    assert!(a.mirror_offline_loan_payment(source, loan, 500_00).is_err());
+
+    // #4465: both take the rate over again, each under its own id of the rate
+    a.mirror_offline_loan_payment(source, loan, 450_00).unwrap();
+    b.mirror_offline_loan_payment(b_source, b_loan, 450_00)
+        .unwrap();
+    for (receiver, sender, target, source) in [
+        (&a, &b, loan, source),
+        (&b, &a, b_loan, b_source),
+        (&a, &b, loan, source),
+    ] {
+        receiver
+            .merge_other_vault(sender.file_path(), vec![7; 32])
+            .unwrap();
+        assert_eq!(live_count(receiver, target), 1);
+        assert_eq!(balance(receiver, target), -4_550_00);
+        assert!(
+            receiver
+                .mirror_offline_loan_payment(source, target, 500_00)
+                .is_err()
+        );
+    }
+}
+
+/// #4465: A deleted the repayment and took the rate over again, B had taken it over once under
+/// its own id of the rate. B's copy is the same old repayment: A's deletion applies to it.
+#[test]
+fn a_late_copy_of_a_deleted_loan_payment_does_not_replace_the_new_one() {
+    for a_first in [true, false] {
+        let a = vault_with_rate("loan-payment-late-a");
+        let b = vault("loan-payment-late-b");
+        let rename = |v: &Vault, id: &str| {
+            let (rate, _) = rate_and_loan(v);
+            v.db()
+                .unwrap()
+                .execute(
+                    "UPDATE transactions SET external_id = ?1, import_fp = 'rate-1' WHERE id = ?2",
+                    params![id, rate],
+                )
+                .unwrap()
+        };
+        rename(&a, "mm-rate-1");
+        b.merge_other_vault(a.file_path(), vec![7; 32]).unwrap();
+        rename(&b, "bank-rate-1");
+
+        let old = take_over(&a, 500_00).unwrap();
+        a.delete_manual_booking(old).unwrap();
+        take_over(&a, 450_00).unwrap();
+        take_over(&b, 600_00).unwrap();
+        let (first, second) = if a_first { (&a, &b) } else { (&b, &a) };
+        for (into, from) in [(first, second), (second, first), (first, second)] {
+            into.merge_other_vault(from.file_path(), vec![7; 32])
+                .unwrap();
+            assert_eq!(repayments(into), [450_00], "a first: {a_first}");
+        }
+    }
 }
 
 #[test]
@@ -1278,4 +1478,151 @@ fn delete_bookings_removes_several_and_keeps_the_balance_right() {
     assert_eq!(balance(&v, acc), 90_00);
     assert_eq!(v.delete_bookings(vec![a]).unwrap(), 1);
     assert_eq!(balance(&v, acc), 100_00);
+}
+
+#[test]
+fn delete_manual_booking_removes_its_loan_links() {
+    let v = vault("delete-manual-loan-link");
+    let checking = v
+        .create_offline_account("Giro".into(), AccountKind::Checking, "EUR".into(), 1000_00)
+        .unwrap();
+    let loan = v
+        .create_offline_loan("Kredit".into(), "EUR".into(), 5000_00, 4000_00)
+        .unwrap();
+    let booking = v
+        .save_manual_booking(checking, None, setup("2026-11-01", -250_00, "Rate"))
+        .unwrap();
+    v.set_booking_loan(booking, Some(loan)).unwrap();
+    let links = |id: i64| -> i64 {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM loan_links WHERE transaction_id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(links(booking), 1);
+
+    v.delete_manual_booking(booking).unwrap();
+    assert_eq!(
+        links(booking),
+        0,
+        "soft-deleting a manual booking must not leave orphan loan_links"
+    );
+}
+
+/// The KPI tiles of a single account never add up different currencies (#569): they are in the
+/// account's own, the others are named next to them.
+#[test]
+fn tiles_of_a_single_account_keep_currencies_apart() {
+    use crate::models::BookingFilter;
+    let v = vault("offline-single-account-currencies");
+    let account = |name: &str, currency: &str| {
+        v.create_offline_account(name.into(), AccountKind::Cash, currency.into(), 0)
+            .unwrap()
+    };
+    let (eur, usd) = (account("Kasse", "EUR"), account("Dollar", "USD"));
+    // (account, amount, currency of the booking)
+    for (acc, cents, currency) in [
+        (eur, -5_00, "EUR"),
+        (eur, -20_00, "USD"),
+        (eur, -1_00, ""),
+        (usd, -7_00, "usd"),
+        (usd, -2_00, ""),
+        (usd, -3_00, "EUR"),
+    ] {
+        let id = v
+            .save_manual_booking(acc, None, setup("2026-11-02", cents, "Laden"))
+            .unwrap();
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE transactions SET currency = ?2 WHERE id = ?1",
+                rusqlite::params![id, currency],
+            )
+            .unwrap();
+    }
+    for (acc, own, other, other_cents) in [(eur, 6_00, "USD", 20_00), (usd, 9_00, "EUR", 3_00)] {
+        for (respect_in_total, copies) in [(false, 1), (true, 1), (false, 2)] {
+            let filter = BookingFilter {
+                account_ids: vec![acc; copies],
+                respect_in_total,
+                ..Default::default()
+            };
+            let page = v.list_transactions(filter.clone()).unwrap();
+            assert_eq!(page.consumption_cents, -own, "next to {other}");
+            assert_eq!(page.transactions.len(), 3, "the list keeps every booking");
+            let others = v.flow_other_currencies(filter).unwrap();
+            let others: Vec<_> = others
+                .iter()
+                .map(|f| (f.currency.as_str(), f.consumption_cents))
+                .collect();
+            assert_eq!(others, [(other, other_cents)]);
+        }
+        let flow = v.selection_flow(vec![acc], None, None).unwrap();
+        assert_eq!(flow.consumption_cents, own);
+    }
+}
+
+/// A loan counts the instalments paid from other accounts: euros here, though the loan is in
+/// dollars. Its tiles must not lose them.
+#[test]
+fn tiles_of_a_dollar_loan_keep_its_euro_instalments() {
+    use crate::models::BookingFilter;
+    let v = vault("offline-dollar-loan");
+    let iban = "DE02120300000000202051";
+    let loan = v
+        .create_offline_loan("Darlehen USA".into(), "USD".into(), 100_000_00, 90_000_00)
+        .unwrap();
+    v.set_account_iban(loan, iban.into()).unwrap();
+    let cash = v
+        .create_offline_account("Kasse".into(), AccountKind::Cash, "EUR".into(), 0)
+        .unwrap();
+    let mut rate = setup("2026-11-02", -700_07, "Bank");
+    rate.purpose = format!("Rate {iban}");
+    v.save_manual_booking(cash, None, rate).unwrap();
+    let filter = BookingFilter {
+        account_ids: vec![loan],
+        ..Default::default()
+    };
+    let page = v.list_transactions(filter.clone()).unwrap();
+    assert_eq!(page.transactions.len(), 1);
+    assert_eq!(page.expense_cents, -700_07);
+    assert!(v.flow_other_currencies(filter).unwrap().is_empty());
+    let flow = v.selection_flow(vec![loan], None, None).unwrap();
+    assert_eq!(flow.consumption_cents + flow.invested_cents, 700_07);
+}
+
+#[test]
+fn offline_loan_initial_balance_survives_two_device_sync_and_edits() {
+    let dir = crate::test_support::TempDir::new("offline-loan-sync");
+    let a = Vault::open(dir.join("a.db").to_string_lossy().into(), vec![7u8; 32]).unwrap();
+    let b = Vault::open(dir.join("b.db").to_string_lossy().into(), vec![7u8; 32]).unwrap();
+    let loan_a = a
+        .create_offline_loan("Kredit".into(), "EUR".into(), 5000_00, 4000_00)
+        .unwrap();
+    let snap = dir.join("snap.db").to_string_lossy().into_owned();
+    a.write_snapshot(snap.clone()).unwrap();
+    b.merge_other_vault(snap.clone(), vec![7u8; 32]).unwrap();
+
+    let read_initial = |v: &Vault| -> Option<i64> {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT initial_balance_cents FROM accounts WHERE name = 'Kredit'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(read_initial(&b), Some(5000_00));
+
+    // Editing initial_balance_cents on A propagates cleanly to B
+    a.set_account_initial_balance(loan_a, Some(5500_00))
+        .unwrap();
+    a.write_snapshot(snap.clone()).unwrap();
+    b.merge_other_vault(snap, vec![7u8; 32]).unwrap();
+    assert_eq!(read_initial(&b), Some(5500_00));
 }

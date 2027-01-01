@@ -284,6 +284,20 @@ fn a_typed_tag_is_created_only_for_a_booking_that_can_carry_it() {
     assert_eq!(part_names(&v, ids[2]), vec![Vec::<String>::new(); 2]);
 }
 
+/// #4049: a tag only one part of a split booking carries is in use.
+#[test]
+fn a_tag_of_one_part_is_not_unused() {
+    let dir = TempDir::new("part-tags-unused");
+    let v = open(&dir, "a.db");
+    let ids = seed(&v, 3);
+    let trip = v.create_tag("Urlaub".into(), String::new()).unwrap().id;
+    let parts = split(&v, ids[2], &[-100, -200]);
+    v.set_part_tags(ids[2], parts[1].clone(), vec![trip])
+        .unwrap();
+    assert_eq!(v.delete_unused_tags(vec![trip]).unwrap(), [trip]);
+    assert_eq!(part_names(&v, ids[2]), [vec![], vec!["Urlaub".to_string()]]);
+}
+
 #[test]
 fn split_edits_carry_the_tags() {
     let dir = TempDir::new("part-tags-edit");
@@ -321,6 +335,35 @@ fn split_edits_carry_the_tags() {
     assert_eq!(names(&b.tags), ["Urlaub", "Steuer"]);
     assert!(b.parts.is_empty());
     v.set_booking_tags(ids[2], vec![]).unwrap();
+}
+
+#[test]
+fn an_undone_split_does_not_make_edited_tags_untouched_for_rules() {
+    let dir = TempDir::new("part-tags-undo-rules");
+    let v = open(&dir, "a.db");
+    let id = seed(&v, 3)[2];
+    let trip = v.create_tag("Urlaub".into(), String::new()).unwrap().id;
+    let work = v.create_tag("Arbeit".into(), String::new()).unwrap().id;
+    let parts = split(&v, id, &[-100, -200]);
+    v.save_rule(rule("Laden", "Laden", 0, vec![trip])).unwrap();
+    v.set_part_tags(id, parts[0].clone(), vec![work]).unwrap();
+    v.set_transaction_splits(id, vec![]).unwrap();
+    Vault::apply_rules_inner(&v.db().unwrap(), true).unwrap();
+    let b = booking(&v, BookingFilter::default(), id).unwrap();
+    assert_eq!(names(&b.tags), ["Arbeit"]);
+
+    // Splitting again must not record the union as a previous whole edit.
+    split(&v, id, &[-150, -150]);
+    let previous: String = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT tag_uuids FROM hidden_part_tags WHERE transaction_id = ?1 AND part_uuid = ''",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(previous, "[]");
 }
 
 #[test]

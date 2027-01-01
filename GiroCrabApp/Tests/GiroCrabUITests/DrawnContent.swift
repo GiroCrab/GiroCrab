@@ -95,8 +95,8 @@ struct PlainDisclosureGroupStyle: DisclosureGroupStyle {
 /// A colour that stands for content in a test. The smudge of `.sensitive()` has none.
 enum MarkerColor {
     static let red = Color(red: 1, green: 0, blue: 0)
-    /// Chromatic pixels, the marker red, or ink denser than the mask.
-    case any, markerRed, opaqueInk
+    /// Chromatic pixels, the marker red, ink denser than the mask, or a chart's colour on a tinted background.
+    case any, markerRed, opaqueInk, vivid
 
     func matches(_ r: Int, _ g: Int, _ b: Int, _ alpha: Int) -> Bool {
         switch self {
@@ -104,6 +104,7 @@ enum MarkerColor {
         // The redaction gradient peaks at 60% opacity on a transparent surface.
         case .opaqueInk: alpha > 170
         case .markerRed: r - max(g, b) > 200
+        case .vivid: max(r, g, b) - min(r, g, b) > 90
         }
     }
 }
@@ -123,6 +124,34 @@ func drawsColor(in image: CGImage, _ color: MarkerColor = .any) throws -> Bool {
         color.matches(Int(bytes[$0]), Int(bytes[$0 + 1]), Int(bytes[$0 + 2]), Int(bytes[$0 + 3]))
     }
 }
+
+#if os(macOS)
+/// One picture of a view in a window that is never shown, one pixel per point. Unlike `ImageRenderer` it
+/// draws AppKit controls and drop areas, which are only a placeholder there.
+@MainActor
+func hostedPicture(_ view: some View) throws -> CGImage {
+    let host = NSHostingView(rootView: view)
+    let window = NSWindow(contentRect: CGRect(origin: .zero, size: host.fittingSize),
+                          styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = host
+    defer { window.contentView = nil }
+    host.layoutSubtreeIfNeeded()
+    let rep = try XCTUnwrap(NSBitmapImageRep(
+        bitmapDataPlanes: nil, pixelsWide: Int(host.bounds.width), pixelsHigh: Int(host.bounds.height),
+        bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+        colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+    host.cacheDisplay(in: host.bounds, to: rep)
+    return try XCTUnwrap(rep.cgImage)
+}
+
+extension CGImage {
+    /// These columns in full height, for `drawsColor(in:)`.
+    func columns(_ range: Range<Int>) throws -> CGImage {
+        try XCTUnwrap(cropping(to: CGRect(x: range.lowerBound, y: 0, width: range.count, height: height)))
+    }
+}
+#endif
 
 @MainActor
 func assertMasked(_ view: some View, file: StaticString = #filePath, line: UInt = #line) throws {

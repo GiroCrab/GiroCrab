@@ -33,7 +33,7 @@ struct PlannedPaymentsView: View {
                                 monthHeader(month)
                                     .padding(.top, 14)
                                 ForEach(Array(month.items.enumerated()), id: \.element.id) { index, p in
-                                    PlannedRow(payment: p, isLast: index == month.items.count - 1)
+                                    PlannedRow(payment: p, index: index, isLast: index == month.items.count - 1)
                                         .id(p.id)
                                 }
                             }
@@ -46,7 +46,7 @@ struct PlannedPaymentsView: View {
                     // Appearing never takes the focus (#1533): the list shows up only once
                     // the background load is in, and grabbing the focus then turned the
                     // sidebar's selection from accent blue to grey a moment after the click.
-                    .focusable()
+                    .focusable(ViewLayout.listsTakeFocus)
                     .focusEffectDisabled()
                     .focused($listFocused)
                     .onKeyPress(.downArrow) { model.movePlannedSelection(1); return .handled }
@@ -222,6 +222,8 @@ private struct PlannedRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.listSelectionPalette) private var palette
     let payment: PlannedPayment
+    /// Position in its month: the row tints start again in every month.
+    let index: Int
     let isLast: Bool
 
     var body: some View {
@@ -266,10 +268,11 @@ private struct PlannedRow: View {
             .accessibilityAddTraits(row.selected ? [.isButton, .isSelected] : .isButton)
             .contextMenu { PlannedActions(payment: p) }
             if !isLast {
-                Rectangle().fill(Theme.border.opacity(0.7)).frame(height: 1).padding(.leading, 64)
+                Rectangle().fill(Theme.border.opacity(0.7)).frame(height: 1).padding(.leading, 64).touchRowLine()
             }
         }
         .modifier(DayCardSegment())
+        .listRowGround(index)
     }
 }
 

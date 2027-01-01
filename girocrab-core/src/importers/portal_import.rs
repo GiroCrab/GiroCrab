@@ -18,6 +18,10 @@ use regex::Regex;
 use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 
+use crate::booking_category::{Assignment, Stamp, Stored, write_category};
+use crate::booking_edits::{
+    EditStamp, take_checked_if_untouched, take_note_if_untouched, write_checked,
+};
 use crate::connectors::{FetchResult, ImportRun, RemoteAccount, RemoteTransaction, SyncSummary};
 use crate::dates::{day_month_on_or_before, de_dates, iso, month_from_name};
 use crate::error::CoreError;
@@ -516,7 +520,9 @@ fn find_key<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
 /// in the portal. The used credit (currentAmountAuthorized) includes card
 /// authorizations; it is not the booked balance. Never take a position from
 /// the historical statement document or mix fields from different objects.
-fn openbank_position(v: &Value) -> Option<(Option<i64>, CardCredit)> {
+/// The balance keeps the portal's sign until [`openbank_signed_balance`]; the
+/// third value is the used credit that decides it.
+fn openbank_position(v: &Value) -> Option<(Option<i64>, CardCredit, Option<i64>)> {
     match v {
         Value::Object(o) => {
             if is_openbank_statement(o) {
@@ -540,7 +546,10 @@ fn openbank_position(v: &Value) -> Option<(Option<i64>, CardCredit)> {
                     limit: amount("limit").filter(|c| *c >= 0),
                 };
                 if balance.is_some() || credit.available.is_some() || credit.limit.is_some() {
-                    return Some((balance, credit));
+                    // Both used figures should agree; if not, take the higher one.
+                    let spent = credit.limit.zip(credit.available).map(|(l, a)| l - a);
+                    let used = amount("currentamountauthorized").max(spent);
+                    return Some((balance, credit, used));
                 }
             }
             o.iter()
@@ -550,6 +559,101 @@ fn openbank_position(v: &Value) -> Option<(Option<i64>, CardCredit)> {
         Value::Array(a) => a.iter().find_map(openbank_position),
         _ => None,
     }
+}
+
+/// Rows of one transaction list, over all its pages.
+#[derive(Clone, Default)]
+struct OpenbankList {
+    /// Id and date of the booked rows.
+    posted: Vec<(String, String)>,
+    pending: Vec<Parsed>,
+}
+
+impl OpenbankList {
+    fn add(&mut self, posted: &[Parsed], pending: &[Parsed]) {
+        let ids = posted
+            .iter()
+            .filter_map(|p| Some((p.id.clone()?, p.date.clone())));
+        self.posted.extend(ids);
+        self.pending.extend_from_slice(pending);
+    }
+
+    /// Sum of the open charges (refunds negative), each once.
+    fn held(&self) -> i64 {
+        let mut seen: HashSet<&str> = self.posted.iter().map(|(id, _)| id.as_str()).collect();
+        self.pending
+            .iter()
+            .filter(|p| p.id.as_deref().is_none_or(|id| seen.insert(id)))
+            .fold(0, |sum: i64, p| sum.saturating_sub(p.cents))
+    }
+}
+
+/// The newest transaction list. A capture keeps the lists of earlier page loads
+/// too, and a charge released or posted since is still open there: fine for the
+/// bookings, but no evidence for the current balance.
+#[derive(Default)]
+struct OpenbankHolds {
+    /// More than one if a page may continue the list or start it again.
+    readings: Vec<OpenbankList>,
+    /// The last list page named a next one.
+    continues: bool,
+}
+
+impl OpenbankHolds {
+    /// `posted` and `pending` are the rows of this body.
+    fn add(&mut self, body: &Value, posted: &[Parsed], pending: &[Parsed]) {
+        // The first page of a list carries this flag, also when it is empty;
+        // later pages may.
+        let flagged = body.get("hasMultipleCards").is_some();
+        if posted.is_empty() && pending.is_empty() && !flagged {
+            return;
+        }
+        if !self.continues {
+            self.readings.clear();
+        }
+        // Newest first, a list loaded again repeats its booked rows down to its
+        // oldest date. A page that skips one of them continues the list.
+        let rows = || posted.iter().chain(pending);
+        let oldest = rows().map(|p| p.date.as_str()).min().unwrap_or_default();
+        let skips_booked = self
+            .readings
+            .iter()
+            .flat_map(|l| &l.posted)
+            .any(|(id, date)| date.as_str() > oldest && rows().all(|p| p.id.as_ref() != Some(id)));
+        for list in &mut self.readings {
+            list.add(posted, pending);
+        }
+        if self.readings.is_empty() || (flagged && !skips_booked) {
+            let mut list = OpenbankList::default();
+            list.add(posted, pending);
+            self.readings.push(list);
+        }
+        self.continues = body
+            .pointer("/metadata/nextCursor")
+            .and_then(Value::as_str)
+            .is_some_and(|cursor| !cursor.is_empty());
+    }
+}
+
+/// Open Bank's booked balance with GiroCrab's sign. The portal sends an open
+/// amount as a negative or as a positive number (#3916), so only the amount is
+/// taken from it. Used credit minus the listed authorizations is the booked debt
+/// or, negative, the credit. If neither matches the amount (authorizations
+/// missing), the card is in credit only when no credit is used. Anything else,
+/// missing figures included, counts as owed rather than raising net worth.
+/// Unlisted authorizations can mislead both ways: a credit below them counts as
+/// owed, a debt below an unlisted refund counts as a credit.
+fn openbank_signed_balance(balance: i64, used: Option<i64>, holds: &OpenbankHolds) -> i64 {
+    let amount = balance.saturating_abs();
+    let credit = |used: i64, held: i64| {
+        let booked = used.saturating_sub(held);
+        booked == -amount || (used <= 0 && booked != amount)
+    };
+    let in_credit = used.is_some_and(|used| match holds.readings.as_slice() {
+        [] => credit(used, 0),
+        lists => lists.iter().all(|list| credit(used, list.held())),
+    });
+    if in_credit { amount } else { -amount }
 }
 
 /// Finds a card balance (owed amount, stored negative) in a JSON document.
@@ -749,6 +853,8 @@ fn amex_period_empty(v: &Value) -> bool {
 pub(crate) fn parse_capture(bodies: &[String], kind: ConnectorKind) -> Capture {
     let mut c = Capture::default();
     let mut cards = HashMap::new();
+    let mut openbank_used = None;
+    let mut openbank_holds = OpenbankHolds::default();
     // Edenred: the card list names the employer that top-ups come from.
     let employer = (kind == ConnectorKind::Edenred)
         .then(|| {
@@ -776,14 +882,17 @@ pub(crate) fn parse_capture(bodies: &[String], kind: ConnectorKind) -> Capture {
             }
             _ => v,
         };
+        let (posted, pending) = (c.posted.len(), c.pending.len());
         walk(&v, kind, false, &mut c);
         card_directory(&v, &mut cards);
         // Open Bank reloads the card overview while the portal is open: keep
         // the latest usable position, with its own credit metadata.
         if kind == ConnectorKind::AmazonVisa {
-            if let Some((Some(balance), credit)) = openbank_position(&v) {
+            openbank_holds.add(&v, &c.posted[posted..], &c.pending[pending..]);
+            if let Some((Some(balance), credit, used)) = openbank_position(&v) {
                 c.balance = Some(("currentbalance".into(), balance));
                 c.credit = credit;
+                openbank_used = used;
             }
         } else if kind == ConnectorKind::Edenred {
             if let Some(b) = find_balance(&v, kind) {
@@ -812,6 +921,11 @@ pub(crate) fn parse_capture(bodies: &[String], kind: ConnectorKind) -> Capture {
         .retain(|t| t.id.as_ref().is_none_or(|id| seen.insert(id.clone())));
     c.pending
         .retain(|t| t.id.as_ref().is_none_or(|id| seen.insert(id.clone())));
+    if kind == ConnectorKind::AmazonVisa
+        && let Some((_, balance)) = &mut c.balance
+    {
+        *balance = openbank_signed_balance(*balance, openbank_used, &openbank_holds);
+    }
     c
 }
 
@@ -1886,7 +2000,7 @@ fn hold_sql(legacy: bool) -> &'static str {
 /// Settles holds whose posted booking has arrived: same amount, posted from
 /// [`SETTLE_DAYS_BEFORE`] days before to [`SETTLE_DAYS_AFTER`] days after the charge,
 /// stored after the hold, each posted booking settles one hold. Category, note and
-/// check mark go to the posted booking when it has none; the hold is deleted (syncs).
+/// check mark go to the posted booking when it has none, tags are added; the hold is deleted (syncs).
 /// A pre-#629 copy of a charge that is a hold again merges into that hold.
 /// Holds with splits or documents stay (user work). Returns the number settled.
 pub(crate) fn resolve_holds(
@@ -2042,6 +2156,7 @@ fn convert_legacy_copies(db: &rusqlite::Connection, account_id: i64) -> Result<u
         ))?;
         if let Some(survivor) = survivor {
             crate::refunds::move_booking(db, *id, survivor)?;
+            crate::tags::copy_tags(db, *id, survivor)?; // `tags_ms` came with the row
         }
         // the row under the hold id, just made or there before
         let under_hold_id: Option<i64> = db
@@ -2187,7 +2302,6 @@ pub(crate) fn fold_imported_parts(
     bank_checked: bool,
     parts: &[ImportedPart],
 ) -> Result<(), CoreError> {
-    let now = crate::dates::now_ms();
     let lines: Vec<_> = parts
         .iter()
         .map(
@@ -2279,10 +2393,7 @@ pub(crate) fn fold_imported_parts(
     // the parts carry the categories: no category or loan link of its own, also one set by hand (#1662)
     crate::planning::enforce_split_rules_for(db, bank_id)?;
     if !bank_checked && parts.iter().all(|p| p.4) {
-        db.execute(
-            "UPDATE transactions SET checked = 1, checked_ms = ?2 WHERE id = ?1",
-            params![bank_id, now],
-        )?;
+        write_checked(db, bank_id, true, EditStamp::Edit)?;
     }
     if tagged > 0 {
         crate::tags::stamp_tags(db, bank_id)?;
@@ -2295,27 +2406,21 @@ pub(crate) fn fold_imported_parts(
 }
 
 /// Moves category, note and check mark from `from` to `to` where `to` has none,
+/// except what the user cleared there, with the time it was entered (as in `copy_hold_entries`),
+/// and adds the tags (`hand_over_hold_tags`),
 /// then deletes `from` (tombstone, so other devices drop it too).
 pub(crate) fn hand_over(db: &rusqlite::Connection, from: i64, to: i64) -> Result<(), CoreError> {
-    let now = crate::dates::now_ms();
-    db.execute(
-        "UPDATE transactions SET (category_id, category_source, rule_id, category_ms) =
-                (SELECT f.category_id, f.category_source, f.rule_id, ?3 FROM transactions f WHERE f.id = ?1)
-          WHERE id = ?2 AND category_id IS NULL
-            AND (SELECT category_id FROM transactions WHERE id = ?1) IS NOT NULL",
-        params![from, to, now],
-    )?;
-    db.execute(
-        "UPDATE transactions SET (note, note_ms) = (SELECT f.note, ?3 FROM transactions f WHERE f.id = ?1)
-          WHERE id = ?2 AND trim(note) = ''
-            AND trim((SELECT note FROM transactions WHERE id = ?1)) != ''",
-        params![from, to, now],
-    )?;
-    db.execute(
-        "UPDATE transactions SET checked = 1, checked_ms = ?3
-          WHERE id = ?2 AND checked = 0 AND (SELECT checked FROM transactions WHERE id = ?1) = 1",
-        params![from, to, now],
-    )?;
+    let (source, target) = (Stored::read(db, from)?, Stored::read(db, to)?);
+    if target.assignment == Assignment::None
+        && !target.cleared_by_hand()
+        && source.assignment != Assignment::None
+    {
+        let ms = source.ms.max(target.ms + 1);
+        write_category(db, to, source.assignment, Stamp::Exactly(ms))?;
+    }
+    take_note_if_untouched(db, from, to, false)?;
+    take_checked_if_untouched(db, from, to)?;
+    crate::tags::hand_over_hold_tags(db, from, to)?;
     crate::refunds::move_booking(db, from, to)?;
     crate::document_links::hand_over(db, from, to)?;
     crate::sync_merge::soft_delete_booking(db, from)
@@ -5016,6 +5121,218 @@ mod tests {
         );
     }
 
+    /// Card overview with invented amounts; `None` = the portal sends null.
+    fn visa_position(balance: &str, used: Option<&str>, available: Option<&str>) -> String {
+        let (used, available) = (used.unwrap_or("null"), available.unwrap_or("null"));
+        format!(
+            r#"{{"cards":[{{"currentBalance":{balance},"currentAmountAuthorized":{used},"availableAmount":{available},"limit":1000}}]}}"#
+        )
+    }
+
+    fn visa_authorization(amount: &str) -> String {
+        format!(
+            r#"{{"elements":[{{"id":"H1","date":"2025-04-04","description":"MUSTER SHOP","amounts":[{{"currency":"EUR","totalAmount":{amount}}}],"transactionStatusCode":"AUTHORIZED"}}]}}"#
+        )
+    }
+
+    // #3916: some portals send the open amount as a positive number.
+    #[test]
+    fn openbank_open_amount_is_a_debt_whatever_sign_the_portal_sends() {
+        let kind = ConnectorKind::AmazonVisa;
+        let dir = crate::test_support::TempDir::new("girocrab-openbank-sign");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![3u8; 32],
+        )
+        .unwrap();
+        let conn = v
+            .add_bank_connection(kind, String::new(), "Amazon Visa".into())
+            .unwrap();
+        let tx = r#"{"elements":[{"id":"T1","date":"2025-04-03","description":"MUSTER SHOP","amounts":[{"currency":"EUR","totalAmount":-123.45}]}]}"#;
+        let fetch = || {
+            let position = visa_position("123.45", Some("123.45"), Some("876.55"));
+            v.clone()
+                .import_portal_capture(conn, vec![position, tx.into()], "[]".into())
+                .unwrap();
+            let accounts = v.list_accounts().unwrap();
+            assert_eq!(accounts.len(), 1);
+            accounts[0].clone()
+        };
+        let account = fetch();
+        assert_eq!(account.balance_cents, -12345);
+
+        // A vault that already holds the wrong sign, with a note of the user's.
+        {
+            let db = v.db().unwrap();
+            db.execute("UPDATE accounts SET balance_cents = 12345", [])
+                .unwrap();
+            db.execute("UPDATE transactions SET note = 'eigene Notiz'", [])
+                .unwrap();
+        }
+        assert_eq!(fetch().balance_cents, -12345);
+        let bookings: Vec<String> = v
+            .db()
+            .unwrap()
+            .prepare("SELECT note FROM transactions WHERE deleted_ms IS NULL")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(bookings, ["eigene Notiz"]);
+
+        let days = v.balance_history(vec![account.id], 2).unwrap();
+        assert_eq!(days.last().unwrap().balance_cents, -12345);
+        let wealth = v
+            .wealth_history(vec![], vec![], vec![], vec![account.id], 2)
+            .unwrap();
+        let today = wealth.last().unwrap();
+        assert_eq!(
+            (
+                today.card_credit_cents,
+                today.liabilities_cents,
+                today.net_cents
+            ),
+            (0, -12345, -12345)
+        );
+    }
+
+    #[test]
+    fn openbank_credit_needs_evidence() {
+        let balance = |bodies: &[String]| parse_json_bodies(bodies, ConnectorKind::AmazonVisa).1;
+        for sent in ["12.34", "-12.34"] {
+            // Nothing used: a real credit, whichever way it is sent.
+            let credit = visa_position(sent, Some("-12.34"), Some("1012.34"));
+            assert_eq!(balance(&[credit]), Some(1234));
+            // A credit with larger authorizations: 7.66 used - 20 pending = -12.34.
+            let outweighed = visa_position(sent, Some("7.66"), Some("992.34"));
+            let hold = visa_authorization("-20");
+            assert_eq!(balance(&[outweighed.clone(), hold.clone()]), Some(1234));
+            assert_eq!(balance(&[hold, outweighed.clone()]), Some(1234));
+            // Without the matching authorizations it stays unclear: owed.
+            assert_eq!(balance(std::slice::from_ref(&outweighed)), Some(-1234));
+            let other = visa_authorization("-19");
+            assert_eq!(balance(&[outweighed, other]), Some(-1234));
+            // A debt with a larger refund pending: -7.66 used + 20 refund = 12.34.
+            let refunded = visa_position(sent, Some("-7.66"), Some("1007.66"));
+            let refund = visa_authorization("20");
+            assert_eq!(balance(&[refunded, refund]), Some(-1234));
+            // Booked debt plus authorizations: 32.34 used - 20 pending = 12.34.
+            let owed = visa_position(sent, Some("32.34"), Some("967.66"));
+            assert_eq!(balance(&[owed, visa_authorization("-20")]), Some(-1234));
+            // One of the two used figures is missing: the other one decides.
+            let no_used = visa_position(sent, None, Some("1012.34"));
+            assert_eq!(balance(&[no_used]), Some(1234));
+            let no_available = visa_position(sent, Some("-12.34"), None);
+            assert_eq!(balance(&[no_available]), Some(1234));
+            // They disagree, or both are missing: owed.
+            let disagree = visa_position(sent, Some("-12.34"), Some("900"));
+            assert_eq!(balance(&[disagree]), Some(-1234));
+            assert_eq!(balance(&[visa_position(sent, None, None)]), Some(-1234));
+        }
+        let paid = visa_position("0", Some("20"), Some("980"));
+        assert_eq!(balance(&[paid]), Some(0));
+    }
+
+    #[test]
+    fn openbank_credit_evidence_comes_from_the_newest_list() {
+        let balance = |bodies: &[&str]| {
+            let bodies: Vec<String> = bodies.iter().map(|b| b.to_string()).collect();
+            parse_json_bodies(&bodies, ConnectorKind::AmazonVisa).1
+        };
+        let row = |id: &str, amount: &str, status: &str| {
+            format!(
+                r#"{{"id":"{id}","date":"2025-04-04","description":"MUSTER SHOP","amounts":[{{"currency":"EUR","totalAmount":{amount}}}],"transactionStatusCode":"{status}"}}"#
+            )
+        };
+        let first = |rows: &str, next: &str| {
+            format!(
+                r#"{{"elements":[{rows}],"hasMultipleCards":false,"metadata":{{"nextCursor":{next}}}}}"#
+            )
+        };
+        let more =
+            |rows: &str| format!(r#"{{"elements":[{rows}],"metadata":{{"nextCursor":null}}}}"#);
+        let hold = row("H1", "-20", "AUTHORIZED");
+        let posted = row("T1", "-10", "LIQUIDATED");
+        for sent in ["10", "-10"] {
+            // 10 used - 20 pending = -10: a credit, but only while the 20 are pending.
+            let position = visa_position(sent, Some("10"), Some("990"));
+            let position = position.as_str();
+            for next in ["null", r#""c1""#] {
+                let old = first(&hold, next);
+                assert_eq!(balance(&[&old, position]), Some(1000));
+                // Released or posted under another id: the reloaded list lacks it.
+                for rows in [posted.as_str(), ""] {
+                    let new = first(rows, "null");
+                    assert_eq!(balance(&[&old, position, &new, position]), Some(-1000));
+                }
+            }
+            // All pages of one list count, a row repeated by the next page once.
+            let part = row("H1", "-15", "AUTHORIZED");
+            let rest = format!("{part},{}", row("H2", "-5", "AUTHORIZED"));
+            let (page1, page2) = (first(&part, r#""c1""#), more(&rest));
+            assert_eq!(balance(&[&page1, &page2, position]), Some(1000));
+            // The statement list in between is not a transaction list.
+            let statements =
+                r#"{"elements":[{"statementDate":"2025-03-24","statementStatus":"PAID"}]}"#;
+            assert_eq!(balance(&[&page1, statements, &page2, position]), Some(1000));
+        }
+    }
+
+    #[test]
+    fn openbank_list_pages_are_told_from_reloads() {
+        let balance = |bodies: &[&str]| {
+            let bodies: Vec<String> = bodies.iter().map(|b| b.to_string()).collect();
+            parse_json_bodies(&bodies, ConnectorKind::AmazonVisa).1
+        };
+        // (id, day, amount, status); every page carries the card flag.
+        let page = |rows: &[(&str, u32, &str, &str)], next: &str| {
+            let rows: Vec<String> = rows
+                .iter()
+                .map(|(id, day, amount, status)| {
+                    format!(
+                        r#"{{"id":"{id}","date":"2025-04-{day:02}","description":"MUSTER SHOP","amounts":[{{"currency":"EUR","totalAmount":{amount}}}],"transactionStatusCode":"{status}"}}"#
+                    )
+                })
+                .collect();
+            format!(
+                r#"{{"elements":[{}],"hasMultipleCards":false,"metadata":{{"nextCursor":{next}}}}}"#,
+                rows.join(",")
+            )
+        };
+        let (open, booked, next) = ("AUTHORIZED", "LIQUIDATED", r#""c1""#);
+        for sent in ["10", "-10"] {
+            // 10 used - 20 pending = -10: a credit.
+            let credit = visa_position(sent, Some("10"), Some("990"));
+            // -10 used + 20 refund pending = 10: a debt.
+            let debt = visa_position(sent, Some("-10"), Some("1010"));
+
+            // Older pages belong to the list although they carry the flag too.
+            let page1 = page(&[("H1", 4, "-15", open), ("T1", 3, "-1", booked)], next);
+            let page2 = page(&[("H2", 2, "-5", open), ("T2", 1, "-1", booked)], "null");
+            assert_eq!(balance(&[&page1, &page2, &credit]), Some(1000));
+            let refund = page(&[("R", 4, "20", open), ("T1", 3, "-1", booked)], next);
+            let older = page(&[("T2", 1, "-1", booked)], "null");
+            assert_eq!(balance(&[&refund, &older, &debt]), Some(-1000));
+            assert_eq!(balance(&[&refund, &page(&[], "null"), &debt]), Some(-1000));
+
+            // A reload shows T1 again, but no longer H1.
+            let stale = page(&[("H1", 4, "-20", open), ("T1", 3, "-1", booked)], next);
+            let reload = page(&[("T1", 3, "-1", booked), ("T2", 1, "-1", booked)], next);
+            assert_eq!(balance(&[&stale, &credit]), Some(1000));
+            assert_eq!(balance(&[&stale, &reload, &credit]), Some(-1000));
+            // Unchanged, it is the same evidence.
+            assert_eq!(balance(&[&stale, &stale, &credit]), Some(1000));
+
+            // The refund was read as booked in an earlier list, now it is pending.
+            for next in ["null", next] {
+                let before = page(&[("R", 4, "20", booked)], next);
+                let now = page(&[("R", 4, "20", open)], "null");
+                assert_eq!(balance(&[&before, &now, &debt]), Some(-1000));
+            }
+        }
+    }
+
     #[test]
     fn openbank_derived_history_requires_local_fresh_credit_observation() {
         let dir = crate::test_support::TempDir::new("girocrab-openbank-credit-freshness");
@@ -6445,6 +6762,191 @@ mod hold_tests {
         );
     }
 
+    /// What the hold hands over keeps the time it was entered: the time of the hand-over would beat
+    /// what the user entered on the posting on another device in between.
+    #[test]
+    fn a_settled_hold_does_not_beat_an_edit_made_on_another_device() {
+        let (a, _, dir) = vault();
+        let (hold, post) = {
+            let db = a.db().unwrap();
+            db.execute_batch(
+                "INSERT INTO account_groups(id, name) VALUES (900, 'G');
+                 INSERT INTO accounts(id, group_id, external_ref, name, kind) VALUES (900, 900, 'k', 'K', 'credit_card');
+                 INSERT INTO transactions(id, account_id, external_id, booking_date, amount_cents)
+                 VALUES (901, 900, 'hold', '2026-01-05', -500), (902, 900, 'post', '2026-01-05', -500);",
+            )
+            .unwrap();
+            (901, 902)
+        };
+        let create = |name: &str| {
+            a.create_category(name.into(), None, String::new(), String::new())
+                .unwrap()
+        };
+        let (old, new) = (create("Alt"), create("Neu"));
+        a.set_transaction_category(hold, Some(old)).unwrap();
+        a.update_transaction_note(hold, "Alt".into()).unwrap();
+        a.set_transaction_checked(hold, true).unwrap();
+        let path = dir.path().join("b.db").to_string_lossy().into_owned();
+        a.write_snapshot(path.clone()).unwrap();
+        let b = Vault::open(path.clone(), vec![7u8; 32]).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        b.set_transaction_category(post, Some(new)).unwrap();
+        b.update_transaction_note(post, "Neu".into()).unwrap();
+        b.set_transaction_checked(post, true).unwrap();
+        b.set_transaction_checked(post, false).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(3));
+
+        hand_over(&a.db().unwrap(), hold, post).unwrap();
+        a.merge_other_vault(path, vec![7u8; 32]).unwrap();
+        let kept: (String, String, bool) = a
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT c.name, t.note, t.checked FROM transactions t
+                   JOIN categories c ON c.id = t.category_id WHERE t.id = ?1",
+                [post],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(kept, ("Neu".into(), "Neu".into(), false));
+    }
+
+    /// A hold with a receipt stays open next to its posting until the receipt is moved there. What
+    /// the user cleared on the posting by then must not come back from the hold.
+    #[test]
+    fn a_settled_hold_does_not_refill_what_was_cleared_on_the_posting() {
+        let (v, conn, _dir) = vault();
+        let p = pending("P1", "2026-01-05", "10,00", "SHOP B");
+        sync(&v, conn, &body(&[], Some(&[p]))).unwrap();
+        let id = |external: &str| -> i64 {
+            v.db()
+                .unwrap()
+                .query_row(
+                    "SELECT id FROM transactions WHERE external_id = ?1",
+                    [external],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        let hold = id(&format!("{HOLD_PREFIX}id:P1"));
+        let receipt = v
+            .attach_document_to_booking(hold, "beleg.pdf".into(), b"%PDF-1.4 Beleg".to_vec())
+            .unwrap();
+        let b = body(&[posted("AT9", "2026-01-06", "10,00", "SHOP B")], Some(&[]));
+        sync(&v, conn, &b).unwrap();
+        let post = id("id:AT9");
+        assert_eq!(ids(&v).len(), 2, "the hold with a receipt stays");
+
+        let category = v
+            .create_category("Einkauf".into(), None, String::new(), String::new())
+            .unwrap();
+        for booking in [hold, post] {
+            v.set_transaction_category(booking, Some(category)).unwrap();
+            v.update_transaction_note(booking, "Notiz".into()).unwrap();
+            v.set_transaction_checked(booking, true).unwrap();
+        }
+        v.set_transaction_category(post, None).unwrap();
+        v.update_transaction_note(post, String::new()).unwrap();
+        v.set_transaction_checked(post, false).unwrap();
+        v.link_document(receipt, Some(post)).unwrap();
+        sync(&v, conn, &b).unwrap();
+        assert_eq!(ids(&v), ["id:AT9"], "the hold is settled");
+        let left: (Option<i64>, String, bool) = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT category_id, note, checked FROM transactions WHERE id = ?1",
+                [post],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(left, (None, String::new(), false));
+    }
+
+    /// Tags like category, note and check mark: the hold's go to the posting, also when a rule tagged
+    /// that before; a posting whose tags the user cleared stays without.
+    #[test]
+    fn a_settled_hold_hands_over_its_tags() {
+        // tags set by hand on the hold and on the posting, and what is left
+        for (on_hold, on_post, expected) in [
+            (Some(vec!["Urlaub"]), None, vec!["Karte", "Shop", "Urlaub"]),
+            (
+                Some(vec!["Urlaub"]),
+                Some(vec!["Arbeit"]),
+                vec!["Arbeit", "Urlaub"],
+            ),
+            (Some(vec!["Urlaub"]), Some(vec![]), vec![]),
+        ] {
+            let (v, conn, _dir) = vault();
+            let tag = |name: &str| Vault::ensure_tag(&v.db().unwrap(), name).unwrap();
+            let id = |external: &str| -> i64 {
+                v.db()
+                    .unwrap()
+                    .query_row(
+                        "SELECT id FROM transactions WHERE external_id = ?1",
+                        [external],
+                        |r| r.get(0),
+                    )
+                    .unwrap()
+            };
+            for (pattern, name) in [("SHOP", "Karte"), ("CITY", "Shop")] {
+                v.save_rule(crate::models::Rule {
+                    id: 0,
+                    name: name.into(),
+                    category_id: 0,
+                    field: crate::models::RuleField::Any,
+                    match_kind: crate::models::MatchKind::Keyword,
+                    pattern: pattern.into(),
+                    case_sensitive: false,
+                    min_amount_cents: None,
+                    max_amount_cents: None,
+                    account_ids: Vec::new(),
+                    priority: 10,
+                    enabled: true,
+                    match_count: 0,
+                    tag_ids: vec![tag(name)],
+                })
+                .unwrap();
+            }
+            let set = |booking: i64, names: &[&str]| {
+                let tags = names.iter().map(|n| tag(n)).collect();
+                v.set_booking_tags(booking, tags).unwrap();
+            };
+            let p = pending("P1", "2026-01-05", "10,00", "SHOP B");
+            sync(&v, conn, &body(&[], Some(&[p]))).unwrap();
+            let hold = id(&format!("{HOLD_PREFIX}id:P1"));
+            if let Some(names) = &on_hold {
+                set(hold, names);
+            }
+            // a receipt keeps the hold open beside the posting
+            let receipt = on_post.as_ref().map(|_| {
+                v.attach_document_to_booking(hold, "beleg.pdf".into(), b"%PDF-1.4 Beleg".to_vec())
+                    .unwrap()
+            });
+            let b = body(
+                &[posted("AT9", "2026-01-06", "10,00", "SHOP B CITY")],
+                Some(&[]),
+            );
+            sync(&v, conn, &b).unwrap();
+            let post = id("id:AT9");
+            if let (Some(names), Some(receipt)) = (&on_post, receipt) {
+                set(post, names);
+                v.link_document(receipt, Some(post)).unwrap();
+                sync(&v, conn, &b).unwrap();
+            }
+            assert_eq!(ids(&v), ["id:AT9"], "the hold is settled");
+            let mut names: Vec<String> = crate::tags::tags_for_bookings(&v.db().unwrap(), &[post])
+                .unwrap()
+                .remove(&post)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|t| t.name)
+                .collect();
+            names.sort();
+            assert_eq!(names, expected, "{on_hold:?}, {on_post:?}");
+        }
+    }
+
     #[test]
     fn merchant_keys() {
         assert_eq!(
@@ -6714,6 +7216,10 @@ mod hold_tests {
              SELECT id, 'id:P3', '2026-01-07', '2026-01-07', -500, 'EUR', 'SHOP', '', '', 'Kartenumsatz'
                FROM accounts;",
         );
+        let copy = "SELECT id FROM transactions WHERE external_id = 'id:P2'";
+        let copy: i64 = v.db().unwrap().query_row(copy, [], |r| r.get(0)).unwrap();
+        let tag = v.create_tag("Urlaub".into(), String::new()).unwrap().id;
+        v.set_booking_tags(copy, vec![tag]).unwrap();
         // P1 posts under a new id; P2 is gone without a posting; P3 is still pending
         let b = body(
             &[old, posted("AT9", "2026-01-07", "1,87", "SHOP   CITY")],
@@ -6745,6 +7251,15 @@ mod hold_tests {
             (text.as_str(), old_deleted),
             ("Kartenumsatz (vorgemerkt)", true)
         );
+        let tagged: i64 = db
+            .query_row(
+                "SELECT count(*) FROM transaction_tags x JOIN transactions h ON h.id = x.transaction_id
+                  WHERE h.external_id = 'pending-hold-portal-id:P2'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tagged, 1, "with its tag");
         drop(db);
         let note: String = v
             .db()

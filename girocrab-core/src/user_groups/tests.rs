@@ -471,6 +471,22 @@ fn merge_newest_edit_wins_and_deletions_stick() {
         );
     }
 
+    // saving the name an account already has is no edit: the other device's rename stays
+    tick();
+    a.rename_account(ia[1], "Depot neu".into()).unwrap();
+    tick();
+    b.rename_account(depot_b, "Depot A".into()).unwrap();
+    b.merge_other_vault(a.file_path(), key.clone()).unwrap();
+    a.merge_other_vault(b.file_path(), key.clone()).unwrap();
+    for v in [&a, &b] {
+        assert!(
+            v.list_accounts()
+                .unwrap()
+                .iter()
+                .any(|x| x.name == "Depot neu")
+        );
+    }
+
     // A deletes the group; B (which still has it) must not bring it back
     tick();
     a.delete_user_group(privat.clone()).unwrap();
@@ -2458,6 +2474,69 @@ fn one_iban_typed_into_two_accounts_stays_on_the_newer_one() {
         for v in [&a, &b] {
             assert_eq!(account(v, "Giro").iban, "", "a_first: {a_first}");
             assert_eq!(account(v, "Visa").iban, "DE02120300000000202051");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// A peer's genuine IBAN edit at `ms + 1` still wins over a doubled-IBAN repair
+/// (`iban = '', iban_ms = ms + 1`) regardless of merge order, because a non-empty IBAN
+/// outranks `""` at equal stamps.
+#[test]
+fn doubled_iban_repair_converges_with_peer_edit_at_ms_plus_one() {
+    for ab_first in [true, false] {
+        let dir = temp_dir("iban-repair-stamp");
+        let a = open(&dir, "a.db");
+        let b = open(&dir, "b.db");
+        let c = open(&dir, "c.db");
+        for v in [&a, &b, &c] {
+            seed(v);
+        }
+        // A typed DE02... on Giro at 5000; B typed DE02... on Visa at 6000;
+        // C genuinely edited Giro to a different IBAN at 5001 (exactly ms + 1).
+        a.db()
+            .unwrap()
+            .execute(
+                "UPDATE accounts SET iban = 'DE02120300000000202051', iban_ms = 5000 WHERE name = 'Giro'",
+                [],
+            )
+            .unwrap();
+        b.db()
+            .unwrap()
+            .execute(
+                "UPDATE accounts SET iban = 'DE02120300000000202051', iban_ms = 6000 WHERE name = 'Visa'",
+                [],
+            )
+            .unwrap();
+        c.db()
+            .unwrap()
+            .execute(
+                "UPDATE accounts SET iban = 'DE75512108001245126199', iban_ms = 5001 WHERE name = 'Giro'",
+                [],
+            )
+            .unwrap();
+
+        if ab_first {
+            sync_both_ways(&a, &b);
+            assert_eq!(account(&a, "Giro").iban, "");
+            sync_both_ways(&a, &c);
+            sync_both_ways(&b, &c);
+        } else {
+            sync_both_ways(&b, &c);
+            sync_both_ways(&a, &c);
+            sync_both_ways(&a, &b);
+        }
+        for v in [&a, &b, &c] {
+            assert_eq!(
+                account(v, "Giro").iban,
+                "DE75512108001245126199",
+                "ab_first: {ab_first}"
+            );
+            assert_eq!(
+                account(v, "Visa").iban,
+                "DE02120300000000202051",
+                "ab_first: {ab_first}"
+            );
         }
         let _ = std::fs::remove_dir_all(dir);
     }

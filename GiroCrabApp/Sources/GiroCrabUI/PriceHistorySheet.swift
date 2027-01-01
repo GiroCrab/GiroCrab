@@ -286,7 +286,7 @@ struct PriceHistorySheet: View {
                 Text(title).appFont(.caption, weight: .medium).foregroundStyle(on ? Theme.text : Theme.tertiary.opacity(0.55))
             }
             .padding(.horizontal, 9).padding(.vertical, 4)
-            .background(Capsule().fill(Theme.rowAlternate).opacity(on ? 1 : 0))
+            .background(Capsule().fill(Theme.cardPlate).opacity(on ? 1 : 0))
             .overlay(Capsule().strokeBorder(Theme.tertiary.opacity(on ? 0.5 : 0.3), lineWidth: 1))
             .contentShape(Capsule())
         }

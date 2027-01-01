@@ -85,6 +85,8 @@ ColumnLayout {
                         }
                     }
                 }
+                // the height of the columns gives the amounts away
+                Sensitive { amounts: true }
             }
             RowLayout { spacing: 14
                 Repeater { model: [[Theme.tertiary, qsTr("Konsum")], [Theme.invest, qsTr("Investiert")]]

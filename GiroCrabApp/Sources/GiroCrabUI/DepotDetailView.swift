@@ -49,13 +49,6 @@ enum DepotFormat {
     static func coverage(_ f: DepotFigure) -> String? {
         f.isPartial ? String(localized: "für \(f.covered) von \(f.total) Positionen") : nil
     }
-
-    static func relative(_ unix: Int64) -> String {
-        let f = RelativeDateTimeFormatter()
-        f.locale = .autoupdatingCurrent
-        f.unitsStyle = .full
-        return f.localizedString(for: Date(timeIntervalSince1970: TimeInterval(unix)), relativeTo: Date())
-    }
 }
 
 /// Toolbar switch (macOS) / header switch (iOS) of the depot view.
@@ -77,7 +70,7 @@ struct DepotTabPicker: View {
         return Picker("Ansicht", selection: $model.depotTab) {
             ForEach(DepotTab.allCases) { Text($0.title).tag($0) }
         }
-        .pickerStyle(.segmented)
+        .modifier(ToolbarPickerStyle())
         .labelsHidden()
         .help("Positionen, Wertpapieraktivitäten, Ausschüttungen oder Sparpläne (⌘1, ⌘2, ⌘3, ⌘4)")
     }
@@ -92,7 +85,7 @@ struct DepotDetailView: View {
     let account: Account
 
     @State private var load: DepotLoadState = .loading
-    /// Year of the distributions tab (nil: every year); its own, not the depot period.
+    /// Year of the distributions tab (nil: every year), at first the running one; its own, not the depot period.
     @State private var distributionYear: Int? = DistributionData.year(of: Date())
     @State private var distributionState = DistributionsState()
     @State private var reloadToken = 0
@@ -213,7 +206,7 @@ struct DepotDetailView: View {
 
     private func shownPositions(_ data: DepotData) -> [DepotPosition] {
         let positions = DepotPosition.make(data.assets)
-        return DepotPosition.sorted(DepotPosition.filtered(DepotPosition.filtered(positions, query: query), keys: compositionFilter, inventory: positions), by: sort)
+        return DepotPosition.sorted(DepotPosition.filtered(DepotPosition.filtered(positions, query: query), keys: DepotComposition.effective(compositionFilter, in: data.assets), inventory: positions), by: sort)
     }
 
     private func shownActivities(_ data: DepotData) -> [SecurityTransaction] {
@@ -391,7 +384,7 @@ extension DepotDetailView {
                     }
                 }
                 Spacer(minLength: 8)
-                Button("Weiter abrufen") { model.requestSync(connection) }
+                Button("Weiter abrufen") { model.requestFullSync(connection) }
                     .disabled(model.syncingConnectionID != nil)
             }
             .padding(10)
@@ -419,21 +412,13 @@ extension DepotDetailView {
             title: account.name,
             valueCents: value.cents,
             valueLabel: value.source == .positionSum ? String(localized: "Summe der Positionen") : String(localized: "Depotwert"),
-            bandExtra: showsDistributions || model.depotTab == .plans
-                ? data.flatMap { DepotKPIs.gainLine($0.assets, currency: currency) } : nil,
+            bandExtra: positionCountText.isEmpty ? nil : positionCountText,
+            showsIdentity: true,
             periodForDepot: true,
             valueHelp: "Depotwert laut Bank. Das Guthaben des Verrechnungskontos ist nicht enthalten.",
-            // the distributions tab has its own period and figures: name, bank and value only
+            // the distributions tab has its own period and figures: the band only
             plain: showsDistributions,
-            subtitle: {
-                if !account.bankName.isEmpty {
-                    Text(account.bankName).appFont(.caption).foregroundStyle(BandText.secondary).lineLimit(1)
-                }
-                if !showsDistributions { statusLine }
-                if !showsDistributions, !positionCountText.isEmpty, model.depotTab != .plans {
-                    Text(positionCountText).appFont(.caption).foregroundStyle(BandText.secondary).lineLimit(1)
-                }
-            },
+            subtitle: { EmptyView() },
             valueNote: {
                 if let diff = value.differenceCents {
                     Text("Positionen: \(Money.format(value.positionSumCents, currency: currency)) (\(Money.signed(diff, currency: currency)) Differenz)")
@@ -477,17 +462,6 @@ extension DepotDetailView {
         return String(localized: "\(data.assets.count) Positionen")
     }
 
-    /// "Bewertung vom 14.11.2026 · Abruf vor 2 Stunden"; each part only when the data has it.
-    @ViewBuilder
-    private var statusLine: some View {
-        let parts = [
-            account.balanceDate.isEmpty ? nil : String(localized: "Bewertung vom \(DateText.medium(account.balanceDate))"),
-            syncStamp > 0 ? String(localized: "Abruf \(DepotFormat.relative(syncStamp))") : nil,
-        ].compactMap { $0 }
-        Text(parts.isEmpty ? String(localized: "Noch kein Abruf") : parts.joined(separator: " · "))
-            .appFont(.caption).foregroundStyle(BandText.secondary).lineLimit(2)
-    }
-
     // MARK: four figures
 
     private func metrics(_ data: DepotData, wide: Bool) -> some View {
@@ -505,7 +479,7 @@ extension DepotDetailView {
     private func positionsTab(_ data: DepotData, wide: Bool) -> some View {
         heldPositions(data, wide: wide)
         let sold = data.soldPositions.map { SoldPosition(accountId: account.id, value: $0) }.filter { $0.matches(query) }
-        if !sold.isEmpty, compositionFilter == nil {
+        if !sold.isEmpty, DepotComposition.effective(compositionFilter, in: data.assets) == nil {
             SoldPositionsSection(positions: sold) { historyRequest = PriceHistoryRequest(position: $0.value, account: $0.accountId) }
         }
     }
@@ -573,7 +547,7 @@ extension DepotDetailView {
     @ViewBuilder
     private func analysis(_ data: DepotData) -> some View {
         AssetCompositionCard(assets: data.assets, currency: currency, mode: $compositionMode, filter: $compositionFilter,
-                             expandedKey: "depotAnalysisExpanded", displayKey: "depotCompositionDisplay")
+                             expandedKey: ViewLayout.depotCompositionKey, displayKey: "depotCompositionDisplay")
     }
 
     /// The depot's valuation history for the header chart: the values the core holds (the bank's own

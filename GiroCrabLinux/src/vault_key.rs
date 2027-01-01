@@ -4,6 +4,7 @@
 //! Touch ID / Face ID.
 
 use base64::Engine as _;
+use girocrab_core::app_log::AppLogCause;
 use keyring::{Entry, Error as KeyringError};
 
 const SERVICE: &str = "de.girocrab.vault";
@@ -13,15 +14,59 @@ fn env_flag(name: &str) -> bool {
     std::env::var(name).is_ok_and(|v| ["1", "true", "yes"].contains(&v.to_lowercase().as_str()))
 }
 
-/// Developer switch (`GIROCRAB_NO_KEYCHAIN=1`, also with `GIROCRAB_DEMO_SEED`):
-/// fixed throw-away key and a separate vault file, the keyring is never touched.
-pub fn keychain_bypassed() -> bool {
-    env_flag("GIROCRAB_NO_KEYCHAIN") || env_flag("GIROCRAB_DEMO_SEED")
+/// CLI switches that start a demo run (`AppModel.qml` `optionDemoSeed`, `LaunchOptions.swift`):
+/// `--demo-seed`, `--demo-sync`, or `--screenshot` / `--demo-sheet` / `--demo-settings` with a
+/// non-empty value.
+pub(crate) fn demo_seed_in_args<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> bool {
+    args.iter().enumerate().any(|(i, a)| {
+        let a = a.as_ref();
+        a == "--demo-seed"
+            || a == "--demo-sync"
+            || ((a == "--screenshot" || a == "--demo-sheet" || a == "--demo-settings")
+                && args.get(i + 1).is_some_and(|v| !v.as_ref().is_empty()))
+    })
 }
 
-/// `GIROCRAB_DEMO_SEED=1|true|yes` (LaunchOptions.swift): start with the demo vault, like `--demo-seed`.
+#[cfg(test)]
+static TEST_ARGS: std::sync::Mutex<Option<Vec<std::ffi::OsString>>> = std::sync::Mutex::new(None);
+
+/// Replaces the process arguments read by [`demo_seed_requested`] for one test (under `SERIAL`).
+#[cfg(test)]
+pub fn set_test_args(args: Option<&[&str]>) {
+    *TEST_ARGS.lock().unwrap_or_else(|e| e.into_inner()) =
+        args.map(|a| a.iter().map(std::ffi::OsString::from).collect());
+}
+
+fn demo_seed_from_args() -> bool {
+    #[cfg(test)]
+    {
+        let args = TEST_ARGS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .unwrap_or_else(|| std::env::args_os().skip(1).collect());
+        demo_seed_in_args(&args)
+    }
+    #[cfg(not(test))]
+    {
+        static CACHED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *CACHED.get_or_init(|| {
+            let args: Vec<_> = std::env::args_os().skip(1).collect();
+            demo_seed_in_args(&args)
+        })
+    }
+}
+
+/// Developer switch (`GIROCRAB_NO_KEYCHAIN=1`) or any demo run (`demo_seed_requested()`):
+/// fixed throw-away key and a separate vault file, the keyring is never touched.
+pub fn keychain_bypassed() -> bool {
+    env_flag("GIROCRAB_NO_KEYCHAIN") || demo_seed_requested()
+}
+
+/// Demo run (`GIROCRAB_DEMO_SEED=1|true|yes`, `--demo-seed`, or a launch option that implies it):
+/// never touches the user's vault, keyring entry or settings (`VaultKeyManager.isThrowAwayRun`).
 pub fn demo_seed_requested() -> bool {
-    env_flag("GIROCRAB_DEMO_SEED")
+    env_flag("GIROCRAB_DEMO_SEED") || demo_seed_from_args()
 }
 
 const DEV_KEY: [u8; 32] = [0x42; 32];
@@ -49,34 +94,68 @@ fn describe(e: KeyringError) -> String {
     }
 }
 
+/// What the Secret Service client says when the user dismissed the keyring's prompt
+/// (`dbus_secret_service::Error::Prompt`; the crate wraps it in `NoStorageAccess`).
+const PROMPT_DISMISSED: &str = "Secret Service: unlock prompt was dismissed";
+
+/// Why the key could not be read: the text to show and what the app log may say about it.
+#[derive(Debug)]
+pub struct KeyFailure {
+    pub message: String,
+    /// `None`: the user dismissed the prompt of the keyring, which is no failure.
+    pub cause: Option<AppLogCause>,
+}
+
+fn failure(e: KeyringError) -> KeyFailure {
+    let cause = match &e {
+        KeyringError::NoStorageAccess(inner) => {
+            (inner.to_string() != PROMPT_DISMISSED).then_some(AppLogCause::AccessDenied)
+        }
+        _ => Some(AppLogCause::Unknown),
+    };
+    KeyFailure {
+        message: describe(e),
+        cause,
+    }
+}
+
+pub fn unlock(allow_create: bool) -> Result<Unlocked, String> {
+    unlock_key(allow_create).map_err(|e| e.message)
+}
+
 /// `VaultKeyManager.unlock(allowCreate:)`: reads the key; creates and stores a
 /// new one only when `allow_create` (no vault file yet). A missing key for an
 /// existing vault is an error, never a fresh key that would shadow the real one.
-pub fn unlock(allow_create: bool) -> Result<Unlocked, String> {
+pub fn unlock_key(allow_create: bool) -> Result<Unlocked, KeyFailure> {
+    let unknown = |message| KeyFailure {
+        message,
+        cause: Some(AppLogCause::Unknown),
+    };
     if keychain_bypassed() {
         return Ok(Unlocked {
             key: zeroize::Zeroizing::new(DEV_KEY.to_vec()),
             created: false,
         });
     }
-    let e = entry()?;
+    let e = entry().map_err(unknown)?;
     match e.get_secret().map(decode_stored) {
         Ok(Some(key)) => Ok(Unlocked { key, created: false }),
         // No vault file yet (`allow_create`): a damaged entry belongs to no vault (#3114).
         Ok(None) | Err(KeyringError::NoEntry) if allow_create => {
             let key = zeroize::Zeroizing::new(girocrab_core::generate_master_key());
-            store_in(&e, &key)?;
+            store_in(&e, &key).map_err(unknown)?;
             Ok(Unlocked { key, created: true })
         }
-        Ok(None) => Err(crate::i18n::tr(
+        Ok(None) => Err(unknown(crate::i18n::tr(
             "Der Tresor-Schlüssel im Schlüsselbund ist beschädigt (erwartet 32 Byte).",
-        )),
-        Err(KeyringError::NoEntry) => Err(
-            "Der Schlüssel für den vorhandenen Tresor fehlt im Schlüsselbund. Es wurde kein neuer Schlüssel angelegt. \
+        ))),
+        Err(KeyringError::NoEntry) => Err(KeyFailure {
+            message: "Der Schlüssel für den vorhandenen Tresor fehlt im Schlüsselbund. Es wurde kein neuer Schlüssel angelegt. \
              Stellen Sie den Schlüssel unter Einstellungen › Sicherheit wieder her (Base64 oder Hex)."
                 .into(),
-        ),
-        Err(e) => Err(describe(e)),
+            cause: Some(AppLogCause::KeyMissing),
+        }),
+        Err(e) => Err(failure(e)),
     }
 }
 
@@ -161,6 +240,16 @@ pub fn destroy() -> Result<(), String> {
 
 #[cfg(test)]
 #[test]
+fn only_a_dismissed_prompt_is_no_failure() {
+    let access = |text: &str| failure(KeyringError::NoStorageAccess(text.into()));
+    assert_eq!(access(PROMPT_DISMISSED).cause, None);
+    let locked = access("Secret Service: object locked");
+    assert_eq!(locked.cause, Some(AppLogCause::AccessDenied));
+    assert!(locked.message.contains("object locked"));
+}
+
+#[cfg(test)]
+#[test]
 fn stored_key_encoding() {
     let key = [0xffu8, 0x00, 0x80, 0xc3].repeat(8); // not valid UTF-8
     let text = encode_stored(&key);
@@ -172,6 +261,27 @@ fn stored_key_encoding() {
     let mangled = String::from_utf8_lossy(&key).into_owned();
     assert_eq!(decode_stored(mangled.into_bytes()), None);
     assert_eq!(decode_stored(encode_stored(&[1u8; 16]).into_bytes()), None);
+}
+
+// Tests the pure argument parser only (does not touch `TEST_ARGS`, so no `SERIAL` needed).
+#[cfg(test)]
+#[test]
+fn demo_seed_launch_arguments() {
+    assert!(!demo_seed_in_args::<&str>(&[]));
+    assert!(!demo_seed_in_args(&["--dark"]));
+    assert!(!demo_seed_in_args(&["girocrab://transfer?iban=DE89"]));
+    assert!(demo_seed_in_args(&["--demo-seed"]));
+    assert!(demo_seed_in_args(&["--dark", "--demo-seed"]));
+    assert!(demo_seed_in_args(&["--demo-sync"]));
+    assert!(demo_seed_in_args(&["--screenshot", "/tmp/a.png"]));
+    assert!(!demo_seed_in_args(&["--screenshot"]));
+    assert!(!demo_seed_in_args(&["--screenshot", ""]));
+    assert!(demo_seed_in_args(&["--demo-sheet", "transfer"]));
+    assert!(!demo_seed_in_args(&["--demo-sheet"]));
+    assert!(!demo_seed_in_args(&["--demo-sheet", ""]));
+    assert!(demo_seed_in_args(&["--demo-settings", "security"]));
+    assert!(!demo_seed_in_args(&["--demo-settings"]));
+    assert!(!demo_seed_in_args(&["--demo-settings", ""]));
 }
 
 /// Round trip through the real Secret Service with a throw-away entry

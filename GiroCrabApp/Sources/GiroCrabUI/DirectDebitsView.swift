@@ -72,8 +72,8 @@ struct DirectDebitsView: View {
         .onChange(of: model.creditorID) { old, new in
             creditorText = Self.creditorTextAfterReload(current: creditorText, atStart: old, saved: new)
         }
-        .capturableSheet(item: $model.mandateDraft) { MandateEditorSheet(initial: $0) }
-        .capturableSheet(isPresented: $model.showCollectionSheet) {
+        .capturableSheet(item: $model.mandateDraft, onDismiss: model.bookingWindowDismissed) { MandateEditorSheet(initial: $0) }
+        .capturableSheet(isPresented: $model.showCollectionSheet, onDismiss: model.bookingWindowDismissed) {
             CollectionSheet().interactiveDismissDisabled(model.transferBusy)
         }
         .fileImporter(isPresented: $showImporter, allowedContentTypes: [.commaSeparatedText, .plainText, .text, .xml]) { result in
@@ -269,7 +269,7 @@ struct DirectDebitsView: View {
     private var collectButton: some View {
         Button("Einzug vorbereiten …", systemImage: "arrow.down.doc") { model.openCollection() }
             .buttonStyle(.borderedProminent)
-            .disabled(!model.mandates.contains(where: \.active) || model.creditorID.isEmpty || model.orderEnding)
+            .disabled(!model.canOpenCollection || model.creditorID.isEmpty)
             .help(model.creditorID.isEmpty ? "Zuerst die Gläubiger-ID eintragen." : "")
     }
 
@@ -282,14 +282,14 @@ struct DirectDebitsView: View {
                 LazyVStack(spacing: 0) {
                     header
                     ForEach(Array(model.mandates.enumerated()), id: \.element.id) { index, m in
-                        MandateRow(mandate: m, isLast: index == model.mandates.count - 1, onDelete: { deleting = $0 })
+                        MandateRow(mandate: m, index: index, isLast: index == model.mandates.count - 1, onDelete: { deleting = $0 })
                             .id(m.id)
                     }
                 }
                 .padding(.horizontal, ViewLayout.listInset)
                 .padding(.bottom, 18)
             }
-            .focusable()
+            .focusable(ViewLayout.listsTakeFocus)
             .focusEffectDisabled()
             .focused($listFocused)
             .onKeyPress(.downArrow) { model.moveMandateSelection(1); return .handled }
@@ -349,6 +349,22 @@ extension Mandate {
         return oneOff ? lastCollected.map { String(localized: "Einmalmandat, bereits eingezogen am \(DateText.medium($0))") } : nil
     }
 
+    /// Whether the bank has, or may have, a collection that `known`, an earlier state of this mandate, does not show.
+    func hasCollectionUnknown(to known: Mandate) -> Bool {
+        (lastCollected ?? "") > (known.lastCollected ?? "") || !Set(unclearDues).isSubset(of: known.unclearDues)
+    }
+
+    /// Whether a debit file built from `other` is right for this mandate. Everything counts, also what is added to
+    /// `Mandate` later, except what no file contains; a new collection is `hasCollectionUnknown`.
+    /// `purpose`: what the form says, the default only fills an empty one.
+    func givesSameDebit(as other: Mandate, purpose: String) -> Bool {
+        var m = self
+        if !purpose.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { m.defaultPurpose = other.defaultPurpose }
+        (m.note, m.defaultAmountCents) = (other.note, other.defaultAmountCents)
+        (m.lastCollected, m.unclearDue, m.unclearDues) = (other.lastCollected, other.unclearDue, other.unclearDues)
+        return m == other
+    }
+
     /// "Erster Einzug" / "Folgeeinzug" / "Einmalig".
     var sequenceText: String {
         switch nextSequence {
@@ -374,6 +390,7 @@ private struct MandateRow: View {
     @Environment(AppModel.self) private var model
     @Environment(\.listSelectionPalette) private var palette
     let mandate: Mandate
+    let index: Int
     let isLast: Bool
     let onDelete: (Mandate) -> Void
 
@@ -434,9 +451,10 @@ private struct MandateRow: View {
                 Button("Löschen …", systemImage: "trash", role: .destructive) { onDelete(m) }
             }
             if !isLast {
-                Rectangle().fill(Theme.border.opacity(0.7)).frame(height: 1).padding(.leading, 64)
+                Rectangle().fill(Theme.border.opacity(0.7)).frame(height: 1).padding(.leading, 64).touchRowLine()
             }
         }
         .modifier(DayCardSegment())
+        .listRowGround(index)
     }
 }

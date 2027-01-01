@@ -77,7 +77,7 @@ impl Vault {
              ON CONFLICT(isin) DO UPDATE SET
                  symbol = excluded.symbol, exchange = excluded.exchange,
                  currency = excluded.currency, source = excluded.source,
-                 changed_ms = MAX(excluded.changed_ms, changed_ms + 1)
+                 changed_ms = next_version_stamp(changed_ms)
              WHERE ?7 IS NULL OR source <> 'user' OR symbol = ?7",
             params![
                 isin,

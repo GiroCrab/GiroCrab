@@ -27,9 +27,13 @@ Sheet {
     readonly property var popularNames: ["ING", "DKB", "comdirect", "Postbank", "Consorsbank", "N26", "C24", "Revolut", "bunq", "Trade Republic", "Scalable Capital", "PayPal"]
     readonly property var modeOrder: ["FinTs", "OwnApi", "Psd2"]
 
-    function search(q, limit) { return AppModel.core("search_banks", { query: q, live_psd2: [], per_group_limit: limit || 12 }) }
+    function searchAll(q, limit) { return AppModel.core("search_banks", { query: q, live_psd2: [], per_group_limit: limit || 12 }) }
+    /// Without the portals that have no login page here (#4195); `unsupported` names them instead.
+    function search(q, limit) { return searchAll(q, limit).filter(r => !AppModel.isUnsupportedPortal(r.connector)) }
     readonly property bool searching: query.trim() !== ""
-    readonly property var results: searching ? search(query) : []
+    readonly property var found: searching ? searchAll(query) : []
+    readonly property var results: found.filter(r => !AppModel.isUnsupportedPortal(r.connector))
+    readonly property var unsupported: found.filter(r => AppModel.isUnsupportedPortal(r.connector))
     /// AddBankAssistant.swift › key: letters and digits only (QJSEngine has no `\p{L}`, #2855).
     function key(s) { return BookingDetails.normalized(s) }
     function loadPopular() {
@@ -170,7 +174,7 @@ Sheet {
                             rows.push({ header: qsTr("Beliebte Banken") })
                             for (const r of sheet.popular) rows.push({ bank: r })
                             rows.push({ footer: qsTr("Jede Sparkasse und Volksbank ist eine eigene Bank. Suchen Sie sie über ihren Namen (meist mit Ort), die Bankleitzahl oder Ihre IBAN.") })
-                        } else if (!sheet.results.length) {
+                        } else if (!sheet.results.length && !sheet.unsupported.length) {
                             rows.push({ footer: qsTr("Keine Ergebnisse für „%1“").arg(sheet.query) })
                         } else {
                             for (const m of sheet.modeOrder) {
@@ -180,6 +184,7 @@ Sheet {
                                 for (const r of rs) rows.push({ bank: r })
                             }
                         }
+                        for (const r of sheet.unsupported) rows.push({ footer: qsTr("„%1“ lässt sich unter Linux noch nicht abrufen.").arg(r.name) })
                         rows.push({ header: qsTr("Nicht gefunden?") })
                         rows.push({ bank: sheet.rah10Bank, rah10: true })
                         rows.push({ bank: sheet.manualFinTs, manual: true })
@@ -388,7 +393,7 @@ Sheet {
             }
             function commit() {
                 const name = bankName.trim()
-                AppModel.addFinTsConnection(name === "" ? "FinTS-Bank " + blz : name, blz, url, login.text, tanMedium.text)
+                AppModel.addFinTsConnection(name === "" ? "FinTS-Bank " + blz : name, blz, url, login.text, tanMedium.text, customerID.text)
             }
             Component.onCompleted: lookup()
             onBlzChanged: lookup()
@@ -439,6 +444,8 @@ Sheet {
                 TextField { id: login; Layout.fillWidth: true; placeholderText: ff.isPostbank ? qsTr("Postbank ID") : ff.isDeutscheBank ? qsTr("Deutsche Bank ID") : qsTr("z. B. VR-NetKey oder Kontonummer") }
                 Text { text: qsTr("TAN-Medium"); color: Theme.text }
                 TextField { id: tanMedium; Layout.fillWidth: true; placeholderText: qsTr("Optional") }
+                Text { text: qsTr("Kunden-ID"); color: Theme.text }
+                TextField { id: customerID; Layout.fillWidth: true; placeholderText: qsTr("Optional"); Accessible.name: qsTr("Kunden-ID"); Sensitive { when: parent.text !== "" } }
             }
             // in the footer, not above the fields: no box in a box (HIG, #881)
             DemoHintBanner { visible: AppModel.demoActive || ff.blz === "99999999"; Layout.fillWidth: true; onFill: login.text = "demo" }

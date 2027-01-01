@@ -61,6 +61,29 @@ final class ViewModeTests: XCTestCase {
         }
     }
 
+    /// On by default in both views; each keeps what was chosen there, the reset switches it on again.
+    func testEachViewKeepsItsOwnFetchTimeSwitch() {
+        let key = ViewLayout.lastFetchKey
+        defaults.set(false, forKey: key)
+        sets.switchTo(.simple)
+        XCTAssertEqual(defaults.object(forKey: key) as? Bool, true, "on by default")
+        sets.switchTo(.advanced)
+        XCTAssertEqual(defaults.object(forKey: key) as? Bool, false, "the user's choice")
+        sets.switchTo(.simple)
+        defaults.set(false, forKey: key)
+        ViewOption.restore(to: .simple, in: defaults)
+        XCTAssertEqual(defaults.object(forKey: key) as? Bool, true)
+        sets.switchTo(.advanced)
+        XCTAssertEqual(defaults.object(forKey: key) as? Bool, false, "the reset leaves the other view alone")
+    }
+
+    /// A switch never touched has no stored value, also after a detour to the other view: it follows the default.
+    func testUntouchedFetchTimeSwitchStaysWithoutAValue() {
+        sets.switchTo(.simple)
+        sets.switchTo(.advanced)
+        XCTAssertNil(defaults.object(forKey: ViewLayout.lastFetchKey))
+    }
+
     func testSimpleStartsWithLess() {
         XCTAssertEqual(ToolbarLayout.simple.entries.filter(\.shown).compactMap(\.item),
                        [.navigation, .viewTabs, .transfer, .sync, .inspector, .search])
@@ -72,6 +95,100 @@ final class ViewModeTests: XCTestCase {
         for key in [ViewLayout.statisticsKey, ViewLayout.headerAccountHolderKey] {
             XCTAssertEqual(defaults.object(forKey: key) as? Bool, false, key)
         }
+    }
+
+    /// „Zusammensetzung“ stores that it is open.
+    static let expandedKeys = [ViewLayout.depotCompositionKey, ViewLayout.tangibleCompositionKey,
+                               ViewLayout.wealthSecuritiesCompositionKey, ViewLayout.wealthTangiblesCompositionKey,
+                               ViewLayout.wealthCompositionKey(.all), ViewLayout.wealthCompositionKey(.cash)]
+
+    /// The keys as they were before the views, so that nobody's choice gets lost.
+    func testSectionsStartFoldedInTheSimpleViewAndEachViewRemembersThem() {
+        XCTAssertEqual(Self.expandedKeys, ["depotAnalysisExpanded", "tangibleAnalysisExpanded", "wealthSecuritiesCompositionExpanded",
+                                           "wealthTangiblesCompositionExpanded", "wealth.allCompositionExpanded",
+                                           "wealth.cashCompositionExpanded"])
+        for key in Self.expandedKeys {
+            sets.switchTo(.simple)
+            XCTAssertEqual(defaults.object(forKey: key) as? Bool, false, key)
+            defaults.set(true, forKey: key)
+            sets.switchTo(.advanced)
+            XCTAssertNil(defaults.object(forKey: key), "open, as ever: \(key)")
+            defaults.set(false, forKey: key)
+            sets.switchTo(.simple)
+            XCTAssertEqual(defaults.object(forKey: key) as? Bool, true, key)
+            sets.switchTo(.advanced)
+            XCTAssertEqual(defaults.object(forKey: key) as? Bool, false, key)
+        }
+    }
+
+    /// Sets saved before each view remembered its sections: what was folded for both stays folded.
+    func testSetsWithoutSectionsKeepTheSharedOnes() {
+        let folded = [SidebarPart.categoriesCollapsedKey: true, ViewLayout.depotCompositionKey: false]
+        for (key, value) in folded { defaults.set(value, forKey: key) }
+        defaults.set([ViewMode.advanced.rawValue: [ViewLayout.budgetsKey: false],
+                      ViewMode.simple.rawValue: [ViewLayout.budgetsKey: true]], forKey: ViewSets.setsKey)
+        defaults.set(ViewMode.simple.rawValue, forKey: ViewSets.activeKey)
+
+        sets.switchTo(.advanced)
+        XCTAssertEqual(defaults.object(forKey: ViewLayout.budgetsKey) as? Bool, false)
+        for (key, value) in folded { XCTAssertEqual(defaults.object(forKey: key) as? Bool, value, key) }
+
+        defaults.removeObject(forKey: ViewLayout.depotCompositionKey)
+        sets.switchTo(.simple)
+        XCTAssertEqual(defaults.object(forKey: ViewLayout.depotCompositionKey) as? Bool, false, "now each view has its own")
+        sets.switchTo(.advanced)
+        XCTAssertNil(defaults.object(forKey: ViewLayout.depotCompositionKey))
+    }
+
+    func testCategoriesStartFoldedInTheSimpleViewAndEachViewRemembersIt() {
+        let model = makeModel()
+        XCTAssertFalse(model.categoriesCollapsed)
+        model.switchView(to: .simple)
+        XCTAssertTrue(model.categoriesCollapsed)
+        XCTAssertTrue(model.showsInSidebar(.categories), "the heading stays")
+        model.toggleCategoriesCollapsed()
+        model.switchView(to: .advanced)
+        model.toggleCategoriesCollapsed()
+        model.switchView(to: .simple)
+        XCTAssertFalse(model.categoriesCollapsed, "unfolded by the user")
+        model.restoreViewStandard(.sidebar)
+        XCTAssertTrue(model.categoriesCollapsed)
+        model.switchView(to: .advanced)
+        XCTAssertTrue(model.categoriesCollapsed, "folded by the user")
+        model.restoreViewStandard(.sidebar)
+        XCTAssertFalse(model.categoriesCollapsed)
+    }
+
+    /// With the real sidebar: its list loses the row of the open page and must not end the selection.
+    func testAnOpenCategoryStaysOpenOverTheSwitch() async throws {
+        let model = makeModel()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1240, height: 800),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.contentView = NSHostingView(rootView: MainSplitView().environment(model))
+        window.orderFront(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+        for item in [SidebarItem.category(try XCTUnwrap(model.categoryTree.first).category.id), .uncategorized] {
+            model.switchView(to: .advanced)
+            model.sidebarSelection = item
+            try await Task.sleep(for: .milliseconds(500))
+            model.switchView(to: .simple)
+            try await Task.sleep(for: .milliseconds(500))
+            XCTAssertTrue(model.categoriesCollapsed)
+            XCTAssertEqual(model.sidebarSelection, item)
+            XCTAssertEqual(model.shownSelection, item)
+        }
+    }
+
+    func testSelectedCompactRowStaysOnOneLineOnlyBesideTheInspectorOfTheSimpleView() {
+        let model = makeModel()
+        XCTAssertFalse(model.inspectorReplacesRowDetails(shown: true), "compact in the advanced view unfolds")
+        model.switchView(to: .simple)
+        XCTAssertTrue(model.inspectorReplacesRowDetails(shown: true))
+        XCTAssertFalse(model.inspectorReplacesRowDetails(shown: false))
+        XCTAssertFalse(BookingDensity.compact.showsDetails(isActive: true, besideInspector: true))
+        XCTAssertTrue(BookingDensity.spacious.showsDetails(isActive: true, besideInspector: true))
     }
 
     func testInterruptedSwitchIsFinishedAtTheNextLaunch() {
@@ -90,7 +207,7 @@ final class ViewModeTests: XCTestCase {
         XCTAssertEqual(values(defaults), simple)
     }
 
-    func testEveryoneStartsAdvancedWithoutAnyValueWritten() {
+    func testWithoutAStoredViewItIsAdvancedAndNothingIsWritten() {
         let model = makeModel()
         XCTAssertEqual(model.viewMode, .advanced)
         for key in ViewOption.all.map(\.key) + [ViewSets.activeKey, ViewSets.setsKey] where key != InspectorDetail.defaultsKey {
@@ -201,17 +318,70 @@ final class ViewModeTests: XCTestCase {
         XCTAssertFalse(model.showsAccountSearch(open: true), "gone with the search")
     }
 
-    func testResettingTheAppStartsAdvancedAgain() async {
+    func testOnlyAnAppThatNeverRanIsNew() {
+        XCTAssertTrue(ViewSets.isNewInstallation(stored: nil, hasVault: false))
+        XCTAssertTrue(ViewSets.isNewInstallation(stored: [:], hasVault: false))
+        XCTAssertFalse(ViewSets.isNewInstallation(stored: [InspectorDetail.defaultsKey: "simple"], hasVault: false), "the demo ran before")
+        XCTAssertFalse(ViewSets.isNewInstallation(stored: nil, hasVault: true), "a vault whose settings are gone")
+    }
+
+    func testANewInstallationStartsSimpleAndAStoredChoiceStays() {
+        let new = LaunchOptions(arguments: ["--demo-seed", "--demo-new-user"], environment: [:])
+        let model = AppModel(options: new)
+        XCTAssertEqual(model.viewMode, .simple)
+        XCTAssertFalse(model.showsInSidebar(.payments))
+        XCTAssertTrue(model.categoriesCollapsed)
+        XCTAssertEqual(ToolbarLayoutStore.shared.layout, .simple)
+        XCTAssertEqual(AppDefaults.store.string(forKey: InspectorDetail.defaultsKey), InspectorDetail.simple.rawValue)
+
+        model.switchView(to: .advanced)
+        XCTAssertTrue(model.showsInSidebar(.payments))
+        XCTAssertEqual(ToolbarLayoutStore.shared.layout, .standard)
+        XCTAssertEqual(AppModel(options: new).viewMode, .advanced, "the user's choice")
+    }
+
+    /// The settings of a version without views, as they are after the update.
+    func testAnUpdateKeepsEverySettingAndTheAdvancedView() throws {
+        var layout = ToolbarLayout.standard
+        layout.entries.reverse()
+        let old: [String: Any] = [
+            SidebarPart.hiddenKey: ["wealth"], SidebarPart.categoriesCollapsedKey: true,
+            ToolbarLayout.defaultsKey: try JSONEncoder().encode(layout), BookingDensity.defaultsKey: "spacious",
+            ViewLayout.statisticsKey: false, ViewLayout.depotCompositionKey: false, InspectorDetail.defaultsKey: "advanced",
+        ]
+        XCTAssertFalse(ViewSets.isNewInstallation(stored: old, hasVault: false))
+        for (key, value) in old { AppDefaults.store.set(value, forKey: key) }
+        ToolbarLayoutStore.shared.reload()
+        let before = values(AppDefaults.store)
+
         let model = makeModel()
+        XCTAssertEqual(model.viewMode, .advanced)
+        XCTAssertEqual(values(AppDefaults.store), before)
+        XCTAssertEqual(model.hiddenSidebarParts, [.wealth])
+        XCTAssertTrue(model.categoriesCollapsed)
+        XCTAssertEqual(ToolbarLayoutStore.shared.layout, layout)
+
         model.switchView(to: .simple)
+        model.switchView(to: .advanced)
+        // the encoded order of a layout varies
+        for (key, value) in old where !(value is Data) {
+            XCTAssertEqual(AppDefaults.store.object(forKey: key) as? NSObject, value as? NSObject, "\(key), after a look at the other view")
+        }
+        XCTAssertEqual(ToolbarLayoutStore.shared.layout, layout)
+        XCTAssertEqual(BookingHeaderLayoutStore.shared.layout, BookingHeaderLayout())
+    }
+
+    func testResettingTheAppStartsSimple() async {
+        let model = makeModel()
+        model.setShownInSidebar(.documents, true)
         let keys = ViewOption.all.map(\.key) + [ViewSets.activeKey, ViewSets.setsKey]
         let vault = FileManager.default.temporaryDirectory.appendingPathComponent("view-mode-\(UUID().uuidString).girocrab")
         await model.resetApp(resources: VaultResources(
             vaultURL: vault, clearSettings: { keys.forEach { AppDefaults.store.removeObject(forKey: $0) } },
             clearKeychainItems: {}, clearKey: {}), authenticate: false)
-        XCTAssertEqual(model.viewMode, .advanced)
-        XCTAssertTrue(model.showsInSidebar(.documents))
-        XCTAssertEqual(ToolbarLayoutStore.shared.layout, .standard)
+        XCTAssertEqual(model.viewMode, .simple)
+        XCTAssertFalse(model.showsInSidebar(.documents))
+        XCTAssertEqual(ToolbarLayoutStore.shared.layout, .simple)
     }
 
     func testLaunchOptionStartsInAView() {

@@ -48,7 +48,7 @@ struct TangibleAccountDetailView: View {
             analysis: {
                 if classificationLoaded, classificationError == nil, heldAssets.contains(where: { $0.holding.valueCents > 0 }) {
                     AssetCompositionCard(assets: heldAssets, currency: currency, modes: [.position, .assetClass],
-                                         mode: $compositionMode, filter: $compositionFilter, expandedKey: "tangibleAnalysisExpanded",
+                                         mode: $compositionMode, filter: $compositionFilter, expandedKey: ViewLayout.tangibleCompositionKey,
                                          displayKey: "tangibleCompositionDisplay",
                                          note: model.selectedAssetItem(in: account.id) != nil ? "Zusammensetzung des gesamten Kontos, nicht nur des gewählten Objekts" : nil)
                 }
@@ -56,7 +56,7 @@ struct TangibleAccountDetailView: View {
             content: { wide in
                 if let message = classificationError { classificationFailure(message) }
                 if Self.showsAssetList(classificationLoaded: classificationLoaded, hasError: classificationError != nil) {
-                    TangibleAssetsList(account: account, query: query, keys: compositionFilter, classified: classified, wide: wide,
+                    TangibleAssetsList(account: account, query: query, keys: classificationError == nil ? DepotComposition.effective(compositionFilter, in: heldAssets) : nil, classified: classified, wide: wide,
                                        editingClassification: $editingClassification, deleting: $deleting)
                 } else {
                     DelayedLoadingIndicator()

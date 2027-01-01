@@ -24,6 +24,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
+use crate::booking_category::clear_categories;
 use crate::dates::now_ms;
 use crate::error::{CoreError, CoreResult};
 use crate::models::ConnectorKind;
@@ -35,6 +36,7 @@ mod categories;
 pub(crate) mod connection_ids;
 mod reversal_ids;
 mod rules;
+pub(crate) mod stamped;
 pub(crate) mod twins;
 
 pub(crate) use accounts::{merge_accounts, merge_connections, merge_kind_owner_amount};
@@ -396,9 +398,9 @@ pub(crate) fn soft_delete_categories(conn: &Connection, root: i64) -> CoreResult
         [root],
     )?;
     let r = (|| -> CoreResult<()> {
-        conn.execute(
-            "UPDATE transactions SET category_id = NULL, rule_id = NULL, category_source = 'none'
-             WHERE category_id IN (SELECT id FROM doomed_categories)
+        clear_categories(
+            conn,
+            "category_id IN (SELECT id FROM doomed_categories)
                 OR rule_id IN (SELECT id FROM rules WHERE category_id IN (SELECT id FROM doomed_categories))",
             [],
         )?;
@@ -516,7 +518,13 @@ pub(crate) fn soft_delete_connection(conn: &Connection, id: i64) -> CoreResult<(
         "UPDATE bank_connections SET deleted_ms = ?1 WHERE id = ?2 AND deleted_ms IS NULL",
         params![now, id],
     )?;
-    // the bank session and tokens go with the connection
+    drop_connection_state(conn, id)
+}
+
+/// The bank session and tokens go with a deleted connection. What the app keeps
+/// outside the vault under a name from that state is listed for removal first.
+pub(crate) fn drop_connection_state(conn: &Connection, id: i64) -> CoreResult<()> {
+    crate::connectors::advanzia::list_profile_for_removal(conn, id)?;
     conn.execute(
         "UPDATE bank_connections SET state_json = '{}' WHERE id = ?1 AND state_json <> '{}'",
         [id],
@@ -527,9 +535,9 @@ pub(crate) fn soft_delete_connection(conn: &Connection, id: i64) -> CoreResult<(
 /// A deleted connection added again comes back as a new row in time.
 pub(crate) fn revive_connection(conn: &Connection, id: i64) -> CoreResult<()> {
     conn.execute(
-        "UPDATE bank_connections SET created_ms = max(?1, IFNULL(deleted_ms + 1, 0)),
-         deleted_ms = NULL WHERE id = ?2",
-        params![now_ms(), id],
+        "UPDATE bank_connections SET created_ms = next_version_stamp(IFNULL(deleted_ms, 0)),
+         deleted_ms = NULL WHERE id = ?1",
+        [id],
     )?;
     Ok(())
 }
@@ -652,6 +660,12 @@ pub(crate) fn new_connection_key(
     login: &str,
     bank: &str,
 ) -> CoreResult<String> {
+    // A DAB login contains only a locally chosen label, not a bank
+    // principal. Even the reserved demo label may appear on a renamed
+    // connection with real accounts. Identity must not depend on that label.
+    if connector == ConnectorKind::Dab.as_str() {
+        return Ok(Uuid::new_v4().to_string());
+    }
     let mut key = key_of_connection(connector, login, bank);
     // includes soft-deleted rows: a peer may still send their tombstones
     let mut occupied = conn.prepare_cached(
@@ -850,9 +864,32 @@ fn synced_state(v: &crate::vault::Vault) -> Vec<String> {
         "category",
         rows(
             "SELECT c.uuid, c.name, p.uuid, c.sf_symbol, c.color_hex, c.budget_cents, c.sort_order,
+                    c.role, c.role_ms, c.builtin_role,
                     c.name_ms, c.parent_ms, c.symbol_ms, c.color_ms, c.budget_ms, c.order_ms,
                     c.deleted_ms, c.merged_into
              FROM categories c LEFT JOIN categories p ON p.id = c.parent_id",
+        )
+        .iter()
+        .map(|r| (show(&r[..1]), show(r)))
+        .collect(),
+    );
+    section(
+        "user_group",
+        rows(
+            "SELECT uuid, name, sf_symbol, sort_order, include_in_total,
+                    name_ms, symbol_ms, total_ms, order_ms, parent_uuid, parent_ms,
+                    deleted_ms, merged_into
+             FROM user_groups",
+        )
+        .iter()
+        .map(|r| (show(&r[..1]), show(r)))
+        .collect(),
+    );
+    section(
+        "tag",
+        rows(
+            "SELECT uuid, name, color_hex, sort_order, updated_ms, deleted_ms, merged_into
+             FROM tags",
         )
         .iter()
         .map(|r| (show(&r[..1]), show(r)))
@@ -902,6 +939,97 @@ fn synced_state(v: &crate::vault::Vault) -> Vec<String> {
         .collect(),
     );
     section(
+        "transaction_tag",
+        rows(
+            "SELECT tt.transaction_id, tt.part_uuid, g.uuid
+             FROM transaction_tags tt JOIN tags g ON g.id = tt.tag_id",
+        )
+        .into_iter()
+        .map(|mut r| {
+            if let Value::Integer(id) = r[0] {
+                r[0] = Value::Text(booking_key(&db, id).unwrap());
+            }
+            let s = show(&r);
+            (s.clone(), s)
+        })
+        .collect(),
+    );
+    section(
+        "loan_link",
+        rows(
+            "SELECT transaction_id, part_uuid, loan_account_id, source, updated_ms
+             FROM loan_links",
+        )
+        .into_iter()
+        .map(|mut r| {
+            if let Value::Integer(id) = r[0] {
+                r[0] = Value::Text(booking_key(&db, id).unwrap());
+            }
+            if let Value::Integer(id) = r[2] {
+                r[2] = Value::Text(account_key(&db, id).unwrap());
+            }
+            let s = show(&r);
+            (s.clone(), s)
+        })
+        .collect(),
+    );
+    section(
+        "refund_link",
+        rows(
+            "SELECT refund_id, refund_part, original_id, original_part,
+                    refund_cents, original_cents, created_ms, changed_ms, deleted_ms
+             FROM refund_links",
+        )
+        .into_iter()
+        .map(|mut r| {
+            if let Value::Integer(id) = r[0] {
+                r[0] = Value::Text(booking_key(&db, id).unwrap());
+            }
+            if let Value::Integer(id) = r[2] {
+                r[2] = Value::Text(booking_key(&db, id).unwrap());
+            }
+            let s = show(&r);
+            (s.clone(), s)
+        })
+        .collect(),
+    );
+    section(
+        "mandate",
+        rows(
+            "SELECT account_id, reference, debtor_name, debtor_iban, debtor_bic,
+                    signed_date, scheme, one_off, default_amount_cents, default_purpose,
+                    note, active, last_collected, updated_ms
+             FROM mandates",
+        )
+        .into_iter()
+        .map(|mut r| {
+            if let Value::Integer(id) = r[0] {
+                r[0] = Value::Text(account_key(&db, id).unwrap());
+            }
+            let s = show(&r);
+            (s.clone(), s)
+        })
+        .collect(),
+    );
+    section(
+        "booking_document",
+        rows(
+            "SELECT uuid, booking_id, account_id, doc_date, seen_at, updated_ms, seen_ms
+             FROM booking_documents",
+        )
+        .into_iter()
+        .map(|mut r| {
+            if let Value::Integer(id) = r[1] {
+                r[1] = Value::Text(booking_key(&db, id).unwrap());
+            }
+            if let Value::Integer(id) = r[2] {
+                r[2] = Value::Text(account_key(&db, id).unwrap());
+            }
+            (show(&r[..1]), show(&r))
+        })
+        .collect(),
+    );
+    section(
         "document_link",
         rows(
             "SELECT uuid, booking_id, account_id, url, title, doc_date, created_at, updated_ms,
@@ -922,9 +1050,26 @@ fn synced_state(v: &crate::vault::Vault) -> Vec<String> {
     );
     section(
         "account",
-        keyed("SELECT id, created_ms, deleted_ms FROM accounts", &|id| {
-            account_key(&db, id).unwrap()
-        }),
+        keyed(
+            // Fields with stamp 0 are local defaults (not synced until edited); compare synced edits + stamps.
+            "SELECT id,
+                    CASE WHEN name_ms > 0 THEN name END, name_ms,
+                    CASE WHEN kind_ms > 0 THEN kind END, kind_ms,
+                    CASE WHEN owner_ms > 0 THEN owner END, owner_ms,
+                    CASE WHEN iban_ms > 0 THEN iban END, iban_ms,
+                    CASE WHEN initial_balance_ms > 0 THEN initial_balance_cents END, initial_balance_ms,
+                    CASE WHEN archived_ms > 0 THEN archived_unix END, archived_ms,
+                    CASE WHEN note_ms > 0 THEN note END, note_ms,
+                    CASE WHEN total_ms > 0 THEN include_in_total END, total_ms,
+                    CASE WHEN symbol_ms > 0 THEN sf_symbol END, symbol_ms,
+                    CASE WHEN color_ms > 0 THEN color_hex END, color_ms,
+                    CASE WHEN bank_label_ms > 0 THEN bank_label END, bank_label_ms,
+                    CASE WHEN placement_ms > 0 THEN user_group_uuid END,
+                    CASE WHEN placement_ms > 0 THEN user_sort_order END, placement_ms,
+                    created_ms, deleted_ms
+             FROM accounts",
+            &|id| account_key(&db, id).unwrap(),
+        ),
     );
     section(
         "connection",
@@ -936,10 +1081,90 @@ fn synced_state(v: &crate::vault::Vault) -> Vec<String> {
     out
 }
 
-/// Test helper: two vaults hold the same synced state.
+/// ADR 0005 Rule 2 structural gate: no active row (live row on soft-deleted tables, or any row
+/// on hard-deleted link tables) may point at a soft-deleted parent after a write or merge.
+/// A refund link may: it stays and is inactive when read (ADR 0004).
+#[cfg(test)]
+pub(crate) fn assert_no_dangling_refs(v: &crate::vault::Vault) {
+    let db = v.db().unwrap();
+    let checks: &[(&str, &str)] = &[
+        (
+            "loan_links -> deleted transaction",
+            "SELECT COUNT(*) FROM loan_links l
+               JOIN transactions t ON t.id = l.transaction_id
+              WHERE t.deleted_ms IS NOT NULL",
+        ),
+        (
+            "loan_links -> deleted loan account",
+            "SELECT COUNT(*) FROM loan_links l
+               JOIN accounts a ON a.id = l.loan_account_id
+              WHERE a.deleted_ms IS NOT NULL",
+        ),
+        (
+            "live transaction -> deleted category",
+            "SELECT COUNT(*) FROM transactions t
+               JOIN categories c ON c.id = t.category_id
+              WHERE t.deleted_ms IS NULL AND c.deleted_ms IS NOT NULL",
+        ),
+        (
+            "live split -> deleted category",
+            "SELECT COUNT(*) FROM transaction_splits s
+               JOIN transactions t ON t.id = s.transaction_id
+               JOIN categories c ON c.id = s.category_id
+              WHERE t.deleted_ms IS NULL AND c.deleted_ms IS NOT NULL",
+        ),
+        (
+            "live rule -> deleted category",
+            "SELECT COUNT(*) FROM rules r
+               JOIN categories c ON c.id = r.category_id
+              WHERE r.deleted_ms IS NULL AND c.deleted_ms IS NOT NULL",
+        ),
+        (
+            "live rule_accounts -> deleted account",
+            "SELECT COUNT(*) FROM rule_accounts ra
+               JOIN rules r ON r.id = ra.rule_id
+               JOIN accounts a ON a.id = ra.account_id
+              WHERE r.deleted_ms IS NULL AND a.deleted_ms IS NOT NULL",
+        ),
+        (
+            "live account -> deleted user_group",
+            "SELECT COUNT(*) FROM accounts a
+               JOIN user_groups g ON g.uuid = a.user_group_uuid
+              WHERE a.deleted_ms IS NULL AND g.deleted_ms IS NOT NULL",
+        ),
+        (
+            "live account -> deleted bank_connection",
+            "SELECT COUNT(*) FROM accounts a
+               JOIN bank_connections bc ON bc.id = a.connection_id
+              WHERE a.deleted_ms IS NULL AND bc.deleted_ms IS NOT NULL",
+        ),
+        (
+            "live transaction_tags -> deleted tag",
+            "SELECT COUNT(*) FROM transaction_tags tt
+               JOIN transactions t ON t.id = tt.transaction_id
+               JOIN tags g ON g.id = tt.tag_id
+              WHERE t.deleted_ms IS NULL AND g.deleted_ms IS NOT NULL",
+        ),
+    ];
+    let mut violations = Vec::new();
+    for (label, sql) in checks {
+        let count: i64 = db.query_row(sql, [], |r| r.get(0)).unwrap();
+        if count > 0 {
+            violations.push(format!("{label}: {count}"));
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "dangling references to soft-deleted rows: {violations:?}"
+    );
+}
+
+/// Test helper: two vaults hold the same synced state and no dangling references.
 #[cfg(test)]
 pub(crate) fn assert_converged(a: &crate::vault::Vault, b: &crate::vault::Vault) {
     assert_eq!(synced_state(a), synced_state(b), "vaults did not converge");
+    assert_no_dangling_refs(a);
+    assert_no_dangling_refs(b);
 }
 
 #[cfg(test)]

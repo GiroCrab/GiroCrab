@@ -29,7 +29,8 @@ im selben Ordner wie `girocrab.exe` mit.
 3. Wählen Sie **Schlüssel erzeugen**, dann **MCP-Konfiguration kopieren**. Fügen Sie den Eintrag im
    MCP-Client ein. Er enthält den absoluten Programmpfad und den Schlüssel im Klartext als
    `GIROCRAB_API_TOKEN`. Halten Sie die Konfiguration geheim. GiroCrab versucht, die Kopie nach
-   60 Sekunden aus der Zwischenablage zu löschen.
+   60 Sekunden aus der Zwischenablage zu löschen, beim Beenden sofort. Fügen Sie sie deshalb ein,
+   bevor Sie GiroCrab beenden.
 4. **Verbindung testen** prüft die lokale Schnittstelle und den neuen Schlüssel. Testen Sie auch
    die Einrichtung im Client mit `get_info` und `list_accounts`.
 
@@ -133,9 +134,11 @@ Die Kreditrahmenwerte werden unabhängig von der Anzeigeoption geliefert. `balan
 der verfügbare Rahmen wird für diese Ausgabe nicht aus Limit und Saldo berechnet.
 
 Daten im Format `YYYY-MM-DD`, Beträge in Cent (`amount_cents`, negativ = Ausgang). Buchungs-IDs bleiben
-für die Lebensdauer einer Buchung gleich. Die Suche steht nur zur Verfügung, wenn Empfänger,
-Verwendungszweck, Kontonummern und Notizen geteilt sind, weil sie auch diese Felder durchsucht (Notizen
-auch die der Teile einer Splitbuchung).
+für die Lebensdauer einer Buchung gleich. Die Suche (`search`) findet nur, was das Programm
+auch lesen darf: Felder, die nicht geteilt sind, und unkenntlich gemachte Nummern durchsucht sie nicht. Alle
+Suchwörter müssen vorkommen, in einem oder mehreren Texten der Buchung (auch in Kategorie, Name, IBAN
+und Nummer des Kontos und den Notizen ihrer Teile) oder als Betrag. Sind alle vier Felder geteilt, sucht eine reine Ziffernfolge ab sechs Stellen
+oder eine ganze IBAN nur in IBANs und Kontonummern; sonst sind höchstens 50 verschiedene Wörter möglich.
 
 Jede Buchung nennt `category_source`: `none`, `rule` (von einer Regel gesetzt, die sie wieder ändern
 kann) oder `manual` (vom Nutzer gesetzt), dazu ihre `tags` als Namen.
@@ -154,8 +157,9 @@ Jede Kategorie nennt ihre Rolle in Auswertungen ([ADR 0003](adr/0003-category-ro
 `income`, `salary`, `investment`, `loan` oder `neutral`. `role` ist die an der Kategorie gesetzte Rolle,
 `null`, wenn sie die Rolle der Kategorie darüber übernimmt; `effective_role` ist die Rolle, die gilt (ohne
 Rolle bis zur obersten Ebene `consumption`). Die Werte sind nicht dieselben wie `flow` einer Buchung
-(Buchungen einer `neutral`-Kategorie haben zum Beispiel `transfer`), und `flow` richtet sich auch nach
-Händler, Kontoart und Buchungstext. Eine Erstattung in einer `consumption`-Kategorie hat `flow`
+(Buchungen einer `neutral`-Kategorie haben zum Beispiel `transfer`). Nur ohne Kategorie richtet sich
+`flow` nach Händler, Kontoart und Buchungstext. Zahlungen, die mit einem Darlehen verknüpft sind, haben
+`loan`, ohne Freigabe des Darlehenskontos `transfer`. Eine Erstattung in einer `consumption`-Kategorie hat `flow`
 `consumption` mit positivem Betrag, Geld aus einer `income`- oder `salary`-Kategorie `income` mit negativem
 Betrag.
 
@@ -183,8 +187,9 @@ App bei aktiviertem iCloud-Abgleich an die anderen Geräte.
   `"overwrite_manual": true` durch eine Aufteilung ersetzt. Ein Teil mit vorhandener `uuid` behält seine
   Kennung (und seine Tags/Verknüpfungen); wird `note` bei einem beibehaltenen Teil weggelassen (oder in
   seiner maskierten Form zurückgeschickt), bleibt die gespeicherte Notiz unverändert erhalten
-  (`"note": null` oder `""` löscht sie). Ein Teil ohne `category_id` übernimmt die Kategorie, die die
-  Buchung vor dem Aufteilen hatte (`"category_id": null` lässt den Teil ohne Kategorie). Neue Teile erben
+  (`"note": null` oder `""` löscht sie). Fehlt `category_id`, behält ein beibehaltener Teil seine Kategorie
+  (#4096); beim ersten Aufteilen übernimmt der Teil die Kategorie der Buchung, ein neuer Teil einer schon
+  aufgeteilten Buchung bleibt ohne Kategorie. `"category_id": null` entfernt sie. Neue Teile erben
   die gemeinsamen Tags der Buchung. Mit `tags: ["Urlaub"]` ersetzt der Client die Tags dieses Teils
   durch vorhandene Namen (Groß-/Kleinschreibung egal), mit `tags: []` entfernt er sie. Beides erfordert
   zusätzlich „Kategorien und Tags ändern erlauben“ (`allow_edits`), sonst `read_only`. Unbekannte oder nicht eindeutige
@@ -213,8 +218,7 @@ nur Tags), `field` (`any` = Empfänger, Verwendungszweck und Buchungstext, `coun
   nur die geteilten, `match_count` zählt nur Buchungen geteilter Konten. Ist kein Konto geteilt, ist
   die Liste leer.
 - Ein Muster kann einen Namen oder eine IBAN enthalten: `pattern` ist `null`, wenn das Feld der Regel
-  nicht geteilt ist (`any` braucht Empfänger und Verwendungszweck, ein Suchausdruck wie die Suche alle vier
-  Felder), und wird sonst wie Buchungstexte unkenntlich gemacht. `name` ist oft der Name eines Empfängers
+  nicht geteilt ist (`any` braucht Empfänger und Verwendungszweck, ein Suchausdruck alle vier Felder), und wird sonst wie Buchungstexte unkenntlich gemacht. `name` ist oft der Name eines Empfängers
   und wird nur mit Empfänger und Verwendungszweck geteilt, sonst `null`.
 
 - Umbuchungsregeln (`counter_booking`) berücksichtigen alle eigenen Konten, auch nicht geteilte. An
@@ -228,9 +232,29 @@ nur Tags), `field` (`any` = Empfänger, Verwendungszweck und Buchungstext, `coun
 
 - `account_ids` ist Pflicht und nennt nur geteilte Konten (sonst `not_shared`): Eine Regel ohne
   Kontobeschränkung würde auch Buchungen nicht geteilter Konten kategorisieren.
-- Die Regel darf nur geteilte Felder durchsuchen, nach denselben Regeln wie oben, und IBANs/Kontonummern
-  müssen geteilt sein (sonst `not_shared`): Eine Regel durchsucht die vollständigen Texte, in denen die
-  Schnittstelle lange Ziffernfolgen sonst unkenntlich macht; über ihre Treffer ließen sie sich ablesen.
+- Die Regel darf nur geteilte Felder durchsuchen, nach denselben Regeln wie oben (sonst `not_shared`).
+- Ohne geteilte IBANs/Kontonummern nimmt `create_rule` nur Stichwortregeln (`keyword`) auf `any`,
+  `counterparty`, `purpose` oder `booking_text` an, deren Muster kein Ziffernzeichen enthält (auch keine
+  Ziffer einer anderen Schrift, kein „²“, „½“ oder Zahlzeichen wie „Ⅷ“) und in denen jedes Stichwort
+  mindestens einen Buchstaben hat. Stichwörter trennt `|`, ein Komma oder ein Zeilenumbruch; jedes wird
+  wörtlich gesucht. Beispiel: `Sparplan ISIN|WP-ABRECHNUNG`. `not_shared` ergeben: reguläre Ausdrücke,
+  Suchausdrücke, Muster mit Ziffern, ein Stichwort ohne Buchstaben (etwa nur `-`, `/` oder `.`) und das
+  Feld `counterparty_iban`. Ein Muster nur aus Trennzeichen (`|`) enthält kein Stichwort: Es wird wie mit
+  geteilten Kontonummern angenommen und trifft nie. Der Grund: Eine Regel durchsucht die vollständigen
+  Texte, in denen die Schnittstelle lange Ziffernfolgen sonst unkenntlich macht, und ein Programm sieht,
+  welche Buchungen eine Regel trifft. Mit Mustern wie `^Vertrag 1`, `^Vertrag 12` ließe sich eine Nummer
+  Ziffer für Ziffer ablesen. Ein wörtlich gesuchtes Stichwort ohne Ziffern reicht in keine solche
+  Ziffernfolge hinein.
+- Bekannter Rest: was `[IBAN]` außer Ziffern verbirgt. Ein Stichwort ohne Ziffern kann das
+  Länderkennzeichen einer im Text genannten IBAN treffen (auch von außen hinein: `an NL`) und eine
+  Buchstabenfolge darin (einen Bankcode aus Buchstaben, Buchstaben einer alphanumerischen Kontonummer).
+  Die Erkennung nimmt außerdem manchmal Wörter mit, die auf eine IBAN-ähnliche Zeichenfolge folgen
+  (`Rechnung AB12 vom Kunden Hans Meier 2024 0815` erscheint als `Rechnung [IBAN]`); auch sie trifft ein
+  Stichwort (`Hans Meier`). Eine Ziffer trifft es nie. Jeder solche Versuch legt eine Regel an, die in
+  der Regelliste der App steht.
+- Die Windows-App koppelt „Regeln anlegen“ weiterhin an „IBANs und Kontonummern“: Der Schalter lässt sich
+  dort nur mit dieser Freigabe einschalten und geht mit ihr aus. Regeln ohne geteilte Kontonummern lassen
+  sich über ihre Einstellungen deshalb nicht erlauben.
 - `field` ist standardmäßig `any`, `match_kind` `keyword`. `name` höchstens 200, `pattern` höchstens 1000
   Zeichen. Ein ungültiges Muster, eine unbekannte Kategorie, ein unbekannter Tag (`tags` nennt
   vorhandene Tags; anders als `set_tags` legt `create_rule` keine an) oder eine Regel ohne Kategorie und
@@ -278,7 +302,7 @@ Unter [Windows](#windows) verwendet der Adapter die feste Pipe und ausschließli
 Auf dem Mac liegt der Adapter der App bei: `GiroCrab.app/Contents/Helpers/girocrab-mcp` (signiert und notarisiert
 mit der App). Einstellungen › Analyse › „Für KI-Assistenten“ zeigt den fertigen Eintrag für die
 MCP-Konfiguration mit diesem Pfad, direkt nach dem Erzeugen eines Schlüssels auch mit dem Schlüssel, und
-kopiert ihn auf Knopfdruck (mit Schlüssel wird die Zwischenablage nach 60 Sekunden geleert).
+kopiert ihn auf Knopfdruck (mit Schlüssel wird die Zwischenablage nach 60 Sekunden geleert, beim Beenden sofort).
 „Verbindung testen“ startet das Hilfsprogramm so, wie es der Client tut, und meldet, ob Socket und
 Schlüssel passen. In Entwickler-Builds: `cargo build --release -p girocrab-mcp` (→ `target/release/`).
 

@@ -663,10 +663,11 @@ Rectangle {
                 visible: mh.booking.merchant.isin !== "" || mh.booking.merchant.asset_class !== ""
                 spacing: 14
                 Repeater {
-                    model: [[qsTr("Anlage"), mh.booking.merchant.asset_class], [qsTr("ISIN"), mh.booking.merchant.isin], [qsTr("WKN"), mh.booking.merchant.wkn]].filter(x => x[1])
+                    model: [[qsTr("Anlage"), mh.booking.merchant.asset_class, true], [qsTr("ISIN"), mh.booking.merchant.isin, false], [qsTr("WKN"), mh.booking.merchant.wkn, false]].filter(x => x[1])
                     ColumnLayout { required property var modelData; spacing: 1
                         Text { text: modelData[0]; font.pixelSize: Theme.caption2; color: Theme.secondary }
-                        TextEdit { text: modelData[1]; readOnly: true; selectByMouse: true; font.family: "monospace"; font.pixelSize: Theme.caption; color: Theme.text } }
+                        TextEdit { text: modelData[1]; readOnly: true; selectByMouse: true; font.family: "monospace"; font.pixelSize: Theme.caption; color: Theme.text
+                                   Sensitive { labels: modelData[2] } } }
                 }
             }
         }

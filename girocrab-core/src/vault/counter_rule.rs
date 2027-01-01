@@ -18,8 +18,8 @@ use rusqlite::Connection;
 use super::{LIVE_BOOKINGS_SQL, Vault};
 use crate::error::CoreResult;
 use crate::iban::normalize_iban;
-use crate::merchants::{FlowKind, MerchantRules, classify_by_kind};
-use crate::models::{AccountKind, CategoryRole, MatchKind};
+use crate::merchants::reads_as_investment;
+use crate::models::{CategoryRole, MatchKind};
 use crate::rules::{CompiledRule, RuleRow, RuleSet};
 
 /// The bookings a rule run may categorise.
@@ -175,18 +175,7 @@ impl Leg {
     /// settlement account): stays one, whatever its IBAN says.
     fn is_investment(&self) -> bool {
         let r = &self.row;
-        let kind = MerchantRules::builtin()
-            .bundled(&r.counterparty, &r.purpose)
-            .kind;
-        classify_by_kind(
-            r.amount_cents,
-            &r.counterparty,
-            &r.purpose,
-            &r.booking_text,
-            kind,
-            None,
-            AccountKind::Checking,
-        ) == FlowKind::Investment
+        reads_as_investment(r.amount_cents, &r.counterparty, &r.purpose, &r.booking_text)
     }
 }
 

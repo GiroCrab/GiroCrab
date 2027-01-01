@@ -263,7 +263,7 @@ struct ConnectionEditSheet: View {
         case .bunq: return ["bunq.environment"]
         case .bitcoinCore: return ["bitcoin_core.datadir", "bitcoin_core.rpc_url"]
         case .enableBanking: return ["enablebanking.application_id", "enablebanking.private_key_pem", "enablebanking.redirect_url"]
-        case .scalableCapital, .trading212, .amazonOrders, .fnz, .ibkr, .dab, .quirion, .sharinbox, .axaShareplan, .unionInvestment, .airPlus, .berghausCie, .raisin, .easybank, .alteLeipziger, .volkswagenBank, .uberspace, .schwaebischHall, .equatePlus, .ffb, .fordMoney, .opelDirektbank, .hanseaticBank, .bhw, .finpension, .monefit, .goAndGrow, .ayvensBank, .bwBankCard, .lbsSued, .bitpanda: return []
+        case .scalableCapital, .trading212, .amazonOrders, .fnz, .ibkr, .dab, .quirion, .sharinbox, .axaShareplan, .unionInvestment, .airPlus, .commerzbankCards, .berghausCie, .raisin, .easybank, .alteLeipziger, .volkswagenBank, .uberspace, .schwaebischHall, .equatePlus, .ffb, .fordMoney, .opelDirektbank, .hanseaticBank, .bhw, .finpension, .monefit, .goAndGrow, .ayvensBank, .bwBankCard, .lbsSued, .bitpanda: return []
         }
     }
 
@@ -330,6 +330,7 @@ struct ConnectionEditSheet: View {
     @State private var confirmSwitch = false
     /// comdirect via FinTS: Postbox through the bank's API as well (#838).
     @State private var postbox = false
+    @State private var c24All = false
     /// comdirect logins can switch between FinTS and comdirect's own API.
     /// Consorsbank via FinTS: documents from the Online-Archiv as well (#1024).
     private var isConsorsbankFinTS: Bool {
@@ -339,6 +340,8 @@ struct ConnectionEditSheet: View {
     private var isIngFinTS: Bool {
         connection.connector == .finTsGeneric && connection.bankCode == "50010517"
     }
+    /// C24 through Enable Banking: statements from the web banking.
+    private var isC24: Bool { model.connectionKey(connection) == "enablebanking:DE:C24" }
     private var isComdirect: Bool {
         connection.connector == .comdirect
             || (connection.connector == .finTsGeneric && ["20041111", "20041133", "20041144", "20041155"].contains(connection.bankCode))
@@ -349,8 +352,8 @@ struct ConnectionEditSheet: View {
     /// Logins whose stored secret is a password, not a PIN.
     private var usesPassword: Bool { [.easybank, .alteLeipziger, .uberspace, .fordMoney, .opelDirektbank, .hanseaticBank, .kontist, .monefit, .finpension, .goAndGrow, .ayvensBank].contains(connection.connector) }
     private var isTR: Bool { connection.connector == .tradeRepublic }
-    /// Amex, Amazon Visa, Schwäbisch Hall and AirPlus: portal credentials are kept as vault
-    /// secrets and filled into the login form of the portal window.
+    /// Amex, Amazon Visa, Schwäbisch Hall, AirPlus and Commerzbank cards: portal credentials are
+    /// kept as vault secrets and filled into the login form of the portal window.
     private var savesPortalLogin: Bool { AppModel.supportsStoredPortalLogin(connection.connector) }
     @State private var storePortalLogin = false
     @State private var portalUser = ""
@@ -538,7 +541,7 @@ struct ConnectionEditSheet: View {
                 // Browser-only portals keep their session cookies in the app's web
                 // store: offer to remove them like for the card portals above. For
                 // Edenred this revokes the remembered sign-in (SSO on edenred.io too).
-                if [.schwaebischHall, .edenred, .airPlus].contains(connection.connector) {
+                if [.schwaebischHall, .edenred, .airPlus, .commerzbankCards].contains(connection.connector) {
                     Section {
                         Button {
                             guard save() else { return }
@@ -642,6 +645,50 @@ struct ConnectionEditSheet: View {
                             .leadingFooter()
                     }
                 }
+                if isC24 {
+                    Section {
+                        Toggle("Kontoauszüge abrufen", isOn: Binding(
+                            get: { postbox },
+                            set: { on in
+                                model.setComdirectPostbox(connection.id, on)
+                                postbox = model.comdirectPostboxEnabled(connection.id)
+                            }))
+                            .disabled(documentsBlocked)
+                        if documentsBlocked {
+                            Label("Wird nicht abgerufen, solange „Dokumente abrufen“ oben ausgeschaltet ist.", systemImage: "info.circle")
+                                .appFont(.caption).foregroundStyle(Theme.secondary)
+                        }
+                        if postbox {
+                            Toggle("Auch andere C24-Konten abrufen", isOn: Binding(
+                                get: { c24All },
+                                set: { on in
+                                    model.setC24AllAccounts(connection.id, on)
+                                    c24All = model.c24AllAccounts(connection.id)
+                                }))
+                                .disabled(documentsBlocked)
+                            Button {
+                                guard save() else { return }
+                                // a changed account selection first, as for the normal fetch
+                                let id = connection.id
+                                let draft = selection
+                                // the sheet stays open until it is saved: a failed save keeps the edits
+                                Task { @MainActor in
+                                    if await draft.saveIfChanged(model: model, connectionId: id) {
+                                        dismiss()
+                                        model.fetchComdirectPostbox(model.connections.first { $0.id == id } ?? connection)
+                                    } else if let message = draft.error {
+                                        model.showError(String(localized: "Kontenauswahl nicht gespeichert"), message)
+                                    }
+                                }
+                            } label: { Label("Jetzt abrufen", systemImage: "tray.and.arrow.down") }
+                                .disabled(model.syncingConnectionID != nil || documentsBlocked || selection.saving)
+                        }
+                    } footer: {
+                        Text("Kontoauszüge aus dem C24 Web-Banking für die hier aktiven Konten und ihre Pockets, höchstens einmal pro Woche beim Abruf. Sie scannen dafür einen QR-Code mit der C24-App und geben Ihre Web-PIN ein. Die PIN wird nicht gespeichert. Die Schnittstelle ist inoffiziell.")
+                            .appFont(.caption).foregroundStyle(Theme.secondary)
+                            .leadingFooter()
+                    }
+                }
                 if isIngFinTS {
                     Section {
                         Toggle("Post-Box abrufen", isOn: Binding(
@@ -714,20 +761,23 @@ struct ConnectionEditSheet: View {
                             .leadingFooter()
                     }
                 }
-                Section {
-                    Picker("Beim nächsten Abruf", selection: $fullHistory) {
-                        Text("Ab dem neuesten Umsatz").tag("")
-                        ForEach(HistoryRange.pickerOptions, id: \.setting) { Text($0.title).tag($0.setting) }
-                        if !fullHistory.isEmpty, !HistoryRange.pickerOptions.contains(where: { $0.setting == fullHistory }) {
-                            Text("\(Int(fullHistory) ?? 90) Tage").tag(fullHistory)
+                // the portal window always asks for the longest range the bank answers
+                if connection.connector != .commerzbankCards {
+                    Section {
+                        Picker("Beim nächsten Abruf", selection: $fullHistory) {
+                            Text("Ab dem neuesten Umsatz").tag("")
+                            ForEach(HistoryRange.pickerOptions, id: \.setting) { Text($0.title).tag($0.setting) }
+                            if !fullHistory.isEmpty, !HistoryRange.pickerOptions.contains(where: { $0.setting == fullHistory }) {
+                                Text("\(Int(fullHistory) ?? 90) Tage").tag(fullHistory)
+                            }
                         }
+                    } header: {
+                        Text("Umsätze").appSectionHeader()
+                    } footer: {
+                        Text("Ein Zeitraum holt beim nächsten Abruf alle Umsätze daraus, auch für Konten, die schon Umsätze haben. Vorhandene Umsätze werden nicht doppelt angelegt. Für mehr als 90 Tage verlangen viele Banken eine TAN.")
+                            .appFont(.caption).foregroundStyle(Theme.secondary)
+                            .leadingFooter()
                     }
-                } header: {
-                    Text("Umsätze").appSectionHeader()
-                } footer: {
-                    Text("Ein Zeitraum holt beim nächsten Abruf alle Umsätze daraus, auch für Konten, die schon Umsätze haben. Vorhandene Umsätze werden nicht doppelt angelegt. Für mehr als 90 Tage verlangen viele Banken eine TAN.")
-                        .appFont(.caption).foregroundStyle(Theme.secondary)
-                        .leadingFooter()
                 }
                 Section {
                     // saved by the sheet's own Speichern, so there is a single place to confirm
@@ -1072,7 +1122,8 @@ struct ConnectionEditSheet: View {
         login = connection.loginName
         status = model.connectionStatus(connection.id)
         storePin = status?.hasPin ?? false
-        if isComdirect || isConsorsbankFinTS || isIngFinTS, connection.connector == .finTsGeneric { postbox = model.comdirectPostboxEnabled(connection.id) }
+        if isC24 || ((isComdirect || isConsorsbankFinTS || isIngFinTS) && connection.connector == .finTsGeneric) { postbox = model.comdirectPostboxEnabled(connection.id) }
+        if isC24 { c24All = model.c24AllAccounts(connection.id) }
         documentsSupported = model.documentsFetchSupported(connection.id)
         documentsFetch = model.documentsFetchEnabled(connection.id)
         initialDocumentsFetch = documentsFetch

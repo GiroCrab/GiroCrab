@@ -44,7 +44,9 @@ struct CommandPaletteView: View {
         return [item(window, String(localized: "Ansicht"), model.tabForOpenPage)]
             + [item(String(localized: "Seitenleiste anpassen"), "\(window) › \(ViewTab.sidebar.title)", .sidebar),
                item(String(localized: "Auswertungen in der Übersicht anzeigen"), "\(window) › \(ViewTab.list.title)", .list)]
-            + ViewOption.all.map { item($0.name, "\(window) › \($0.tab.title)", $0.tab) }
+            + ViewOption.all.compactMap { option in
+                option.name.map { item($0, "\(window) › \(option.tab.title)", option.tab) }
+            }
     }
 
     /// The bookings without a category, under the name the user gave them; the sidebar can hide their row.
@@ -71,7 +73,7 @@ struct CommandPaletteView: View {
                 out.append(Item(title: s.title, subtitle: String(localized: "Ansicht"), symbol: "rectangle.split.3x1") { model.selectScope(s) })
             }
         }
-        if model.canTransfer {
+        if model.canOpenNewTransfer {
             out.append(Item(title: String(localized: "Überweisung senden"), subtitle: "\(action) · ⌘N", symbol: "paperplane") { model.openTransfer() })
         }
         if !model.bankingBlocksAll {
@@ -85,6 +87,9 @@ struct CommandPaletteView: View {
                 guard model.vaultRevision == vaultRevision else { return }
                 model.requestSelectedAccountSync(expectedAccountID: accountID)
             })
+        } else if model.canSyncPickedAccounts {
+            out.append(Item(title: String(localized: "Ausgewählte Konten abrufen"), subtitle: "\(action) · ⇧⌘R",
+                            symbol: "arrow.clockwise", runsAfterDismiss: true) { model.requestPickedAccountsSync() })
         }
         #endif
         out.append(Item(title: String(localized: "Regeln bearbeiten"), subtitle: action, symbol: "wand.and.stars") { model.openRuleEditor() })

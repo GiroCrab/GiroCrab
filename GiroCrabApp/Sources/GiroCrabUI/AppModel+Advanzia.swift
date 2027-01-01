@@ -8,12 +8,14 @@ extension AppModel {
         return card.id == accountID && card.kind == .creditCard && !card.isArchived && !card.accessRevoked
     }
 
-    func startAdvanzia(_ connection: BankConnection, password: String? = nil, statementAccount: Int64? = nil,
+    func startAdvanzia(_ connection: BankConnection, by origin: FetchOrigin, password: String? = nil, statementAccount: Int64? = nil,
                        months: UInt8 = 0, refreshAccountID: Int64? = nil) {
         guard !isDemo, !Self.isMagicDemoLogin(connection.loginName), let pin = pinVault() else {
-            if Self.isMagicDemoLogin(connection.loginName) { requestSync(connection) }
+            if Self.isMagicDemoLogin(connection.loginName) { requestSync(connection, by: origin) }
             return
         }
+        if refusesFetch(connection) { return }
+        if origin == .user { dropStoppedFetch() }
         if let running = advanziaWorkflow {
             if running.connection.id == connection.id && password == nil {
                 running.showPrompt = true
@@ -27,11 +29,17 @@ extension AppModel {
         if !showAddBank { flow.start() }
     }
 
+    /// False during an order, and says so.
+    func canRunAdvanzia(_ connection: BankConnection) -> Bool { !refusesFetch(connection) }
+    /// Why no Advanzia fetch can go on right now.
+    var advanziaRefusal: String? { orderUsesBankDialog ? Self.skippedByOrder : nil }
+
     /// Imports affect counters, the selected ledger and the dashboard. Keep the
     /// bulk queries off the main actor and bind every refresh to the imported vault.
     func advanziaDidImport(pin: VaultPin) async {
         await pin.checkpoint()
         guard isCurrent(pin), !Task.isCancelled else { return }
+        let groupsVersion = accountGroupsVersion
         do {
             let metadata = try await pin.run { v in
                 let connections = try v.listBankConnections()
@@ -40,10 +48,16 @@ extension AppModel {
             }
             guard isCurrent(pin), !Task.isCancelled else { return }
             endSelectionLoad()
+            let edited = categoryRefreshTask != nil
             categoryRefreshTask?.cancel()
-            applyAccountGroups(metadata.0, metadata.1)
-            connections = metadata.2
-            connectionKeys = Dictionary(uniqueKeysWithValues: metadata.3)
+            categoryRefreshTask = nil // a cancelled one does not clear itself
+            if !edited, accountGroupsVersion == groupsVersion {
+                applyAccountGroups(metadata.0, metadata.1)
+                connections = metadata.2
+                connectionKeys = Dictionary(uniqueKeysWithValues: metadata.3)
+            } else {
+                reloadAccounts() // a booking changed meanwhile: the balances read above may be older
+            }
             tags = metadata.4
             refreshSelectedBookingHistory()
             refreshSidebarCounts()
@@ -57,15 +71,36 @@ extension AppModel {
 }
 
 extension AppModel {
+    /// After a password was written under `profile`: false when its login was deleted
+    /// meanwhile (another device). The password goes again then with the clean-up of deleted
+    /// logins, which has it on its list: now or, if that fails, the next time. Throws when the
+    /// vault cannot tell: the password stays then, and the caller reports the failed save.
+    func keepsAdvanziaPassword(
+        profile: String, pin: VaultPin, keychain: AdvanziaKeychainClient,
+        removeStore: @escaping @MainActor (UUID) async -> Bool = { await removePortalDataStore($0) }
+    ) async throws -> Bool {
+        // Tasks of their own: closing the form cancels the save, not the check and the clean-up.
+        let orphaned = try await Task { try await pin.run { try $0.advanziaPasswordWritten(profileId: profile) } }.value
+        guard orphaned else { return true }
+        let tools = PortalCleanupTools(keychain: keychain, removeStore: removeStore)
+        await Task { await removeDeletedPortalStores(using: tools) }.value
+        return false
+    }
+
     func advanziaSettingsDidSave(pin: VaultPin) async {
         await pin.checkpoint()
+        let groupsVersion = accountGroupsVersion
         do {
             let metadata = try await pin.run { v in
                 (try v.listAccountGroups(), try v.listUserGroups(), try v.listBankConnections())
             }
             guard isCurrent(pin), !Task.isCancelled else { return }
-            applyAccountGroups(metadata.0, metadata.1)
-            connections = metadata.2
+            if accountGroupsVersion == groupsVersion {
+                applyAccountGroups(metadata.0, metadata.1)
+                connections = metadata.2
+            } else {
+                reloadAccounts() // as in `advanziaDidImport`
+            }
         } catch {
             guard isCurrent(pin) else { return }
             errorMessage = String(localized: "Daten gespeichert. Die Anzeige konnte nicht aktualisiert werden; bitte den Tresor erneut öffnen.")

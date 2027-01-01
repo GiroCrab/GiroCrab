@@ -164,7 +164,7 @@ impl BunqConnector {
             last_request: None,
             draft: None,
             order_submitted: false,
-            result: TransferResult::default(),
+            result: TransferResult::unconfirmed(),
             account_created: BTreeMap::new(),
             balance_unknown: BTreeMap::new(),
         }
@@ -876,7 +876,7 @@ impl BankConnector for BunqConnector {
             "number_of_required_accepts": 1,
         });
         let path = self.draft_path(account_id, None);
-        self.result = TransferResult::default();
+        self.result = TransferResult::unconfirmed();
         // From here on a dropped connection may have left a draft at bunq.
         self.order_submitted = true;
         let v = match self

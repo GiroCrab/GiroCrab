@@ -657,7 +657,7 @@ fn a_securities_row_naming_an_unknown_account_gets_no_account() {
     // even a readable PDF naming the candidate depot may not overrule the row
     d.bytes = crate::documents::simple_pdf(&["Depot 9876543210".to_string()]);
     assert!(source.assign(&d, &accounts).is_none());
-    // when all named accounts are candidates, the only-depot rule still applies
+    // when all named accounts are candidates, the named depot gets it
     let known = r#"<tr class="ibbr-table-row"><td>Abrechnung</td><td>Wertpapierabrechnung Depot 9876543211 Verrechnungskonto 1234567890</td><td>04.12.2026</td><td><a href="./postbox?x=dl2">Download</a></td></tr>"#;
     let depot2 = account(AccountKind::Brokerage, "9876543211", "");
     let with_both = [&giro, &depot, &depot2];
@@ -722,7 +722,7 @@ fn a_reference_number_beside_a_known_depot_does_not_hide_the_depot() {
 }
 
 #[test]
-fn the_pdf_decides_before_the_only_depot_rule() {
+fn a_securities_document_goes_to_the_depot_only_with_its_number() {
     let giro = account(
         AccountKind::Checking,
         "1234567890",
@@ -745,8 +745,14 @@ fn the_pdf_decides_before_the_only_depot_rule() {
     assert_eq!(assigned("Depot 1111111111 Konto 1234567890"), None);
     assert_eq!(assigned("Direkt-Depot Nr.: 1111111111"), None);
     assert_eq!(assigned("Depotkontonummer 1111111111"), None);
-    // other long numbers do not speak against the only depot
-    assert_eq!(assigned("Ordernummer 555566667777"), own);
-    assert_eq!(assigned("Depot Ordernummer 555566667777"), own);
-    assert_eq!(assigned("Verrechnungskonto 1234567890"), own);
+    // no depot number: no account, neither the only depot nor the clearing account (#4112)
+    assert_eq!(assigned("Ordernummer 555566667777"), None);
+    assert_eq!(assigned("Depot Ordernummer 555566667777"), None);
+    assert_eq!(assigned("Verrechnungskonto 1234567890"), None);
+}
+
+#[test]
+fn a_split_foreign_depot_number_counts_as_an_unknown_account() {
+    assert!(names_unknown_account("Depot 11111 11111", &[]));
+    assert!(!names_unknown_account("Auftrag 11111 11111", &[]));
 }

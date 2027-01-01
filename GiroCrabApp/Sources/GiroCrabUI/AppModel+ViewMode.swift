@@ -2,6 +2,14 @@
 import SwiftUI
 
 extension AppModel {
+    /// A new installation starts in „Einfach“. Demo starts by launch option do not, so that pictures are reproducible.
+    func startSimpleIfNew() {
+        let stored = Bundle.main.bundleIdentifier.flatMap(AppDefaults.store.persistentDomain(forName:))
+        let isNew = !VaultKeyManager.isThrowAwayRun && !options.demoSeed && !Self.runningUnitTests
+            && ViewSets.isNewInstallation(stored: stored, hasVault: Self.vaultMayHoldRealData)
+        if isNew || options.demoNewUser { ViewSets().startSimple() }
+    }
+
     /// At launch, before anything reads the values, and after „App zurücksetzen“.
     func prepareViewSets() {
         ViewSets().finishInterruptedSwitch()
@@ -35,6 +43,11 @@ extension AppModel {
         }
     }
 
+    /// „Einfach“: a compact list does not unfold the selected booking beside the inspector, which shows the same.
+    func inspectorReplacesRowDetails(shown: Bool) -> Bool {
+        viewMode.template == .simple && shown && showsBookingInspector
+    }
+
     /// The values of the active view that live in memory; the others are read through `@AppStorage`.
     /// Assigned only when they differ: each assignment writes, and a default must not become a stored choice.
     private func reloadViewSet() {
@@ -42,6 +55,10 @@ extension AppModel {
         if active != viewMode { viewMode = active }
         let hidden = SidebarPart.loadHidden(), accounts = AccountSidebarMode.loadChoice()
         if hidden != hiddenSidebarParts { hiddenSidebarParts = hidden }
+        let collapsed = AppDefaults.store.bool(forKey: SidebarPart.categoriesCollapsedKey)
+        if collapsed != categoriesCollapsed { categoriesCollapsed = collapsed }
+        let tagsFolded = Self.loadTagsCollapsed()
+        if tagsFolded != tagsCollapsed { tagsCollapsed = tagsFolded }
         if accounts != accountViewChoice { accountViewChoice = accounts }
         ToolbarLayoutStore.shared.reload()
         BookingHeaderLayoutStore.shared.reload()

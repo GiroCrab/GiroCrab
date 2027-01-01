@@ -4,12 +4,12 @@ import GiroCrabCore
 
 @MainActor
 final class SyncLogMessageTests: XCTestCase {
-    private func summary(imported: UInt32 = 0, documents: UInt32 = 0, securities: UInt32 = 0, holdings: UInt32 = 0, incomplete: Bool = false,
+    private func summary(imported: UInt32 = 0, documents: UInt32 = 0, duplicates: UInt32 = 0, securities: UInt32 = 0, holdings: UInt32 = 0, incomplete: Bool = false,
                          remaining: UInt32 = 0, total: UInt32 = 0, documentsOff: Bool = false,
                          warnings: [String] = [], hints: [String] = []) -> SyncSummary {
         SyncSummary(accountsUpdated: 1, transactionsImported: imported, transactionsCategorized: 0,
                     transactionsSkippedArchived: 0, newAccounts: [], revokedAccounts: [], postboxDocuments: nil, warnings: warnings, hints: hints,
-                    documentsImported: documents, securityTransactions: securities, holdings: holdings,
+                    documentsImported: documents, documentsDuplicate: duplicates, securityTransactions: securities, holdings: holdings,
                     historyIncomplete: incomplete, historyRemaining: remaining, historyTotal: total, documentsOff: documentsOff)
     }
 
@@ -25,6 +25,17 @@ final class SyncLogMessageTests: XCTestCase {
         let text = AppModel.syncLogMessage(summary(imported: 3, documents: 2, securities: 414, holdings: 32))
         XCTAssertEqual(text, "3 neue Buchungen · 2 neue Dokumente · 414 Wertpapiergeschäfte · 32 Positionen")
         XCTAssertEqual(AppModel.syncLogMessage(summary(holdings: 32)), "Keine neuen Buchungen · 32 Positionen")
+    }
+
+    func testDuplicatesAreCountedAfterTheNewDocuments() {
+        XCTAssertEqual(AppModel.syncLogMessage(summary(documents: 1, duplicates: 2)),
+                       "Keine neuen Buchungen · 1 neue Dokumente · 2 Dubletten übersprungen")
+    }
+
+    func testOtherBanksNameTheDuplicatesBeforeTheWarnings() {
+        XCTAssertEqual(AppModel.syncLogNotes(summary(duplicates: 2, warnings: ["W"], hints: ["H"])),
+                       "2 Dubletten übersprungen / W / H")
+        XCTAssertEqual(AppModel.syncLogNotes(summary(warnings: ["W"])), "W")
     }
 
     func testAnIncompleteHistoryIsSaidInTheLogAndTheNotice() {

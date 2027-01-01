@@ -26,7 +26,18 @@ pub(crate) fn now_ms() -> i64 {
 /// is only a millisecond later than that. With the plain time it would count as the older one,
 /// and the next merge would bring back the value it replaced.
 pub(crate) fn next_version_stamp(replaced: i64) -> i64 {
+    // stamp: the one place that works it out
     now_ms().max(replaced.saturating_add(1))
+}
+
+/// The bank's day in `transactions.date_ms` (#4051), which else holds the stamp of a date edit: a
+/// day is midnight UTC to the millisecond, the moment of an edit is not.
+pub(crate) const BANK_DAY_SQL: &str = "CASE WHEN t.date_ms > 0 AND t.date_ms % 86400000 = 0
+                     THEN date(t.date_ms / 1000, 'unixepoch') END";
+
+/// `date_ms` if it holds the bank's day, as in [`BANK_DAY_SQL`].
+pub(crate) fn bank_day_ms(date_ms: i64) -> Option<i64> {
+    (date_ms > 0 && date_ms % 86_400_000 == 0).then_some(date_ms)
 }
 
 /// [`next_version_stamp`] for SQL: `SET note = ?1, note_ms = next_version_stamp(note_ms)`.

@@ -178,13 +178,14 @@ extension AppModel {
             try vault.updateManualLoan(accountId: accountId, setup: setup)
             id = accountId
             if let old, let um = windowUndoManager {
-                um.registerUndo(withTarget: self) { m in _ = try? m.saveLoan(old, accountId: accountId) }
+                um.registerUndo(withTarget: self) { m in m.undoLoanChange(accountId, before: old, after: setup) }
                 um.setActionName(String(localized: "Darlehen ändern"))
             }
         } else {
             id = try vault.createManualLoan(setup: setup)
-            if let um = windowUndoManager {
-                um.registerUndo(withTarget: self) { m in m.removeCreatedLoan(id, setup: setup) }
+            // with the bookings its expression linked just now: they are no later change
+            if let um = windowUndoManager, let state = try? vault.loanState(accountId: id) {
+                um.registerUndo(withTarget: self) { m in m.removeCreatedLoan(id, setup: setup, state: state) }
                 um.setActionName(String(localized: "Darlehen anlegen"))
             }
         }
@@ -192,12 +193,38 @@ extension AppModel {
         return id
     }
 
-    /// Undo of "Neues Darlehen": removes the loan again (redo creates it anew).
-    private func removeCreatedLoan(_ id: Int64, setup: LoanSetup) {
+    /// Undo and redo of "Darlehen ändern": takes back only what that change set, and nothing if one of
+    /// these values was changed since, here or by a sync (#4049).
+    private func undoLoanChange(_ id: Int64, before: LoanSetup, after: LoanSetup) {
         guard let vault else { return }
         do {
-            try vault.setAccountArchived(accountId: id, archived: true)
-            try vault.deleteAccount(accountId: id)
+            if try vault.undoLoanChange(accountId: id, before: before, after: after) {
+                if let um = windowUndoManager {
+                    um.registerUndo(withTarget: self) { m in m.undoLoanChange(id, before: after, after: before) }
+                    um.setActionName(String(localized: "Darlehen ändern"))
+                }
+            } else {
+                showError(String(localized: "Änderung nicht übernommen"),
+                          String(localized: "Das Darlehen wurde seitdem noch einmal geändert, hier oder auf einem anderen Gerät. Damit nichts verloren geht, bleibt es, wie es ist."))
+            }
+        } catch {
+            errorMessage = describe(error)
+            return
+        }
+        reloadAccounts(); reloadLoansNow(); reloadBookings(); reloadHistory()
+    }
+
+    /// Undo of "Neues Darlehen": removes the loan again (redo creates it anew), unless it was
+    /// changed since, here or by a sync (#4049). `state`: the loan right after creating it.
+    private func removeCreatedLoan(_ id: Int64, setup: LoanSetup, state: String) {
+        guard let vault else { return }
+        do {
+            guard try vault.deleteUnchangedLoan(accountId: id, state: state) else {
+                reloadAccounts(); reloadLoansNow(); reloadBookings(); reloadHistory()
+                showError(String(localized: "Darlehen nicht gelöscht"),
+                          String(localized: "Das Darlehen oder seine Buchungen haben sich seit dem Anlegen geändert, hier oder auf einem anderen Gerät. Wenn Sie es nicht mehr brauchen, archivieren Sie das Konto und löschen Sie es danach."))
+                return
+            }
         } catch {
             errorMessage = describe(error)
             return
@@ -663,7 +690,7 @@ struct LoanAssignMenu: View {
         let loans = model.assignableLoans
         if isAvailable, let b = booking {
             let current = model.loanLink(for: b)?.loanAccountId
-            Menu("Darlehen zuordnen") {
+            SensitiveMenu {
                 if !loans.isEmpty || current != nil {
                     Picker("Darlehen", selection: Binding(
                         get: { current },
@@ -671,7 +698,7 @@ struct LoanAssignMenu: View {
                     )) {
                         Text("Keinem Darlehen").tag(Int64?.none)
                         ForEach(loans, id: \.accountId) { l in
-                            Text(l.setup.name).sensitive().tag(Int64?.some(l.accountId))
+                            Text(l.setup.name).tag(Int64?.some(l.accountId))
                         }
                     }
                     .pickerStyle(.inline)
@@ -683,6 +710,8 @@ struct LoanAssignMenu: View {
                     Divider()
                 }
                 Button("Neues Darlehen aus dieser Buchung …") { model.openLoanEditor(from: b) }
+            } label: {
+                Text("Darlehen zuordnen")
             }
         }
     }
@@ -697,7 +726,7 @@ struct SplitPartLoanMenu: View {
     var body: some View {
         let loans = model.assignableLoans
         if model.partLoanAssignable(part, of: booking) {
-            Menu("Darlehen zuordnen") {
+            SensitiveMenu {
                 if !loans.isEmpty || part.loanAccountId != nil {
                     Picker("Darlehen", selection: Binding(
                         get: { part.loanAccountId },
@@ -705,7 +734,7 @@ struct SplitPartLoanMenu: View {
                     )) {
                         Text("Keinem Darlehen").tag(Int64?.none)
                         ForEach(loans, id: \.accountId) { l in
-                            Text(l.setup.name).sensitive().tag(Int64?.some(l.accountId))
+                            Text(l.setup.name).tag(Int64?.some(l.accountId))
                         }
                     }
                     .pickerStyle(.inline)
@@ -716,6 +745,8 @@ struct SplitPartLoanMenu: View {
                     Divider()
                 }
                 Button("Neues Darlehen …") { model.openLoanEditor(.create) }
+            } label: {
+                Text("Darlehen zuordnen")
             }
         }
     }

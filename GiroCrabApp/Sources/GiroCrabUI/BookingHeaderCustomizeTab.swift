@@ -13,15 +13,20 @@ struct BookingHeaderCustomizeTab: View {
                 Section("Kontoinformationen") {
                     ViewOptionToggle("Bankname", ViewLayout.headerBankNameKey)
                     ViewOptionToggle("IBAN / Kontonummer", ViewLayout.headerAccountIdentifierKey)
+                        .help("Bei Depots die Depotnummer.")
                     ViewOptionToggle("Kontoinhaber", ViewLayout.headerAccountHolderKey)
                         .help("Zeigt den in den Kontoeinstellungen hinterlegten Namen.")
                     ViewOptionToggle("Abrufzeit", ViewLayout.lastFetchKey)
+                        .help("Zeigt, wann Konten, Depots und Gruppen zuletzt abgerufen wurden.")
                     ViewOptionToggle("Kontonotiz", ViewLayout.headerAccountNoteKey)
                     ViewOptionToggle("Verfügbarer Kartenbetrag", ViewLayout.headerCardAvailabilityKey)
-                    Picker("Position des Kartenbetrags", selection: $cardPlacement) {
+                    Picker(selection: $cardPlacement) {
                         ForEach(CardAvailabilityPlacement.allCases, id: \.self) { position in
                             Text(position.title).tag(position)
                         }
+                    } label: {
+                        // next to short values the picker would break its label and cut it off
+                        Text("Position des Kartenbetrags").fixedSize()
                     }
                     .fixedSize()
                     .disabled(!showCardAvailability)

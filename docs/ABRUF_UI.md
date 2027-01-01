@@ -6,7 +6,8 @@ einzelnen Fenstern und der Angabe „Bankzugang 2 von 5“.
 
 ## Wann es erscheint
 
-„Alle abrufen“ und „Konten abrufen“ einer Gruppe öffnen das Fenster, sobald mehr als ein
+„Alle abrufen“, „Konten abrufen“ einer Gruppe und „Ausgewählte Konten abrufen“ (mehrere Konten
+mit ⌘/⇧-Klick, macOS) öffnen das Fenster, sobald mehr als ein
 Bankzugang beteiligt ist. Es bleibt für den ganzen Lauf offen. Der Abruf eines einzelnen
 Zugangs oder Kontos und die automatischen Abrufe im Hintergrund behalten ihre bisherigen
 Fenster und Hinweise.
@@ -23,10 +24,12 @@ Fenster und Hinweise.
   laufenden Zugangs. Es sind dieselben Ansichten wie beim Einzelabruf, ohne eigene Angabe
   „Bankzugang X von Y“ und ohne eigenes „Alle abbrechen“. Läuft ein Zugang ohne Eingabe,
   steht dort „<Name> wird abgerufen …“. Am Ende folgt ein Satz zum Ergebnis.
-- **Browser-Anmeldungen** (Trade Republic, FNZ, eine Bank, die eine verlangt) öffnen sich als
-  Fenster über dem Abruf-Fenster. Ihr „Abbrechen“ überspringt den Zugang. Als abgerufen zählt
-  er nur, wenn danach ein Abruf lief oder das Browser-Fenster einen Import gemeldet hat (FNZ);
-  jedes andere Schließen ergibt „Browser-Fenster ohne Abruf geschlossen“.
+- **Browser-Anmeldungen** (Trade Republic, Portale wie Amazon oder FNZ, eine Bank, die eine
+  verlangt) öffnen sich als Fenster über dem Abruf-Fenster. Ihr „Abbrechen“ überspringt den
+  Zugang. Als abgerufen zählt er nur, wenn danach ein Abruf lief oder das Browser-Fenster einen
+  Import gemeldet hat (`webLoginImportedInSyncRun`, Pflicht für jedes Portal-Fenster); jedes
+  andere Schließen ergibt „Browser-Fenster ohne Abruf geschlossen“. Was ein Import ausgelassen
+  hat, steht als Hinweis in der Zeile.
 - **Fußzeile:** Während des Laufs „Alle abbrechen“ links. Rechts steht „Überspringen“, solange
   keine Eingabe ein eigenes hat. Am Ende steht dort nur „Fertig“ (Standardtaste). Ist alles ohne Fehler, Überspringen und Hinweis abgerufen, schließt sich das Fenster nach 1,5 s von selbst.
 
@@ -37,7 +40,7 @@ Fenster und Hinweise.
 | wartet | leerer Kreis | „Wartet“ |
 | läuft | Aktivitätsanzeige | „Wird abgerufen …“, „Wartet auf Freigabe“, „TAN erforderlich“, „Anmeldung erforderlich“, „Angaben fehlen“, „Anmeldung im Browser-Fenster“ |
 | fertig | grüner Haken | „12 neue Buchungen“ und, falls vorhanden, was sonst der Hinweis nach dem Abruf sagt (neue Konten, unvollständige Historie, Postbox) |
-| übersprungen | Vorspul-Symbol | Grund: „Von Ihnen übersprungen“, „Abruf abgebrochen“, „Wegen Sicherheitssperre übersprungen“, eigener Ablauf (Advanzia), Datei-Import, Bitcoin Core über iCloud |
+| übersprungen | Vorspul-Symbol | Grund: „Von Ihnen übersprungen“, „Abruf abgebrochen“, „Wegen Sicherheitssperre übersprungen“, „Während eines Auftrags ist kein Abruf möglich …“, eigener Ablauf (Advanzia), Datei-Import, Bitcoin Core über iCloud |
 | Fehler | rotes Kreuz | Fehlermeldung (auswählbar) |
 
 ## Fehler, Abbruch, Wiederholen
@@ -66,6 +69,57 @@ Fenster und Hinweise.
   Ergebnis, laufen sie wieder und ändern die Liste nicht. „Erneut versuchen“ und Zusatzaktionen
   warten, bis ein gerade laufender automatischer Abruf fertig und sein Bankdialog beendet ist.
   „Alle abbrechen“ beendet auch ihn.
+- Automatische Abrufe holen alle fälligen Zugänge direkt nacheinander, ohne Fenster (#1997). Ein
+  Fehler oder eine verlangte Freigabe beendet nur den einen Zugang. Ein selbst gestarteter Abruf
+  kommt als Nächster dran, die übrigen fälligen Zugänge folgen dann beim nächsten Durchgang
+  (alle 15 Minuten).
+- „Abruf unterbrechen“ in einem Auftragsformular beendet den Lauf und nimmt das Fenster weg. Ist das
+  Formular zu und der Ausgang des Auftrags gelesen, kommt es wieder und holt nur die Zugänge, die noch
+  fehlen. Ein Abruf, den der Nutzer selbst startet oder abbricht, oder das Sperren des Tresors verwirft
+  diese Wiederholung. Ein Abruf, den die App von sich aus startet (nach einem neuen Dauerauftrag oder
+  Bankzugang), tut das nicht.
+
+## Ein weiterer Abruf, während schon einer läuft
+
+Es läuft immer nur ein Abruf, denn alle teilen sich ein TAN-Fenster (#4388). Das gilt für jeden
+Weg: Einstellungen, „Speichern & abrufen“, Seitenleiste, neuer Bankzugang, „Neu verbinden“.
+
+- Ein weiterer Zugang wartet, bis der laufende fertig ist. Ein Hinweis sagt es: „<Name> wird
+  abgerufen, sobald der laufende Abruf fertig ist.“ Nach seiner PIN wird erst gefragt, wenn er
+  an der Reihe ist.
+- Läuft „Alle abrufen“, kommt er ans Ende der Liste und steht dort als „Wartet“. Einen Zugang,
+  der im Lauf noch wartet oder schon abgerufen ist, holt der Lauf nur einmal. Einen
+  übersprungenen oder fehlgeschlagenen holt er am Ende noch einmal. „Alle abbrechen“ beendet
+  auch diese Wünsche.
+- „Alle abrufen“ beginnt nicht, solange ein einzelner Abruf läuft, nach seiner PIN fragt oder
+  ein weiterer wartet.
+- Außerhalb eines Laufs können mehrere warten. Sie folgen in der Reihenfolge der Klicks, auch
+  Umsätze und Kontoauszüge desselben Zugangs. Derselbe Knopf zweimal zählt einmal. Die PIN im
+  offenen Fenster gilt nur für den Abruf, der nach ihr gefragt hat.
+  „Abbrechen“ beendet nur den Abruf, dessen Fenster offen ist. Der nächste kommt, sobald
+  die Sitzung bei der Bank beendet ist, nach einem Fehler, sobald die Meldung geschlossen ist.
+  „Eigene Registrierung eintragen …“ in dieser Meldung beendet auch die wartenden Abrufe.
+- „Erneut versuchen“ holt dasselbe noch einmal: auch Kontoauszüge, Postbox oder ein einzelnes Konto.
+  Im Fenster eines beendeten Laufs beginnt der Lauf nicht neu, solange ein solcher Wunsch wartet, ein
+  einzelner Abruf nach seiner PIN fragt oder die Sitzung eines abgebrochenen noch schließt: Der Zugang
+  kommt einzeln danach, und der Hinweis von oben sagt es.
+- Ein zweiter Klick auf den Zugang, der gerade abgerufen wird, startet keinen zweiten Abruf.
+- Eine TAN, eine Statusabfrage, „TAN auslassen“ und „Abbrechen“ gehen nur an den Abruf, der
+  gefragt hat. Jede neue Frage beginnt mit einem leeren Feld.
+- Advanzia hat ein eigenes Fenster und eine eigene Anmeldung: Andere Abrufe warten nicht darauf.
+  „Anmelden & Abrufen“ in den Einstellungen eines Portals öffnet dessen Browser-Fenster ohne zu warten.
+
+### Während eines Auftrags
+
+- „Abruf unterbrechen“ hält auch die wartenden Abrufe an. Neben dem Auftrag startet keiner von ihnen. Danach
+  kommen alle in derselben Reihenfolge zurück, jeder mit dem, wofür er angefordert war. Was inzwischen
+  gelöscht wurde, entfällt.
+- Ausnahme: Startet die Nutzerin oder der Nutzer vorher selbst einen Abruf oder bricht einen ab, entfällt die
+  ganze Wiederholung, auch für die Zugänge, die nur gewartet haben.
+- Nach einem Lauf kommen zuerst dessen offene Zugänge. Was außerhalb des Laufs wartete, kommt einzeln, sobald
+  das Fenster des Laufs geschlossen ist.
+- Der Auftrag lässt sich erst freigeben, wenn die Sitzung des unterbrochenen Abrufs beendet ist, und auch die
+  eines davor abgebrochenen. Nach dem Sperren des Tresors gilt das nicht.
 
 ## Was es ersetzt
 

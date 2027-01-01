@@ -23,12 +23,13 @@ enum ViewTab: String, CaseIterable, Identifiable {
 /// defaults with the ones here. Colours, text size and logos do not belong here. Rules: docs/ANSICHTEN_UI.md.
 struct ViewOption: Identifiable {
     /// The pages an option changes something on.
-    enum Pages { case all, bookings, diagram, inspector }
+    enum Pages { case all, bookings, depotHeader, diagram, inspector, none }
 
     let key: String
     let tab: ViewTab
     let pages: Pages
-    let name: String
+    /// nil: folded at its own heading, neither a row in the window nor an entry in ⌘K.
+    let name: String?
     /// What the reset stores; nil: no value, the screen decides.
     let standard: Any?
     /// The same for „Einfach“, where it differs.
@@ -38,7 +39,7 @@ struct ViewOption: Identifiable {
 
     var id: String { key }
 
-    private init(_ key: String, _ tab: ViewTab, _ pages: Pages, _ name: String, _ standard: Any?,
+    private init(_ key: String, _ tab: ViewTab, _ pages: Pages, _ name: String?, _ standard: Any?,
                  simple: Any? = nil, inverted: Bool = false) {
         self.key = key
         self.tab = tab
@@ -49,6 +50,11 @@ struct ViewOption: Identifiable {
         isInverted = inverted
     }
 
+    /// A section „Einfach“ starts with folded; each view remembers it.
+    private static func section(_ key: String, _ tab: ViewTab, standard: Any? = nil, simple: Bool) -> ViewOption {
+        .init(key, tab, .none, nil, standard, simple: simple)
+    }
+
     static subscript(key: String) -> ViewOption {
         guard let option = all.first(where: { $0.key == key }) else { preconditionFailure("not in the directory: \(key)") }
         return option
@@ -57,6 +63,8 @@ struct ViewOption: Identifiable {
     static let all: [ViewOption] = [
         .init(SidebarPart.hiddenKey, .sidebar, .all, String(localized: "In der Seitenleiste anzeigen"), [String](),
               simple: [SidebarPart.accountTools, .payments, .documents].map(\.rawValue).sorted()),
+        section(SidebarPart.categoriesCollapsedKey, .sidebar, standard: false, simple: true),
+        section(SidebarPart.tagsCollapsedKey, .sidebar, standard: true, simple: true),
         .init(AccountSidebarMode.defaultsKey, .sidebar, .all, String(localized: "Konten anzeigen"), nil),
         .init(SidebarDensity.defaultsKey, .sidebar, .all, String(localized: "Dichte der Seitenleiste"),
               SidebarDensity.defaultValue.rawValue),
@@ -66,10 +74,10 @@ struct ViewOption: Identifiable {
 
         .init(BookingHeaderLayoutStore.defaultsKey, .header, .bookings, String(localized: "Kopfleiste anpassen"),
               try? JSONEncoder().encode(BookingHeaderLayout()), simple: try? JSONEncoder().encode(BookingHeaderLayout.simple)),
-        .init(ViewLayout.headerBankNameKey, .header, .bookings, String(localized: "Bankname"), true),
-        .init(ViewLayout.headerAccountIdentifierKey, .header, .bookings, String(localized: "IBAN / Kontonummer"), true),
-        .init(ViewLayout.headerAccountHolderKey, .header, .bookings, String(localized: "Kontoinhaber"), true, simple: false),
-        .init(ViewLayout.lastFetchKey, .header, .bookings, String(localized: "Letzten Abruf anzeigen"), false),
+        .init(ViewLayout.headerBankNameKey, .header, .depotHeader, String(localized: "Bankname"), true),
+        .init(ViewLayout.headerAccountIdentifierKey, .header, .depotHeader, String(localized: "IBAN / Kontonummer"), true),
+        .init(ViewLayout.headerAccountHolderKey, .header, .depotHeader, String(localized: "Kontoinhaber"), true, simple: false),
+        .init(ViewLayout.lastFetchKey, .header, .depotHeader, String(localized: "Abrufzeit anzeigen"), true),
         .init(ViewLayout.headerAccountNoteKey, .header, .bookings, String(localized: "Kontonotiz"), true),
         .init(ViewLayout.headerCardAvailabilityKey, .header, .bookings, String(localized: "Verfügbarer Kartenbetrag"), true),
         .init(ViewLayout.headerCardAvailabilityPlacementKey, .header, .bookings, String(localized: "Position des Kartenbetrags"),
@@ -82,11 +90,19 @@ struct ViewOption: Identifiable {
               simple: BookingDensity.compact.rawValue),
         .init(ViewLayout.roomyRowsKey, .list, .bookings, String(localized: "Mehr Abstand zwischen den Zeilen"), false, simple: true),
         .init(ViewLayout.categoryChipsKey, .list, .bookings, String(localized: "Kategorie in Buchungen anzeigen"), true),
+        .init(ViewLayout.detailOnSelectionKey, .list, .bookings, String(localized: "Detailansicht bei Buchungsauswahl"), false),
         .init(ViewLayout.runningBalanceKey, .list, .bookings, String(localized: "Saldo anzeigen"), false),
+        // these store „expanded“; without a value „Zusammensetzung“ is open
+        section(ViewLayout.depotCompositionKey, .list, simple: false),
+        section(ViewLayout.tangibleCompositionKey, .list, simple: false),
+        section(ViewLayout.wealthSecuritiesCompositionKey, .list, simple: false),
+        section(ViewLayout.wealthTangiblesCompositionKey, .list, simple: false),
+        section(ViewLayout.wealthCompositionKey(.all), .list, simple: false),
+        section(ViewLayout.wealthCompositionKey(.cash), .list, simple: false),
 
         .init(ViewLayout.inspectorKey, .inspector, .inspector, String(localized: "Infospalte anzeigen"), true),
-        // as a new installation starts; `InspectorDetail.migrate` stores „Erweitert“ for whoever has data already
-        .init(InspectorDetail.defaultsKey, .inspector, .bookings, String(localized: "Ausführliche Infospalte"), InspectorDetail.simple.rawValue),
+        .init(InspectorDetail.defaultsKey, .inspector, .bookings, String(localized: "Ausführliche Infospalte"),
+              InspectorDetail.advanced.rawValue, simple: InspectorDetail.simple.rawValue),
         .init(InspectorLayout.defaultsKey, .inspector, .bookings, String(localized: "Abschnitte der Infospalte ordnen"), ""),
     ]
 
@@ -113,9 +129,16 @@ extension AppModel {
         switch pages {
         case .all: true
         case .bookings: mainColumn == .bookings && presentation == .bookings
+        case .depotHeader: shows(.bookings) || showsDepot
         case .diagram: hasDiagram
         case .inspector: showsBookingInspector
+        case .none: false
         }
+    }
+
+    /// A depot's band shows the same details as an account's, although it is no booking list.
+    private var showsDepot: Bool {
+        if mainColumn == .bookings, case .securities = presentation { true } else { false }
     }
 
     /// The inspector shows one booking, not the summary of several: its sections can be arranged.
@@ -131,7 +154,9 @@ extension AppModel {
         if shows(.bookings) { return nil }
         switch tab {
         case .sidebar, .toolbar: return nil
-        case .header: return String(localized: "Wirkt bei Konten und Buchungslisten, nicht auf dieser Seite.")
+        case .header:
+            return shows(.depotHeader) ? String(localized: "Kontonotiz, Kartenbetrag und Schaltflächen wirken auf dieser Seite nicht.")
+                : String(localized: "Wirkt bei Konten und Buchungslisten, nicht auf dieser Seite.")
         case .list:
             return shows(.diagram) ? String(localized: "Auf dieser Seite wirkt davon nur „Diagramm“.")
                 : String(localized: "Wirkt in Buchungslisten, nicht auf dieser Seite.")

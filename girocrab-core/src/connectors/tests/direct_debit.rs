@@ -33,7 +33,7 @@ impl BankConnector for Accepting {
         if self.unknown {
             TransferResult::Unknown { reason: "x".into() }
         } else {
-            TransferResult::default()
+            TransferResult::Executed { instant: false }
         }
     }
 }
@@ -53,6 +53,28 @@ fn mandate(account_id: i64, reference: &str) -> MandateInput {
         note: String::new(),
         active: true,
     }
+}
+
+/// Another device may have given the mandate a new reference: then it is a new one here, still to be collected.
+#[test]
+fn marking_a_mandate_that_is_gone_is_refused_and_marks_no_other() {
+    let dir = TempDir::new("girocrab-debit-gone");
+    let path = dir.join("v.db").to_string_lossy().to_string();
+    let v = Vault::open(path, vec![6u8; 32]).unwrap();
+    v.seed_demo_data().unwrap();
+    let state = |m: crate::mandates::Mandate| (m.id, m.last_collected);
+    let states = || -> Vec<_> {
+        v.list_mandates(None)
+            .unwrap()
+            .into_iter()
+            .map(state)
+            .collect()
+    };
+    let ids: Vec<i64> = states().into_iter().map(|(id, _)| id).collect();
+    v.delete_mandate(ids[ids.len() - 1]).unwrap();
+    let before = states();
+    assert!(v.mark_collected(ids, "2027-01-01".into()).is_err());
+    assert_eq!(states(), before);
 }
 
 /// (planned rows, planned sum, active mandates, mandates with last_collected)

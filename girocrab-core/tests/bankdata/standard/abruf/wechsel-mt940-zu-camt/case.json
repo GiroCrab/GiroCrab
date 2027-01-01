@@ -1,0 +1,114 @@
+{
+  "connector": "fints",
+  "description": "#2278, #2610: Die Bank liefert Umsätze erst per MT940, ab dem zweiten Abruf per camt. In MT940 steht der SEPA-Zweckcode vor dem Verwendungszweck („OTHR …“, „PENS …“), camt nennt ihn getrennt; die Kartenzahlung hat keinen. Der zweite Abruf überlappt und bringt eine neue Buchung. Erwartet: vier Buchungen, keine doppelt; die drei alten tragen danach Referenz und Zweckcode aus camt, ihr gespeicherter Verwendungszweck bleibt (heutiges Verhalten). Muster aus #2278 und den Tests zu #2285, keine echten Daten.",
+  "fetches": [
+    {
+      "accounts": [
+        {
+          "external_ref": "ACC",
+          "name": "Giro",
+          "currency": "EUR",
+          "kind": "checking",
+          "balance_cents": 231540,
+          "balance_date": "2026-11-30"
+        }
+      ],
+      "mt940_accounts": [
+        "ACC"
+      ],
+      "transactions": [
+        {
+          "account_ref": "ACC",
+          "booking_date": "2026-11-27",
+          "value_date": "2026-11-27",
+          "amount_cents": -4995,
+          "currency": "EUR",
+          "counterparty": "Telekom Deutschland GmbH",
+          "purpose": "OTHR Ihre Rechnung Kundenkonto 4711 November 2026",
+          "booking_text": "Buchung"
+        },
+        {
+          "account_ref": "ACC",
+          "booking_date": "2026-11-30",
+          "value_date": "2026-11-30",
+          "amount_cents": 84210,
+          "currency": "EUR",
+          "counterparty": "Muster Pensionskasse",
+          "purpose": "PENS Betriebsrente November 2026",
+          "booking_text": "Gutschrift"
+        },
+        {
+          "account_ref": "ACC",
+          "booking_date": "2026-11-30",
+          "value_date": "2026-11-30",
+          "amount_cents": -2318,
+          "currency": "EUR",
+          "counterparty": "REWE Markt GmbH",
+          "purpose": "Kartenzahlung girocard 2026-11-28",
+          "booking_text": "Kartenzahlung"
+        }
+      ]
+    },
+    {
+      "accounts": [
+        {
+          "external_ref": "ACC",
+          "name": "Giro",
+          "currency": "EUR",
+          "kind": "checking",
+          "balance_cents": 227650,
+          "balance_date": "2026-12-01"
+        }
+      ],
+      "transactions": [
+        {
+          "account_ref": "ACC",
+          "external_id": "camt:REF1",
+          "booking_date": "2026-11-27",
+          "value_date": "2026-11-27",
+          "amount_cents": -4995,
+          "currency": "EUR",
+          "counterparty": "Telekom Deutschland GmbH",
+          "purpose": "Ihre Rechnung Kundenkonto 4711 November 2026",
+          "booking_text": "Lastschrift",
+          "purpose_code": "OTHR"
+        },
+        {
+          "account_ref": "ACC",
+          "external_id": "camt:REF2",
+          "booking_date": "2026-11-30",
+          "value_date": "2026-11-30",
+          "amount_cents": 84210,
+          "currency": "EUR",
+          "counterparty": "Muster Pensionskasse",
+          "purpose": "Betriebsrente November 2026",
+          "booking_text": "Gehalt",
+          "purpose_code": "PENS"
+        },
+        {
+          "account_ref": "ACC",
+          "external_id": "camt:REF3",
+          "booking_date": "2026-11-30",
+          "value_date": "2026-11-30",
+          "amount_cents": -2318,
+          "currency": "EUR",
+          "counterparty": "REWE Markt GmbH",
+          "purpose": "Kartenzahlung girocard 2026-11-28",
+          "booking_text": "Kartenzahlung"
+        },
+        {
+          "account_ref": "ACC",
+          "external_id": "camt:REF4",
+          "booking_date": "2026-12-01",
+          "value_date": "2026-12-01",
+          "amount_cents": -3890,
+          "currency": "EUR",
+          "counterparty": "Stadtwerke Musterstadt",
+          "purpose": "Abschlag Strom Dezember 2026",
+          "booking_text": "Lastschrift",
+          "purpose_code": "OTHR"
+        }
+      ]
+    }
+  ]
+}

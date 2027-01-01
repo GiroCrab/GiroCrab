@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.fillMaxSize
 import de.girocrab.app.ui.theme.GiroColors
@@ -50,6 +51,7 @@ import de.girocrab.app.ui.theme.LocalGiroColors
 import de.girocrab.app.ui.theme.amountTextStyle
 import de.girocrab.app.ui.theme.tabular
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.SegmentedButton
@@ -72,8 +74,7 @@ import kotlin.math.abs
 private val IncomeColor: Color @Composable get() = LocalGiroColors.current.positive
 private val ExpenseColor: Color @Composable get() = LocalGiroColors.current.outflow
 private val NegativeColor: Color @Composable get() = LocalGiroColors.current.negative
-private val WarningColor: Color @Composable get() =
-    if (isSystemInDarkTheme()) Color(0xFFF59E0B) else Color(0xFFA84D08)
+private val WarningColor: Color @Composable get() = LocalGiroColors.current.warning
 private val NetColor: Color @Composable get() = LocalGiroColors.current.accent
 
 private data class MonthFlow(val month: YearMonth, val incomeCents: Long, val expenseCents: Long) {
@@ -131,11 +132,9 @@ private fun shortEur(cents: Long): String {
     return if (v >= 1000) String.format(Locale.GERMANY, "%.1fk", v / 1000.0) else v.toString()
 }
 
-private val LightChartPalette = listOf(0xFF2563EB, 0xFF5856D6, 0xFF047655, 0xFFD97706, 0xFF9333EA, 0xFF0284C7).map { Color(it) }
-private val DarkChartPalette = listOf(0xFF60A5FA, 0xFF818CF8, 0xFF34D399, 0xFFFBBF24, 0xFFC084FC, 0xFF38BDF8).map { Color(it) }
 private fun parseColor(hex: Long) = Color(hex)
 private fun paletteColor(i: Int, darkTheme: Boolean) =
-    (if (darkTheme) DarkChartPalette else LightChartPalette)[i % LightChartPalette.size]
+    (if (darkTheme) GiroColors.ChartPaletteDark else GiroColors.ChartPaletteLight)[i % GiroColors.ChartPaletteLight.size]
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -364,6 +363,7 @@ fun AnalyticsScreen(
             var selectedCategoryId by remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
             var categoryMissing by remember { androidx.compose.runtime.mutableStateOf(false) }
             var editText by remember { androidx.compose.runtime.mutableStateOf("") }
+            var amountInvalid by remember { androidx.compose.runtime.mutableStateOf(false) }
             val income = monthly.lastOrNull()?.incomeCents ?: 0L
             val expense = monthly.lastOrNull()?.expenseCents ?: 0L
             Card(
@@ -414,7 +414,7 @@ fun AnalyticsScreen(
                         val col = if (frac > 1f) NegativeColor else if (frac > 0.85f) WarningColor else IncomeColor
                         Column(Modifier.clickable {
                             editing = row.id; addingBudget = false; selectedCategoryId = row.id
-                            categoryMissing = false; editText = (limit / 100).toString()
+                            categoryMissing = false; amountInvalid = false; editText = centsInput(limit)
                         }) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text(
@@ -436,7 +436,7 @@ fun AnalyticsScreen(
                     }
                     androidx.compose.material3.TextButton(onClick = {
                         addingBudget = true; editing = null; selectedCategoryId = null
-                        categoryMissing = false; editText = "100"
+                        categoryMissing = false; amountInvalid = false; editText = "100"
                     }) {
                         Text("Budget hinzufügen / ändern")
                     }
@@ -491,18 +491,26 @@ fun AnalyticsScreen(
                                 }
                             }
                             androidx.compose.material3.OutlinedTextField(
-                                value = editText, onValueChange = { editText = it }, label = { Text("Limit pro Monat (€)") }, singleLine = true,
+                                value = editText, onValueChange = { editText = it; amountInvalid = false },
+                                label = { Text("Limit pro Monat (€)") }, singleLine = true,
+                                isError = amountInvalid,
+                                supportingText = if (amountInvalid) {
+                                    { Text("Bitte einen Betrag über 0 eingeben, z. B. 45,50") }
+                                } else null,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             )
                         }
                     },
                     confirmButton = {
                         androidx.compose.material3.TextButton(onClick = {
-                            val v = editText.replace(',', '.').toDoubleOrNull()
+                            val cents = parseCents(editText)
                             val categoryId = selectedCategoryId
                             if (categoryId == null) {
                                 categoryMissing = true
-                            } else if (v != null) {
-                                vm.setCategoryBudget(categoryId, (v * 100).toLong())
+                            } else if (cents == null) {
+                                amountInvalid = true
+                            } else {
+                                vm.setCategoryBudget(categoryId, cents)
                                 editing = null; addingBudget = false
                                 selectedCategoryId = null; categoryMissing = false
                             }

@@ -20,6 +20,9 @@
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::Vault;
+use crate::booking_category::{Assignment, Stamp, Stored, write_category};
+use crate::booking_edits::{EditStamp, write_checked, write_note};
+use crate::dates::next_version_stamp;
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::tr;
 
@@ -271,36 +274,37 @@ fn merge(conn: &Connection, bank_id: i64, imported_id: i64, keep_bank: bool) -> 
     };
     struct Side {
         ext: String,
-        cat: Option<i64>,
-        src: String,
-        rule: Option<i64>,
+        category: Stored,
         note: String,
+        note_ms: i64,
         checked: i64,
+        checked_ms: i64,
         tags_ms: i64,
     }
     impl Side {
         /// manual (by hand or from MoneyMoney) > rule > none
         fn rank(&self) -> u8 {
-            match (self.cat, self.src.as_str()) {
-                (None, _) => 0,
-                (Some(_), "manual") => 2,
-                _ => 1,
+            match self.category.assignment {
+                Assignment::None => 0,
+                Assignment::Rule { .. } => 1,
+                Assignment::Manual(_) => 2,
             }
         }
     }
     let read = |id: i64| -> CoreResult<Side> {
+        let category = Stored::read(conn, id)?;
         Ok(conn.query_row(
-            "SELECT external_id, category_id, category_source, rule_id, note, checked, tags_ms FROM transactions WHERE id = ?1",
+            "SELECT external_id, note, note_ms, checked, checked_ms, tags_ms FROM transactions WHERE id = ?1",
             [id],
             |r| {
                 Ok(Side {
                     ext: r.get(0)?,
-                    cat: r.get(1)?,
-                    src: r.get(2)?,
-                    rule: r.get(3)?,
-                    note: r.get(4)?,
-                    checked: r.get(5)?,
-                    tags_ms: r.get(6)?,
+                    category,
+                    note: r.get(1)?,
+                    note_ms: r.get(2)?,
+                    checked: r.get(3)?,
+                    checked_ms: r.get(4)?,
+                    tags_ms: r.get(5)?,
                 })
             },
         )?)
@@ -332,7 +336,6 @@ fn merge(conn: &Connection, bank_id: i64, imported_id: i64, keep_bank: bool) -> 
         ("", o) => o.to_string(),
         (k, o) => format!("{k} · {o}"),
     };
-    let now = crate::dates::now_ms();
     let tx = conn.unchecked_transaction()?;
     // (account, external_id) is unique: the bank row's id moves aside first
     tx.execute(
@@ -368,27 +371,61 @@ fn merge(conn: &Connection, bank_id: i64, imported_id: i64, keep_bank: bool) -> 
     crate::tags::parts_follow_booking(&tx, imported_id)?;
     // Tags nobody has touched on either side stay open to rule tags
     // (`tag_by_rules` only tags `tags_ms = 0`): their stamp follows the rules.
-    let rule_tags = bank.tags_ms == 0 && mm.tags_ms == 0;
+    let rule_tags = bank.tags_ms == 0
+        && mm.tags_ms == 0
+        && !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM hidden_part_tags
+                            WHERE transaction_id IN (?1, ?2) AND tags_ms > 0 AND part_uuid NOT GLOB ?3)",
+            params![bank_id, imported_id, crate::tags::merge::FOLDED_PATTERN],
+            |r| r.get::<_, bool>(0),
+        )?;
     // Every merged field gets the merge time as its stamp, also where the value
     // stayed the imported one: sync keeps the newer stamp per field, and a
     // device still holding the bank row must not win back its own value.
+    // A category, note or check mark that neither row has and nobody cleared
+    // keeps its stamp: a time there would mean the user cleared it.
+    let untouched = matches!(cat_from.category.assignment, Assignment::None)
+        && !bank.category.cleared_by_hand()
+        && !mm.category.cleared_by_hand();
+    let latest = bank.category.ms.max(mm.category.ms);
+    let category_ms = if untouched {
+        latest
+    } else {
+        next_version_stamp(latest)
+    };
+    write_category(
+        &tx,
+        imported_id,
+        cat_from.category.assignment,
+        Stamp::Exactly(category_ms),
+    )?;
+    let checked = mm.checked != 0 || bank.checked != 0;
+    let (note_ms, checked_ms) = (
+        bank.note_ms.max(mm.note_ms),
+        bank.checked_ms.max(mm.checked_ms),
+    );
+    let note_ms = if note.is_empty() && note_ms == 0 {
+        0
+    } else {
+        next_version_stamp(note_ms)
+    };
+    let checked_ms = if !checked && checked_ms == 0 {
+        0
+    } else {
+        next_version_stamp(checked_ms)
+    };
+    write_note(&tx, imported_id, &note, EditStamp::Exactly(note_ms))?;
+    write_checked(&tx, imported_id, checked, EditStamp::Exactly(checked_ms))?;
     tx.execute(
         "UPDATE transactions
-            SET category_id = ?2, category_source = ?3, rule_id = ?4, note = ?5,
-                checked = MAX(checked, ?6),
-                category_ms = ?7, note_ms = ?7, checked_ms = ?7, text_ms = ?7,
-                tags_ms = CASE WHEN ?8 THEN 0 ELSE ?7 END
+            SET (text_ms, tags_ms) =
+                    (SELECT next_version_stamp(MAX(b.text_ms, transactions.text_ms)),
+                            CASE WHEN ?2 THEN 0 ELSE next_version_stamp(MAX(b.tags_ms, transactions.tags_ms,
+                                COALESCE((SELECT MAX(h.tags_ms) FROM hidden_part_tags h
+                                           WHERE h.transaction_id IN (?1, ?3)), 0))) END
+                       FROM transactions b WHERE b.id = ?3)
           WHERE id = ?1",
-        params![
-            imported_id,
-            cat_from.cat,
-            cat_from.src,
-            cat_from.rule,
-            note,
-            bank.checked,
-            now,
-            rule_tags
-        ],
+        params![imported_id, rule_tags, bank_id],
     )?;
     // the removed copy keeps the imported row's old id as a tombstone, so
     // another device still holding that row drops it on merge
@@ -401,10 +438,14 @@ fn merge(conn: &Connection, bank_id: i64, imported_id: i64, keep_bank: bool) -> 
     crate::sync_merge::soft_delete_booking(&tx, bank_id)?;
     // still without a category: the rules may know the kept text
     Vault::apply_rules_to(&tx, &std::collections::HashSet::from([imported_id]))?;
-    // the merge stamp for the tags too, unless the rules stamped them already
+    // the merge stamp for the tags too, unless the rules stamped them already; in any case later
+    // than what either booking only remembers (#3974)
     tx.execute(
-        "UPDATE transactions SET tags_ms = ?2 WHERE id = ?1 AND tags_ms = 0",
-        params![imported_id, now],
+        "UPDATE transactions SET tags_ms = next_version_stamp(h.ms)
+           FROM (SELECT COALESCE(MAX(tags_ms), 0) AS ms FROM hidden_part_tags
+                  WHERE transaction_id IN (?1, ?2)) AS h
+          WHERE transactions.id = ?1 AND transactions.tags_ms <= h.ms",
+        [imported_id, bank_id],
     )?;
     tx.commit()?;
     Ok(())

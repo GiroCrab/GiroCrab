@@ -10,8 +10,12 @@ enum SidebarPart: String, CaseIterable, Identifiable {
     case payments
     case documents
     case categories
+    case tags
 
     static let hiddenKey = "sidebar.hiddenParts"
+    /// The tree below „Kategorien“ folded away; the heading stays.
+    static let categoriesCollapsedKey = "sidebar.categoriesCollapsed"
+    static let tagsCollapsedKey = "sidebar.tagsCollapsed"
     var id: String { rawValue }
 
     static func loadHidden(_ defaults: UserDefaults = AppDefaults.store) -> Set<SidebarPart> {
@@ -22,6 +26,15 @@ enum SidebarPart: String, CaseIterable, Identifiable {
         defaults.set(parts.map(\.rawValue).sorted(), forKey: hiddenKey)
     }
 
+    /// The parts of this platform's sidebar. Tags are on the Mac only: „Tags verwalten“ is there, too.
+    static var offered: [SidebarPart] {
+        #if os(macOS)
+        allCases
+        #else
+        allCases.filter { $0 != .tags }
+        #endif
+    }
+
     var title: LocalizedStringKey {
         switch self {
         case .newBookings: "Neue Umsätze"
@@ -30,12 +43,13 @@ enum SidebarPart: String, CaseIterable, Identifiable {
         case .payments: "Zahlungen"
         case .documents: "Dokumente"
         case .categories: "Kategorien"
+        case .tags: "Tags"
         }
     }
 }
 
 extension AppModel {
-    func showsInSidebar(_ part: SidebarPart) -> Bool { !hiddenSidebarParts.contains(part) }
+    func showsInSidebar(_ part: SidebarPart) -> Bool { SidebarPart.offered.contains(part) && !hiddenSidebarParts.contains(part) }
 
     /// Changes only the sidebar: the selection and the filters stay, also when their row is hidden.
     func setShownInSidebar(_ part: SidebarPart, _ shown: Bool) {
@@ -53,35 +67,18 @@ extension AppModel {
     }
 }
 
-/// The check marks, the same on Mac, iPhone and iPad.
+/// The check marks, on iPhone and iPad all but the tags.
 struct SidebarPartToggles: View {
     let model: AppModel
 
     var body: some View {
-        ForEach(SidebarPart.allCases) { part in
+        ForEach(SidebarPart.offered) { part in
             Toggle(part.title, isOn: model.sidebarPartBinding(part))
         }
     }
 }
 
-#if os(macOS)
-/// Footer button beside „+“: a full sidebar has no free area to right-click. Not a gear, that stands for the app's
-/// settings and those of an account.
-struct SidebarOptionsButton: View {
-    let model: AppModel
-
-    var body: some View {
-        CustomizeViewButton(model: model, tab: .sidebar, title: "Seitenleiste anpassen", systemImage: "switch.2")
-            .labelStyle(.iconOnly)
-            .buttonStyle(.borderless)
-            .font(.system(size: 13)) // size and colour of the menu „+“ beside it
-            .foregroundStyle(Color.primary)
-            .frame(width: 23, height: 14)
-            .contentShape(Rectangle())
-            .help("Seitenleiste anpassen")
-    }
-}
-#else
+#if os(iOS)
 extension SidebarPart {
     /// The pages behind the part's rows; the other parts hold no page of their own.
     var pages: [SidebarItem] {
@@ -90,51 +87,43 @@ extension SidebarPart {
         case .wealth: [.wealth]
         case .payments: [.planned, .directDebits, .subscriptions]
         case .documents: [.documents]
-        case .accountTools, .categories: []
+        case .accountTools, .categories, .tags: []
         }
     }
 }
 
-/// Footer button as on the Mac. A menu of its own: a submenu of ⋯ closes after every check mark.
+/// Footer button: „Ansicht anpassen“ › „Seitenleiste“.
 struct SidebarOptionsButton: View {
-    @Environment(\.sidebarPicked) private var sidebarPicked
-    @Bindable var model: AppModel
+    let model: AppModel
 
     var body: some View {
-        Menu {
-            Section("In der Seitenleiste anzeigen") {
-                SidebarPartToggles(model: model)
-                    .menuActionDismissBehavior(.disabled) // several check marks in one go
-            }
-            Section {
-                Picker("Konten anzeigen", selection: $model.accountView) {
-                    ForEach(AccountSidebarMode.allCases) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.menu) // a submenu, not three more rows
-                if model.hasArchivedAccounts {
-                    Toggle("Archivierte Konten anzeigen", isOn: $model.showArchivedAccounts)
-                        .menuActionDismissBehavior(.disabled)
-                }
-            }
-            // no ⌘K here, and in portrait no tab for „Neue Umsätze“
-            let pages = SidebarPart.allCases.filter { !model.showsInSidebar($0) }.flatMap(\.pages)
-            if !pages.isEmpty {
-                Menu("Ausgeblendete Seite öffnen") { // a submenu: the names already stand above
-                    ForEach(pages, id: \.self) { page in
-                        Button(Self.title(page)) {
-                            model.interactiveSidebarSelection = page
-                            sidebarPicked?()
-                        }
-                    }
-                }
-            }
-        } label: {
+        Button { model.openViewCustomize(.sidebar) } label: {
             Image(systemName: "switch.2").appFont(.body).frame(width: 44, height: 44).contentShape(Rectangle())
         }
-        .menuOrder(.fixed)
+        .buttonStyle(.borderless)
         .padding(.vertical, -8) // the tap area fills the footer's own padding
         .accessibilityLabel("Seitenleiste anpassen")
         .accessibilityIdentifier("sidebar.options")
+    }
+}
+
+/// In the sidebar's ⋯ menu while a page has no row: no ⌘K here, and in portrait no tab for „Neue Umsätze“.
+struct HiddenPagesMenu: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.sidebarPicked) private var sidebarPicked
+
+    var body: some View {
+        let pages = SidebarPart.offered.filter { !model.showsInSidebar($0) }.flatMap(\.pages)
+        if !pages.isEmpty {
+            Menu {
+                ForEach(pages, id: \.self) { page in
+                    Button(Self.title(page)) {
+                        model.interactiveSidebarSelection = page
+                        sidebarPicked?()
+                    }
+                }
+            } label: { Label("Ausgeblendete Seite öffnen", systemImage: "eye") }
+        }
     }
 
     private static func title(_ page: SidebarItem) -> LocalizedStringKey {

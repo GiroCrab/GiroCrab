@@ -49,6 +49,20 @@ pub(crate) fn pass_on(conn: &Connection, from: i64, to: i64) -> CoreResult<()> {
     Ok(())
 }
 
+/// `pass_on` for a duplicate account folded into the one that is kept. Where the two differed,
+/// the kept loan's rule links are derived anew from the expression that won, as
+/// `set_loan_match_expr` does: links made by hand, exclusions and an archived loan's links stay.
+pub(crate) fn pass_on_and_relink(conn: &Connection, from: i64, to: i64) -> CoreResult<()> {
+    let handed = stored(conn, from)?.map(|s| s.0);
+    let kept = stored(conn, to)?.map(|s| s.0);
+    pass_on(conn, from, to)?;
+    if handed.is_some() && handed != kept {
+        super::drop_rule_links(conn, to)?;
+        super::apply_loan_rules(conn)?;
+    }
+    Ok(())
+}
+
 /// Takes over the expressions of an attached vault (`other`). An account that is a folded twin
 /// here hands its row to the bank account, as the terms do.
 pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> CoreResult<()> {
@@ -83,7 +97,8 @@ impl Vault {
     }
 
     /// Stores the search expression of a bank or offline loan account; "" clears it. A manual
-    /// loan's is part of its setup. Unchanged values write nothing; the links are derived anew either way.
+    /// loan's is part of its setup. Unchanged values write nothing; the links are derived anew either way,
+    /// except those of an archived loan, which stay until it is saved again while active.
     pub fn set_loan_match_expr(
         &self,
         account_id: i64,
@@ -103,7 +118,7 @@ impl Vault {
         // an unchanged value writes nothing, but its links are derived anew (a link made under an
         // earlier matching rule goes)
         if !old.as_ref().map_or(expr.is_empty(), |o| o.0 == expr) {
-            let stamp = old.map_or(0, |o| o.1 + 1).max(crate::dates::now_ms());
+            let stamp = crate::dates::next_version_stamp(old.map_or(0, |o| o.1));
             tx.execute(
                 "INSERT INTO loan_match_rules(account_id, match_expr, updated_ms) VALUES (?1, ?2, ?3)
                  ON CONFLICT(account_id) DO UPDATE SET match_expr = ?2, updated_ms = ?3",
@@ -111,10 +126,7 @@ impl Vault {
             )?;
         }
         // the expression changed: re-derive this loan's rule links
-        tx.execute(
-            "DELETE FROM loan_links WHERE loan_account_id = ?1 AND part_uuid = '' AND source = 'rule'",
-            [account_id],
-        )?;
+        super::drop_rule_links(&tx, account_id)?;
         super::apply_loan_rules(&tx)?;
         tx.commit()?;
         Ok(())

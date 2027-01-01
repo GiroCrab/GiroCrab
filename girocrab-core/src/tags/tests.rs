@@ -166,6 +166,13 @@ fn bookings_carry_and_filter_by_tags() {
     assert_eq!(listed(&v, only(vec![trip])), [ids[0], ids[1]]);
     // several tags: every one of them (AND)
     assert_eq!(listed(&v, only(vec![trip, tax])), [ids[0]]);
+    // a tag and no tag at all: nothing
+    let neither = BookingFilter {
+        untagged_only: true,
+        ..only(vec![trip])
+    };
+    assert!(listed(&v, neither.clone()).is_empty());
+    assert_eq!(v.count_transactions(neither).unwrap(), 0);
     let untagged = BookingFilter {
         untagged_only: true,
         ..Default::default()
@@ -506,6 +513,50 @@ pub(super) fn totals(v: &Vault, filter: BookingFilter) -> Vec<(Option<i64>, u32,
         .collect()
 }
 
+/// In the list of a tag, every other tag shows what ticking it leaves there; a split booking counts by its parts.
+#[test]
+fn totals_within_a_tag_are_those_of_both() {
+    use crate::models::TransactionSplitInput;
+
+    let dir = TempDir::new("tags-totals-within");
+    let v = open(&dir, "a.db");
+    let ids = seed(&v, 4);
+    let trip = v.create_tag("Urlaub".into(), String::new()).unwrap().id;
+    let tax = v.create_tag("Steuer".into(), String::new()).unwrap().id;
+    v.set_booking_tags(ids[0], vec![trip, tax]).unwrap();
+    v.set_booking_tags(ids[1], vec![trip]).unwrap();
+    v.set_booking_tags(ids[2], vec![tax]).unwrap();
+    // one part with each tag: no part has both
+    let part = |cents: i64| TransactionSplitInput {
+        uuid: None,
+        category_id: None,
+        amount_cents: cents,
+        note: String::new(),
+    };
+    v.set_transaction_splits(ids[3], vec![part(-3_00), part(-1_00)])
+        .unwrap();
+    let parts = v.list_transaction_splits(ids[3]).unwrap();
+    v.set_part_tags(ids[3], parts[0].uuid.clone(), vec![trip])
+        .unwrap();
+    v.set_part_tags(ids[3], parts[1].uuid.clone(), vec![tax])
+        .unwrap();
+
+    let rows = |tag| -> Vec<(Option<i64>, u32, i64)> {
+        v.tag_totals_within(BookingFilter::default(), tag)
+            .unwrap()
+            .into_iter()
+            .map(|t| (t.tag_id, t.booking_count, t.sum_cents))
+            .collect()
+    };
+    assert_eq!(rows(trip), [(Some(trip), 3, -6_00), (Some(tax), 1, -1_00)]);
+    assert_eq!(rows(tax), [(Some(trip), 1, -1_00), (Some(tax), 3, -5_00)]);
+    let both = BookingFilter {
+        tag_ids: vec![trip, tax],
+        ..Default::default()
+    };
+    assert_eq!(listed(&v, both).len(), 1);
+}
+
 #[test]
 fn totals_per_tag_follow_the_filter_but_not_its_tags() {
     let dir = TempDir::new("tags-totals");
@@ -828,6 +879,42 @@ fn rule_tags_follow_rename_merge_and_delete() {
     assert!(v.list_rules().unwrap().is_empty());
 }
 
+/// #4049: "remove unused" deletes only what is unused at that moment, however old the list
+/// it was given is: not a tag of a booking or of a rule, a paused one included.
+#[test]
+fn deleting_unused_tags_keeps_those_in_use() {
+    let dir = TempDir::new("tags-unused");
+    let v = open(&dir, "a.db");
+    let ids = seed(&v, 2);
+    let new = |name: &str| v.create_tag(name.into(), String::new()).unwrap().id;
+    let (free, used, active, paused) = (new("frei"), new("Buchung"), new("Regel"), new("Pause"));
+    let (gone, trashed, unlisted) = (new("weg"), new("gelöscht"), new("ungenannt"));
+    v.set_booking_tags(ids[0], vec![used]).unwrap();
+    v.set_booking_tags(ids[1], vec![trashed]).unwrap();
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET deleted_ms = 1 WHERE id = ?1",
+            [ids[1]],
+        )
+        .unwrap();
+    v.save_rule(rule("aktiv", "Nirgends", 0, vec![active]))
+        .unwrap();
+    let mut off = rule("pausiert", "Nirgends", 0, vec![paused]);
+    off.enabled = false;
+    v.save_rule(off).unwrap();
+    v.delete_tag(gone).unwrap();
+
+    let kept = v
+        .delete_unused_tags(vec![free, used, active, paused, gone, trashed])
+        .unwrap();
+    assert_eq!(kept, [used, active, paused]);
+    let left: Vec<i64> = v.list_tags().unwrap().iter().map(|t| t.id).collect();
+    assert_eq!(left, [used, active, paused, unlisted]);
+    assert_eq!(names(&v, "T1"), ["Buchung"]);
+    assert_eq!(v.list_rules().unwrap().len(), 2, "no rule lost its tag");
+}
+
 /// #580: rules with tags and without a category reach the other device.
 #[test]
 fn rule_tags_merge_to_the_other_vault() {
@@ -1007,6 +1094,27 @@ fn tag_totals_keeps_count_and_skips_other_currencies_in_sum() {
     v.set_booking_tags(eur_tx, vec![trip]).unwrap();
     v.set_booking_tags(usd_whole, vec![trip, only_usd]).unwrap();
 
+    let rows = v.tag_totals(BookingFilter::default()).unwrap();
+    for (tag, cents) in [(trip, -70_00), (only_usd, -40_00)] {
+        let row = rows.iter().find(|r| r.tag_id == Some(tag)).unwrap();
+        assert_eq!(
+            row.other_currencies,
+            [crate::models::CurrencyAmount {
+                currency: "USD".into(),
+                cents
+            }]
+        );
+    }
+    assert!(
+        v.tag_totals(BookingFilter {
+            account_ids: vec![usd],
+            ..Default::default()
+        })
+        .unwrap()
+        .iter()
+        .all(|r| r.other_currencies.is_empty())
+    );
+
     // SQL path (BookingScope::All): booking_count stays complete, sum_cents is EUR only
     assert_eq!(
         totals(&v, BookingFilter::default()),
@@ -1058,4 +1166,97 @@ fn tag_totals_keeps_count_and_skips_other_currencies_in_sum() {
         ),
         vec![(Some(trip), 3, -10_00), (Some(only_usd), 1, 0)]
     );
+
+    // what the sums leave out, per tag
+    let others = |account_ids: Vec<i64>| -> Vec<Vec<(String, i64)>> {
+        let filter = BookingFilter {
+            account_ids,
+            ..Default::default()
+        };
+        let rows = v.tag_totals(filter).unwrap();
+        rows.into_iter()
+            .map(|t| t.net_other_currencies.into_iter())
+            .map(|c| c.map(|c| (c.currency, c.cents)).collect())
+            .collect()
+    };
+    let usd_sums = [
+        vec![("USD".to_string(), -70_00)],
+        vec![("USD".to_string(), -40_00)],
+    ];
+    assert_eq!(others(vec![]), usd_sums);
+    assert_eq!(others(vec![eur, usd]), usd_sums);
+    assert_eq!(others(vec![usd]), [vec![], vec![]]);
+
+    // a loan's list shows the rates that name its number: euros are not in its sum but beside
+    // it, in the row as in the sum of the list
+    let iban = "DE02120300000000202051";
+    let loan = v
+        .create_offline_loan("Kredit".into(), "CHF".into(), 1_000_00, 900_00)
+        .unwrap();
+    v.set_account_iban(loan, iban.into()).unwrap();
+    let rate = crate::offline::ManualBookingSetup {
+        booking_date: "2026-10-11".into(),
+        amount_cents: -500_00,
+        counterparty: "Bank".into(),
+        purpose: format!("Rate {iban}"),
+        category_id: None,
+        note: String::new(),
+    };
+    let rate = v.save_manual_booking(eur, None, rate).unwrap();
+    v.set_booking_tags(rate, vec![trip]).unwrap();
+    let filter = BookingFilter {
+        account_ids: vec![loan],
+        tag_ids: vec![trip],
+        ..Default::default()
+    };
+    let page = v.list_transactions(filter.clone()).unwrap();
+    assert_eq!((page.total_count, page.net_cents), (1, 0));
+    let row = &v.tag_totals(filter).unwrap()[0];
+    assert_eq!((row.net_cents, row.booking_count), (0, 1));
+    // `sum_cents` takes every currency of the one account: front ends without the net sums show it
+    assert_eq!(row.sum_cents, -500_00);
+    let euros = [("EUR".to_string(), -500_00)];
+    assert_eq!(others(vec![loan])[0], euros);
+    let beside = page.net_other_currencies.into_iter();
+    assert_eq!(
+        beside.map(|c| (c.currency, c.cents)).collect::<Vec<_>>(),
+        euros
+    );
+
+    // a booking without a currency is in its account's
+    let set = |sql: &str| v.db().unwrap().execute(sql, [usd]).unwrap();
+    set("UPDATE transactions SET currency = '' WHERE account_id = ?1");
+    assert_eq!(others(vec![]), usd_sums);
+    assert_eq!(others(vec![usd]), [vec![], vec![]]);
+    // an account outside the total: in no net sum, as in the list, but still counted
+    set("UPDATE accounts SET include_in_total = 0 WHERE id = ?1");
+    let filter = BookingFilter {
+        respect_in_total: true,
+        ..Default::default()
+    };
+    let rows = v.tag_totals(filter.clone()).unwrap();
+    for (row, count, net) in [(&rows[0], 4, -510_00), (&rows[1], 1, 0)] {
+        assert_eq!((row.booking_count, row.net_cents), (count, net));
+        assert!(row.net_other_currencies.is_empty());
+        let page = v
+            .list_transactions(BookingFilter {
+                tag_ids: vec![row.tag_id.unwrap()],
+                ..filter.clone()
+            })
+            .unwrap();
+        assert_eq!((page.total_count, page.net_cents), (count, net));
+        assert!(page.net_other_currencies.is_empty());
+    }
+
+    // nothing left in the other currency: the tag names none
+    let even = v
+        .create_tag("Ausgeglichen".into(), String::new())
+        .unwrap()
+        .id;
+    for cents in [-5_00, 5_00] {
+        v.set_booking_tags(book(usd, cents), vec![even]).unwrap();
+    }
+    let rows = v.tag_totals(BookingFilter::default()).unwrap();
+    let row = rows.iter().find(|r| r.tag_id == Some(even)).unwrap();
+    assert_eq!((row.booking_count, row.other_currencies.len()), (2, 0));
 }

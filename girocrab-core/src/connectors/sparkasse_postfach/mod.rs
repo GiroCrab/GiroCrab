@@ -15,6 +15,8 @@
 //!    pushTAN approval (via [`FetchPrompt`], ADR 0002) sets a long-lived
 //!    `DeviceID` cookie and `IF_SPKDE*` trust cookies (~1 year). Subsequent
 //!    logins go straight to `NBF_POSTBOX_INBOX` without a TAN.
+//!    With chipTAN the legitimation page asks for a TAN instead (QR code or
+//!    manual Startcode): it is shown as a [`Challenge`] and submitted once.
 //! 3. `Posteingang.html` lists mailbox rows (`postbox-message-row`) with
 //!    document links and checkboxes. Selecting unseen rows for the requested
 //!    account(s) and posting the positively-identified `Herunterladen` button
@@ -44,7 +46,7 @@
 //!   trusted device in the customer's online banking (visible in the bank's
 //!   device list). Quiet background syncs never do this.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
@@ -73,7 +75,7 @@ use crate::{
 
 mod portals;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// Direct unit tests of [`forget_missing`]; the delete-driven end-to-end proof lives in
 /// `tests.rs` over the pre-fix interface (`Vault::delete_document`).
@@ -93,8 +95,10 @@ const SCA_STATUS_PATH: &str = "/if/restapi/process";
 
 const MAX_REDIRECTS: usize = 10;
 const MAX_LOGIN_STEPS: usize = 5;
-const MAX_PAGES: usize = 10;
-const MAX_KNOWN_DOCS: usize = 2000;
+const MAX_PAGES: usize = 60;
+/// Documents per Sammeldownload, so the progress moves on within a page.
+const BATCH_DOCS: usize = 10;
+const MAX_KNOWN_DOCS: usize = 10_000;
 const MAX_ZIP_ENTRIES: usize = 500;
 const MAX_ZIP_TOTAL_BYTES: usize = 128 * 1024 * 1024;
 const MAX_ARCHIVE_BYTES: usize = 64 * 1024 * 1024;
@@ -111,6 +115,10 @@ pub(crate) struct PostfachState {
     /// Stable mailbox row ids (`"<title>|<YYYY-MM-DD>"`) already fetched.
     #[serde(default)]
     pub(crate) documents: Vec<String>,
+    /// Row id -> `source_url` of each document that came for it. A row without an entry was
+    /// fetched before these were kept.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) sources: BTreeMap<String, Vec<String>>,
 }
 
 impl Drop for PostfachState {
@@ -142,14 +150,21 @@ impl PostfachState {
         self.documents.iter().any(|d| d == id)
     }
 
-    fn insert_doc(&mut self, id: String) {
+    fn insert_doc(&mut self, id: String, sources: Vec<String>) {
+        if sources.is_empty() {
+            self.sources.remove(&id);
+        } else {
+            self.sources.insert(id.clone(), sources);
+        }
         if self.contains_doc(&id) {
             return;
         }
         self.documents.push(id);
         if self.documents.len() > MAX_KNOWN_DOCS {
             let excess = self.documents.len() - MAX_KNOWN_DOCS;
-            self.documents.drain(0..excess);
+            for old in self.documents.drain(0..excess) {
+                self.sources.remove(&old);
+            }
         }
     }
 
@@ -181,18 +196,35 @@ fn row_title_date(id: &str) -> Option<(&str, &str)> {
 
 /// `state` of a FinTS login without the remembered mailbox rows whose document is no longer in
 /// the vault (the user deleted it): the list must match the vault, or a deleted statement is
-/// never fetched again. A stored document belongs to a row of the same date whose title it
-/// carries; a bundle row's files are titled after the file, which contains the row's title (as
-/// when they were matched). `None` when nothing had to go. Cookies and other keys stay.
+/// never fetched again. A row goes when one of the documents that came for it (`source_url`) is
+/// gone; rows with the same PDF share it. A row remembered without one is kept while any stored
+/// document of its date carries its title; a bundle row's files are titled after the file, which
+/// contains the row's title (as when they were matched). `None` when nothing had to go. Cookies
+/// and other keys stay.
 pub(crate) fn forget_missing(
     db: &rusqlite::Connection,
     connection_id: i64,
     state: &SecretJson,
 ) -> CoreResult<Option<SecretJson>> {
     state.with_value(|v| {
-        let Some(known) = v
+        let Some(postfach) = v
             .get_mut("postfach")
-            .and_then(|p| p.get_mut("documents"))
+            .and_then(serde_json::Value::as_object_mut)
+        else {
+            return Ok(None);
+        };
+        let sources: BTreeMap<String, Vec<String>> = postfach
+            .get("sources")
+            .and_then(|s| BTreeMap::deserialize(s).ok())
+            .unwrap_or_default();
+        let mut present: HashSet<&str> = HashSet::new();
+        for url in sources.values().flatten() {
+            if crate::documents::source_known(db, url)? {
+                present.insert(url);
+            }
+        }
+        let Some(known) = postfach
+            .get_mut("documents")
             .and_then(serde_json::Value::as_array_mut)
             .filter(|known| !known.is_empty())
         else {
@@ -218,7 +250,13 @@ pub(crate) fn forget_missing(
         }
         let before = known.len();
         known.retain(|id| {
-            let Some((title, date)) = id.as_str().and_then(row_title_date) else {
+            let Some(id) = id.as_str() else {
+                return true;
+            };
+            if let Some(urls) = sources.get(id) {
+                return urls.iter().all(|u| present.contains(u.as_str()));
+            }
+            let Some((title, date)) = row_title_date(id) else {
                 return true;
             };
             let norm = norm_key(title);
@@ -227,11 +265,24 @@ pub(crate) fn forget_missing(
                     .any(|(t, n)| t == title || (norm.len() >= 12 && n.contains(&norm)))
             })
         });
-        Ok(if known.len() != before {
-            Some(SecretJson::encode(v)?)
-        } else {
-            None
-        })
+        if known.len() == before {
+            return Ok(None);
+        }
+        crate::depot_debug::log(&format!(
+            "sparkasse postfach: forgot {} of {before} known rows",
+            before - known.len()
+        ));
+        let kept: HashSet<String> = known
+            .iter()
+            .filter_map(|id| id.as_str().map(str::to_string))
+            .collect();
+        if let Some(map) = postfach
+            .get_mut("sources")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            map.retain(|id, _| kept.contains(id));
+        }
+        Ok(Some(SecretJson::encode(v)?))
     })
 }
 
@@ -428,9 +479,8 @@ pub(crate) struct PostfachFetchResult {
 /// Fetches statements/documents from the Sparkasse myif e-Postfach for the
 /// FinTS accounts listed in `wanted_refs` (each an `external_ref` of `accounts`)
 /// over an abstract [`Portal`] (`HttpPortal` in production, mock in unit tests).
-/// `default_account` is the login's sole Girokonto (if unambiguous, mirroring
-/// `comdirect_postbox` / `norisbank_postbox`) and receives general mailbox
-/// documents that name no account; `None` leaves them unassigned.
+/// General mailbox documents that name no account stay without one, also in a
+/// login with a single Girokonto (#4112).
 ///
 /// Updates `state` immediately after login (so trust cookies survive a later
 /// download error) and after each downloaded page.
@@ -440,7 +490,6 @@ pub(crate) async fn fetch_with_portal(
     portal: &dyn Portal,
     accounts: &[LoginAccount],
     wanted_refs: &[&str],
-    default_account: Option<&str>,
     state: &mut Option<PostfachState>,
 ) -> CoreResult<PostfachFetchResult> {
     check_cancelled(ctx)?;
@@ -457,7 +506,7 @@ pub(crate) async fn fetch_with_portal(
         return Ok(PostfachFetchResult {
             approval_skipped: true,
             hints: vec![
-                tr("Für das Sparkassen-Postfach ist eine pushTAN-Freigabe erforderlich – bitte Kontoauszüge manuell abrufen.")
+                tr("Für das Sparkassen-Postfach ist eine TAN-Freigabe erforderlich – bitte Kontoauszüge manuell abrufen.")
                     .into(),
             ],
             ..Default::default()
@@ -469,6 +518,10 @@ pub(crate) async fn fetch_with_portal(
         .as_ref()
         .map(|s| s.documents.clone())
         .unwrap_or_default();
+    let saved_sources = state
+        .as_ref()
+        .map(|s| s.sources.clone())
+        .unwrap_or_default();
     let mut working = state.clone().unwrap_or_default();
     portal.seed_cookies(&working.cookies);
     let mut runner = Runner {
@@ -476,9 +529,9 @@ pub(crate) async fn fetch_with_portal(
         portal,
         accounts,
         wanted_refs: wanted_refs.iter().copied().collect(),
-        default_account,
         state: &mut working,
         logout_page: None,
+        approved: false,
     };
 
     let outcome = runner.run(ctx).await;
@@ -497,6 +550,7 @@ pub(crate) async fn fetch_with_portal(
             // while keeping fresh or cleared trust cookies so pushTAN approvals
             // are not lost and expired cookies do not repeat.
             working.documents = saved_docs;
+            working.sources = saved_sources;
             if had_state || !working.cookies.is_empty() || !working.documents.is_empty() {
                 *state = Some(working);
             }
@@ -518,11 +572,10 @@ struct Runner<'a> {
     portal: &'a dyn Portal,
     accounts: &'a [LoginAccount],
     wanted_refs: HashSet<&'a str>,
-    /// Login's sole Girokonto (if unambiguous); general mailbox documents without
-    /// "zu Konto …" land here, otherwise unassigned (`""`).
-    default_account: Option<&'a str>,
     state: &'a mut PostfachState,
     logout_page: Option<String>,
+    /// A TAN or push approval was given during this login.
+    approved: bool,
 }
 
 enum LoginOutcome {
@@ -533,8 +586,21 @@ enum LoginOutcome {
     },
 }
 
+/// Some documents did not come; said once.
+fn mark_missing(out: &mut PostfachFetchResult) {
+    out.incomplete = true;
+    let warning: String =
+        tr("Nicht alle Postfach-Dokumente konnten heruntergeladen werden – bitte erneut abrufen.")
+            .into();
+    if !out.warnings.contains(&warning) {
+        out.warnings.push(warning);
+    }
+}
+
 enum Reopen {
     Page(Page),
+    /// The pager does not go back to page 1: the page it stayed on.
+    Stuck(Page),
     EndOfPages,
     Interrupted(String),
 }
@@ -554,7 +620,7 @@ impl<'a> Runner<'a> {
                     tr("Die Freigabe für das Sparkassen-Postfach wurde übersprungen.")
                 } else {
                     tr(
-                        "Für das Sparkassen-Postfach ist eine pushTAN-Freigabe erforderlich – bitte Kontoauszüge manuell abrufen.",
+                        "Für das Sparkassen-Postfach ist eine TAN-Freigabe erforderlich – bitte Kontoauszüge manuell abrufen.",
                     )
                 };
                 return Ok(PostfachFetchResult {
@@ -568,7 +634,20 @@ impl<'a> Runner<'a> {
         // never loses the fresh DeviceID approval.
         self.state.set_trust_cookies(self.portal.cookies());
         self.logout_page = Some(inbox_page.body.clone());
-        self.fetch_inbox(ctx, inbox_page).await
+        let message = if self.approved {
+            tr("Freigabe erhalten. Das Postfach wird geladen …")
+        } else {
+            tr("Das Postfach wird geladen …")
+        };
+        if !progress_step(ctx, message.into()).await? {
+            return Ok(documents_left_out());
+        }
+        let mut out = self.fetch_inbox(ctx, inbox_page).await?;
+        if out.documents.is_empty() && out.warnings.is_empty() && !out.incomplete {
+            out.hints
+                .push(tr("Keine neuen Dokumente im Sparkassen-Postfach.").into());
+        }
+        Ok(out)
     }
 
     async fn logout(&self) {
@@ -680,6 +759,12 @@ impl<'a> Runner<'a> {
                 "sparkasse postfach: after_login wfid={}",
                 page.wfid()
             ));
+            // chipTAN: recognised by its TAN field, whatever wfid the page carries
+            if !page.is_inbox()
+                && let Some(form) = tan_form(&page.body)
+            {
+                return self.chip_tan(ctx, &page.body, form).await;
+            }
             match page.wfid() {
                 "NBF_POSTBOX_INBOX" => return Ok(LoginOutcome::Inbox(page)),
                 "DEVICE_REGISTRATION" | "SCA_LEGITIMATION" => {
@@ -747,6 +832,7 @@ impl<'a> Runner<'a> {
                         page = self
                             .followed(ctx, self.portal.post(&form.action, &form.fields).await?)
                             .await?;
+                        self.approved = true;
                         // Capture fresh DeviceID right after SCA confirmation.
                         self.state.set_trust_cookies(self.portal.cookies());
                         crate::depot_debug::log(&format!(
@@ -803,6 +889,68 @@ impl<'a> Runner<'a> {
         )))
     }
 
+    /// Asks for the chipTAN and submits it once. Never retries: every wrong
+    /// TAN counts towards a lock of the online-banking access.
+    async fn chip_tan(
+        &mut self,
+        ctx: &ConnectContext,
+        body: &str,
+        mut form: SpkForm,
+    ) -> CoreResult<LoginOutcome> {
+        let Some(prompt) = &ctx.prompt else {
+            self.state.clear_cookies();
+            crate::depot_debug::log(
+                "sparkasse postfach: chipTAN needed in quiet sync, cleared stale trust cookie",
+            );
+            return Ok(LoginOutcome::Skipped { interactive: false });
+        };
+        let challenge = chip_tan_challenge(body)?;
+        crate::depot_debug::log(&format!(
+            "sparkasse postfach: asking for {}",
+            challenge.method_name
+        ));
+        let tan = loop {
+            match prompt.ask(Phase::Challenge(challenge.clone())).await? {
+                PromptAnswer::Skip => {
+                    self.state.clear_cookies();
+                    return Ok(LoginOutcome::Skipped { interactive: true });
+                }
+                PromptAnswer::Code(code) if !code.expose().trim().is_empty() => break code,
+                PromptAnswer::Code(_) | PromptAnswer::Poll => {}
+            }
+        };
+        check_cancelled(ctx)?;
+        form.set_tan(tan.expose().trim());
+        form.click_named_submit(&["Senden"])?;
+        let mut page = self
+            .followed(ctx, self.portal.post(&form.action, &form.fields).await?)
+            .await?;
+        let error = page.error_text().filter(|_| !page.is_inbox());
+        if error.is_some() || tan_form(&page.body).is_some() {
+            let mut message =
+                tr("Die TAN wurde nicht akzeptiert. Bitte den Abruf erneut starten.").to_string();
+            if let Some(bank) = error {
+                message = format!("{message} ({bank})");
+            }
+            return Err(CoreError::Authentication { message });
+        }
+        self.state.set_trust_cookies(self.portal.cookies());
+        self.approved = true;
+        if !page.is_inbox() {
+            page = self.followed(ctx, self.portal.get(INBOX).await?).await?;
+        }
+        if !page.is_inbox() && page.is_authenticated() {
+            self.followed(ctx, self.portal.get(ABORT).await?).await?;
+            page = self.followed(ctx, self.portal.get(INBOX).await?).await?;
+        }
+        if page.is_inbox() {
+            return Ok(LoginOutcome::Inbox(page));
+        }
+        Err(CoreError::protocol(tr(
+            "Anmeldung konnte nicht abgeschlossen werden.",
+        )))
+    }
+
     async fn fetch_inbox(
         &mut self,
         ctx: &ConnectContext,
@@ -832,25 +980,35 @@ impl<'a> Runner<'a> {
         // split across different pages both receive distinct, shift-invariant ids.
         let mut seen_pages: HashSet<Vec<String>> = HashSet::new();
         let mut seen_base: HashMap<String, usize> = HashMap::new();
+        let (first, mut stuck) = self.rewind(ctx, page).await?;
+        page = first;
+        let total = match ctx.prompt {
+            Some(_) => {
+                let (count, lost) = self.count_wanted(ctx, &mut page).await?;
+                stuck |= lost;
+                count
+            }
+            None => 0,
+        };
+        if stuck {
+            mark_missing(&mut out);
+        }
+        let mut done = 0;
 
-        for page_index in 0..MAX_PAGES {
+        'pages: for page_index in 0..MAX_PAGES {
             check_cancelled(ctx)?;
             self.logout_page = Some(page.body.clone());
             let (mut rows, next) = inbox_rows_raw(&page.body);
             if rows.is_empty() {
                 break;
             }
-            let page_sig: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
-            if !seen_pages.insert(page_sig) {
+            if !seen_pages.insert(page_signature(&page.body, &rows)) {
                 if next.is_some() {
-                    out.incomplete = true;
-                    out.warnings.push(
-                        tr("Nicht alle Postfach-Dokumente konnten heruntergeladen werden – bitte erneut abrufen.")
-                            .into(),
-                    );
+                    mark_missing(&mut out);
                 }
                 break;
             }
+            let base_before = seen_base.clone();
             assign_occurrence_ids(&mut rows, &mut seen_base);
 
             let wanted: Vec<&InboxRow> = rows
@@ -858,31 +1016,101 @@ impl<'a> Runner<'a> {
                 .filter(|r| !self.state.contains_doc(&r.id))
                 .filter(|r| self.row_wanted(ctx, r))
                 .collect();
-            crate::depot_debug::log(&format!(
-                "sparkasse postfach: page={} rows={} wanted={} has_next={}",
-                page_index + 1,
-                rows.len(),
-                wanted.len(),
-                next.is_some()
-            ));
+            if crate::depot_debug::enabled() {
+                let known = rows
+                    .iter()
+                    .filter(|r| self.state.contains_doc(&r.id))
+                    .count();
+                let (mut assigned, mut general, mut foreign) = (0, 0, 0);
+                for r in &rows {
+                    match self.classify_row(r) {
+                        RowAccount::Assigned(_) => assigned += 1,
+                        RowAccount::General => general += 1,
+                        RowAccount::UnresolvedNamed => foreign += 1,
+                    }
+                }
+                crate::depot_debug::log(&format!(
+                    "sparkasse postfach: page={} shown_as={} listed={} preselected={} assigned={assigned} general={general} other_account={foreign} known={known} wanted={} has_next={}",
+                    page_index + 1,
+                    active_page(&page.body).unwrap_or(0),
+                    rows.len(),
+                    preselected(&page.body),
+                    wanted.len(),
+                    next.is_some()
+                ));
+            }
 
-            let mut downloaded_this_page = false;
-            if !wanted.is_empty() {
-                downloaded_this_page = true;
-                match self.download_batch(ctx, &page, &wanted).await {
+            let ids: Vec<&str> = wanted.iter().map(|r| r.id.as_str()).collect();
+            let downloaded_this_page = !ids.is_empty();
+            let mut uncovered = false;
+            for (batch, batch_ids) in ids.chunks(BATCH_DOCS).enumerate() {
+                let of = total.max(done + batch_ids.len());
+                let message = trf("{0} von {1} Dokumenten geladen.", &[&done, &of]);
+                if !progress_step(ctx, message).await? {
+                    out.incomplete = true;
+                    out.warnings.push(trf(
+                        "{0} von {1} Dokumenten geladen, der Rest wurde ausgelassen.",
+                        &[&done, &of],
+                    ));
+                    break 'pages;
+                }
+                // the previous Sammeldownload left the inbox: its form and checkboxes are stale
+                if batch > 0 {
+                    match self.reopen_inbox_at(ctx, page_index).await {
+                        Ok(Reopen::Page(fresh)) => page = fresh,
+                        Ok(Reopen::Stuck(_)) => {
+                            mark_missing(&mut out);
+                            break 'pages;
+                        }
+                        Ok(Reopen::EndOfPages) => {
+                            uncovered = true;
+                            break;
+                        }
+                        Ok(Reopen::Interrupted(reason)) => {
+                            out.incomplete = true;
+                            out.warnings.push(trf(
+                                "Postfach-Dokumente konnten nicht geladen werden: {0}",
+                                &[&reason],
+                            ));
+                            break 'pages;
+                        }
+                        Err(CoreError::SessionClosed) => return Err(CoreError::SessionClosed),
+                        Err(e) => {
+                            out.incomplete = true;
+                            out.warnings.push(trf(
+                                "Postfach-Dokumente konnten nicht geladen werden: {0}",
+                                &[&e.to_string()],
+                            ));
+                            break 'pages;
+                        }
+                    }
+                }
+                let (mut fresh_rows, _) = inbox_rows_raw(&page.body);
+                assign_occurrence_ids(&mut fresh_rows, &mut base_before.clone());
+                let chunk: Vec<&InboxRow> = fresh_rows
+                    .iter()
+                    .filter(|r| batch_ids.contains(&r.id.as_str()))
+                    .collect();
+                uncovered |= chunk.len() < batch_ids.len();
+                crate::depot_debug::log(&format!(
+                    "sparkasse postfach: batch={} of_page={} wanted={} selected={}",
+                    batch + 1,
+                    page_index + 1,
+                    batch_ids.len(),
+                    chunk.len()
+                ));
+                if chunk.is_empty() {
+                    continue;
+                }
+                match self.download_batch(ctx, &page, &chunk).await {
                     Ok((docs, covered)) => {
-                        for id in &covered {
-                            self.state.insert_doc(id.clone());
+                        // Keep uncovered rows unknown so the next sync retries them.
+                        uncovered |= chunk.iter().any(|r| !covered.contains_key(&r.id));
+                        done += chunk.iter().filter(|r| covered.contains_key(&r.id)).count();
+                        for (id, sources) in covered {
+                            self.state.insert_doc(id, sources);
                         }
                         out.documents.extend(docs);
-                        if wanted.iter().any(|r| !covered.contains(&r.id)) {
-                            // Keep uncovered rows unknown so the next sync retries them.
-                            out.incomplete = true;
-                            out.warnings.push(
-                                tr("Nicht alle Postfach-Dokumente konnten heruntergeladen werden – bitte erneut abrufen.")
-                                    .into(),
-                            );
-                        }
                     }
                     Err(e) => {
                         out.incomplete = true;
@@ -890,15 +1118,19 @@ impl<'a> Runner<'a> {
                             "Postfach-Dokumente konnten nicht geladen werden: {0}",
                             &[&e.to_string()],
                         ));
+                        break;
                     }
                 }
+            }
+            if uncovered {
+                mark_missing(&mut out);
             }
 
             let Some((action, fields)) = next else {
                 break;
             };
             if page_index + 1 >= MAX_PAGES {
-                out.incomplete = true;
+                mark_missing(&mut out);
                 break;
             }
             if downloaded_this_page {
@@ -907,6 +1139,10 @@ impl<'a> Runner<'a> {
                 match self.reopen_inbox_at(ctx, page_index + 1).await {
                     Ok(Reopen::Page(next_page)) => page = next_page,
                     Ok(Reopen::EndOfPages) => break,
+                    Ok(Reopen::Stuck(_)) => {
+                        mark_missing(&mut out);
+                        break;
+                    }
                     Ok(Reopen::Interrupted(reason)) => {
                         out.incomplete = true;
                         out.warnings.push(trf(
@@ -975,6 +1211,96 @@ impl<'a> Runner<'a> {
         Ok(out)
     }
 
+    /// The bank may show the page it showed last: goes back to page 1. Returns the page and
+    /// whether the pager stayed on a later one, so that earlier rows are out of reach.
+    async fn rewind(&self, ctx: &ConnectContext, mut page: Page) -> CoreResult<(Page, bool)> {
+        for _ in 0..MAX_PAGES {
+            let Some(shown) = active_page(&page.body).filter(|&n| n > 1) else {
+                break;
+            };
+            let (Some(button), Some(form)) =
+                (first_page_button(&page.body), inbox_form(&page.body))
+            else {
+                break;
+            };
+            check_cancelled(ctx)?;
+            crate::depot_debug::log(&format!("sparkasse postfach: rewind from page {shown}"));
+            let mut fields = form.base_fields_without_checkboxes();
+            fields.push(button);
+            let next = self
+                .followed(ctx, self.portal.post(&form.action, &fields).await?)
+                .await?;
+            if !next.is_inbox() {
+                return Err(CoreError::protocol(trf(
+                    "Posteingang nicht erreichbar (Schritt {0}).",
+                    &[&next.wfid()],
+                )));
+            }
+            page = next;
+            if active_page(&page.body).is_some_and(|n| n >= shown) {
+                break;
+            }
+        }
+        let stuck = active_page(&page.body).is_some_and(|n| n > 1);
+        if stuck {
+            crate::depot_debug::log("sparkasse postfach: pager does not go back to page 1");
+        }
+        Ok((page, stuck))
+    }
+
+    /// How many documents the fetch is going to download, for the progress display. Reads all
+    /// pages and leaves `page` on the first one again; `true` when the pager did not go back.
+    async fn count_wanted(
+        &mut self,
+        ctx: &ConnectContext,
+        page: &mut Page,
+    ) -> CoreResult<(usize, bool)> {
+        let mut seen_pages: HashSet<Vec<String>> = HashSet::new();
+        let mut seen_base: HashMap<String, usize> = HashMap::new();
+        let mut current = page.clone();
+        let mut turned = false;
+        let mut stuck = false;
+        let mut count = 0;
+        for _ in 0..MAX_PAGES {
+            check_cancelled(ctx)?;
+            let (mut rows, next) = inbox_rows_raw(&current.body);
+            if rows.is_empty() || !seen_pages.insert(page_signature(&current.body, &rows)) {
+                break;
+            }
+            assign_occurrence_ids(&mut rows, &mut seen_base);
+            count += rows
+                .iter()
+                .filter(|r| !self.state.contains_doc(&r.id) && self.row_wanted(ctx, r))
+                .count();
+            let Some((action, fields)) = next else {
+                break;
+            };
+            turned = true;
+            let next_page = async {
+                let p = self.portal.post(&action, &fields).await?;
+                self.followed(ctx, p).await
+            }
+            .await;
+            match next_page {
+                Ok(p) if p.is_inbox() => current = p,
+                Err(CoreError::SessionClosed) => return Err(CoreError::SessionClosed),
+                _ => break,
+            }
+        }
+        if turned {
+            match self.reopen_inbox_at(ctx, 0).await? {
+                Reopen::Page(first) => *page = first,
+                Reopen::Stuck(shown) => {
+                    *page = shown;
+                    stuck = true;
+                }
+                Reopen::EndOfPages => {}
+                Reopen::Interrupted(reason) => return Err(CoreError::protocol(reason)),
+            }
+        }
+        Ok((count, stuck))
+    }
+
     /// Reopens `INBOX` after a bulk download and advances `steps` pages via
     /// the positively-identified pager buttons.
     async fn reopen_inbox_at(&self, ctx: &ConnectContext, steps: usize) -> CoreResult<Reopen> {
@@ -994,6 +1320,13 @@ impl<'a> Runner<'a> {
                 )
             };
             return Ok(Reopen::Interrupted(reason));
+        }
+        if active_page(&page.body).is_some_and(|n| n as usize == steps + 1) {
+            return Ok(Reopen::Page(page));
+        }
+        let (mut page, stuck) = self.rewind(ctx, page).await?;
+        if stuck {
+            return Ok(Reopen::Stuck(page));
         }
         for _ in 0..steps {
             check_cancelled(ctx)?;
@@ -1019,21 +1352,17 @@ impl<'a> Runner<'a> {
     }
 
     /// Classifies which account a mailbox row belongs to:
-    /// - `RowAccount::Assigned(r)`: resolved to an account of this login, or a
-    ///   general notice without `"zu Konto …"` mapped to the login's sole Girokonto.
-    /// - `RowAccount::General`: no account named and no sole Girokonto (stays unassigned).
+    /// - `RowAccount::Assigned(r)`: resolved to an account of this login.
+    /// - `RowAccount::General`: no account named (stays unassigned, #4112).
     /// - `RowAccount::UnresolvedNamed`: row explicitly names an account that does not
-    ///   belong to this login (never assigned to `default_account` and not fetched).
+    ///   belong to this login (never assigned and not fetched).
     fn classify_row(&self, row: &InboxRow) -> RowAccount {
         match row.account_number.as_deref() {
             Some(n) => match LoginAccount::resolve(self.accounts, self.blz, n) {
                 Some(r) => RowAccount::Assigned(r),
                 None => RowAccount::UnresolvedNamed,
             },
-            None => match self.default_account {
-                Some(def) => RowAccount::Assigned(def.to_string()),
-                None => RowAccount::General,
-            },
+            None => RowAccount::General,
         }
     }
 
@@ -1064,7 +1393,7 @@ impl<'a> Runner<'a> {
         ctx: &ConnectContext,
         inbox_page: &Page,
         rows: &[&InboxRow],
-    ) -> CoreResult<(Vec<RemoteDocument>, HashSet<String>)> {
+    ) -> CoreResult<(Vec<RemoteDocument>, HashMap<String, Vec<String>>)> {
         check_cancelled(ctx)?;
         if !inbox_page.is_inbox() {
             return Err(CoreError::protocol(tr(
@@ -1118,18 +1447,27 @@ impl<'a> Runner<'a> {
             self.follow_binary(ctx, r).await?
         };
 
-        let (mut docs, covered) = extract_documents(
-            self.blz,
-            self.accounts,
-            self.default_account,
-            &raw.bytes,
-            &raw.content_type,
-            rows,
-        )?;
+        let (mut docs, covered) =
+            extract_documents(self.blz, self.accounts, &raw.bytes, &raw.content_type, rows)?;
+        crate::depot_debug::log(&format!(
+            "sparkasse postfach: rows={} files={} rows_covered={}",
+            rows.len(),
+            docs.len(),
+            covered.len()
+        ));
         // Files without a matching row (bundles, unmatched PDFs) resolve their
         // account from the file name; they must obey the same wanted/skipped
         // filter as rows (`row_wanted`).
+        let parsed = docs.len();
         docs.retain(|d| self.account_ref_wanted(ctx, &d.account_ref));
+        // `covered` keeps the URLs of dropped files too: they are not stored, so the next delete
+        // forgets their rows, and a fetch for their account asks for them again (#4112)
+        crate::depot_debug::log(&format!(
+            "sparkasse postfach: kept={} dropped_other_account={} unassigned={}",
+            docs.len(),
+            parsed - docs.len(),
+            docs.iter().filter(|d| d.account_ref.is_empty()).count()
+        ));
         Ok((docs, covered))
     }
 
@@ -1158,6 +1496,134 @@ fn push_challenge() -> Challenge {
         expires_in_seconds: Some(180),
         poll_interval_seconds: 2,
     }
+}
+
+fn documents_left_out() -> PostfachFetchResult {
+    PostfachFetchResult {
+        fetched: true,
+        incomplete: true,
+        warnings: vec![tr("Die Postfach-Dokumente wurden ausgelassen.").into()],
+        ..Default::default()
+    }
+}
+
+/// Shows the download progress; the app's next poll goes on. `false` if the user
+/// leaves out the remaining documents. Quiet syncs ask nothing.
+async fn progress_step(ctx: &ConnectContext, message: String) -> CoreResult<bool> {
+    let Some(prompt) = &ctx.prompt else {
+        return Ok(true);
+    };
+    let answer = prompt
+        .ask(Phase::Pending(Challenge {
+            kind: ChallengeKind::Progress,
+            title: tr("Sparkassen-Postfach wird geladen").into(),
+            message,
+            method_name: String::new(),
+            redirect_url: None,
+            image: None,
+            expires_in_seconds: None,
+            poll_interval_seconds: 1,
+        }))
+        .await?;
+    check_cancelled(ctx)?;
+    Ok(!matches!(answer, PromptAnswer::Skip))
+}
+
+// ------------------------------------------------------------------ chipTAN page
+
+fn has_class(attrs: &[(String, String)], class: &str) -> bool {
+    html::attr(attrs, "class").is_some_and(|c| c.split_whitespace().any(|x| x == class))
+}
+
+/// The workflow form with a TAN field (input names are random per response).
+fn tan_form(body: &str) -> Option<SpkForm> {
+    FORM.captures_iter(body)
+        .filter_map(|c| parse_form(&c[1], &c[2]))
+        .find(|f| is_workflow_action(&f.action) && !is_logout_form(f) && f.tan_index.is_some())
+}
+
+/// The challenge for a chipTAN page: the QR code of the "chipTAN QR" tab, or
+/// just the instructions for "chipTAN manuell". The flicker code of "chipTAN
+/// optisch" cannot be shown.
+fn chip_tan_challenge(body: &str) -> CoreResult<Challenge> {
+    let tab = LINK
+        .captures_iter(body)
+        .map(|c| html::attrs(&c[1]))
+        .filter(|a| has_class(a, "active"))
+        .find_map(|a| {
+            html::attr(&a, "title")
+                .filter(|t| t.starts_with("chipTAN"))
+                .map(str::to_string)
+        });
+    let unsupported = || {
+        CoreError::Authentication {
+        message: tr(
+            "Dieses TAN-Verfahren wird nicht unterstützt. Bitte im Online-Banking der Sparkasse chipTAN QR wählen.",
+        )
+        .into(),
+    }
+    };
+    let text = html::text(body);
+    let found = |re: &Regex| re.captures(&text).map(|c| c[1].to_string());
+    let startcode = found(&STARTCODE_RE);
+    let (kind, method, title, mut message, image) = match tab.as_deref() {
+        Some("chipTAN manuell") => (
+            ChallengeKind::Code,
+            "chipTAN manuell",
+            tr("Anmeldung mit TAN bestätigen"),
+            match &startcode {
+                Some(code) => trf(
+                    "Geben Sie den Startcode {0} in den TAN-Generator ein, bestätigen Sie mit OK und tragen Sie die angezeigte TAN ein.",
+                    &[code],
+                ),
+                None => tr("Geben Sie die vom TAN-Generator angezeigte TAN ein.").into(),
+            },
+            None,
+        ),
+        None | Some("chipTAN QR") => (
+            ChallengeKind::ImageCode,
+            "chipTAN QR",
+            tr("QR-Code mit dem TAN-Generator scannen"),
+            match &startcode {
+                Some(code) => trf(
+                    "Scannen Sie den QR-Code mit dem TAN-Generator, bestätigen Sie den Startcode {0} mit OK und geben Sie die TAN ein.",
+                    &[code],
+                ),
+                None => tr(
+                    "Scannen Sie den QR-Code mit dem TAN-Generator und geben Sie die angezeigte TAN ein.",
+                )
+                .into(),
+            },
+            Some(qr_png(body).ok_or_else(unsupported)?),
+        ),
+        Some(_) => return Err(unsupported()),
+    };
+    if let Some(digits) = found(&CARD_ENDING_RE) {
+        message.push('\n');
+        message.push_str(&trf("Karte: ******{0}", &[&digits]));
+    }
+    Ok(Challenge {
+        kind,
+        title: title.into(),
+        message,
+        method_name: method.into(),
+        redirect_url: None,
+        image,
+        expires_in_seconds: None,
+        poll_interval_seconds: 2,
+    })
+}
+
+/// The inline PNG of the `div.phototan` block.
+fn qr_png(body: &str) -> Option<Vec<u8>> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let from = PHOTOTAN_RE.find(body)?.end();
+    let data = IMG_RE.captures_iter(&body[from..]).find_map(|c| {
+        html::attr(&html::attrs(&c[1]), "src")?
+            .strip_prefix("data:image/png;base64,")
+            .map(|d| d.split_whitespace().collect::<String>())
+    })?;
+    STANDARD.decode(data).ok().filter(|png| !png.is_empty())
 }
 
 // ------------------------------------------------------------------ portal abstraction
@@ -1525,6 +1991,16 @@ fn encode_multipart(fields: &[(String, String)]) -> (String, Vec<u8>) {
 
 static WFID_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"data-wfid="([^"]+)""#).expect("valid regex"));
+static PHOTOTAN_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?is)<div\b[^>]*\bclass="[^"]*\bphototan\b[^"]*"[^>]*>"#).expect("valid regex")
+});
+static IMG_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?is)<img\b([^>]*)>").expect("valid regex"));
+static STARTCODE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)Startcode\s*:?\s*(\d{4,14})").expect("valid regex"));
+static CARD_ENDING_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)Kartennummer\s*:?\s*[*x•]{2,}\s*(\d{3,5})").expect("valid regex")
+});
 static BUTTON_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?is)<button\b([^>]*)>(.*?)</button\s*>").expect("valid regex"));
 static LABEL_RE: LazyLock<Regex> =
@@ -1573,6 +2049,8 @@ struct SpkForm {
     fields: Vec<(String, String)>,
     text_fields: Vec<(usize, String)>,
     pin_index: Vec<usize>,
+    /// Position of the chipTAN field (`input.format-tan`) in `fields`.
+    tan_index: Option<usize>,
     /// `(name, value, initially_checked, label)` for every non-disabled checkbox.
     checkboxes: Vec<(String, String, bool, String)>,
     /// Enabled `<input type="submit">` elements in DOM order: `(name, value)`.
@@ -1613,6 +2091,12 @@ impl SpkForm {
     fn set_pin(&mut self, pin: &str) {
         if let Some(&idx) = self.pin_index.first() {
             self.fields[idx].1 = pin.to_string();
+        }
+    }
+
+    fn set_tan(&mut self, tan: &str) {
+        if let Some(idx) = self.tan_index {
+            self.fields[idx].1 = tan.to_string();
         }
     }
 
@@ -1729,6 +2213,7 @@ fn parse_form(form_attrs: &str, body: &str) -> Option<SpkForm> {
         fields: Vec::new(),
         text_fields: Vec::new(),
         pin_index: Vec::new(),
+        tan_index: None,
         checkboxes: Vec::new(),
         submits: Vec::new(),
         buttons: Vec::new(),
@@ -1779,6 +2264,9 @@ fn parse_form(form_attrs: &str, body: &str) -> Option<SpkForm> {
                     .and_then(|id| labels.get(id))
                     .cloned()
                     .unwrap_or_default();
+                if has_class(&a, "format-tan") {
+                    f.tan_index = Some(f.fields.len());
+                }
                 f.text_fields.push((f.fields.len(), label));
                 f.fields.push((name.to_string(), val));
             }
@@ -2144,6 +2632,65 @@ fn next_page_button(body: &str) -> Option<(String, String)> {
     arrow_fallback
 }
 
+fn page_number_button(attrs: &[(String, String)]) -> Option<u32> {
+    html::attr(attrs, "type")
+        .filter(|t| t.eq_ignore_ascii_case("submit"))
+        .and_then(|_| html::attr(attrs, "value"))
+        .and_then(|v| v.trim().parse().ok())
+}
+
+/// The page number the pager marks as shown (its disabled button).
+fn active_page(body: &str) -> Option<u32> {
+    INPUT
+        .captures_iter(pagerbuttons_block(body)?)
+        .map(|c| html::attrs(&c[1]))
+        .filter(|a| a.iter().any(|(k, _)| k == "disabled"))
+        .find_map(|a| page_number_button(&a))
+}
+
+/// The button towards page 1, if the pager shows a later page.
+fn first_page_button(body: &str) -> Option<(String, String)> {
+    if active_page(body)? <= 1 {
+        return None;
+    }
+    let mut back = None;
+    for c in INPUT.captures_iter(pagerbuttons_block(body)?) {
+        let a = html::attrs(&c[1]);
+        if a.iter().any(|(k, _)| k == "disabled") {
+            continue;
+        }
+        let (Some(name), Some(value)) = (html::attr(&a, "name"), html::attr(&a, "value")) else {
+            continue;
+        };
+        if page_number_button(&a) == Some(1) {
+            return Some((name.to_string(), value.to_string()));
+        }
+        if matches!(value.trim(), "<" | "<<") && back.is_none() {
+            back = Some((name.to_string(), value.to_string()));
+        }
+    }
+    back
+}
+
+/// Tells pages apart, so that a pager that does not move is noticed.
+fn page_signature(body: &str, rows: &[InboxRow]) -> Vec<String> {
+    std::iter::once(active_page(body).unwrap_or(0).to_string())
+        .chain(rows.iter().map(|r| r.id.clone()))
+        .collect()
+}
+
+/// Row checkboxes the bank already ticked, for the debug log.
+fn preselected(body: &str) -> usize {
+    ROW_RE
+        .captures_iter(body)
+        .filter(|row| {
+            INPUT
+                .captures_iter(&row[1])
+                .any(|i| html::attrs(&i[1]).iter().any(|(k, _)| k == "checked"))
+        })
+        .count()
+}
+
 // ------------------------------------------------------------------ ZIP & file -> row matching
 
 fn is_zip(bytes: &[u8]) -> bool {
@@ -2167,35 +2714,26 @@ fn clean_title(raw: &str) -> String {
     no_ctrl.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Resolves the destination `account_ref` for a row/file:
-/// - If an account number is explicitly named (`Some(n)`), resolve strictly
-///   against the login's accounts (returning `""` if unresolved/ambiguous —
-///   NEVER falling back to `default_account`).
-/// - Only when NO account number is named (`None`) may `default_account` apply.
-fn resolve_doc_account(
-    accounts: &[LoginAccount],
-    blz: &str,
-    named_number: Option<&str>,
-    default_account: Option<&str>,
-) -> String {
-    match named_number {
-        Some(n) => LoginAccount::resolve(accounts, blz, n).unwrap_or_default(),
-        None => default_account.unwrap_or_default().to_string(),
-    }
+/// Resolves the destination `account_ref` for a row/file: the one account of
+/// the login the named number resolves to, else `""` (unresolved, ambiguous or
+/// no number named: never the login's only Girokonto, #4112).
+fn resolve_doc_account(accounts: &[LoginAccount], blz: &str, named_number: Option<&str>) -> String {
+    named_number
+        .and_then(|n| LoginAccount::resolve(accounts, blz, n))
+        .unwrap_or_default()
 }
 
 /// Extracts PDF documents from a bulk-download ZIP or single PDF and pairs each
-/// file with its matching mailbox row. Returns `(documents, covered_row_ids)`
-/// where `covered_row_ids` contains every row that produced a matched file or
-/// a bundle file.
+/// file with its matching mailbox row. Returns `(documents, covered_rows)` where
+/// `covered_rows` maps every row that produced a matched file or a bundle file to
+/// the `source_url` of those files.
 fn extract_documents(
     blz: &str,
     accounts: &[LoginAccount],
-    default_account: Option<&str>,
     bytes: &[u8],
     content_type: &str,
     rows: &[&InboxRow],
-) -> CoreResult<(Vec<RemoteDocument>, HashSet<String>)> {
+) -> CoreResult<(Vec<RemoteDocument>, HashMap<String, Vec<String>>)> {
     let single_pdf = broker_documents::is_pdf(bytes);
     if single_pdf && rows.len() > 1 {
         // A bare PDF without a ZIP filename cannot reliably be attributed among
@@ -2221,6 +2759,10 @@ fn extract_documents(
     };
 
     let mut valid_files: Vec<(String, String, Vec<u8>)> = Vec::new();
+    crate::depot_debug::log(&format!(
+        "sparkasse postfach: archive entries={}",
+        files.len()
+    ));
     for (raw_name, data) in files {
         let base = raw_name.rsplit(['/', '\\']).next().unwrap_or(&raw_name);
         if base.is_empty() || data.is_empty() {
@@ -2234,21 +2776,28 @@ fn extract_documents(
         let stem = strip_pdf_ext(base).to_string();
         valid_files.push((safe_name, stem, data));
     }
+    if crate::depot_debug::enabled() {
+        let distinct: HashSet<String> = valid_files
+            .iter()
+            .map(|(_, _, d)| broker_documents::content_source_url("spk-postfach", "", d))
+            .collect();
+        crate::depot_debug::log(&format!(
+            "sparkasse postfach: answer={} bytes={} pdf={} distinct={}",
+            if single_pdf { "pdf" } else { "zip" },
+            bytes.len(),
+            valid_files.len(),
+            distinct.len()
+        ));
+    }
 
     // Special case: a single PDF response for a single requested row pairs directly.
     if single_pdf && valid_files.len() == 1 && rows.len() == 1 {
         let (safe_name, _, data) = valid_files.pop().expect("checked len");
         let row = rows[0];
-        let account_ref = resolve_doc_account(
-            accounts,
-            blz,
-            row.account_number.as_deref(),
-            default_account,
-        );
+        let account_ref = resolve_doc_account(accounts, blz, row.account_number.as_deref());
         let source_url = broker_documents::content_source_url("spk-postfach", "", &data);
         let doc_type = account_document_type(&row.title).into();
-        let mut covered = HashSet::new();
-        covered.insert(row.id.clone());
+        let covered = HashMap::from([(row.id.clone(), vec![source_url.clone()])]);
         return Ok((
             vec![RemoteDocument {
                 account_ref,
@@ -2288,19 +2837,15 @@ fn extract_documents(
     }
 
     let mut out = Vec::with_capacity(valid_files.len());
-    let mut covered = HashSet::new();
+    let mut covered: HashMap<String, Vec<String>> = HashMap::new();
     for ((safe_name, stem, data), matched) in valid_files.into_iter().zip(assigned_row) {
-        let (title, date, account_ref) = match matched {
+        let (title, date, account_ref, row_id) = match matched {
             Some(ri) => {
                 let r = rows[ri];
-                covered.insert(r.id.clone());
-                let acc = resolve_doc_account(
-                    accounts,
-                    blz,
-                    r.account_number.as_deref(),
-                    default_account,
-                );
-                (r.title.clone(), r.date.clone(), acc)
+                // a row naming no account takes the one in the file name (#4112)
+                let named = r.account_number.clone().or_else(|| file_account(&stem));
+                let acc = resolve_doc_account(accounts, blz, named.as_deref());
+                (r.title.clone(), r.date.clone(), acc, Some(r.id.clone()))
             }
             None => {
                 // Multi-file bundle row: inherit date & account from a row whose
@@ -2310,17 +2855,19 @@ fn extract_documents(
                     let t = norm_key(&r.title);
                     t.len() >= 12 && file_norm.contains(&t)
                 });
-                let (date, account_ref) = bundle
+                let (date, account_ref, row_id) = bundle
                     .map(|r| {
-                        covered.insert(r.id.clone());
                         (
                             r.date.clone(),
                             resolve_doc_account(
                                 accounts,
                                 blz,
-                                r.account_number.as_deref(),
-                                default_account,
+                                r.account_number
+                                    .clone()
+                                    .or_else(|| file_account(&stem))
+                                    .as_deref(),
                             ),
+                            Some(r.id.clone()),
                         )
                     })
                     .unwrap_or_else(|| {
@@ -2332,14 +2879,21 @@ fn extract_documents(
                             })
                             .unwrap_or_default();
                         let named = file_account(&stem);
-                        let acc =
-                            resolve_doc_account(accounts, blz, named.as_deref(), default_account);
-                        (date, acc)
+                        let acc = resolve_doc_account(accounts, blz, named.as_deref());
+                        (date, acc, None)
                     });
-                (clean_title(&stem.replace('_', " ")), date, account_ref)
+                (
+                    clean_title(&stem.replace('_', " ")),
+                    date,
+                    account_ref,
+                    row_id,
+                )
             }
         };
         let source_url = broker_documents::content_source_url("spk-postfach", "", &data);
+        if let Some(id) = row_id {
+            covered.entry(id).or_default().push(source_url.clone());
+        }
         let doc_type = account_document_type(&title).into();
         out.push(RemoteDocument {
             account_ref,

@@ -42,7 +42,7 @@ use reqwest::{Method, Url};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::comdirect_postbox::{PostboxSource, assign_account, named_accounts};
+use super::comdirect_postbox::{PostboxSource, assign_account, named_accounts, split_numbers};
 use super::html::{INPUT, LINK, attr, attrs, text};
 use super::{
     BROWSER_UA, Challenge, ChallengeKind, ChallengeResponse, ConnectContext, MAX_DOC_BYTES, Phase,
@@ -404,22 +404,26 @@ fn names_unknown_account(text: &str, accounts: &[&RemoteAccount]) -> bool {
                 .to_string()
         })
         .collect();
-    TOKENS.find_iter(text).any(|m| {
-        let token = m.as_str();
-        if token.to_uppercase().starts_with("DE") {
-            let compact: String = token
-                .chars()
-                .filter(|c| !c.is_whitespace())
-                .collect::<String>()
-                .to_uppercase();
-            !ibans.contains(&compact)
-        } else {
-            let digits = token.trim_start_matches('0');
-            // the account number is the end of its IBAN
-            !numbers.iter().any(|n| n == digits)
-                && !(token.len() == 10 && ibans.iter().any(|i| i.ends_with(token)))
-        }
-    })
+    let split_unknown = split_numbers(text)
+        .iter()
+        .any(|s| s.len() >= 10 && !numbers.contains(s));
+    split_unknown
+        || TOKENS.find_iter(text).any(|m| {
+            let token = m.as_str();
+            if token.to_uppercase().starts_with("DE") {
+                let compact: String = token
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .collect::<String>()
+                    .to_uppercase();
+                !ibans.contains(&compact)
+            } else {
+                let digits = token.trim_start_matches('0');
+                // the account number is the end of its IBAN
+                !numbers.iter().any(|n| n == digits)
+                    && !(token.len() == 10 && ibans.iter().any(|i| i.ends_with(token)))
+            }
+        })
 }
 
 /// Makes the keys of one Post-Box's listing unique without losing a document:
@@ -1529,7 +1533,8 @@ impl PostboxSource for IngPostbox {
     }
 
     /// The account whose IBAN or number is in the row (or else in the PDF
-    /// text); securities documents go to the depot, or the login's only one.
+    /// text); securities documents go to the depot named there. Without a unique
+    /// match the document stays without an account (#4112).
     fn assign<'a>(
         &self,
         doc: &RemoteDocument,
@@ -1549,8 +1554,8 @@ impl PostboxSource for IngPostbox {
             doc.title.clone()
         };
         // a row naming several depots is ambiguous, one naming no known depot but another
-        // number belongs to a depot GiroCrab does not have: neither the PDF text nor the
-        // only-depot rule may then pick an account (least of all the clearing account)
+        // number belongs to a depot GiroCrab does not have: the PDF text may then not pick an
+        // account (least of all the clearing account)
         let mut pdf = None;
         if securities {
             match named_depots(row, accounts).as_slice() {
@@ -1559,7 +1564,7 @@ impl PostboxSource for IngPostbox {
                 [] if names_unknown_account(row, accounts) => return None,
                 [] => {}
             }
-            // the PDF decides before the only-depot rule, by the same measure
+            // else the PDF decides, by the same measure
             let text = pdf.insert(crate::documents::extract_pdf_text(&doc.bytes));
             match named_depots(text, accounts).as_slice() {
                 [depot] => return Some(depot),
@@ -1568,12 +1573,10 @@ impl PostboxSource for IngPostbox {
                 [] => {}
             }
         }
-        assign_account(&title, row, accounts)
-            .or_else(|| {
-                let pdf = pdf.unwrap_or_else(|| crate::documents::extract_pdf_text(&doc.bytes));
-                assign_account(&title, &pdf, accounts)
-            })
-            .or_else(|| only_depot(securities, accounts))
+        assign_account(&title, row, accounts).or_else(|| {
+            let pdf = pdf.unwrap_or_else(|| crate::documents::extract_pdf_text(&doc.bytes));
+            assign_account(&title, &pdf, accounts)
+        })
     }
 }
 
@@ -1596,21 +1599,6 @@ fn names_a_depot_number(text: &str) -> bool {
         .expect("valid regex")
     });
     DEPOT.is_match(text)
-}
-
-/// The login's only depot, for a securities document that names no account.
-fn only_depot<'a>(securities: bool, accounts: &[&'a RemoteAccount]) -> Option<&'a RemoteAccount> {
-    if !securities {
-        return None;
-    }
-    let mut depots = accounts
-        .iter()
-        .copied()
-        .filter(|a| a.kind == AccountKind::Brokerage);
-    match (depots.next(), depots.next()) {
-        (Some(only), None) => Some(only),
-        _ => None,
-    }
 }
 
 #[cfg(test)]

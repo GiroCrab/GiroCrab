@@ -49,8 +49,10 @@ class AppViewModelHandleTest {
         override val accountNames: List<String> get() = emptyList()
         override fun writeBackup(destPath: String, password: String) = Unit
 
-        override fun restoreBackup(backupPath: String, password: String) {
-            if ("restoreBackup" in failOn) throw IllegalStateException("restore_backup: kein Speicherplatz")
+        override fun restorePreview() = RestorePreview(state = "leer")
+        override fun restoreConfirmedBackup(backupPath: String, password: String, expectedState: String): Boolean {
+            if ("restoreConfirmedBackup" in failOn) throw IllegalStateException("restore: kein Speicherplatz")
+            return true
         }
         override fun createOfflineAccount(name: String, kind: String, currency: String, openingCents: Long): Long = 0L
         override fun snapshot(): VaultSnapshot = VaultSnapshot()
@@ -260,7 +262,7 @@ class AppViewModelHandleTest {
     @Test
     fun failedRestoreStillLocksTheVault() {
         val vm = AppViewModel()
-        val vault = FakeVault(failOn = setOf("restoreBackup"))
+        val vault = FakeVault(failOn = setOf("restoreConfirmedBackup"))
         val problem = restore(vm, vault)
 
         assertNotNull("ein gescheitertes Einspielen muss gemeldet werden", problem)
