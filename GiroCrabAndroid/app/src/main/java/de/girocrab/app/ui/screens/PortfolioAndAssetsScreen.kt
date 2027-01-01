@@ -382,8 +382,8 @@ private fun LoanEditorDialog(
 ) {
     var confirmDelete by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf(initial?.name ?: "") }
-    var principal by remember { mutableStateOf(initial?.originalCents?.let { plainCents(it) } ?: "") }
-    var balance by remember { mutableStateOf(initial?.let { plainCents(it.anchorBalanceCents) } ?: "") }
+    var principal by remember { mutableStateOf(initial?.originalCents?.let { centsInput(it) } ?: "") }
+    var balance by remember { mutableStateOf(initial?.let { centsInput(it.anchorBalanceCents) } ?: "") }
     val initialRateText = remember(initial) {
         initial?.interestRatePpm?.let { String.format(Locale.GERMANY, "%.2f", it / 10_000.0) } ?: ""
     }
