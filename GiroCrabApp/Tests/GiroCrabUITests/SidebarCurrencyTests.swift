@@ -106,7 +106,11 @@ final class SidebarCurrencyTests: XCTestCase {
 
     /// Which form is drawn: the number of the step, longest first.
     private func form(_ drawn: DrawnContent, _ steps: [String], _ sum: String) throws -> Int {
-        try XCTUnwrap(steps.firstIndex { drawn.contains("\($0) · \(sum)") }, "\(drawn.size.width) pt: \(drawn.text)")
+        // the PDF puts small and large text on lines of their own, so places are compared, not the text of the row
+        let form = try XCTUnwrap(steps.firstIndex { drawn.contains($0) }, "\(drawn.size.width) pt: \(drawn.text)")
+        XCTAssertLessThan(try drawn.frame(of: steps[form]).maxX, try drawn.frame(of: sum).minX)
+        XCTAssertEqual(try drawn.frame(of: steps[form]).midY, try drawn.frame(of: sum).midY, accuracy: 1)
+        return form
     }
 
     /// The amounts in other currencies give way first, then the name; the sum never moves.
@@ -143,7 +147,7 @@ final class SidebarCurrencyTests: XCTestCase {
                         }
                         let with = try drawn(others), plain = try drawn([])
                         XCTAssertEqual(with.size.height, plain.size.height, accuracy: 0.01, "\(name) \(width) ×\(scale)")
-                        XCTAssertTrue(with.contains("· \(Money.format(-1_234_56))"), "\(width) ×\(scale): \(with.text)")
+                        XCTAssertTrue(with.contains("·") && with.contains(Money.format(-1_234_56)), "\(width) ×\(scale): \(with.text)")
                     }
                 }
             }
@@ -155,7 +159,7 @@ final class SidebarCurrencyTests: XCTestCase {
         let dollars = Money.format(-48_15, currency: "USD"), sum = Money.format(-1_234_56)
         let stacked = try DrawnContent(row([Self.usd], name: Self.longName, width: 200, density: .spacious, stacked: true))
         let plain = try DrawnContent(row([], name: Self.longName, width: 200, density: .spacious, stacked: true))
-        XCTAssertTrue(stacked.contains("\(dollars) · \(sum)"), stacked.text)
+        XCTAssertEqual(try form(stacked, [dollars], sum), 0)
         XCTAssertEqual(stacked.size.height, plain.size.height, accuracy: 0.01)
         for isStacked in [false, true] {
             let only = try DrawnContent(row([Self.usd], cents: 0, width: 200, density: .spacious, stacked: isStacked))
