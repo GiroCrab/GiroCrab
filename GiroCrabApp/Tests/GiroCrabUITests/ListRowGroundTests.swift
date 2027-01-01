@@ -6,7 +6,8 @@ import XCTest
 @testable import GiroCrabUI
 
 /// Abos, Geplant, Lastschriften and Belege on the Mac: row tints instead of lines, lines only with „Kontrast erhöhen“.
-/// The whole views are drawn and read along one column left of the rows' content.
+/// The whole views are drawn and read along two columns free of content: left of the rows' content, and in the gap
+/// before the amount or date, which a line that starts at the text crosses too.
 @MainActor
 final class ListRowGroundTests: XCTestCase {
     private enum Ground { case canvas, row, alternate, other }
@@ -73,14 +74,17 @@ final class ListRowGroundTests: XCTestCase {
 
     private func striped(_ count: Int) -> [Ground] { (0..<count).map { $0 % 2 == 1 ? .alternate : .row } }
 
-    private func check(_ view: some View, _ model: AppModel, x: CGFloat, groups: [Int], height: CGFloat = 4000, file: StaticString = #filePath, line: UInt = #line) throws {
+    private func check(_ view: some View, _ model: AppModel, x: CGFloat, groups: [Int], file: StaticString = #filePath, line: UInt = #line) throws {
         for look in looks {
-            let standard = try read(draw(view, model, look, height: height), x: x, look)
-            XCTAssertEqual(standard.groups, groups.map(striped), "\(look)", file: file, line: line)
-            XCTAssertEqual(standard.lines, 0, "\(look)", file: file, line: line)
-            let increased = try read(draw(view, model, look, .increased, height: height), x: x, look)
-            XCTAssertEqual(increased.groups, standard.groups, "\(look)", file: file, line: line)
-            XCTAssertEqual(increased.lines, groups.reduce(0) { $0 + $1 - 1 }, "\(look)", file: file, line: line)
+            let standard = try draw(view, model, look, height: 4000)
+            let increased = try draw(view, model, look, .increased, height: 4000)
+            for x in [x, 600] {
+                let (plain, lined) = try (read(standard, x: x, look), read(increased, x: x, look))
+                XCTAssertEqual(plain.groups, groups.map(striped), "\(look) \(x)", file: file, line: line)
+                XCTAssertEqual(plain.lines, 0, "\(look) \(x)", file: file, line: line)
+                XCTAssertEqual(lined.groups, plain.groups, "\(look) \(x)", file: file, line: line)
+                XCTAssertEqual(lined.lines, groups.reduce(0) { $0 + $1 - 1 }, "\(look) \(x)", file: file, line: line)
+            }
         }
     }
 
@@ -119,26 +123,27 @@ final class ListRowGroundTests: XCTestCase {
         // the list ends in the row colour
         let rows = count % 2 == 0 ? count + 1 : count
         for look in looks {
-            let standard = try read(draw(DocumentsView(), model, look, height: 1500), x: 19, look)
-            XCTAssertEqual(standard.groups, [striped(rows)], "\(look)")
-            XCTAssertEqual(standard.lines, 0, "\(look)")
-            try withSystemContrast {
-                let increased = try read(draw(DocumentsView(), model, look, height: 1500), x: 19, look)
-                XCTAssertEqual(increased.groups, standard.groups, "\(look)")
-                XCTAssertEqual(increased.lines, count - 1, "\(look)")
+            let standard = try draw(DocumentsView(), model, look, height: 1500)
+            let increased = try withSystemContrast { try draw(DocumentsView(), model, look, height: 1500) }
+            for x in [19, 345] as [CGFloat] {
+                let (plain, lined) = try (read(standard, x: x, look), read(increased, x: x, look))
+                XCTAssertEqual(plain.groups, [striped(rows)], "\(look) \(x)")
+                XCTAssertEqual(plain.lines, 0, "\(look) \(x)")
+                XCTAssertEqual(lined.groups, plain.groups, "\(look) \(x)")
+                XCTAssertEqual(lined.lines, count - 1, "\(look) \(x)")
             }
         }
     }
 
     /// The rows of a `List` read „Kontrast erhöhen“ from the system, not from the environment around the list.
-    private func withSystemContrast(_ body: () throws -> Void) throws {
+    private func withSystemContrast<T>(_ body: () throws -> T) throws -> T {
         let getter = try XCTUnwrap(class_getInstanceMethod(NSWorkspace.self, #selector(getter: NSWorkspace.accessibilityDisplayShouldIncreaseContrast)))
         let increased: @convention(block) (AnyObject) -> Bool = { _ in true }
         func tell() { NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: NSWorkspace.shared) }
         let original = method_setImplementation(getter, imp_implementationWithBlock(increased))
         defer { method_setImplementation(getter, original); tell() }
         tell()
-        try body()
+        return try body()
     }
 
     /// Status colours lie on the plain row in every row, and „Manuell“ keeps a visible plate on both tints.
