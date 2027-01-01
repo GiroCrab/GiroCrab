@@ -4,9 +4,9 @@ import GiroCrabCore
 
 /// Opens `de.scalable.capital/secure-login` in an embedded WKWebView so the user can complete
 /// login, any Auth0 captcha, and Scalable app 2FA natively. Once the cockpit loads, the web
-/// session cookies are handed over to the Rust core (stored encrypted in the vault for their
-/// ~2 h lifetime, never in a persistent WebKit store on disk) and the window closes automatically
-/// so the core fetches all mailbox and broker PDFs in the background (#4543).
+/// session cookies are handed over to the Rust core (stored encrypted in the vault until Scalable
+/// rejects them or the user clears the session, never in a persistent WebKit store on disk) and the
+/// window closes automatically so the core fetches all mailbox and broker PDFs in the background (#4543).
 ///
 /// The WebKit data store lives in memory only (`nonPersistent`) so cookies never linger on disk
 /// outside the encrypted vault.

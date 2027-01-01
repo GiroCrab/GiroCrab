@@ -997,7 +997,10 @@ extension AppModel {
 
     /// Forgets what the next sync was asked to fetch besides (or instead of)
     /// the login's bookings: statements, Postbox, one account.
-    func clearSyncTargets() { syncTargets = SyncTargets() }
+    func clearSyncTargets() {
+        syncTargets = SyncTargets()
+        scalableWebSessionJustAppliedID = nil
+    }
 
     /// Another vault: the ids of a login asked for before may name another one there. A request that
     /// waits for the policy sees it by `vaultRevision`. A running fetch still needs its targets for
@@ -1219,8 +1222,21 @@ extension AppModel {
                 }
             } else if postboxConnectionID == connection.id {
                 postboxConnectionID = nil
+                let justApplied = scalableWebSessionJustAppliedID == connection.id
+                if justApplied { scalableWebSessionJustAppliedID = nil }
                 documentsVersion += 1
-                toast = syncNotice(connection, s) + " · " + Self.postboxNote(s, connection)
+                // Scalable web session rejected by the server (purged during store_fetch): open the
+                // browser login window directly unless we just came from it (#4543).
+                if connection.connector == .scalableCapital,
+                   s.postboxDocuments == nil,
+                   !hasScalableWebSession(connection.id),
+                   !justApplied,
+                   webLoginConnection == nil {
+                    toast = Self.postboxNote(s, connection)
+                    webLoginConnection = connection
+                } else {
+                    toast = syncNotice(connection, s) + " · " + Self.postboxNote(s, connection)
+                }
             } else {
                 let quiet = quietSyncConnectionID == connection.id
                 if !quiet, syncRun?.status(of: connection.id) == .running {
@@ -1695,6 +1711,7 @@ extension AppModel {
         let asked = syncTargets  // what a retry keeps to
         statementsAccountID = nil
         postboxConnectionID = nil
+        scalableWebSessionJustAppliedID = nil
         // syncAccountID stays: the prompts below keep to the account
         syncingConnectionIDBeforeError = syncingConnectionID
         endFetchPrompt()

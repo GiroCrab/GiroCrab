@@ -969,14 +969,27 @@ fn scalable_postbox_switches_and_cost_info_reopens_window() {
         .unwrap();
     assert_eq!(is_secret, 1);
 
-    // Future timestamps are treated as expired and purged
-    let future = jiff::Timestamp::now().as_second() + 3600;
+    // Stored session stays available regardless of age until Scalable rejects it or it is cleared
+    let older = jiff::Timestamp::now().as_second() - 24 * 60 * 60;
     v.db()
         .unwrap()
         .execute(
             "UPDATE settings SET value = ?1 WHERE key = ?2",
             rusqlite::params![
-                serde_json::json!({"cookies": "session=future", "saved_unix": future}).to_string(),
+                serde_json::json!({"cookies": "session=older", "saved_unix": older}).to_string(),
+                format!("scalable.postbox.session.{c}")
+            ],
+        )
+        .unwrap();
+    assert!(v.has_scalable_web_session(c).unwrap());
+
+    // Corrupt or invalid stored payload is purged immediately
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE settings SET value = ?1 WHERE key = ?2",
+            rusqlite::params![
+                serde_json::json!({"cookies": "invalid", "saved_unix": older}).to_string(),
                 format!("scalable.postbox.session.{c}")
             ],
         )

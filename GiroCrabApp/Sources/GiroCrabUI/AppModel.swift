@@ -1447,6 +1447,9 @@ public final class AppModel {
     var statementsCountBefore = 0
     /// comdirect FinTS login whose Postbox is fetched now ("Postbox jetzt abrufen", #838).
     var postboxConnectionID: Int64?
+    /// Scalable Capital login whose web session was just handed over by `ScalableWebLoginSheet`:
+    /// prevents auto-reopening the browser in a loop if Scalable immediately rejects it (#4543).
+    var scalableWebSessionJustAppliedID: Int64?
     /// Account whose login syncs only it ("<Konto> abrufen", #1124). Set by
     /// `requestSyncAccount`, kept through prompts and retries, cleared by a
     /// finished or cancelled sync and by `requestFullSync`.
@@ -2976,6 +2979,7 @@ public final class AppModel {
         // the sheet may go without its onDismiss: a stale wait would block scheduled syncs (#1831)
         afterSettingsDismiss = nil
         webLoginConnection = nil
+        scalableWebSessionJustAppliedID = nil
         syncingConnectionID = nil
         historyIncomplete = [:]
         quietSyncConnectionID = nil

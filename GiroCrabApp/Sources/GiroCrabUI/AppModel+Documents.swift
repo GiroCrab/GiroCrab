@@ -143,9 +143,11 @@ extension AppModel {
                 setComdirectPostbox(connection.id, true)
             }
             if syncingConnectionID == nil {
+                scalableWebSessionJustAppliedID = connection.id
                 fetchComdirectPostbox(connection)
             }
         } catch {
+            scalableWebSessionJustAppliedID = nil
             if syncRunActive {
                 finishSync(error: error)
                 return
@@ -276,8 +278,9 @@ extension AppModel {
             fetchComdirectPostbox(connection)
             return
         }
-        // Scalable Capital documents come from the web mailbox (#4543): reuse a fresh (< 2 h)
-        // web session directly, otherwise open the browser login window.
+        // Scalable Capital documents come from the web mailbox (#4543): reuse a stored web
+        // session directly (the core checks it against Scalable and clears it on rejection),
+        // otherwise open the browser login window.
         if connection.connector == .scalableCapital {
             if !comdirectPostboxEnabled(cid) { setComdirectPostbox(cid, true) }
             if hasScalableWebSession(cid) {

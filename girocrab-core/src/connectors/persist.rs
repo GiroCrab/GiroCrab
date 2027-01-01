@@ -3590,7 +3590,7 @@ fn scalable_web_session_key(connection_id: i64) -> String {
     format!("scalable.postbox.session.{connection_id}")
 }
 
-fn load_fresh_scalable_cookies(
+fn load_scalable_cookies(
     db: &rusqlite::Connection,
     connection_id: i64,
 ) -> CoreResult<Option<crate::secret::SecretString>> {
@@ -3608,20 +3608,10 @@ fn load_fresh_scalable_cookies(
         }
     };
     raw.zeroize();
-    let saved = parsed["saved_unix"].as_i64().unwrap_or(0);
-    let now = jiff::Timestamp::now().as_second();
-    let fresh = saved > 0
-        && now
-            .checked_sub(saved)
-            .is_some_and(|age| (0..super::scalable_postbox::WEB_SESSION_TTL_SECS).contains(&age));
-    let cookie_opt = if fresh {
-        parsed["cookies"]
-            .as_str()
-            .filter(|c| super::scalable_postbox::valid_cookie_header(c))
-            .map(|c| crate::secret::SecretString::new(c.to_string()))
-    } else {
-        None
-    };
+    let cookie_opt = parsed["cookies"]
+        .as_str()
+        .filter(|c| super::scalable_postbox::valid_cookie_header(c))
+        .map(|c| crate::secret::SecretString::new(c.to_string()));
     crate::secret::wipe(&mut parsed);
     if cookie_opt.is_none() {
         let _ = db.execute("DELETE FROM settings WHERE key = ?1", [&key]);
@@ -3872,9 +3862,9 @@ impl Vault {
         )
     }
 
-    /// Stores the short-lived (~2 h) web session cookies of a Scalable Capital browser login
-    /// inside the encrypted vault so follow-up mailbox fetches within that window work without
-    /// opening the browser window again (#4543).
+    /// Stores the web session cookies of a Scalable Capital browser login inside the encrypted
+    /// vault so follow-up mailbox fetches reuse the session until Scalable rejects it or the user
+    /// clears it (#4543).
     pub fn set_scalable_web_session(
         &self,
         connection_id: i64,
@@ -3926,10 +3916,10 @@ impl Vault {
         Ok(())
     }
 
-    /// Whether a fresh (< 2 h) Scalable Capital web session is stored for `connection_id`.
+    /// Whether Scalable Capital web session cookies are stored for `connection_id`.
     pub fn has_scalable_web_session(&self, connection_id: i64) -> Result<bool, CoreError> {
         let db = self.db()?;
-        Ok(load_fresh_scalable_cookies(&db, connection_id)?.is_some())
+        Ok(load_scalable_cookies(&db, connection_id)?.is_some())
     }
 
     /// Is the PostBox fetch through comdirect's REST API on for this login?
@@ -4509,7 +4499,7 @@ impl Vault {
         {
             let cookies = {
                 let db = self.db()?;
-                load_fresh_scalable_cookies(&db, connection_id)?
+                load_scalable_cookies(&db, connection_id)?
             };
             if let Some(cookies) = cookies {
                 let known = self.scalable_known_documents()?;

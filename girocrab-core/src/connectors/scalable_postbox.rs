@@ -2,9 +2,9 @@
 //!
 //! The official CLI GraphQL endpoint used by [`super::scalable::ScalableConnector`] does not
 //! expose PDF documents. [`ScalablePostbox`] is an optional [`PostboxSource`] (off by default)
-//! that uses a short-lived web session established by the user in an in-app browser window
-//! (cookies stored encrypted in the vault for its ~2 h lifetime, never in a persistent WebKit
-//! store on disk) to fetch:
+//! that uses a web session established by the user in an in-app browser window
+//! (cookies stored encrypted in the vault until Scalable rejects them or the user clears the
+//! session, never in a persistent WebKit store on disk) to fetch:
 //!
 //! 1. Mailbox PDFs (`documentMailbox`) for the user's active Scalable accounts (broker,
 //!    overnight savings, fixed-term savings, wealth) as well as customer-wide Scalable notices.
@@ -39,9 +39,6 @@ use crate::secret::SecretString;
 pub(crate) const SCALABLE_KEY: &str = "scalable";
 /// Stable `source_url` prefix of Scalable Capital documents (rule 3).
 pub(crate) const SOURCE_PREFIX: &str = "scalable:doc:";
-
-/// Maximum age of a stored Scalable web session before it is treated as expired (2 hours).
-pub(crate) const WEB_SESSION_TTL_SECS: i64 = 2 * 60 * 60;
 
 const WEB_HOST: &str = "de.scalable.capital";
 const COCKPIT_URL: &str = "https://de.scalable.capital/cockpit/";
