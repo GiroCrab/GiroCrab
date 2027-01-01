@@ -66,6 +66,19 @@ class ParseCentsTest {
     }
 
     @Test
+    fun bookingFilterAmountsParseGroupedGermanAndEnglishValues() {
+        // parseFilterAmountCents (Umsatzfilter) liest über parseBalanceCents; ohne die
+        // Kern-Regeln scheiterte "1.234.567" und "1,234.56" bedeutete das Falsche.
+        assertEquals(123456700L, parseFilterAmountCents("1.234.567"))
+        assertEquals(123456700L, parseFilterAmountCents("1.234.567,00"))
+        assertEquals(123456L, parseFilterAmountCents("1,234.56"))
+        // Der Filter ist nicht-negativ: negative Salden-Eingaben bleiben unzulässig, 0 gilt.
+        assertEquals(0L, parseFilterAmountCents("0,00"))
+        assertNull(parseFilterAmountCents("-12,50"))
+        assertNull(parseFilterAmountCents(""))
+    }
+
+    @Test
     fun oversizedAmountsAndExponentsReturnNullInsteadOfWrappingOrThrowing() {
         // `BigDecimal.toLong()` wrapped this to 1 cent and passed the SEPA maximum check.
         assertNull(parseCents("184467440737095516,17"))
