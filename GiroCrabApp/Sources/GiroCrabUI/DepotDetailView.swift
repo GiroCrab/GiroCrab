@@ -540,7 +540,6 @@ extension DepotDetailView {
     private func analysisSection(_ data: DepotData) -> some View {
         Text("Aktueller Bestand · unabhängig vom gewählten Zeitraum")
             .appFont(.caption).foregroundStyle(BandText.secondary)
-            .padding(.horizontal, 4)
         analysis(data)
     }
 
