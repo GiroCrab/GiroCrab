@@ -190,6 +190,9 @@ struct BookingStreamView: View {
                 }
                 .coordinateSpace(name: StreamDayTracker.space)
                 #if os(macOS)
+                // As wide as the column offers, never as wide as the content asks: `listWidth` sets the content's width,
+                // so measured on the scroll view itself it would hold the list open when the window gets narrower.
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { listWidth = $0 }
                 .onReceive(NotificationCenter.default.publisher(for: NSScroller.preferredScrollerStyleDidChangeNotification)) { _ in
                     scrollerInset = Self.scrollerWidth

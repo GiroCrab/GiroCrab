@@ -5,11 +5,14 @@ import XCTest
 @testable import GiroCrabUI
 
 /// Scroll bars that take up width, whatever the system setting; the result puts the setting back.
+@MainActor
+func alwaysShowScrollBars() throws -> () -> Void { try useScrollBars(.legacy) }
+
 /// AppKit reads the setting once per process, so this answers in its place.
 @MainActor
-func alwaysShowScrollBars() throws -> () -> Void {
+private func useScrollBars(_ wanted: NSScroller.Style) throws -> () -> Void {
     let style = try XCTUnwrap(class_getClassMethod(NSScroller.self, #selector(getter: NSScroller.preferredScrollerStyle)))
-    let always: @convention(block) (AnyObject) -> Int = { _ in NSScroller.Style.legacy.rawValue }
+    let always: @convention(block) (AnyObject) -> Int = { _ in wanted.rawValue }
     let system = method_setImplementation(style, imp_implementationWithBlock(always))
     return { method_setImplementation(style, system) }
 }
@@ -51,6 +54,35 @@ final class BookingListScrollBarTests: XCTestCase {
         XCTAssertFalse(short.needScrolling, "control: a list that fits")
         XCTAssertEqual(short.width, long.width)
         XCTAssertLessThan(long.width, 1000, "room for the scroll bar")
+    }
+
+    /// The list is as wide as its column in the main window: at launch, and when the window gets wider or narrower.
+    /// Scroll bars that take up width once held it open, and its right end lay under the inspector.
+    func testListFollowsTheWindowWithBothKindsOfScrollBars() throws {
+        func widths(_ style: NSScroller.Style) throws -> [(list: CGFloat, rows: CGFloat)] {
+            let restoreStyle = try useScrollBars(style)
+            defer { restoreStyle() }
+            let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed", "--select", "girokonto"], environment: [:]))
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1150, height: 800), styleMask: [.titled, .resizable],
+                                  backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: MainSplitView().environment(model))
+            defer { window.contentView = nil; window.close() }
+            return try [1150, 1440, 1300, 1200, 1100, 1440].map { width in
+                window.setContentSize(NSSize(width: width, height: 800))
+                RunLoop.main.run(until: Date().addingTimeInterval(0.8))
+                func marker(_ view: NSView) -> NSView? {
+                    view is BookingScrollerInsets.Probe ? view : view.subviews.lazy.compactMap(marker).first
+                }
+                let rows = try XCTUnwrap(marker(XCTUnwrap(window.contentView)))
+                return (try XCTUnwrap(rows.enclosingScrollView).frame.width, rows.frame.width)
+            }
+        }
+        let overlay = try widths(.overlay), legacy = try widths(.legacy)
+        XCTAssertGreaterThan(overlay[1].list, overlay[4].list + 200, "control: the column follows the window")
+        XCTAssertEqual(legacy.map(\.list), overlay.map(\.list))
+        let scroller = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
+        XCTAssertEqual(legacy.map(\.rows), overlay.map { $0.rows - scroller }, "room for the scroll bar")
     }
 }
 #endif
