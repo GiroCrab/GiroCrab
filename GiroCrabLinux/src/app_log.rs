@@ -58,7 +58,11 @@ pub fn record_restore_failure(error: &CoreError) {
 
 /// Deletes the log after the vault was reset or replaced. Returns the text to show when that
 /// failed: it must not undo or fail what was done to the vault.
+/// A demo run shares the folder with the real vault: its log stays (#4371).
 pub fn clear() -> Option<String> {
+    if crate::vault_key::demo_seed_requested() {
+        return None;
+    }
     match shared().clear() {
         Ok(()) => None,
         Err(CoreError::InvalidInput { message }) => Some(message),

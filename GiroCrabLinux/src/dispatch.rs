@@ -204,10 +204,7 @@ fn reset_app() -> R {
     }
     // in the vault's folder, whose files could just be deleted; a log that stays behind must
     // not stop the reset half-way
-    // a demo run shares that folder with the real vault: its log stays (#4371)
-    if !crate::vault_key::demo_seed_requested()
-        && let Some(e) = crate::app_log::clear()
-    {
+    if let Some(e) = crate::app_log::clear() {
         eprintln!("{e}");
     }
     remove_settings_file()?;
@@ -4178,6 +4175,25 @@ mod tests {
                 "export_key uses throw-away key for {args:?}"
             );
             crate::vault_key::store(&[0x11; 32]).unwrap();
+
+            // restoring over the throw-away vault keeps the log too
+            let backup = dir.join("demo.girocrab-backup").display().to_string();
+            let _ = std::fs::remove_file(&backup);
+            call_ok(
+                "write_backup",
+                json!({ "dest_path": backup, "password": "geheim123" }),
+            );
+            let state = call_ok("restore_preview", json!({}))["state"].clone();
+            let replaced = call_ok(
+                "restore_confirmed_backup",
+                json!({ "backup_path": backup, "password": "geheim123", "expected_state": state }),
+            );
+            assert_eq!(replaced, json!(true), "{args:?}");
+            assert_eq!(
+                std::fs::read_to_string(&app_log).ok().as_deref(),
+                Some("real-log"),
+                "app log preserved by restore for {args:?}"
+            );
             let dev_journal = std::path::PathBuf::from(format!("{}-journal", dev_vault.display()));
             std::fs::write(&dev_journal, "dev-journal").unwrap();
             assert!(dev_vault.exists());
