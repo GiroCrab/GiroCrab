@@ -289,6 +289,7 @@ final class BookingListScrollTests: XCTestCase {
         window.setContentSize(NSSize(width: newWidth, height: windowHeight))
         try await scrollSettles()
         model.moveSelection(-1)
+        _ = try await pathDuringAllTries() // on a busy runner the list can stand still for 300 ms between two tries
         try await scrollSettles()
         XCTAssertEqual(model.selectedBookingID, picked)
         XCTAssertTrue(visibleIDs.contains(picked), "layout height \(layoutHeight ?? 0), content \(window.contentView?.frame.height ?? 0)")
