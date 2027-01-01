@@ -1099,6 +1099,7 @@ fun GiroCrabRoot(
                             onRefreshCrypto = vm::refreshCryptoPrices,
                             onSaveCrypto = vm::saveCryptoPosition,
                             onDeleteCrypto = vm::deleteCryptoPosition,
+                            onRefreshAssetPrices = { vm.refreshAssetPrices() },
                           )
                         }
                         MainTab.More -> if (showDocuments) {

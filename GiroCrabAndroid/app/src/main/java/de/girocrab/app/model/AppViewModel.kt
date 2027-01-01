@@ -167,6 +167,8 @@ data class AppUiState(
     val loading: Boolean = false,
     /** A write through the core plus the reload behind it is running (#1430). */
     val saving: Boolean = false,
+    /** A user-initiated metal/asset price refresh is running. */
+    val assetPriceRefreshing: Boolean = false,
     val privacyMode: Boolean = false,
     /**
      * #1428 (2.5): the app left the foreground. The vault stays open and the data stays loaded —
@@ -936,6 +938,7 @@ class AppViewModel(
         private set
     /** 4.8b: Generationszähler des Logo-Ladens; späte Antworten verfallen. */
     @Volatile private var merchantLogoGen = 0
+    @Volatile private var assetPriceRefreshGen = 0
     /**
      * 4.8b: Sitzungs-Cache je Domain; begrenzt auf 64 Einträge und 8 MiB rohe Bytes, damit lange
      * Lesesitzungen keinen Speicher füllen (#974, #1004). Der Byte-Stand wird inkrementell geführt
@@ -4447,6 +4450,74 @@ class AppViewModel(
                     onSuccess = { rows -> _state.update { it.copy(depotHistory = rows, depotHistoryScopeKey = scopeKey, depotHistoryCurrency = currency) } },
                     onFailure = { e -> _state.update { it.copy(depotHistory = emptyList(), depotHistoryScopeKey = null, error = errorText("Depotverlauf", e)) } },
                 )
+            }
+        }
+    }
+
+    /**
+     * 4.7: user-initiated refresh of missing metal/asset prices. Only automatic items contact the
+     * API; the core keeps the last known prices on network errors. A change reloads the snapshot.
+     */
+    private fun sameAssetPriceHandle(vault: OwnVault, gen: Int): Boolean =
+        gen == assetPriceRefreshGen && ownVault === vault
+
+    private fun sameAssetPriceOwner(vault: OwnVault, gen: Int): Boolean =
+        sameAssetPriceHandle(vault, gen) && _state.value.vaultState == VaultState.Own
+
+    fun refreshAssetPrices(force: Boolean = true) {
+        val current = _state.value
+        if (current.vaultState != VaultState.Own) {
+            _state.update { it.copy(notice = "Metallkurse lassen sich nur im eigenen Tresor aktualisieren.") }
+            return
+        }
+        if (current.assetPriceRefreshing) return
+        val vault = ownVault ?: return
+        val gen = synchronized(recipientLock) {
+            val g = ++assetPriceRefreshGen
+            _state.update { it.copy(assetPriceRefreshing = true) }
+            g
+        }
+        lastWrite = viewModelScope.launch {
+            try {
+                val result = withContext(ioDispatcher) { vault.refreshAssetPrices(force) }
+                val outcome = if (sameAssetPriceHandle(vault, gen) && result.requested) {
+                    runWrite("Metallkurse aktualisieren", vault) {}
+                } else null
+                if (outcome == WriteOutcome.Dropped) return@launch
+                if (!sameAssetPriceOwner(vault, gen)) return@launch
+                val message = when {
+                    result.error != null -> "Metallkurse konnten nicht geladen werden: ${result.error}"
+                    result.requested && outcome == WriteOutcome.Written -> "Metallkurse aktualisiert"
+                    result.requested -> null
+                    else -> "Keine automatischen Metallkurse vorhanden."
+                }
+                if (message != null) _state.update { it.copy(notice = message) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (ownVault === vault) {
+                    writeLock.withLock {
+                        if (ownVault !== vault) return@withLock
+                        val refreshed = withContext(ioDispatcher) {
+                            runCatching { vault.snapshot() }.getOrNull()
+                        }
+                        synchronized(recipientLock) {
+                            if (refreshed != null && !cleared && ownVault === vault) ownSnapshot = refreshed
+                            if (!cleared && ownVault === vault && _state.value.vaultState == VaultState.Own) {
+                                _state.update {
+                                    it.copy(
+                                        notice = errorText("Metallkurse aktualisieren", e),
+                                        data = refreshed ?: it.data,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } finally {
+                if (gen == assetPriceRefreshGen) {
+                    _state.update { it.copy(assetPriceRefreshing = false) }
+                }
             }
         }
     }

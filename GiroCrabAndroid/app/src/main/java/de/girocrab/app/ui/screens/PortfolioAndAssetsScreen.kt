@@ -104,6 +104,8 @@ fun PortfolioAndAssetsScreen(
     onRefreshCrypto: () -> Unit = {},
     onSaveCrypto: (CryptoPositionRow?, String, Double, Double?) -> Unit = { _, _, _, _ -> },
     onDeleteCrypto: (CryptoPositionRow) -> Unit = {},
+    /** 4.7: user-initiated refresh of missing metal/asset prices. */
+    onRefreshAssetPrices: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var tab by rememberSaveable { mutableStateOf(0) }
@@ -117,7 +119,7 @@ fun PortfolioAndAssetsScreen(
         when (tab) {
             0 -> AllesTab(state, onDepotHistoryDays)
             1 -> CashTab(state)
-            2 -> DepotTab(state, onScope, onDepotHistoryDays)
+            2 -> DepotTab(state, onScope, onDepotHistoryDays, onRefreshAssetPrices)
             3 -> AssetsTab(state, onUpsertAsset, onDeleteAsset, onLoadCrypto, onRefreshCrypto, onSaveCrypto, onDeleteCrypto)
             else -> LoansTab(state, onUpsertLoan, onDeleteLoan)
         }
@@ -224,6 +226,7 @@ private fun DepotTab(
     state: AppUiState,
     onScope: (String?) -> Unit = {},
     onDepotHistoryDays: (Int?) -> Unit = {},
+    onRefreshAssetPrices: () -> Unit = {},
 ) {
     val m = state.privacyMode
     var range by rememberSaveable { mutableStateOf(2) }
@@ -254,6 +257,23 @@ private fun DepotTab(
                 }
             }
         }
+        item {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (state.vaultState == de.girocrab.app.model.VaultState.Own) {
+                    TextButton(
+                        onClick = onRefreshAssetPrices,
+                        enabled = !state.assetPriceRefreshing,
+                    ) {
+                        Text(if (state.assetPriceRefreshing) "Kurse werden geladen …" else "Metallkurse aktualisieren")
+                    }
+                }
+            }
+        }
+        item { WealthOverview(wealth, m) }
         item {
             DepotValueHistoryCard(
                 state.depotHistory, m, range, { range = it },
