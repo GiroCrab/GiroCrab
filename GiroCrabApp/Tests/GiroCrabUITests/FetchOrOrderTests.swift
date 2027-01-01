@@ -695,6 +695,45 @@ final class FetchOrOrderTests: XCTestCase {
         try await checkRepeats([c[1].id], after: 1)
     }
 
+    /// A login of a run that is stored after all: its account selection would come up over the order's form.
+    func testTheAccountSelectionOfAStoppedRunWaitsForItsWindow() async throws {
+        BankVault.unchosen = try login.id
+        defer { BankVault.unchosen = nil }
+        model.requestSyncAll()
+        try await waitUntil("the run") { fetches.count == 1 && model.activeSession != nil }
+        fetches[0].kept = summary
+        try await refuseAndPause()
+        try await settle()
+        XCTAssertNil(model.accountSelectionConnection, "the form is open")
+        closeForm()
+        try await waitUntil("the rest of the run") { fetches.count == 2 && model.activeSession != nil }
+        model.cancelAllSync()
+        try await waitUntil("its end") { !model.fetchUsesBankDialog }
+        model.closeSyncRun()
+        try await waitUntil("the account selection") { model.accountSelectionConnection != nil }
+        model.accountSelectionConnection = nil
+    }
+
+    /// A single fetch goes on while a login of a finished run is retried in its window. Both are repeated.
+    func testAFetchBesideARetriedRunIsRepeatedToo() async throws {
+        let c = model.syncAllConnections()
+        var run = SyncRun(logins: [(c[0].id, c[0].displayName)], vaultRevision: model.vaultRevision)
+        run.fail(c[0].id, message: "x")
+        model.syncRun = run
+        model.requestSync(c[1], targets: SyncTargets())
+        try await waitUntil("the single one") { fetches.count == 1 && model.activeSession != nil }
+        model.retryInSyncRun(c[0].id)
+        XCTAssertTrue(model.syncRunActive && model.syncingConnectionID == c[1].id, "control")
+        try await refuseAndPause()
+        closeForm()
+        try await waitUntil("the run") { fetches.count == 2 && model.activeSession === fetches[1] }
+        XCTAssertEqual(fetches[1].login, c[0].id)
+        try await end(fetches[1], .finished)
+        try await waitUntil("the end of the run") { model.syncRun?.isFinished == true }
+        model.closeSyncRun()
+        try await checkRepeats([c[1].id], after: 2)
+    }
+
     func testAFetchThatWasStoredAfterAllIsNotRepeated() async throws {
         try await runFetch().kept = summary
         try await refuseAndPause()
@@ -1645,6 +1684,9 @@ private final class BankVault: Vault, @unchecked Sendable {
     /// `beginStrictAccountSync` waits for it, if set, after saying that it was called.
     @MainActor static var strictHold: DispatchSemaphore?
     @MainActor static var strictEntered = false
+    /// The login whose accounts still have to be chosen.
+    nonisolated(unsafe) static var unchosen: Int64?
+    override func pendingAccountSelectionConnections() throws -> [Int64] { Self.unchosen.map { [$0] } ?? [] }
     private func fetch(_ login: Int64? = nil, account: Int64? = nil, quiet: Bool = false) -> SyncSession {
         MainActor.assumeIsolated { let s = FetchSession(login: login, account: account, quiet: quiet); Self.fetches.append(s); return s }
     }

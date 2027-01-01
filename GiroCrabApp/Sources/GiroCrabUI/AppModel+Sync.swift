@@ -1413,7 +1413,8 @@ extension AppModel {
         let starting = fetchesStarting.map(\.fetch)
         if let run = syncRun { stopped.add(run) }
         if let run = syncRun, syncRunActive {
-            for s in starting where s.login.map(run.contains) != true { stopped.add(s) }
+            // one outside the run goes on beside it if a login of the run was retried meanwhile
+            for s in [running].compactMap({ $0 }) + starting where s.login.map(run.contains) != true { stopped.add(s) }
             setupRequest = nil
             portalBatchConnectionID = nil  // as in cancelAllSync
             webLoginConnection = nil

@@ -114,7 +114,7 @@ Weg: Einstellungen, „Speichern & abrufen“, Seitenleiste, neuer Bankzugang, �
 - Nach einem Lauf kommen zuerst dessen offene Zugänge. Was außerhalb des Laufs wartete, kommt einzeln, sobald
   das Fenster des Laufs geschlossen ist.
 - Der Auftrag lässt sich erst freigeben, wenn die Sitzung des unterbrochenen Abrufs beendet ist, und auch die
-  eines davor abgebrochenen.
+  eines davor abgebrochenen. Nach dem Sperren des Tresors gilt das nicht.
 
 ## Was es ersetzt
 
