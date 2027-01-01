@@ -104,6 +104,14 @@ Weg: Einstellungen, „Speichern & abrufen“, Seitenleiste, neuer Bankzugang, �
 - Advanzia hat ein eigenes Fenster und eine eigene Anmeldung: Andere Abrufe warten nicht darauf.
   „Anmelden & Abrufen“ in den Einstellungen eines Portals öffnet dessen Browser-Fenster ohne zu warten.
 
+### Während eines Auftrags
+
+- „Abruf unterbrechen“ hält auch die wartenden Abrufe an. Neben dem Auftrag startet keiner von ihnen. Danach
+  kommen alle in derselben Reihenfolge zurück, jeder mit dem, wofür er angefordert war. Was inzwischen
+  gelöscht wurde, entfällt.
+- Nach einem Lauf kommen zuerst dessen offene Zugänge, dann einzeln, was außerhalb des Laufs wartete.
+- Der Auftrag lässt sich erst freigeben, wenn die Sitzung des unterbrochenen Abrufs beendet ist.
+
 ## Was es ersetzt
 
 Pro Zugang gibt es keinen Hinweis (Toast) mehr. Auch der Sammelhinweis „Übersprungen: …“
