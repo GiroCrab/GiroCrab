@@ -1,5 +1,5 @@
 //! The category of a booking: the only place that writes `category_id`, `category_source`,
-//! `rule_id` and `category_ms` of a stored booking (`scripts/lint-category-writes.sh`).
+//! `rule_id` and `category_ms` of a stored booking (`scripts/lint-sql-owners.sh`).
 //!
 //! The four columns say one thing: which category the booking has, who gave it that category and
 //! when. A caller names an [`Assignment`] and a [`Stamp`], so a category set by hand can't keep

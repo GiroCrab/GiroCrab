@@ -8,6 +8,7 @@ use rusqlite::{ToSql, params, params_from_iter};
 use super::Vault;
 use super::cache::DataStamp;
 use crate::booking_category::{Assignment, Stamp, write_category};
+use crate::booking_edits::{EditStamp, write_checked, write_checked_many, write_note};
 use crate::error::CoreError;
 use crate::i18n::{tr, trf};
 use crate::iban::normalize_iban;
@@ -1152,17 +1153,7 @@ impl Vault {
         ids: &[i64],
         checked: bool,
     ) -> Result<(), CoreError> {
-        for chunk in ids.chunks(500) {
-            let ph = vec!["?"; chunk.len()].join(",");
-            let sql = format!(
-                "UPDATE transactions SET checked = ?1, checked_ms = next_version_stamp(checked_ms)
-                 WHERE id IN ({ph})"
-            );
-            let mut owned: Vec<Box<dyn ToSql>> = vec![Box::new(checked as i64)];
-            owned.extend(chunk.iter().map(|id| Box::new(*id) as Box<dyn ToSql>));
-            tx.execute(&sql, params_from_iter(owned.iter().map(|b| b.as_ref())))?;
-        }
-        Ok(())
+        write_checked_many(tx, ids, checked)
     }
 }
 
@@ -3107,10 +3098,8 @@ impl Vault {
         transaction_id: i64,
         checked: bool,
     ) -> Result<(), CoreError> {
-        self.db()?.execute(
-            "UPDATE transactions SET checked = ?1, checked_ms = next_version_stamp(checked_ms) WHERE id = ?2",
-            params![checked as i64, transaction_id],
-        )?;
+        let db = self.db()?;
+        write_checked(&db, transaction_id, checked, EditStamp::Edit)?;
         Ok(())
     }
 
@@ -3141,11 +3130,7 @@ impl Vault {
         note: String,
     ) -> Result<(), CoreError> {
         let db = self.db()?;
-        db.execute(
-            "UPDATE transactions SET note = ?1, note_ms = next_version_stamp(note_ms)
-              WHERE id = ?2 AND note IS NOT ?1",
-            params![note.trim(), transaction_id],
-        )?;
+        write_note(&db, transaction_id, note.trim(), EditStamp::Edit)?;
         require_booking(&db, transaction_id)
     }
 
