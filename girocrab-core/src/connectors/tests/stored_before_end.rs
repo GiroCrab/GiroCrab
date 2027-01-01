@@ -42,6 +42,9 @@ impl BankConnector for NeverEnds {
     ) -> CoreResult<Phase> {
         Ok(Phase::Ready)
     }
+    fn transfer_result(&self) -> TransferResult {
+        TransferResult::Executed { instant: false }
+    }
     async fn finish(&mut self, _: &ConnectContext) {
         std::future::pending().await
     }
