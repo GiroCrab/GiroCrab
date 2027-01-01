@@ -1560,23 +1560,29 @@ impl MerchantRules {
         };
         // An own search word matched as a whole word in `wcp`, which `cp` may spell
         // differently ("paypal  europe" around a dropped legal form, long digit runs cut).
-        let (behind, wbehind) = if own.is_some() {
-            let wbehind = word_starts(&t.wcp, needle)
-                .next()
-                .map(|i| t.wcp[i + needle.len()..].to_string())
-                .unwrap_or_default();
-            (normalise(&wbehind), wbehind)
+        // A word naming the SEPA boilerplate as entered is only in `raw_wcp`. `raw_wbehind`
+        // is the same text in the entered spelling, for literal own search words.
+        let (behind, wbehind, raw_wbehind) = if own.is_some() {
+            let rest = |text: &str| {
+                word_starts(text, needle)
+                    .next()
+                    .map(|i| text[i + needle.len()..].to_string())
+            };
+            let raw = rest(&t.raw_wcp);
+            let wbehind = rest(&t.wcp).or_else(|| raw.clone()).unwrap_or_default();
+            let raw_wbehind = raw.unwrap_or_else(|| wbehind.clone());
+            (normalise(&wbehind), wbehind, raw_wbehind)
         } else {
-            (after(&t.cp), after(&t.wcp))
+            (after(&t.cp), after(&t.wcp), after(&t.raw_wcp))
         };
-        let shop_in = |c: &CustomEntry, text: &str| {
+        let shop_in = |c: &CustomEntry, text: &str, raw_text: &str| {
             (c.kind() != K::PaymentService)
-                .then(|| c.longest_in(text, &t.wctx, text, &t.raw_wctx, 0))
+                .then(|| c.longest_in(text, &t.wctx, raw_text, &t.raw_wctx, 0))
                 .flatten()
         };
         if let Some(c) = self
-            .best_custom(|c| shop_in(c, &wbehind))
-            .or_else(|| self.best_custom(|c| shop_in(c, &t.wpu)))
+            .best_custom(|c| shop_in(c, &wbehind, &raw_wbehind))
+            .or_else(|| self.best_custom(|c| shop_in(c, &t.wpu, &t.raw_wpu)))
         {
             return Some(c.info());
         }
@@ -2638,6 +2644,34 @@ mod tests {
                 assert_ne!(uber.resolve(cp, boilerplate).key, "u:u1");
             }
         }
+    }
+
+    #[test]
+    fn own_processor_named_like_the_boilerplate_still_finds_the_shop() {
+        // The needle is matched as entered, so the text behind it is cut as entered too.
+        let r = rules(
+            &[("p", "Dienst", &["zahlung uber lastschrift"], "paypal")],
+            &[],
+            true,
+        );
+        for purpose in ["", "Rechnung 42"] {
+            let m = r.resolve("ZAHLUNG UBER LASTSCHRIFT SPOTIFY", purpose);
+            assert_eq!(m.key, "spotify", "purpose: {purpose:?}");
+        }
+    }
+
+    #[test]
+    fn literal_spelling_wins_behind_a_processor_too() {
+        let r = rules(
+            &[
+                ("a", "A", &["zahlung uber lastschrift"], ""),
+                ("b", "B", &["zahlung ueber lastschrift"], ""),
+            ],
+            &[],
+            true,
+        );
+        let m = r.resolve("PayPal Test S.a.r.l.", "ZAHLUNG UBER LASTSCHRIFT");
+        assert_eq!(m.key, "u:a");
     }
 
     #[test]
