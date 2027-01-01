@@ -3037,6 +3037,7 @@ fn store_fetch_inner(
                 crate::documents::remember_source(
                     &tx,
                     &crate::documents::sync::content_sha256(&d.bytes),
+                    booking_id,
                     &d.source_url,
                 )?;
             }

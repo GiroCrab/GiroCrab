@@ -389,3 +389,42 @@ fn a_copy_known_by_its_bank_name_still_gets_its_account_later() {
         [("import:1".to_string(), Some(account_id(&v, "giro")))]
     );
 }
+
+/// The bank's name goes with the copy the fetch found at the booking the bank names, not with an
+/// older copy at another booking (#2803): deleting the found copy makes the document unknown again,
+/// so it comes back once (#3020).
+#[test]
+fn the_bank_name_goes_with_the_copy_at_the_named_booking() {
+    let (_dir, v) = vault("girocrab-dedup-name-booking");
+    let c = connection(&v);
+    let booking = with_bookings(&v, c);
+    let giro = Some(account_id(&v, "giro"));
+    imported(&v, giro, Some(booking("a")));
+    let b = booking("b");
+    let at_b = crate::documents::insert_doc(
+        &v.db().unwrap(),
+        Some(b),
+        giro,
+        "Import",
+        "kontoauszug",
+        "application/pdf",
+        "import.pdf",
+        PDF,
+        "import:2",
+        "2026-11-30",
+    )
+    .unwrap()
+    .unwrap();
+    let data = FetchResult {
+        documents: vec![at("b", "ffb:postfach:1")],
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::Ffb, c, data).unwrap();
+    assert_eq!(stored(&v).len(), 2, "the copy at b is the document");
+    assert!(v.ffb_stored_documents().unwrap().contains("1"));
+    v.delete_document(at_b).unwrap();
+    assert!(
+        !v.ffb_stored_documents().unwrap().contains("1"),
+        "deleted with the copy it was found as"
+    );
+}

@@ -131,19 +131,28 @@ pub(crate) fn adopt_copy(
 }
 
 /// The bank's name `source_url` of a delivered document whose content `sha` is stored already
-/// (#4111), kept with the oldest copy: [`source_known`] then knows it. Nothing when the name is
-/// empty or known.
+/// (#4111), kept with the copy [`adopt_copy`] found for booking `?3`: the one at that booking,
+/// else the oldest without a booking (a copy at another booking is another receipt, #2803).
+/// Deleting that copy deletes the name, so the document comes back once (#3020). [`source_known`]
+/// then knows it. Nothing when the name is empty or known.
 const REMEMBER_SOURCE_SQL: &str = "INSERT OR IGNORE INTO document_sources(source_url, document_id)
                                SELECT ?1, id FROM booking_documents INDEXED BY booking_documents_hash
                                 WHERE content_sha256 = ?2 AND ?1 != ''
+                                  AND (?3 IS NULL OR booking_id IS NULL OR booking_id = ?3)
                                   AND NOT EXISTS (SELECT 1 FROM booking_documents
                                                    WHERE source_url = ?1 AND source_url != '')
-                                ORDER BY id LIMIT 1";
+                                ORDER BY booking_id IS ?3 DESC, booking_id IS NULL DESC, id LIMIT 1";
 
-/// Notes `source_url` as a further name of the stored copy of `sha` (see [`REMEMBER_SOURCE_SQL`]).
-pub(crate) fn remember_source(conn: &Connection, sha: &str, source_url: &str) -> CoreResult<()> {
+/// Notes `source_url` as a further name of the stored copy of `sha` at `booking_id` (see
+/// [`REMEMBER_SOURCE_SQL`]).
+pub(crate) fn remember_source(
+    conn: &Connection,
+    sha: &str,
+    booking_id: Option<i64>,
+    source_url: &str,
+) -> CoreResult<()> {
     conn.prepare_cached(REMEMBER_SOURCE_SQL)?
-        .execute(params![source_url, sha])?;
+        .execute(params![source_url, sha, booking_id])?;
     Ok(())
 }
 
