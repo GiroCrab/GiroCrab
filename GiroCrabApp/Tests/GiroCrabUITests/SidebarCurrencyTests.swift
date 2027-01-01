@@ -97,6 +97,7 @@ final class SidebarCurrencyTests: XCTestCase {
         let model = demo()
         var category = try XCTUnwrap(model.categoryTree.first).category
         (category.name, category.totalCents) = (name, cents)
+        model.otherCurrenciesTask?.cancel() // it would replace the line below
         model.categoryOtherTotals = [category.id: others]
         let columns = SidebarValueColumns(sidebarWidth: stacked ? 1 : 2_000, valueWidth: 100, textScale: scale)
         return CategoryRow(category: category).environment(model).defaultAppStorage(AppDefaults.store)
@@ -105,7 +106,7 @@ final class SidebarCurrencyTests: XCTestCase {
 
     /// Which form is drawn: the number of the step, longest first.
     private func form(_ drawn: DrawnContent, _ steps: [String], _ sum: String) throws -> Int {
-        try XCTUnwrap(steps.firstIndex { drawn.contains("\($0) · \(sum)") }, drawn.text)
+        try XCTUnwrap(steps.firstIndex { drawn.contains("\($0) · \(sum)") }, "\(drawn.size.width) pt: \(drawn.text)")
     }
 
     /// The amounts in other currencies give way first, then the name; the sum never moves.
@@ -142,7 +143,7 @@ final class SidebarCurrencyTests: XCTestCase {
                         }
                         let with = try drawn(others), plain = try drawn([])
                         XCTAssertEqual(with.size.height, plain.size.height, accuracy: 0.01, "\(name) \(width) ×\(scale)")
-                        XCTAssertTrue(with.contains(Money.format(-1_234_56)), with.text)
+                        XCTAssertTrue(with.contains("· \(Money.format(-1_234_56))"), "\(width) ×\(scale): \(with.text)")
                     }
                 }
             }
@@ -174,12 +175,13 @@ final class SidebarCurrencyTests: XCTestCase {
         let sum = Money.format(-1_234_56)
         for width: CGFloat in [300, 150] {
             let read = try spoken(row(Self.several, width: width))
-            XCTAssertEqual(read.compactMap(\.label).filter { $0 != "Reisen" }, [sum, "Zusätzlich: \(amounts)"], "\(width)")
+            XCTAssertEqual(read.compactMap(\.label).filter { $0.contains("€") || $0.contains("Zusätzlich") }, ["\(sum), Zusätzlich: \(amounts)"], "\(width)")
             let help = read.compactMap(\.help)
-            XCTAssertEqual(help.count, 2, "\(help)")
             XCTAssertEqual(Set(help), ["Zusätzlich: \(amounts)\nWeitere Währungen werden nicht umgerechnet und nicht in die Summe einbezogen."])
         }
         XCTAssertTrue(try spoken(row([], width: 300)).compactMap(\.help).isEmpty)
+        let only = try spoken(row([Self.usd], cents: 0, width: 300)).compactMap(\.label)
+        XCTAssertTrue(only.contains("Zusätzlich: \(Money.format(-48_15, currency: "USD"))"), "\(only)")
     }
 
     func testPrivacyModeHidesTheAmountsAndTheTooltip() throws {

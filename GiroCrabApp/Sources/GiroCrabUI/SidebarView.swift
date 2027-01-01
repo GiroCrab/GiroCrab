@@ -1376,10 +1376,12 @@ struct SidebarSumRow<Title: View>: View {
         let amounts = others.map { Money.format($0.cents, currency: $0.currency) }.joined(separator: " · ")
         let help = others.isEmpty ? "" : String(localized: "Zusätzlich: \(redaction.masking(amounts, .amounts))") + "\n"
             + String(localized: "Weitere Währungen werden nicht umgerechnet und nicht in die Summe einbezogen.")
+        let sum = Money.format(cents, currency: currency), spoken = String(localized: "Zusätzlich: \(amounts)")
         SidebarSumLayout(stacked: columns.stacked && cents != 0) {
             title
             if cents != 0 {
-                Text(Money.format(cents, currency: currency))
+                Text(sum)
+                    .accessibilityLabel(Text(verbatim: others.isEmpty ? sum : "\(sum), \(spoken)"))
                     .sensitive(.amounts)
                     .appFont(.caption, monospacedDigit: true)
                     .foregroundStyle(SidebarInk.secondary)
@@ -1394,11 +1396,12 @@ struct SidebarSumRow<Title: View>: View {
                     }
                 }
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Text("Zusätzlich: \(amounts)"))
+                .accessibilityLabel(Text(verbatim: spoken))
                 .sensitive(.amounts)
                 .appFont(.caption, monospacedDigit: true)
-                .foregroundStyle(SidebarInk.secondary.opacity(0.85))
+                .foregroundStyle(SidebarInk.secondary)
                 .help(help)
+                .accessibilityHidden(cents != 0) // read with the sum, after it
                 .layoutValue(key: SidebarSumLayout.Part.self, value: .others)
             }
         }
