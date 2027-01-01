@@ -1594,12 +1594,11 @@ impl Vault {
         };
         let end = today();
         let mut day = parse_iso(&purchase).unwrap_or(end).min(end);
-        if max_days > 0 {
-            if let Some(floor) = add_days(end, -(i64::from(max_days) - 1)) {
-                if day < floor {
-                    day = floor;
-                }
-            }
+        if max_days > 0
+            && let Some(floor) = add_days(end, -(i64::from(max_days) - 1))
+            && day < floor
+        {
+            day = floor;
         }
         let mut out = Vec::new();
         while day <= end {
