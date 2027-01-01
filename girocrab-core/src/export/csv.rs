@@ -231,33 +231,13 @@ pub(crate) fn render_booking_csv(
             .then(|| daily.get(&b.booking_date).copied())
             .flatten();
         previous_date = Some(b.booking_date.clone());
-        let counterparty = if b.merchant_name.is_empty() {
-            b.counterparty
-        } else {
-            b.merchant_name
-        };
-        let mut purpose = if request.first_line_only {
-            let first = b
-                .purpose
-                .trim()
-                .split(['\r', '\n'])
-                .next()
-                .unwrap_or_default()
-                .trim();
-            let clean = crate::merchants::clean_purpose(first);
-            if clean.is_empty() {
-                first.into()
-            } else {
-                clean
-            }
-        } else if b.clean_purpose.is_empty() {
-            b.purpose
-        } else {
-            b.clean_purpose
-        };
-        if purpose.trim().to_lowercase() == counterparty.trim().to_lowercase() {
-            purpose.clear();
-        }
+        let counterparty = csv_name(&b).to_string();
+        let purpose = csv_purpose(
+            &b.purpose,
+            &b.clean_purpose,
+            &counterparty,
+            request.first_line_only,
+        );
         rows.push(ExportCsvRow {
             date: b.booking_date,
             account_name: b.account_name,
@@ -286,6 +266,46 @@ pub(crate) fn render_booking_csv(
         filename,
         booking_count,
     }
+}
+
+/// The name the export writes for a booking: the one the list shows.
+pub(crate) fn csv_name(b: &Booking) -> &str {
+    if b.merchant_name.is_empty() {
+        &b.counterparty
+    } else {
+        &b.merchant_name
+    }
+}
+
+/// The purpose as the export writes it; empty when it only repeats the counterparty.
+pub(crate) fn csv_purpose(
+    purpose: &str,
+    clean_purpose: &str,
+    counterparty: &str,
+    first_line_only: bool,
+) -> String {
+    let text = if first_line_only {
+        let first = purpose
+            .trim()
+            .split(['\r', '\n'])
+            .next()
+            .unwrap_or_default()
+            .trim();
+        let clean = crate::merchants::clean_purpose(first);
+        if clean.is_empty() {
+            first.into()
+        } else {
+            clean
+        }
+    } else if clean_purpose.is_empty() {
+        purpose.to_string()
+    } else {
+        clean_purpose.to_string()
+    };
+    if text.trim().to_lowercase() == counterparty.trim().to_lowercase() {
+        return String::new();
+    }
+    text
 }
 
 /// Excel CSV (UTF-8 BOM, semicolon, decimal comma, CRLF).
@@ -386,13 +406,26 @@ pub(crate) fn csv_field(v: &str) -> String {
 
 /// [`csv_field`] with the formula guard for free text: a leading `=`, `+`,
 /// `-`, `@`, tab or CR makes Excel/Numbers evaluate the cell (`-2+3`,
-/// `=HYPERLINK(…)`), so it is prefixed with `'`.
+/// `=HYPERLINK(…)`), so it is prefixed with `'`. A text that already looks
+/// guarded gets one more, or [`csv_unguard`] would take its own away.
 pub(crate) fn csv_text(v: &str) -> String {
-    if v.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+    if looks_like_formula(v) {
         csv_field(&format!("'{v}"))
     } else {
         csv_field(v)
     }
+}
+
+/// The text [`csv_text`] wrote, without its guard.
+pub(crate) fn csv_unguard(v: &str) -> &str {
+    v.strip_prefix('\'')
+        .filter(|text| looks_like_formula(text))
+        .unwrap_or(v)
+}
+
+fn looks_like_formula(v: &str) -> bool {
+    v.trim_start_matches('\'')
+        .starts_with(['=', '+', '-', '@', '\t', '\r'])
 }
 
 /// Formats cents as `-1234,56` (German decimal comma, no grouping).

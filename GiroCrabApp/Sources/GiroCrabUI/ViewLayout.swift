@@ -18,6 +18,10 @@ enum ViewLayout {
         #endif
     }
 
+    /// The lists of the main column take the keyboard focus for ↑/↓ etc. Not on an iPhone: there a
+    /// focused list brought up the on-screen keyboard as soon as the ⋯ menu opened.
+    @MainActor static var listsTakeFocus: Bool { !isPhone }
+
     /// Booking rows stand name above amount on an iPhone at accessibility text sizes (#4082).
     static func stacksBookingRow(phone: Bool, typeSize: DynamicTypeSize) -> Bool {
         phone && typeSize.isAccessibilitySize
@@ -159,6 +163,8 @@ enum ViewLayout {
     /// „Ansicht anpassen“ › „Kategorie in Buchungen“: off hides the category chip
     /// in every booking row; the booking's details still show the category.
     static let categoryChipsKey = "showCategoryChips"
+    /// Mac: the selected Standard row shows its details while the inspector is hidden.
+    static let detailOnSelectionKey = "showDetailOnBookingSelection"
 
     /// A booking row shows its category chip unless the setting is off or its account hides it.
     static func showsCategoryChip(enabled: Bool, hiddenAccounts: Set<Int64>, accountID: Int64) -> Bool {

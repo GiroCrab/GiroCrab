@@ -21,6 +21,7 @@ use girocrab_core::models::{
     PeriodCashflow, PeriodGranularity, SelectionFlow, TransactionSplitInput,
 };
 use girocrab_core::offline::ManualBookingSetup;
+use girocrab_core::recurring::RecurrenceInterval;
 use girocrab_core::vault::Vault;
 use jiff::civil::Date;
 use rusqlite::{Connection, params};
@@ -1145,4 +1146,54 @@ fn foreign_currency_booking_on_eur_account_leaves_balances_and_camt_unchanged() 
         ),
         "merchant_history ignores USD booking on EUR account"
     );
+}
+
+#[test]
+fn recurring_dollar_booking_on_euro_account_is_not_added_to_its_month() {
+    let (v, tmp) = demo_vault("currency-sums-recurring-mixed");
+    let account = v
+        .create_offline_account("Bar".into(), AccountKind::Cash, "EUR".into(), 0)
+        .unwrap();
+    let d = today();
+    let save = |cents: i64, who: &str| {
+        let id = v
+            .save_manual_booking(
+                account,
+                None,
+                ManualBookingSetup {
+                    booking_date: d.to_string(),
+                    amount_cents: cents,
+                    counterparty: who.into(),
+                    purpose: "Abo".into(),
+                    category_id: None,
+                    note: String::new(),
+                },
+            )
+            .unwrap();
+        v.mark_booking_recurring(id, RecurrenceInterval::Monthly, vec![])
+            .unwrap();
+        id
+    };
+    let booked = || {
+        let month = v
+            .recurring_month(vec![account], d.year().into(), d.month() as u32)
+            .unwrap();
+        (month.items.len(), month.booked_expense_cents)
+    };
+    save(-19_99, "Streaming Inc");
+    let other = save(-5_00, "Cloud Corp");
+    assert_eq!(booked(), (2, 24_99), "control: both count in euros");
+
+    v.delete_manual_booking(other).unwrap();
+    let c = tmp.conn("v.girocrab");
+    c.execute(
+        "INSERT INTO transactions(account_id, external_id, booking_date, value_date,
+                                      amount_cents, currency, counterparty, purpose)
+             VALUES (?1, 'usd-recurring', ?2, ?2, -500, 'USD', 'Cloud Corp', 'Abo')",
+        params![account, d.to_string()],
+    )
+    .unwrap();
+    v.mark_booking_recurring(c.last_insert_rowid(), RecurrenceInterval::Monthly, vec![])
+        .unwrap();
+    assert_eq!(booked(), (2, 19_99), "listed, but not added to the euros");
 }

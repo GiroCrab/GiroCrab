@@ -582,6 +582,7 @@ mod tests {
             warnings: vec![],
             hints: vec![],
             documents_imported: 0,
+            documents_duplicate: 0,
             security_transactions: 0,
             holdings: 0,
             history_incomplete: false,
@@ -589,6 +590,7 @@ mod tests {
             history_total: 0,
             documents_off: false,
             approval_skipped: false,
+            documents_elsewhere: 0,
         }
     }
 

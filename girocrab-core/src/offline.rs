@@ -492,10 +492,14 @@ impl Vault {
         }
         // a category chosen together with the parts (#1662)
         crate::planning::enforce_split_rules_for(&tx, id)?;
-        // amount and parts sync as one unit (`splits_ms`), the date on its own (`date_ms`)
+        // amount and parts sync as one unit (`splits_ms`), the date on its own (`date_ms`);
+        // devices book interest themselves, so a corrected credit needs `amount_ms` to win
         if amount_changed {
             tx.execute(
-                "UPDATE transactions SET splits_ms = next_version_stamp(splits_ms) WHERE id = ?1",
+                "UPDATE transactions SET splits_ms = next_version_stamp(splits_ms),
+                        amount_ms = CASE WHEN external_id LIKE 'savings-interest-%'
+                                         THEN next_version_stamp(amount_ms) ELSE amount_ms END
+                  WHERE id = ?1",
                 [id],
             )?;
             // rules can match amounts: a rule-assigned category is evaluated again by `finish`
@@ -525,10 +529,7 @@ impl Vault {
         let tx = db.unchecked_transaction()?;
         let account_id = booking_account(&tx, booking_id)?;
         ensure_opening(&tx, account_id)?;
-        tx.execute(
-            "UPDATE transactions SET deleted_ms = ?1 WHERE id = ?2",
-            params![now_ms(), booking_id],
-        )?;
+        crate::sync_merge::soft_delete_booking(&tx, booking_id)?;
         if loan_payments::is_mirrored(&tx, booking_id)? {
             loan_payments::reconcile(&tx)?;
         }

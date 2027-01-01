@@ -5,6 +5,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.security.KeyStore
 import java.util.Base64
+import javax.crypto.Cipher
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -306,6 +307,29 @@ class VaultUnlockerTest {
         assertEquals("no wrapped key either", VaultKeyStore.State.NotSetUp, keyStore().state())
     }
 
+    /** Ohne eingerichtete Biometrie: ein eigener Hinweis statt „Geräteschlüssel ist ungültig“ (#4403). */
+    @Test
+    fun setupWithoutBiometricsCreatesNothingAndSaysWhy() {
+        var result: UnlockResult? = null
+        unlocker(promptWithoutBiometrics()).setup { result = it }
+
+        assertEquals(UnlockResult.BiometricsMissing(canEnroll = true), result)
+        assertFalse("no vault file", vaultFile.exists())
+        assertEquals("no wrapped key either", VaultKeyStore.State.NotSetUp, keyStore().state())
+    }
+
+    /** Auch das Einfügen des Tresor-Schlüssels setzt ohne Biometrie nichts zurück (#4403). */
+    @Test
+    fun recoveryKeyWithoutBiometricsTouchesNothing() {
+        val key = storeWrappedKey(createVault = true)
+        val before = wrappedFile.readBytes()
+        var result: UnlockResult? = null
+        unlocker(promptWithoutBiometrics()).importKey(Base64.getEncoder().encodeToString(key)) { result = it }
+
+        assertEquals(UnlockResult.BiometricsMissing(canEnroll = true), result)
+        assertArrayEquals("the wrapped key is untouched", before, wrappedFile.readBytes())
+    }
+
     /** Die allowCreate-Regel: eine existierende Tresordatei wird nie von einem neuen Schlüssel überlagert. */
     @Test
     fun setupRefusesWhenAVaultFileExists() {
@@ -460,6 +484,13 @@ class VaultUnlockerTest {
     private fun createVaultFile(key: ByteArray) {
         val vault = opener.open(opener.defaultVaultPath(testDir), key.copyOf())
         checkNotNull(vault) { "native core not linked" }.close()
+    }
+
+    private fun promptWithoutBiometrics() = object : CipherPrompt {
+        override fun authenticate(cipher: Cipher, title: String, subtitle: String, onResult: (PromptResult) -> Unit) =
+            error("no prompt without biometrics")
+
+        override fun missingBiometrics() = UnlockResult.BiometricsMissing(canEnroll = true)
     }
 
     private fun unlocker(prompt: CipherPrompt) = VaultUnlocker(

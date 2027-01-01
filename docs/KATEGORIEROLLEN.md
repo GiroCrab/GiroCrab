@@ -115,7 +115,8 @@ Umbuchung auf beiden Konten erkennen, wenn alle folgenden Punkte passen.
 - Das PayPal-Konto ist als Zahlungsdienst ohne IBAN geführt. Beide Buchungen
   sind ohne Kategorie.
 - Die Beträge sind gleich hoch mit entgegengesetzten Vorzeichen, etwa −50 €
-  und +50 €. Die Buchungstage liegen höchstens drei Tage auseinander.
+  und +50 €, und haben dieselbe Währung. Die Buchungstage liegen höchstens
+  drei Tage auseinander.
 - Bei der Bank steht „PayPal“ **oder** beim Zahlungsdienst zum Beispiel
   „Bankeinzug“, „Aufladung“ oder „Auszahlung“ in Gegenpartei oder Verwendungszweck.
 - Für jede Seite kommt nach Betrag und Datum genau eine Gegenbuchung infrage.
@@ -133,10 +134,10 @@ bleibt als Ausgabe sichtbar.
 
 **Kreditkartenabrechnung.** Für den Ausgleich der Karte kann GiroCrab eine
 eindeutige Belastung auf dem zahlenden Konto mit der gleich hohen Gutschrift
-auf der Karte verbinden. Beide Buchungen müssen ohne Kategorie sein und
-höchstens sieben Tage auseinanderliegen. Der Text auf der Karte muss auf eine
-Abrechnung hinweisen. Auch „Kreditkartenabrechnung“ allein kann als Texthinweis
-eine Umbuchung auslösen.
+auf der Karte verbinden. Beide Buchungen müssen dieselbe Währung haben, ohne
+Kategorie sein und höchstens sieben Tage auseinanderliegen. Der Text auf der
+Karte muss auf eine Abrechnung hinweisen. Auch „Kreditkartenabrechnung“ allein
+kann als Texthinweis eine Umbuchung auslösen.
 
 ## Was kann ich korrigieren?
 

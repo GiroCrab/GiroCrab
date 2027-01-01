@@ -18,14 +18,13 @@ struct SplitCategoryQuestion: ViewModifier {
             Button("Abbrechen", role: .cancel) { model.splitCategoryRequest = nil }
         } message: { r in
             let name = model.categories.first { $0.id == r.categoryID }?.name ?? ""
-            if r.hasPartLoanLinks {
-                Text(r.bookings.count == 1
-                    ? String(format: String(localized: "Die Buchung ist aufgeteilt, ihre Teile haben eigene Kategorien und Darlehenszuordnungen. Mit der Kategorie „%@“ wird die Aufteilung samt Darlehenszuordnung entfernt."), name)
-                    : String(format: String(localized: "%lld von %lld Buchungen sind aufgeteilt, ihre Teile haben eigene Kategorien und Darlehenszuordnungen. Mit der Kategorie „%@“ wird ihre Aufteilung samt Darlehenszuordnung entfernt."), r.splitCount, r.bookings.count, name))
+            let question = r.bookings.count == 1
+                ? String(format: String(localized: "Die Buchung ist aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%@“ wird die Aufteilung entfernt."), name)
+                : String(format: String(localized: "%lld von %lld Buchungen sind aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%@“ wird ihre Aufteilung entfernt."), r.splitCount, r.bookings.count, name)
+            if r.alsoLost.isEmpty {
+                Text(question)
             } else {
-                Text(r.bookings.count == 1
-                    ? String(format: String(localized: "Die Buchung ist aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%@“ wird die Aufteilung entfernt."), name)
-                    : String(format: String(localized: "%lld von %lld Buchungen sind aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%@“ wird ihre Aufteilung entfernt."), r.splitCount, r.bookings.count, name))
+                Text(question + "\n\n" + String(localized: "Damit gehen auch verloren: \(r.alsoLost.formatted(.list(type: .and)))."))
             }
         }
     }

@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use rusqlite::{Connection, params};
 
 use crate::error::CoreResult;
-use crate::tags::merge::{PartStamps, entry_tags, merge_part_tags};
+use crate::tags::merge::{EntryTags, PartStamps, entry_tags, merge_part_tags, write_hidden};
 
 /// One split line: (part uuid, category uuid, amount, note).
 type SplitLine = (String, Option<String>, i64, String);
@@ -72,6 +72,8 @@ struct BookingFields {
     tags_ms: i64,
     /// part uuid -> edit stamp of its tags, where it is not `tags_ms` (#2773)
     part_tags_ms: PartStamps,
+    /// tags of the entries the booking does not show (#3974)
+    hidden_tags: EntryTags,
     deleted_ms: Option<i64>,
     advanzia_hold_ms: i64,
     /// step 65 (#2404): > 0 the deletion it brought the booking back from,
@@ -187,18 +189,22 @@ pub(crate) fn fold_booking_edits(conn: &Connection, keep: i64, duplicate: i64) -
 
 impl BookingFields {
     /// Merges the tags of a booking that is split on either side, for the parts `self` ended
-    /// up with; two bookings without parts keep the whole-set merge of [`Self::merge`].
+    /// up with; two bookings that never had parts keep the whole-set merge of [`Self::merge`].
     fn merge_split_tags(&mut self, a: &Self, b: &Self) {
-        if a.splits.is_empty() && b.splits.is_empty() {
+        if [a, b]
+            .iter()
+            .all(|f| f.splits.is_empty() && f.hidden_tags.is_empty())
+        {
             return;
         }
         let parts = |f: &Self| f.splits.iter().map(|s| s.0.clone()).collect::<Vec<_>>();
         let entries = |f: &Self| entry_tags(&parts(f), &f.tags, f.tags_ms, &f.part_tags_ms);
-        (self.tags, self.tags_ms, self.part_tags_ms) = merge_part_tags(
-            &entries(a),
-            &entries(b),
+        (self.tags, self.tags_ms, self.part_tags_ms, self.hidden_tags) = merge_part_tags(
+            [&entries(a), &entries(b)],
+            [&a.hidden_tags, &b.hidden_tags],
             &parts(self),
             a.tags_ms.max(b.tags_ms),
+            [a.splits_ms, b.splits_ms],
         );
     }
 
@@ -455,6 +461,8 @@ pub(crate) fn merge_bookings(
     let tag_ids = crate::tags::merge::TagIds::load(conn)?;
     let mut local_tags = tag_ids.sets(conn, "main")?;
     let mut other_tags = tag_ids.sets(conn, "other")?;
+    let mut local_hidden = tag_ids.hidden(conn, "main")?;
+    let mut other_hidden = tag_ids.hidden(conn, "other")?;
 
     // local bookings, deleted ones included
     let mut local_splits = load_splits(conn, "main", local_uuid)?;
@@ -531,6 +539,7 @@ pub(crate) fn merge_bookings(
                     tags: local_tags.remove(&id).unwrap_or_default(),
                     tags_ms: r.get(19)?,
                     part_tags_ms,
+                    hidden_tags: local_hidden.remove(&id).unwrap_or_default(),
                     deleted_ms: r.get(15)?,
                     advanzia_hold_ms: r.get(24)?,
                     restored_ms: r.get(25)?,
@@ -584,6 +593,7 @@ pub(crate) fn merge_bookings(
                     tags: Vec::new(),
                     tags_ms: r.get(31)?,
                     part_tags_ms: PartStamps::new(),
+                    hidden_tags: EntryTags::new(),
                     deleted_ms: r.get(26)?,
                     advanzia_hold_ms: r.get(35)?,
                     restored_ms: r.get(36)?,
@@ -646,6 +656,7 @@ pub(crate) fn merge_bookings(
         );
         (o.fields.splits, o.fields.part_tags_ms) = other_splits.remove(&o.id).unwrap_or_default();
         o.fields.tags = other_tags.remove(&o.id).unwrap_or_default();
+        o.fields.hidden_tags = other_hidden.remove(&o.id).unwrap_or_default();
         let refund_prefix = || {
             o.external_id
                 .starts_with("amazon-refund:")
@@ -879,6 +890,9 @@ pub(crate) fn merge_bookings(
                 if !f.tags.is_empty() {
                     tag_ids.write(conn, id, &f.tags)?;
                 }
+                if !f.hidden_tags.is_empty() {
+                    write_hidden(conn, id, &f.hidden_tags)?;
+                }
                 by_key.insert((acc, o.external_id), id);
                 local_amounts.insert(id, o.amount);
                 local.insert(id, o.fields);
@@ -1070,6 +1084,9 @@ fn write_booking(
     }
     if m.tags != old.tags {
         tag_ids.write(conn, id, &m.tags)?;
+    }
+    if m.hidden_tags != old.hidden_tags {
+        write_hidden(conn, id, &m.hidden_tags)?;
     }
     if m.part_tags_ms != old.part_tags_ms && m.splits == old.splits {
         for (uuid, ..) in &m.splits {

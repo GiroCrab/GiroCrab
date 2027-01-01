@@ -20,7 +20,7 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use crate::announcements::{self, Announcement};
 use crate::nav::ExportScope;
 use crate::settings_import::{self as view, Line};
-use crate::{MainWindow, SettingsImportState, SiRow, german_date, money, privacy_on};
+use crate::{MainWindow, SettingsImportState, SiRow, german_date, money, privacy_on, restore};
 
 type VaultSlot = Arc<Mutex<Option<Arc<Vault>>>>;
 
@@ -47,7 +47,10 @@ struct Ui {
     /// FinTS logins of „TAN-Verfahren“ with their methods and stored choice (#2047).
     tan_logins: Vec<view::TanLogin>,
     log: Vec<SyncLogEntry>,
-    restore_armed: bool,
+    /// Counts the log loads: only the latest one may fill the dialog.
+    log_load: u64,
+    /// A restore that waits for the user's answer (#4049).
+    restore: Option<restore::Question>,
     clear_armed: bool,
     cancel: Option<Arc<AtomicBool>>,
     /// Announcements shown in the Mitteilungen tab (not dismissed).
@@ -117,6 +120,7 @@ pub fn on_lock(win: &MainWindow) {
     gs.set_db_password(SharedString::new());
     gs.set_backup_password(SharedString::new());
     gs.set_backup_repeat(SharedString::new());
+    gs.set_restore_question(SharedString::new());
     gs.set_setting_value(SharedString::new());
     gs.set_net_refunds(false);
     gs.set_scope_label(SharedString::new());
@@ -124,6 +128,10 @@ pub fn on_lock(win: &MainWindow) {
     gs.set_scope_has_archived(false);
     gs.set_any_archived(false);
     gs.set_include_archived(true);
+    gs.set_log(rows(Vec::new()));
+    gs.set_log_summary(SharedString::new());
+    gs.set_log_masked(rows(Vec::new()));
+    gs.set_log_masked_summary(SharedString::new());
     if let Some(c) = with_ui(|u| u.cancel.clone()) {
         c.store(true, Ordering::SeqCst);
     }
@@ -181,6 +189,42 @@ pub(super) fn spawn<T: Send + 'static>(
             }
         });
     });
+}
+
+/// Drops the open question about a restore; nothing is replaced.
+fn forget_restore(win: &slint::Weak<MainWindow>) -> Option<restore::Question> {
+    win.upgrade()?
+        .global::<SettingsImportState>()
+        .set_restore_question(SharedString::new());
+    with_ui(|u| u.restore.take())
+}
+
+/// Runs a restore into `vault`, or shows the question it ends with.
+fn restore(
+    win: &MainWindow,
+    vault: Arc<Vault>,
+    work: impl FnOnce() -> Result<Option<restore::Question>, String> + Send + 'static,
+) {
+    spawn(
+        win,
+        "Sicherung wird eingespielt …",
+        work,
+        move |win, question| {
+            // locked meanwhile: the figures of a locked vault stay hidden
+            if !vault_now().is_some_and(|now| Arc::ptr_eq(&now, &vault)) {
+                return;
+            }
+            let gs = win.global::<SettingsImportState>();
+            if let Some(question) = question {
+                gs.set_restore_question(question.text.as_str().into());
+                with_ui(|u| u.restore = Some(question));
+                return;
+            }
+            gs.set_backup_password(SharedString::new());
+            refresh_main(win, &vault);
+            set_status(win, "Sicherung wiederhergestellt.");
+        },
+    );
 }
 
 /// Reloads the booking list after a change of the vault's contents.
@@ -392,12 +436,9 @@ fn wire_open(win: &MainWindow) {
             return;
         };
         set_status(&win, "");
-        with_ui(|u| {
-            u.restore_armed = false;
-            u.clear_armed = false;
-        });
+        forget_restore(&weak);
+        with_ui(|u| u.clear_armed = false);
         let gs = win.global::<SettingsImportState>();
-        gs.set_restore_armed(false);
         gs.set_clear_armed(false);
         crate::analysis_ui::clear(&win);
         match tab {
@@ -767,8 +808,8 @@ fn request_dialog_load(win: &MainWindow, scope: Option<ExportScope>, initial_tab
     crate::analysis_ui::clear(win);
     gs.set_tab(initial_tab);
     gs.set_open(true);
+    forget_restore(&win.as_weak());
     let generation = with_ui(|u| {
-        u.restore_armed = false;
         u.clear_armed = false;
         u.export_scope.begin_load()
     });
@@ -1046,44 +1087,29 @@ fn wire_backup(win: &MainWindow) {
         if let Err(e) = view::validate_backup_password(&pw, "", false) {
             return set_status(&win, e);
         }
-        // Replacing the vault needs a second click.
-        if !with_ui(|u| std::mem::replace(&mut u.restore_armed, true)) {
-            gs.set_restore_armed(true);
-            return set_status(
-                &win,
-                "Die aktuellen Daten werden ersetzt. Zum Bestätigen noch einmal klicken.",
-            );
+        let path = move || {
+            let path = pick_file(
+                "Sicherung wählen",
+                "GiroCrab-Sicherung",
+                &["girocrab", "db", "sqlite"],
+            )
+            .ok_or("Wiederherstellung abgebrochen.".to_string())?;
+            Ok::<_, String>(path.display().to_string())
+        };
+        restore(&win, v.clone(), move || restore::start(v, path()?, &pw));
+    });
+
+    let weak = win.as_weak();
+    gs.on_answer_restore(move |replace| {
+        let (Some(win), Some(question)) = (weak.upgrade(), forget_restore(&weak)) else {
+            return;
+        };
+        if replace {
+            let pw = win.global::<SettingsImportState>().get_backup_password();
+            restore(&win, question.vault.clone(), move || {
+                restore::confirmed(question, &pw)
+            });
         }
-        with_ui(|u| u.restore_armed = false);
-        gs.set_restore_armed(false);
-        let vault = v.clone();
-        spawn(
-            &win,
-            "Sicherung wird eingespielt …",
-            move || {
-                let path = pick_file(
-                    "Sicherung wählen",
-                    "GiroCrab-Sicherung",
-                    &["girocrab", "db", "sqlite"],
-                )
-                .ok_or("Wiederherstellung abgebrochen.".to_string())?;
-                // A restore keeps the device's local scope, but can reassign account IDs.
-                if v.local_api_scope().map_err(|e| e.to_string())?.enabled {
-                    return Err(
-                        "Bitte zuerst unter „Analyse“ den lokalen Zugriff ausschalten.".into(),
-                    );
-                }
-                v.restore_backup(path.display().to_string(), pw)
-                    .map_err(|e| e.to_string())?;
-                Ok("Sicherung wiederhergestellt.".to_string())
-            },
-            move |win, text| {
-                win.global::<SettingsImportState>()
-                    .set_backup_password(SharedString::new());
-                refresh_main(win, &vault);
-                set_status(win, text);
-            },
-        );
     });
 }
 
@@ -1346,6 +1372,7 @@ fn save_net_refunds(v: &Vault, on: bool) -> (Option<bool>, Result<(), String>) {
 fn load_log(win: &MainWindow, v: &Arc<Vault>) {
     let gs = win.global::<SettingsImportState>();
     let search = gs.get_log_search().trim().to_string();
+    let searched = !search.is_empty();
     let filter = SyncLogFilter {
         connection_id: None,
         only_errors: gs.get_log_errors(),
@@ -1353,18 +1380,54 @@ fn load_log(win: &MainWindow, v: &Arc<Vault>) {
         limit: 500,
     };
     let v = v.clone();
+    let asked = v.clone();
+    let load = begin_log_load(win, searched);
     spawn(
         win,
         "Wird geladen …",
         move || v.list_sync_log(filter).map_err(|e| e.to_string()),
-        |win, list| {
-            let gs = win.global::<SettingsImportState>();
-            gs.set_log(rows(view::log_lines(&list)));
-            gs.set_log_summary(format!("{} Einträge (Zeiten in UTC)", list.len()).into());
-            set_status(win, "");
-            with_ui(|u| u.log = list);
+        move |win, list| {
+            // locked or switched meanwhile: nothing of that vault goes back into the dialog
+            if vault_now().is_some_and(|now| Arc::ptr_eq(&now, &asked)) {
+                show_log(win, load, searched, list);
+            }
         },
     );
+}
+
+/// A clear that ends after a lock must not outrank the load of the reopened vault.
+fn reload_after_clear(win: &MainWindow, cleared: &Arc<Vault>) {
+    if vault_now().is_some_and(|now| Arc::ptr_eq(&now, cleared)) {
+        load_log(win, cleared);
+    }
+}
+
+/// Numbers a new log load. A search hides the masked rows of the load before at once.
+fn begin_log_load(win: &MainWindow, searched: bool) -> u64 {
+    if searched {
+        let gs = win.global::<SettingsImportState>();
+        gs.set_log_masked(rows(Vec::new()));
+        gs.set_log_masked_summary(SharedString::new());
+    }
+    with_ui(|u| {
+        u.log_load += 1;
+        u.log_load
+    })
+}
+
+/// Fills the dialog with the answer of `load`, unless a newer one was asked for meanwhile.
+fn show_log(win: &MainWindow, load: u64, searched: bool, list: Vec<SyncLogEntry>) {
+    if with_ui(|u| u.log_load) != load {
+        return;
+    }
+    let gs = win.global::<SettingsImportState>();
+    gs.set_log(rows(view::log_lines(&list)));
+    let masked = view::masked_log_lines(&list, searched);
+    gs.set_log_masked_summary(format!("{} Einträge (Zeiten in UTC)", masked.len()).into());
+    gs.set_log_masked(rows(masked));
+    gs.set_log_summary(format!("{} Einträge (Zeiten in UTC)", list.len()).into());
+    set_status(win, "");
+    with_ui(|u| u.log = list);
 }
 
 fn wire_log(win: &MainWindow) {
@@ -1393,13 +1456,16 @@ fn wire_log(win: &MainWindow) {
             &win,
             "Wird geleert …",
             move || v.clear_sync_log().map_err(|e| e.to_string()),
-            move |win, ()| load_log(win, &vault),
+            move |win, ()| reload_after_clear(win, &vault),
         );
     });
 
     let weak = win.as_weak();
     gs.on_log_export(move || {
         let Some(win) = weak.upgrade() else { return };
+        if privacy_on(&win) {
+            return set_status(&win, "Im Privatmodus ist der Export gesperrt.");
+        }
         let list = with_ui(|u| u.log.clone());
         spawn(
             &win,
@@ -1733,6 +1799,66 @@ pub(super) mod tests {
             assert!(!gs.get_busy());
             assert_eq!(gs.get_status(), message);
         }
+    }
+
+    #[test]
+    fn a_late_older_load_does_not_bring_rows_back_into_a_search() {
+        use super::{SettingsImportState, SyncLogEntry};
+        use girocrab_core::sync_log::{SyncLogOutcome, SyncLogSource};
+        use slint::{ComponentHandle, Model};
+
+        let win = test_window();
+        let gs = win.global::<SettingsImportState>();
+        let entry = SyncLogEntry {
+            id: 1,
+            timestamp_ms: 0,
+            connection_id: None,
+            connection_name: "Musterbank".into(),
+            source: SyncLogSource::Manual,
+            outcome: SyncLogOutcome::Ok,
+            message: "Tagesgeld Beispiel".into(),
+            imported: 0,
+        };
+        let unfiltered = super::begin_log_load(&win, false);
+        let search = super::begin_log_load(&win, true);
+        super::show_log(&win, search, true, vec![entry.clone()]);
+        super::show_log(&win, unfiltered, false, vec![entry.clone(), entry]);
+        assert_eq!(gs.get_log_masked().row_count(), 0);
+        assert_eq!(gs.get_log().row_count(), 1);
+    }
+
+    #[test]
+    fn a_clear_of_a_locked_vault_does_not_supersede_a_newer_load() {
+        let win = test_window();
+        let path = std::env::temp_dir().join(format!("gc-stale-clear-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let old = std::sync::Arc::new(
+            girocrab_core::Vault::open(path.to_string_lossy().into_owned(), vec![7; 32]).unwrap(),
+        );
+        let newer = super::begin_log_load(&win, false);
+        super::reload_after_clear(&win, &old);
+        assert_eq!(super::with_ui(|u| u.log_load), newer);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn lock_forgets_the_shown_log() {
+        use super::SettingsImportState;
+        use slint::{ComponentHandle, Model};
+
+        let win = test_window();
+        let gs = win.global::<SettingsImportState>();
+        let line = || super::Line {
+            title: "Musterbank".into(),
+            detail: "Tagesgeld Beispiel".into(),
+        };
+        gs.set_log(super::rows(vec![line()]));
+        gs.set_log_masked(super::rows(vec![line()]));
+        gs.set_log_masked_summary("1 Einträge".into());
+        super::on_lock(&win);
+        assert_eq!(gs.get_log().row_count(), 0);
+        assert_eq!(gs.get_log_masked().row_count(), 0);
+        assert!(gs.get_log_masked_summary().is_empty());
     }
 
     #[test]

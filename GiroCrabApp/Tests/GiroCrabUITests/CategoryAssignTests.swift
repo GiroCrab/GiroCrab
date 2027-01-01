@@ -130,6 +130,25 @@ final class CategoryAssignTests: XCTestCase {
         XCTAssertEqual(model.categoryTree, AppModel.buildTree(model.categories))
     }
 
+    /// A booking added by hand while an edit's refresh had already read: balances, counters and category sums
+    /// from before must not come back.
+    func testRefreshAfterEditKeepsWhatAManualBookingChanged() async throws {
+        let cash = try XCTUnwrap(model.offlineAccounts.first { $0.currency == "EUR" }).id
+        let (booking, category) = try uncategorizedBooking()
+        model.setCategory(category.id, for: booking)
+        let refresh = try XCTUnwrap(model.categoryRefreshTask)
+        await Task.yield() // the refresh starts and reads off the main thread
+        usleep(500_000) // … to the end; it cannot publish while the main thread is held
+        let (before, balance) = (try expected(), try XCTUnwrap(model.account(for: cash)?.balanceCents))
+        try model.saveManualBooking(accountId: cash, bookingId: nil, setup: ManualBookingSetup(
+            bookingDate: DateText.iso(Date()), amountCents: -12_34, counterparty: "Kiosk", purpose: "", categoryId: category.id, note: ""))
+        XCTAssertNotEqual(try expected().totals, before.totals, "the booking moves the sums")
+        await refresh.value
+        XCTAssertEqual(derived(), try expected())
+        XCTAssertEqual(model.account(for: cash)?.balanceCents, balance - 12_34)
+        XCTAssertEqual(model.groups, try XCTUnwrap(model.vault).listAccountGroups())
+    }
+
     /// Opens the category that spent most, gives one of its bookings another category and returns the refresh
     /// under way (it cannot publish before the next `await`) with a category whose tiles show other figures.
     private func editInCategoryView() throws -> (refresh: Task<Void, Never>, other: GiroCrabCore.Category) {
@@ -431,9 +450,10 @@ final class CategoryAssignTests: XCTestCase {
         let parent = try XCTUnwrap(model.categoryTree.first)
         model.selectedBookingIDs = Set(rows.map(\.id))
         let request = NewCategoryRequest(parent: nil, bookings: model.selectedBookings, name: "Haustier", choosesParent: true)
-        XCTAssertTrue(model.createCategory(name: request.name, parent: parent.id, symbol: "tag", color: "#123456",
-                                           assigning: request.bookings))
+        let id = model.createCategory(name: request.name, parent: parent.id, symbol: "tag", color: "#123456",
+                                      assigning: request.bookings)
         let new = try XCTUnwrap(model.categories.first { $0.editName == "Haustier" })
+        XCTAssertEqual(id, new.id)
         XCTAssertEqual(new.parentId, parent.id)
         for b in rows { XCTAssertEqual(model.bookings.first { $0.id == b.id }?.categoryId, new.id) }
         XCTAssertEqual(model.selectedBookingIDs, Set(rows.map(\.id)), "the selection stays")
@@ -441,10 +461,10 @@ final class CategoryAssignTests: XCTestCase {
         XCTAssertNil(model.errorMessage)
     }
 
-    /// A refused insert reports false, so the categorizer stays open (#3053), and assigns nothing.
-    func testFailedCategoryCreationReportsFalse() throws {
+    /// A refused insert reports nil, so the categorizer stays open (#3053), and assigns nothing.
+    func testFailedCategoryCreationReportsNil() throws {
         let row = try XCTUnwrap(model.bookings.first { $0.splitCount == 0 })
-        XCTAssertFalse(model.createCategory(name: " ", parent: nil, symbol: "tag", color: "#123456", assigning: [row]))
+        XCTAssertNil(model.createCategory(name: " ", parent: nil, symbol: "tag", color: "#123456", assigning: [row]))
         XCTAssertNotNil(model.errorMessage)
         XCTAssertEqual(model.bookings.first { $0.id == row.id }?.categoryId, row.categoryId)
     }

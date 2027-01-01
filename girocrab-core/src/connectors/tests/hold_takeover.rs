@@ -158,6 +158,28 @@ fn the_booking_takes_over_category_and_note_of_its_hold() {
 }
 
 #[test]
+fn the_booking_takes_over_the_check_mark_of_its_hold() {
+    let s = Sync::new();
+    s.fetch(vec![hold("a", -26_44)]);
+    let checked = |external_id: &str| -> (bool, i64) {
+        s.v.db()
+            .unwrap()
+            .query_row(
+                "SELECT checked, checked_ms FROM transactions WHERE external_id = ?1",
+                [external_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+    };
+    s.v.set_transaction_checked(s.id("pending-hold-comdirect-a"), true)
+        .unwrap();
+    let by_hand = checked("pending-hold-comdirect-a");
+    s.fetch(vec![booking("REF-1", "2026-05-19", -26_44)]);
+    assert!(by_hand.0);
+    assert_eq!(checked("REF-1"), by_hand);
+}
+
+#[test]
 fn nothing_is_taken_over_when_the_match_is_not_unique() {
     // two bookings could be the hold
     let s = Sync::new();

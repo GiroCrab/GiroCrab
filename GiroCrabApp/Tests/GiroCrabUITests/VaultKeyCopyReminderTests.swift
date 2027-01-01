@@ -1,4 +1,7 @@
 import XCTest
+#if os(macOS)
+import AppKit
+#endif
 import GiroCrabCore
 @testable import GiroCrabUI
 
@@ -135,10 +138,10 @@ final class VaultKeyCopyReminderTests: XCTestCase {
         XCTAssertTrue(clipboard.isEmpty)
     }
 
-    /// Lock or demo while Touch ID is asked: the key is not copied afterwards.
+    /// Lock, demo or another key while Touch ID is asked: the key is not copied afterwards.
     func testChangeDuringThePromptDropsTheCopy() async {
         let changes: [(String, (AppModel) -> Void)] = [
-            ("lock", { $0.lock() }), ("demo", { $0.showDemo() }),
+            ("lock", { $0.lock() }), ("demo", { $0.showDemo() }), ("other key", { $0.vaultKeyChanged() }),
         ]
         for (name, change) in changes {
             let model = makeModel()
@@ -166,6 +169,57 @@ final class VaultKeyCopyReminderTests: XCTestCase {
         waiting?.resume()
         _ = await copy.value
         XCTAssertTrue(clipboard.isEmpty)
+    }
+
+    /// The countdown was the earlier key's; copying a key never counts as a backup.
+    func testAnotherKeyEndsTheCountdown() async {
+        let model = makeModel()
+        _ = await model.copyVaultKey()
+        XCTAssertFalse(AppDefaults.store.bool(forKey: AppModel.vaultBackedUpKey))
+        XCTAssertNotNil(model.vaultKeyCopiedUntil)
+        model.vaultKeyChanged()
+        XCTAssertNil(model.vaultKeyCopiedUntil)
+    }
+
+    #if os(macOS)
+    /// The earlier key opens nothing any more: it must not be pasted on another device.
+    func testAnotherKeyTakesTheCopyOffTheClipboard() async {
+        let pb = NSPasteboard(name: NSPasteboard.Name("de.girocrab.test.\(UUID().uuidString)"))
+        defer { pb.releaseGlobally() }
+        let model = makeModel()
+        model.putVaultKeyOnClipboard = { VaultKeyManager.copyKeyToPasteboard($0, pasteboard: pb) }
+        _ = await model.copyVaultKey()
+        model.vaultRekeyed()
+        XCTAssertNil(VaultKeyManager.keyFromPasteboard(pb))
+
+        _ = await model.copyVaultKey()
+        pb.clearContents()
+        pb.setString("Einkaufsliste", forType: .string)
+        model.vaultRekeyed()
+        XCTAssertEqual(pb.string(forType: .string), "Einkaufsliste", "what was copied since stays")
+    }
+
+    /// After a reset the copy may be the last way to the data still in iCloud Drive.
+    func testAResetLeavesTheCopy() async {
+        let pb = NSPasteboard(name: NSPasteboard.Name("de.girocrab.test.\(UUID().uuidString)"))
+        defer { pb.releaseGlobally() }
+        let model = makeModel()
+        model.putVaultKeyOnClipboard = { VaultKeyManager.copyKeyToPasteboard($0, pasteboard: pb) }
+        _ = await model.copyVaultKey()
+        model.vaultKeyChanged() // what the reset calls
+        XCTAssertEqual(VaultKeyManager.keyFromPasteboard(pb), key)
+    }
+    #endif
+
+    /// A new vault file has no backup, even if the key of an earlier vault was still there.
+    func testANewVaultUnderTheOldKeyIsNotBackedUp() {
+        defer { AppDefaults.store.removeObject(forKey: AppModel.vaultBackedUpKey) }
+        let model = makeModel()
+        AppDefaults.store.set(true, forKey: AppModel.vaultBackedUpKey)
+        model.vaultKeyRead(created: false, vaultExists: true)
+        XCTAssertTrue(AppDefaults.store.bool(forKey: AppModel.vaultBackedUpKey))
+        model.vaultKeyRead(created: false, vaultExists: false)
+        XCTAssertFalse(AppDefaults.store.bool(forKey: AppModel.vaultBackedUpKey))
     }
 
     func testCancelledTaskDropsTheCopy() async {

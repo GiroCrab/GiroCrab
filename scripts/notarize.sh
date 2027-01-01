@@ -9,6 +9,8 @@
 #                   vX.Y.Z          stable release
 #                   vX.Y.Z-beta.N   beta (GitHub pre-release; bundle version X.Y.ZbN)
 #                   RELEASE_NOTE_PREFIX="…" adds a Markdown block above the notes (and the appcast).
+#                   Needs a passed iPhone/iPad check (ios-release-check.yml) for HEAD, see
+#                   scripts/check-ios-release.sh; emergency override: ALLOW_UNCHECKED_IOS=1
 #   --critical      mark this stable release as a critical (security) update in the
 #                   appcast: users can't skip/postpone it, but still confirm the install
 #   --critical-below X.Y.Z
@@ -293,6 +295,19 @@ if [ -n "$UPLOAD_TAG" ]; then
       exit 2
     fi
   done
+  if [ "$CHANNEL" = "stable" ] && [ -f README.md ]; then
+    # The release-notes headings must have been written for this version by hand.
+    if ! grep -q "^### ✨ Neu in v${CLEAN_VER}\$" README.md \
+      || ! grep -q "^### ✨ What's new in v${CLEAN_VER}\$" README.md; then
+      echo "error: README.md has no '### ✨ Neu in v${CLEAN_VER}' / '### ✨ What's new in v${CLEAN_VER}' section." \
+        "Update the highlights (DE + EN) for this release first." >&2
+      exit 2
+    fi
+  fi
+  # The full iPhone/iPad check must have passed on this very commit. Asked after everything above that
+  # can require another commit (which would need a new check), before anything is changed.
+  scripts/check-ios-release.sh
+  RELEASE_SHA="$(git rev-parse HEAD)"
   PBXPROJ="GiroCrabApp/Xcode/GiroCrab.xcodeproj/project.pbxproj"
   # One multiplatform target shares MARKETING_VERSION with iOS. With --ios the pbxproj value
   # is the iOS version: it is only rewritten when IOS_MARKETING_VERSION is passed explicitly
@@ -324,13 +339,6 @@ if [ -n "$UPLOAD_TAG" ]; then
   fi
   # README: keep the "current version" lines in step with the stable tag.
   if [ "$CHANNEL" = "stable" ] && [ -f README.md ]; then
-    # The release-notes headings must have been written for this version by hand.
-    if ! grep -q "^### ✨ Neu in v${CLEAN_VER}\$" README.md \
-      || ! grep -q "^### ✨ What's new in v${CLEAN_VER}\$" README.md; then
-      echo "error: README.md has no '### ✨ Neu in v${CLEAN_VER}' / '### ✨ What's new in v${CLEAN_VER}' section." \
-        "Update the highlights (DE + EN) for this release first." >&2
-      exit 2
-    fi
     echo "==> Setting README version to v${CLEAN_VER}"
     sed -i '' -E "s/(Aktuelle Version: \*\*)v[0-9][^*]*(\*\*)/\1v${CLEAN_VER}\2/; s/(Current version: \*\*)v[0-9][^*]*(\*\*)/\1v${CLEAN_VER}\2/" README.md
     if ! grep -q "Aktuelle Version: \*\*v${CLEAN_VER}\*\*" README.md \
@@ -657,7 +665,7 @@ ${MAC_NOTES}"
 
   if ! git rev-parse "$UPLOAD_TAG" >/dev/null 2>&1; then
     echo "==> Creating and pushing git tag $UPLOAD_TAG"
-    git tag -a "$UPLOAD_TAG" -m "Release $UPLOAD_TAG"
+    git tag -a "$UPLOAD_TAG" -m "Release $UPLOAD_TAG" "$RELEASE_SHA"  # the checked commit, even if HEAD moved
     git push origin "$UPLOAD_TAG"
   fi
   if gh release view "$UPLOAD_TAG" >/dev/null 2>&1; then

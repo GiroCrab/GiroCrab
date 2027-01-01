@@ -3,6 +3,21 @@ import SwiftUI
 import UniformTypeIdentifiers
 import GiroCrabCore
 
+/// What the inspector shows of the bookings at one merchant, each sum with its currency.
+struct MerchantFigures {
+    /// Over all accounts, in euros; nil when there is only the account's own history in another currency.
+    let all: MerchantStats?
+    /// Of the booking's account; nil when it says the same as `all` or, in another currency, has no bookings.
+    let account: MerchantStats?
+    let accountCurrency: String
+
+    /// The one figure for a single line: the account's own when it is in another currency.
+    var short: (stats: MerchantStats, currency: String)? {
+        if let account, accountCurrency != "EUR" { return (account, accountCurrency) }
+        return all.map { ($0, "EUR") }
+    }
+}
+
 enum SidebarItem: Hashable {
     case allAccounts
     case group(Int64)
@@ -14,6 +29,8 @@ enum SidebarItem: Hashable {
     /// Two or more accounts picked together with ⌘/⇧ click (macOS, #3884); ids sorted.
     case accounts([Int64])
     case category(Int64)
+    /// Two or more categories picked together with ⌘/⇧ click (macOS); ids sorted.
+    case categories([Int64])
     case uncategorized
     /// "Belege & Postbox"
     case documents
@@ -30,22 +47,47 @@ enum SidebarItem: Hashable {
 
     /// The sidebar rows this selection highlights.
     var rows: [SidebarItem] {
-        if case .accounts(let ids) = self { return ids.map(SidebarItem.account) }
-        return [self]
+        switch self {
+        case .accounts(let ids): ids.map(SidebarItem.account)
+        case .categories(let ids): ids.map(SidebarItem.category)
+        default: [self]
+        }
     }
 
-    var isAccount: Bool { if case .account = self { true } else { false } }
+    /// The categories this selection names; empty for every other row.
+    var categoryIDs: [Int64] {
+        switch self {
+        case .category(let id): [id]
+        case .categories(let ids): ids
+        default: []
+        }
+    }
 
-    /// The selection after a click in a list that allows several rows: only accounts
-    /// combine, any other row replaces them. `nil` = nothing to change.
-    static func combining(_ rows: Set<SidebarItem>, previous: SidebarItem?) -> SidebarItem? {
+    /// The selection after a click in a list that allows several rows: accounts combine with accounts and categories
+    /// with categories, any other row replaces them. `nil` = nothing to change.
+    /// `hidden`: selected rows folded away, which the list drops by itself; `extends`: ⌘ or ⇧ is down.
+    static func combining(_ rows: Set<SidebarItem>, previous: SidebarItem?,
+                          hidden: Set<SidebarItem> = [], extends: Bool = false) -> SidebarItem? {
+        if !hidden.isEmpty {
+            if rows == Set(previous?.rows ?? []).subtracting(hidden) { return nil }
+            if extends { return combining(rows.union(hidden), previous: previous) }
+        }
         if rows.count <= 1 { return rows.first }
         let added = rows.subtracting(previous?.rows ?? [])
-        // a single click on another row replaces; a ⇧ range that crosses a header keeps its accounts
-        if added.count == 1, let other = added.first, !other.isAccount { return other }
-        let ids = rows.compactMap { if case .account(let id) = $0 { id } else { nil } }.sorted()
-        if ids.count > 1 { return .accounts(ids) }
-        return ids.first.map(SidebarItem.account) ?? added.first
+        let accounts = rows.compactMap { if case .account(let id) = $0 { id } else { nil } }.sorted()
+        let categories = rows.flatMap(\.categoryIDs).sorted()
+        // the clicked row decides what combines, in a ⇧ range that crosses a header the row it started at
+        switch added.count == 1 ? added.first : previous?.rows.first {
+        case .category?: break
+        case .account?: if let one = Self.accounts(picked: accounts) { return one }
+        case let other? where added.count == 1: return other
+        default: if let some = Self.accounts(picked: accounts) { return some }
+        }
+        return categories.count > 1 ? .categories(categories) : categories.first.map(SidebarItem.category) ?? Self.accounts(picked: accounts) ?? added.first
+    }
+
+    private static func accounts(picked ids: [Int64]) -> SidebarItem? {
+        ids.count > 1 ? .accounts(ids) : ids.first.map(SidebarItem.account)
     }
 
     /// Whether this selection is an overall money context (#337): its KPI sums
@@ -55,10 +97,18 @@ enum SidebarItem: Hashable {
     var usesTotalsContext: Bool {
         switch self {
         case .allAccounts, .group, .bank, .userGroup: true
-        case .account, .accounts, .category, .uncategorized, .documents, .newBookings, .planned, .directDebits, .subscriptions, .wealth:
+        case .account, .accounts, .category, .categories, .uncategorized, .documents, .newBookings, .planned, .directDebits, .subscriptions, .wealth:
             false
         }
     }
+}
+
+/// Counts the requests to scroll the booking stream to its top (`AppModel.requestStreamTop`).
+struct StreamTopRequest: Equatable {
+    var all = 0
+    /// Those for another sidebar selection. Without one, only the period is new: on iPhone and iPad, where the
+    /// header scrolls along, the filter row stays on screen.
+    var selections = 0
 }
 
 /// What the main window's booking column shows for a sidebar selection
@@ -162,6 +212,9 @@ enum Period: Hashable, Identifiable {
 
     private static var calendar: Calendar { Calendar(identifier: .gregorian) }
 
+    /// All periods that end today and move along with it (menu and `ChartPeriodChips`).
+    static let rolling: [Period] = [.days(30), .days(90), .months12, .days(3 * 365)]
+
     /// The menu sections; `.custom` is chosen through the date dialog.
     static func menu(now: Date = Date()) -> [[Period]] {
         let c = calendar.dateComponents([.year, .month], from: now)
@@ -181,6 +234,23 @@ enum Period: Hashable, Identifiable {
             quarters,
             (0..<3).map { .year(y - $0) },
         ]
+    }
+
+    /// The month, quarter or year `n` later (negative: earlier). nil: the period has no neighbour, or it has not begun yet.
+    func stepped(by n: Int, now: Date = Date()) -> Period? {
+        let next: Period
+        switch self {
+        case .month(let y, let m):
+            let i = y * 12 + m - 1 + n
+            next = .month(i / 12, i % 12 + 1)
+        case .quarter(let y, let q):
+            let i = y * 4 + q - 1 + n
+            next = .quarter(i / 4, i % 4 + 1)
+        case .year(let y): next = .year(y + n)
+        case .all, .days, .months12, .sinceSalary, .custom: return nil
+        }
+        guard let start = next.range(now: now).0, start <= DateText.iso(now) else { return nil }
+        return next
     }
 
     /// The month before the current one (default of the date dialog, demo print).
@@ -374,6 +444,41 @@ struct PeriodSetting: Equatable {
         return period.range
     }
 
+    /// The period of the same length `n` later (negative: earlier). „30 Tage“ and its like move by their days, and so do the
+    /// ranges ‹ leads to from there, until › is back at today. Other ranges move by their days, too, but whole calendar months
+    /// stay whole. Exception: a custom range of whole months counts as one of the former if it is as long as one and ends a
+    /// multiple of its length before today (1–30 November seen on 30 December); where it came from is not stored.
+    /// nil: no beginning and end, or a later one has not begun yet. The pay cycle has none, because only the latest salary
+    /// is known.
+    func stepped(by n: Int, now: Date = Date()) -> PeriodSetting? {
+        if let next = period.stepped(by: n, now: now) { return PeriodSetting(next) }
+        let calendar = Calendar(identifier: .gregorian), today = DateText.iso(now)
+        let range: (String?, String?)
+        switch period {
+        case .days, .months12: range = period.range(now: now)
+        case .custom: range = (customFrom, customTo)
+        case .all, .sinceSalary, .month, .quarter, .year: return nil
+        }
+        guard let from = range.0.flatMap(DateText.date), let to = DateText.date(range.1 ?? today),
+              let after = calendar.date(byAdding: .day, value: 1, to: to) else { return nil }
+        let days = { (a: Date, b: Date) in calendar.dateComponents([.day], from: a, to: b).day ?? 0 }
+        let rolling = Period.rolling.compactMap { preset in
+            preset.range(now: now).0.flatMap(DateText.date).map { (preset, first: DateText.iso($0), length: days($0, calendar.startOfDay(for: now)) + 1) }
+        }
+        // whole lengths before today: ‹ came from there, even if the range happens to be a calendar month
+        let back = days(to, calendar.startOfDay(for: now)), own = days(from, after)
+        let isRolling = rolling.contains { $0.length == own && back >= 0 && back % own == 0 }
+        let isWhole = !isRolling && calendar.component(.day, from: from) == 1 && calendar.component(.day, from: after) == 1
+        let unit: Calendar.Component = isWhole ? .month : .day
+        let length = isWhole ? calendar.dateComponents([.month], from: from, to: after).month ?? 0 : own
+        guard length > 0, let start = calendar.date(byAdding: unit, value: n * length, to: from),
+              let end = calendar.date(byAdding: unit, value: n * length, to: after).flatMap({ calendar.date(byAdding: .day, value: -1, to: $0) }),
+              n < 0 || DateText.iso(start) <= today else { return nil }
+        let (first, last) = (DateText.iso(start), DateText.iso(end))
+        let preset = last == today ? rolling.first { $0.first == first } : nil
+        return preset.map { PeriodSetting($0.0) } ?? PeriodSetting(.custom, customFrom: first, customTo: last)
+    }
+
     /// The preset name or "15.03.2025 – 30.06.2025".
     var title: String {
         guard let customFrom, let customTo else { return period.title }
@@ -383,7 +488,8 @@ struct PeriodSetting: Equatable {
 
 extension Period {
     /// Relative, launch-independent form for per-category defaults (#425):
-    /// "this year" stays "this year" next January. `nil` for `.custom`.
+    /// "this year" stays "this year" next January. A period older than the menu's entries was reached
+    /// with ‹ and keeps its date ("month:2024-3"). `nil` for `.custom`.
     func storageKey(now: Date = Date()) -> String? {
         let menu = Period.menu(now: now)
         switch self {
@@ -392,9 +498,9 @@ extension Period {
         case .months12: return "months12"
         case .sinceSalary: return "sinceSalary"
         case .custom: return nil
-        case .month: return menu[2].firstIndex(of: self).map { "month:\($0)" }
-        case .quarter: return menu[3].firstIndex(of: self).map { "quarter:\($0)" }
-        case .year: return menu[4].firstIndex(of: self).map { "year:\($0)" }
+        case .month(let y, let m): return menu[2].firstIndex(of: self).map { "month:\($0)" } ?? "month:\(y)-\(m)"
+        case .quarter(let y, let q): return menu[3].firstIndex(of: self).map { "quarter:\($0)" } ?? "quarter:\(y)-\(q)"
+        case .year(let y): return menu[4].firstIndex(of: self).map { "year:\($0)" } ?? "year:\(y)"
         }
     }
 
@@ -410,8 +516,26 @@ extension Period {
         case ("month", let i?) where menu[2].indices.contains(i): self = menu[2][i]
         case ("quarter", let i?) where menu[3].indices.contains(i): self = menu[3][i]
         case ("year", let i?) where menu[4].indices.contains(i): self = menu[4][i]
+        case let (unit?, _) where parts.count == 2:
+            guard let dated = Period.dated(unit, String(parts[1]), now: now) else { return nil }
+            self = dated
         default: return nil
         }
+    }
+
+    /// "2024-3" for a month or quarter, "2019" for a year. nil: damaged, or it has not begun yet.
+    private static func dated(_ unit: String, _ date: String, now: Date) -> Period? {
+        let numbers = date.split(separator: "-", omittingEmptySubsequences: false).map { Int($0) ?? 0 }
+        guard let year = numbers.first, (1900...9999).contains(year) else { return nil }
+        let period: Period
+        switch (unit, numbers.count) {
+        case ("month", 2) where (1...12).contains(numbers[1]): period = .month(year, numbers[1])
+        case ("quarter", 2) where (1...4).contains(numbers[1]): period = .quarter(year, numbers[1])
+        case ("year", 1): period = .year(year)
+        default: return nil
+        }
+        guard let start = period.range(now: now).0, start <= DateText.iso(now) else { return nil }
+        return period
     }
 
     /// `storageKey` plus `.custom`, whose dates are saved separately: the period restored at launch (#840).
@@ -608,6 +732,12 @@ protocol SyncSessionDriving: AnyObject {
     func submitCode(code: String) async throws -> SyncStep
     func skip() async throws -> SyncStep
     func cancel() async
+    /// What the sync stored, also when the user cancelled while it was being stored (#4114).
+    func stored() -> SyncSummary?
+}
+
+extension SyncSessionDriving {
+    func stored() -> SyncSummary? { nil }
 }
 
 extension SyncSession: SyncSessionDriving {}
@@ -642,6 +772,8 @@ struct ActiveChallenge: Identifiable {
     /// The TAN of a transfer order that was sent (not its login SCA, not a sync's challenge):
     /// only then does the sheet show the order comparison (#949).
     var orderApproval = false
+    /// Asked by the running order, not by a fetch: an answer, a cancel or the end of the other one leaves it alone.
+    var forOrder = false
 }
 
 /// Missing FinTS product ID / API keys for a bank: shown as a setup form.
@@ -741,19 +873,24 @@ struct TransferUnknownNotice: Identifiable {
 /// may still be approvable. The session stays alive so the status can be re-checked.
 struct UnconfirmedTransferCancel: Identifiable {
     let id = UUID()
-    /// Nil after a lock: it keeps the vault file open, and unlocking would fail.
+    /// To ask again, only for an order at bunq. Nil after a lock: it keeps the vault file open, and unlocking would fail.
     var session: TransferSession?
+    /// Whose notice it is, for a reference that comes late; also where `session` is nil.
+    /// Never that of a newer order: none starts while the notice is there (`startOrder` takes it first).
+    var order: ObjectIdentifier?
     var outcome: CancelOutcome
     var busy = false
     /// EndToEnd ID of an unclear single or batch transfer, which the core stored as a booking „Status unklar“.
     var reference: String?
+    /// The core stored that booking: also without a reference the user finds it in the list.
+    var booked = false
     /// A direct debit collection: its texts do not speak of a transfer.
     var debit = false
     /// The collection had more files, which were not sent.
     var unsentFiles = false
 
     /// Locked, or another vault (demo): what belongs to the vault goes, the text stays.
-    mutating func leaveVault() { session = nil; reference = nil }
+    mutating func leaveVault() { session = nil; order = nil; reference = nil; booked = false }
 
     var message: String { text(reference: reference) }
 
@@ -770,7 +907,7 @@ struct UnconfirmedTransferCancel: Identifiable {
     }
 
     func text(reference shown: String?) -> String {
-        let unsent = unsentFiles ? String(localized: "Die übrigen Dateien dieses Einzugs wurden nicht gesendet. Bereiten Sie den Einzug für deren Mandate neu vor.") : nil
+        let unsent = unsentFiles ? String(localized: "Die übrigen Dateien dieses Einzugs wurden nicht gesendet. Haben Sie davon schon welche selbst bei der Bank eingereicht, erzeugen Sie nur diese neu und markieren Sie sie als eingezogen. Für die restlichen dieser Dateien bereiten Sie den Einzug neu vor.") : nil
         if debit, case .cancellationUnknown(let reason) = outcome {
             return [Self.debitUnclear, reason, unsent].compactMap { $0 }.joined(separator: "\n\n")
         }
@@ -796,7 +933,8 @@ struct UnconfirmedTransferCancel: Identifiable {
         let advice = session != nil
             ? String(localized: "Sie kann möglicherweise noch in der bunq-App freigegeben werden. Prüfen Sie den Status erneut oder lehnen Sie sie dort ab.")
             : String(localized: "Prüfen Sie in der App oder im Online-Banking Ihrer Bank, was aus ihr geworden ist, bevor Sie sie erneut senden.")
-        let booking = reference.map { _ in String(localized: "In GiroCrab ist sie als „Status unklar“ vorgemerkt.") }
+        let booking = reference != nil || booked
+            ? String(localized: "In GiroCrab ist sie als „Status unklar“ vorgemerkt.") : nil
         return [head, reason, advice, unsent, booking, shown.map { String(localized: "Referenz (EndToEnd-ID): \($0)") }]
             .compactMap { $0 }.joined(separator: "\n\n")
     }
@@ -953,7 +1091,7 @@ extension BookingFilter {
     /// included — and nothing narrows it).
     var listHasFlow: Bool {
         scope == .all && direction == .all && checked == nil && search == nil && categoryId == nil && !uncategorizedOnly
-            && tagIds.isEmpty && !untaggedOnly
+            && categoryIds.isEmpty && tagIds.isEmpty && !untaggedOnly
             && amountMinCents == nil && amountMaxCents == nil
     }
 }
@@ -1206,8 +1344,21 @@ struct SplitCategoryRequest {
     /// Split bookings of 0 € left out (they exist only through their parts); said after the answer,
     /// never as a second alert next to the question.
     var skippedZero = 0
-    var splitCount: Int { bookings.filter { $0.splitCount > 0 }.count }
-    var hasPartLoanLinks: Bool { bookings.contains { $0.parts.contains { $0.loanAccountId != nil } } }
+    /// What goes with the splits, and how they looked when this was asked: the core replaces
+    /// nothing else (#4049).
+    let replacement: CategoryReplacement
+    var splitCount: Int { Int(replacement.splitCount) }
+
+    /// What the parts carry besides their categories, for the question.
+    var alsoLost: [String] { (replacement.notes ? [String(localized: "Notizen")] : []) + replacement.lostLinks }
+}
+
+extension CategoryReplacement {
+    /// The links of the parts that go with a split.
+    var lostLinks: [String] {
+        (refunds ? [String(localized: "Erstattungszuordnungen")] : [])
+            + (loans ? [String(localized: "Darlehenszuordnungen")] : [])
+    }
 }
 
 extension Vault {
@@ -1269,4 +1420,14 @@ struct BandFigure: Equatable {
     var value: String
     var caption: String
     var extra: String?
+}
+
+/// What a sync was asked for besides (or instead of) the login's bookings. Every request carries
+/// its own: the one in the model belongs to the sync that runs, or to its prompt or retry.
+struct SyncTargets {
+    var statementsAccountID: Int64?
+    var statementsCountBefore = 0
+    var postboxConnectionID: Int64?
+    var syncAccountID: Int64?
+    var strictConnectionID: Int64?
 }

@@ -8,16 +8,23 @@ struct AdvanziaKeychainClient: @unchecked Sendable {
     var add: ([String: Any]) -> OSStatus
     var update: ([String: Any], [String: Any]) -> OSStatus
     var delete: ([String: Any]) -> OSStatus
-    static let system = Self(copy: { query in
+    /// A restored backup can name the user's logins: a demo or development run leaves their passwords alone.
+    static var system: Self { VaultKeyManager.keychainBypassed ? .unavailable : device }
+    private static let device = Self(copy: { query in
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         return (status, result as? Data)
     }, add: { SecItemAdd($0 as CFDictionary, nil) },
        update: { SecItemUpdate($0 as CFDictionary, $1 as CFDictionary) },
        delete: { SecItemDelete($0 as CFDictionary) })
+    /// Holds nothing and takes nothing.
+    static let unavailable = Self(copy: { _ in (errSecItemNotFound, nil) }, add: { _ in errSecNotAvailable },
+                                  update: { _, _ in errSecNotAvailable }, delete: { _ in errSecItemNotFound })
 }
 
 enum AdvanziaLocalSecrets {
+    /// Not in a demo or development run (`AdvanziaKeychainClient.system`).
+    static var canSave: Bool { !VaultKeyManager.keychainBypassed }
     static func key(_ profile: String, dataProtection: Bool = true) -> [String: Any] {
         var query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: AppVariant.keychainService("org.girocrab.advanzia.password.v1"),
@@ -85,7 +92,7 @@ enum AdvanziaLocalSecrets {
 @MainActor
 enum AdvanziaLocalSession {
     static func dataStore(profile: String) -> WKWebsiteDataStore {
-        guard let id = UUID(uuidString: profile) else { return .nonPersistent() }
+        guard !VaultKeyManager.isThrowAwayRun, let id = UUID(uuidString: profile) else { return .nonPersistent() }
         return WKWebsiteDataStore(forIdentifier: id)
     }
     static func clear(profile: String) async {

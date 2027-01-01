@@ -98,6 +98,19 @@ private class ManualDispatcher : CoroutineDispatcher() {
         while (true) result += queue.poll() ?: break
         return result
     }
+
+    /**
+     * Führt alles aus, bis nichts mehr nachkommt. Manche Ladevorgänge stellen erst über den
+     * Main-Thread ihren nächsten IO-Auftrag ein; ein einzelnes [takeAll] übersieht ihn.
+     */
+    fun runUntilIdle() {
+        while (true) {
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+            val tasks = takeAll()
+            if (tasks.isEmpty()) return
+            tasks.forEach { it.run() }
+        }
+    }
 }
 
 @RunWith(AndroidJUnit4::class)
@@ -139,10 +152,14 @@ class AppViewModelWriteTest {
             File(destPath).writeText("Test-Sicherung")
         }
 
-        override fun restoreBackup(backupPath: String, password: String) {
-            if (failOn == "restoreBackup") throw IllegalArgumentException("falsches Passwort")
+        var preview = RestorePreview(state = "leer")
+        var onPreview: () -> Unit = {}
+        override fun restorePreview() = preview.also { onPreview() }
+        override fun restoreConfirmedBackup(backupPath: String, password: String, expectedState: String): Boolean {
+            if (expectedState != preview.state) return false
             restorePath = backupPath
             restorePassword = password
+            return true
         }
         override fun createOfflineAccount(name: String, kind: String, currency: String, openingCents: Long) = 0L
 
@@ -1588,7 +1605,79 @@ class AppViewModelWriteTest {
         assertTrue(vm.backup.value.problem.orEmpty().contains("Kein Tresor geöffnet"))
     }
 
-    private suspend fun stageAndRestore(vm: AppViewModel) {
+    /** #4049: own data is named first and stays until the user confirms exactly what was shown. */
+    @Test
+    fun aRestoreAsksBeforeItReplacesOwnData() = runBlocking {
+        val vault = RecordingVault()
+        vault.preview = RestorePreview(needsConfirmation = true, tags = 2, state = "a")
+        val vm = AppViewModel()
+        withContext(Dispatchers.Main) { vm.adoptOwnVault(VaultSnapshot(), vault) }
+        stageAndRestore(vm, asks = true)
+        assertEquals(RestoreQuestion(vault.preview), vm.backup.value.restoreQuestion)
+        assertNull(vault.restorePath)
+        assertTrue("asking must not lock", vm.state.value.vaultState != VaultState.Locked)
+
+        // changed while the question was open: nothing is replaced, it asks again
+        vault.preview = vault.preview.copy(tags = 3, state = "b")
+        withContext(Dispatchers.Main) { checkNotNull(vm.confirmRestore()) }.join()
+        assertEquals(RestoreQuestion(vault.preview, changed = true), vm.backup.value.restoreQuestion)
+        assertNull(vault.restorePath)
+
+        withContext(Dispatchers.Main) { checkNotNull(vm.confirmRestore()) }.join()
+        assertNull(vm.backup.value.restoreQuestion)
+        assertFalse(vm.backup.value.busy)
+        assertEquals("geheim1234", vault.restorePassword)
+        assertFalse(File(checkNotNull(vault.restorePath)).exists())
+        assertEquals(VaultState.Locked, vm.state.value.vaultState)
+    }
+
+    /** Cancelling or locking drops the question; the vault keeps its data. */
+    @Test
+    fun cancellingOrLockingDropsTheRestoreQuestion() = runBlocking {
+        for (answer in listOf<(AppViewModel) -> Unit>(
+            { it.cancelBackupRestore() },
+            { it.lock() },
+            { it.lockForBackground() },
+        )) {
+            val vault = RecordingVault()
+            vault.preview = RestorePreview(needsConfirmation = true, rules = 1, state = "a")
+            val vm = AppViewModel()
+            withContext(Dispatchers.Main) { vm.adoptOwnVault(VaultSnapshot(), vault) }
+            stageAndRestore(vm, asks = true)
+            withContext(Dispatchers.Main) {
+                answer(vm)
+                assertNull(vm.confirmRestore())
+            }
+            assertNull(vm.backup.value.restoreQuestion)
+            assertFalse(vm.backup.value.busy)
+            assertNull(vault.restorePath)
+        }
+    }
+
+    /** The lock arrives while the core still looks: the question must not appear above it. */
+    @Test
+    fun aBackgroundLockDuringTheCheckKeepsTheQuestionAway() = runBlocking {
+        val vault = RecordingVault()
+        vault.preview = RestorePreview(needsConfirmation = true, rules = 1, state = "a")
+        val vm = AppViewModel()
+        withContext(Dispatchers.Main) { vm.adoptOwnVault(VaultSnapshot(), vault) }
+        for (unlockedAgain in listOf(false, true)) {
+            vault.onPreview = {
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    vm.lockForBackground()
+                    if (unlockedAgain) vm.clearBackgroundLock()
+                }
+            }
+            stageAndRestore(vm)
+            assertEquals(!unlockedAgain, vm.state.value.backgroundLocked)
+            assertNull(vm.backup.value.restoreQuestion)
+            assertFalse(vm.backup.value.busy)
+            withContext(Dispatchers.Main) { assertNull(vm.confirmRestore()) }
+            assertNull(vault.restorePath)
+        }
+    }
+
+    private suspend fun stageAndRestore(vm: AppViewModel, asks: Boolean = false) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val source = File.createTempFile("test-restore-", ".girocrab-backup", app.cacheDir)
         try {
@@ -1602,7 +1691,8 @@ class AppViewModelWriteTest {
             withContext(Dispatchers.Main) {
                 checkNotNull(vm.restoreBackup("geheim1234"))
             }.join()
-            assertFalse(vm.backup.value.busy)
+            // an open question keeps other backups from starting
+            assertEquals(asks, vm.backup.value.busy)
         } finally {
             source.delete()
         }
@@ -3196,10 +3286,13 @@ class AppViewModelWriteTest {
             Account(id = "2", groupId = "g", bankName = "Bank", name = "Spar", iban = null, kind = AccountKind.Giro, balanceCents = 0),
         )
         vm.adoptOwnVault(VaultSnapshot(accounts = accounts), vault)
-        dispatcher.takeAll().forEach { it.run() }
+        // Das Lesen der Bankzugänge läuft auf Dispatchers.IO und hält den Schreib-Halter; erst
+        // danach stellt der Ladevorgang, der darauf wartet, seinen Auftrag ein.
+        runBlocking { vm.banksLoad?.join() }
+        dispatcher.runUntilIdle()
 
         vm.selectAccount("1")
-        dispatcher.takeAll().forEach { it.run() }
+        dispatcher.runUntilIdle()
 
         vm.reloadAnalytics(6)
         vm.selectAccount("2")

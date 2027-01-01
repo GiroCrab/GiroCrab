@@ -1,0 +1,80 @@
+{
+  "after_fetch": [
+    {
+      "accounts": [
+        {
+          "name": "Dollarkarte",
+          "kind": "credit_card",
+          "balance_cents": 0
+        },
+        {
+          "name": "Giro",
+          "kind": "checking",
+          "balance_cents": 91540
+        }
+      ],
+      "bookings": [
+        {
+          "account": "Dollarkarte",
+          "external_id": "camt:FW-3",
+          "booking_date": "2026-12-08",
+          "value_date": "2026-12-08",
+          "amount_cents": -4400,
+          "counterparty": "Software Beispiel",
+          "purpose": "SAN FRANCISCO US",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Dollarkarte",
+          "external_id": "camt:FW-4",
+          "booking_date": "2026-12-10",
+          "value_date": "2026-12-10",
+          "amount_cents": 4400,
+          "counterparty": "",
+          "purpose": "Zahlung erhalten, vielen Dank",
+          "purpose_code": "",
+          "category": "Umbuchungen › Kreditkartenabrechnung",
+          "flow": "Transfer",
+          "transfer_reason": "NeutralCategory",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Giro",
+          "external_id": "camt:FW-1",
+          "booking_date": "2026-12-10",
+          "value_date": "2026-12-10",
+          "amount_cents": -4060,
+          "counterparty": "Software Beispiel",
+          "purpose": "SAN FRANCISCO US Originalbetrag 44,00 USD Kurs 1,0837",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Giro",
+          "external_id": "camt:FW-2",
+          "booking_date": "2026-12-11",
+          "value_date": "2026-12-11",
+          "amount_cents": -4400,
+          "counterparty": "Beispiel Werkstatt",
+          "purpose": "Rechnung 4712",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        }
+      ]
+    }
+  ]
+}

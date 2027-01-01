@@ -151,12 +151,11 @@ extension AppModel {
 
     /// Tags that some or all of `bookings` carry, in tag list order.
     func tagUsage(of bookings: [Booking]) -> [(tag: BookingTag, all: Bool)] {
-        var count: [Int64: Int] = [:]
         var byID: [Int64: BookingTag] = [:]
-        for b in bookings { for t in b.tags { count[t.id, default: 0] += 1; byID[t.id] = t } }
+        for b in bookings { for t in b.tags { byID[t.id] = t } }
         return byID.values
             .sorted { tagRank($0) < tagRank($1) }
-            .map { ($0, count[$0.id] == bookings.count) }
+            .map { ($0, Self.carriesTag($0.id, bookings)) }
     }
 
     /// Adds the tag named `name` (created if new) to `bookings`. The core creates a new tag only
@@ -178,10 +177,20 @@ extension AppModel {
         changeTag(tagID, on: bookingIDs, adding: false)
     }
 
-    /// Context menu: removes the tag when every booking carries it, otherwise adds it to the rest.
+    /// Whether every one of `bookings` that can take a tag carries this one. A split booking's tags are
+    /// on its parts (#2773): it counts only when nothing but split bookings is there.
+    static func carriesTag(_ tagID: Int64, _ bookings: [Booking]) -> Bool {
+        let onlySplit = bookings.allSatisfy { $0.splitCount > 0 }
+        for b in bookings where onlySplit || b.splitCount == 0 {
+            guard b.tags.contains(where: { $0.id == tagID }) else { return false }
+        }
+        return !bookings.isEmpty
+    }
+
+    /// Context menu: removes the tag when `carriesTag`, otherwise adds it to the rest. Split bookings
+    /// stay in the request: the core leaves them out and the toast says so.
     func toggleTag(_ tagID: Int64, on bookings: [Booking]) {
-        let all = !bookings.isEmpty && bookings.allSatisfy { $0.tags.contains { $0.id == tagID } }
-        changeTag(tagID, on: bookings.map(\.id), adding: !all)
+        changeTag(tagID, on: bookings.map(\.id), adding: !Self.carriesTag(tagID, bookings))
     }
 
     /// Select the booking and put the cursor into the tag field of its inspector card

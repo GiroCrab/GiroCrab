@@ -325,15 +325,12 @@ final class BookingDensityTests: XCTestCase {
         _ = try amountFrame(0, in: changed)
     }
 
-    func testBookingRowReservesTheSameTextInsetsWithAndWithoutPendingOutline() {
+    func testBookingRowReservesTheSameTextInsetsForDebitsAndCredits() {
         for cents: Int64 in [-12345, 0, 12345] {
             let label = AmountLabel(cents: cents)
             let raw = NSHostingView(rootView: label.fixedSize()).fittingSize.width
-            for pending in [false, true] {
-                let row = label.bookingRowInsets(pending: pending).fixedSize()
-                let width = NSHostingView(rootView: row).fittingSize.width
-                XCTAssertEqual(width - raw, cents > 0 ? 0 : 16, accuracy: 0.5)
-            }
+            let width = NSHostingView(rootView: label.bookingRowInsets().fixedSize()).fittingSize.width
+            XCTAssertEqual(width - raw, cents > 0 ? 0 : 16, accuracy: 0.5)
         }
     }
 
@@ -427,6 +424,37 @@ final class BookingDensityTests: XCTestCase {
         XCTAssertFalse(BookingRowClicks.opensNote(at: CGPoint(x: 330, y: 12), regions: regions, textClick: false))
         XCTAssertTrue(BookingRowClicks.opensNote(at: gap, regions: regions, textClick: false))
         XCTAssertFalse(BookingRowClicks.opensNote(at: gap, regions: regions, textClick: true))
+    }
+
+    func testNoteDoubleClickWorksOnLabelsButNotControlsWhileDetailsShowOnClick() {
+        let label = BookingRowClickRect(bounds: CGRect(x: 12, y: 4, width: 120, height: 18), region: .occupied)
+        let control = BookingRowClickRect(bounds: CGRect(x: 320, y: 4, width: 60, height: 18), region: .control)
+        func opens(_ x: CGFloat, textClick: Bool = false) -> Bool {
+            BookingRowClicks.opensNote(at: CGPoint(x: x, y: 12), regions: [label, control],
+                                       textClick: textClick, onLabels: true)
+        }
+        XCTAssertTrue(opens(20))
+        XCTAssertFalse(opens(330))
+        XCTAssertFalse(opens(20, textClick: true))
+    }
+
+    func testUnrelatedDoubleClickDoesNotRepeatRowClickSequence() {
+        var sequence = ClickSequence()
+        sequence.record(clickCount: 1)
+        let rowClick = sequence.id
+        XCTAssertFalse(sequence.isSecondClick(after: rowClick))
+
+        // A double-click elsewhere starts its own sequence; it does not block the row's collapse.
+        sequence.record(clickCount: 1)
+        sequence.record(clickCount: 2)
+        XCTAssertFalse(sequence.isSecondClick(after: rowClick))
+
+        // Two clicks in the same place repeat the row's own sequence and keep it open.
+        sequence.record(clickCount: 1)
+        let ownClick = sequence.id
+        sequence.record(clickCount: 2)
+        XCTAssertTrue(sequence.isSecondClick(after: ownClick))
+        XCTAssertFalse(sequence.isSecondClick(after: rowClick))
     }
 
     func testRowControlsHandleTheirClicksWithoutInvokingRowGestures() {

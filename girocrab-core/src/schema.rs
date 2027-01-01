@@ -160,6 +160,12 @@
 //!   older build would read one as a keyword rule, so it must not open or merge them.
 //! - 82: `transaction_splits.tags_ms`, the edit stamp of one part's tags (#2773); NULL = the
 //!   booking's `transactions.tags_ms`.
+//! - 83: `hidden_part_tags`, the tags of entries a booking does not show at the moment (#3974).
+//! - 84: `mandate_deletions.last_collected` and `collected_ms` (the deletion it belongs to): a
+//!   deleted mandate that a merge brings back is still known as collected.
+//! - 85: `document_sources` (#4111): further bank `source_url`s of a stored document whose
+//!   content a fetch finds already stored (written from #4212 on); removed with the document,
+//!   not merged.
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -258,6 +264,9 @@ const STEPS: &[Step] = &[
     Step::Hook(advanzia_category_provenance),   // 80 (#3355)
     Step::Sql(""),                              // 81: counter-booking rules (#3510)
     Step::Hook(crate::tags::part_stamps),       // 82 (#2773)
+    Step::Sql(crate::tags::HIDDEN_PART_TAGS),   // 83 (#3974)
+    Step::Hook(crate::mandates::deletions_keep_the_collection), // 84
+    Step::Sql(crate::documents::SOURCES_SCHEMA), // 85 (#4111)
 ];
 
 fn advanzia_category_provenance(conn: &Connection) -> CoreResult<()> {
@@ -636,6 +645,14 @@ fn builtin_roles(conn: &Connection) -> CoreResult<()> {
                 )?;
             }
         }
+        // Former starter child (#3735): a category of the catalog in the vaults that have it.
+        let (parent, _, (kid, symbol)) = crate::demo::FORMER_REFUND_CATEGORY;
+        conn.execute(
+            "UPDATE categories SET builtin_role=?1 WHERE name=?1
+                AND parent_id IN (SELECT id FROM categories WHERE builtin_role=?2)
+                AND sf_symbol=?3 AND color_hex='#2E9D6A' AND name_ms=0",
+            rusqlite::params![kid, parent, symbol],
+        )?;
         // Historical starter child removed from `STARTER_TREE` in #3247; keep stamping
         // its `builtin_role` so pre-v27 vaults still migrate cleanly through step 75.
         conn.execute(
@@ -1767,7 +1784,7 @@ pub(crate) mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 82);
+        assert_eq!(SCHEMA_VERSION, 85);
     }
 
     /// A vault written by schema 55 with a pair from the switch to camt whose
@@ -2497,6 +2514,7 @@ pub(crate) mod tests {
     fn legacy_saveback_starter_vault_stays_untouched_across_step_75() {
         let mut conn = schema_at(72);
         crate::demo::seed_starter_on(&conn).unwrap();
+        crate::demo::add_former_refund_starter(&conn).unwrap();
         // no vault of that time has the rule for transfers (#3510)
         conn.execute("DELETE FROM rules WHERE match_kind = 'counter_booking'", [])
             .unwrap();
@@ -2533,6 +2551,23 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert!(!crate::demo::is_untouched_starter(&conn).unwrap());
+    }
+
+    /// A vault from before step 27 with the former category for refunds (#3735) gets its
+    /// `builtin_role`, and with it the translated name.
+    #[test]
+    fn pre_v27_refund_category_is_recognised_as_a_starter_category() {
+        let mut conn = schema_at(26);
+        conn.execute_batch(
+            "INSERT INTO categories(id, parent_id, name, sf_symbol, color_hex, sort_order) VALUES
+                (1, NULL, 'Einnahmen', 'arrow.down.circle.fill', '#2E9D6A', 0),
+                (2, 1, 'Erstattungen', 'arrow.uturn.backward.circle', '#2E9D6A', 2);",
+        )
+        .unwrap();
+        migrate_to_latest(&mut conn);
+        let sql = "SELECT builtin_role FROM categories WHERE id = 2";
+        let role: Option<String> = conn.query_row(sql, [], |r| r.get(0)).unwrap();
+        assert_eq!(role.as_deref(), Some("Erstattungen"));
     }
 
     /// Pre-v27 vault migrating through step 27 (`builtin_roles`) to latest still gets
