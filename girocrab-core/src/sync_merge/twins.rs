@@ -227,9 +227,13 @@ fn bank_twin(conn: &Connection, mm: &Ident, connection_id: Option<i64>) -> CoreR
         return Ok(found);
     }
     // Folded while neither had an IBAN; the bank account may have got its bank's from
-    // another device since. The number still decides, or the twin would lose its account.
+    // another device since. The number still decides, or the twin would lose its account,
+    // but only if no second account fits as well.
     banks.iter_mut().for_each(|b| b.iban.clear());
-    twin_among(conn, mm, unlinked_depot, &banks)
+    let found = twin_among(conn, mm, unlinked_depot, &banks)?;
+    banks.retain(|b| Some(b.id) != found);
+    let second = twin_among(conn, mm, unlinked_depot, &banks)?;
+    Ok(found.filter(|_| second.is_none()))
 }
 
 /// The one of `banks` that [`bank_twin`] picks for `mm`.
