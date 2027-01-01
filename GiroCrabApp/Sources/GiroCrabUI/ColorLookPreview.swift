@@ -10,15 +10,6 @@ struct ColorLookPreview: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.textScale) private var scale
 
-    /// The booking list draws the stronger tint only on the Mac.
-    private func alternateRow(_ surfaces: SurfacePalette) -> ThemeShade {
-        #if os(macOS)
-        surfaces.bookingAlternate
-        #else
-        surfaces.rowAlternate
-        #endif
-    }
-
     var body: some View {
         let band = HeaderBand.appearance(surfaceScheme: HeaderBandScheme(surfaceStyle: look.surface), style: look.emphasis,
                                          scheme: appearance, contrast: contrast)
@@ -41,7 +32,7 @@ struct ColorLookPreview: View {
                 .padding(.horizontal, 12).padding(.vertical, 3)
                 .background(surfaces.dayBand.color)
             row("Supermarkt", Self.amount(-23.40), fill: surfaces.row.color)
-            row("Gehalt", Self.amount(2400, signed: true), fill: alternateRow(surfaces).color)
+            row("Gehalt", Self.amount(2400, signed: true), fill: surfaces.rowAlternate.color)
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))

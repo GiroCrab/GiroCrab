@@ -95,8 +95,8 @@ Charakter **Operate**: ein ruhiges, dichtes Arbeitswerkzeug mit nativen Plattfor
 Farbe nur dort, wo sie etwas bedeutet. Der Mac ist die Hauptplattform: drei Spalten
 (Seitenleiste, Buchungsliste, Inspektor), viel Information auf wenig Fläche, Bedienung auch per Tastatur.
 Die Hauptspalten (Übersicht, Kennzahlen, Buchungsliste) sind flach wie klassische Mac-Apps:
-Systemflächen, Trennlinien und klare Typografie statt Kacheln (#1666). Zwischen den Buchungen trennt auf dem Mac
-der Wechsel der Zeilenfarbe statt einer Linie. Der Inspektor nutzt Gruppen wie die Systemeinstellungen (siehe „Inspector Groups“). Andere Ansichten (Vermögen, Depots,
+Systemflächen, Trennlinien und klare Typografie statt Kacheln (#1666). Zeilen mit wechselnder Farbe (auf dem Mac
+auch Buchungen) trennt nur `Theme.rowAlternate`, keine Linie. Der Inspektor nutzt Gruppen wie die Systemeinstellungen (siehe „Inspector Groups“). Andere Ansichten (Vermögen, Depots,
 Konto-Ansichten, Einrichtung) nutzen noch Karten auf `canvas` (Schiefer-Grautöne, „Daylight“ / „Nightfall“).
 Auf dem iPhone dieselben Inhalte im Navigationsstapel, der Inspektor als Sheet.
 
@@ -199,7 +199,7 @@ Festbreitenschrift nur, wo man Zeichen vergleicht (IBAN, TAN, Schlüssel, Muster
 ## Elevation & Depth
 
 Flach, ohne Schatten. In den Hauptspalten gliedern volle Trennlinien (`Divider()`) und Typografie die
-Abschnitte (die Zeilen der Mac-Buchungsliste nur ihr Farbwechsel, mit „Kontrast erhöhen“ auch Linien); in den übrigen Ansichten trennen Flächenfarbe (`canvas` → `card`) und eine 1-pt-Haarlinie
+Abschnitte (Buchungszeilen auf dem Mac nur der Farbwechsel, mit „Kontrast erhöhen“ auch Linien); in den übrigen Ansichten trennen Flächenfarbe (`canvas` → `card`) und eine 1-pt-Haarlinie
 (`border`). Sheets und Popover nutzen die Systemdarstellung.
 
 Bewegung ist knapp und funktional (meist 0,15–0,25 s). Animationen laufen über

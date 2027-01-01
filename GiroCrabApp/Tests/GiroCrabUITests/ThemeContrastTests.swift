@@ -50,10 +50,10 @@ final class ThemeContrastTests: XCTestCase {
                 defaults.string(forKey: HeaderBandScheme.legacyDefaultsKey))
     }
 
-    /// `Color.readable` lightens category colours for `darkSurface`: a lighter booking row would undercut 4.5:1.
-    func testDarkBookingRowsKeepCategoryNamesReadable() {
+    /// `Color.readable` lightens category colours for `darkSurface`: a lighter row tint would undercut 4.5:1.
+    func testDarkRowTintKeepsCategoryNamesReadable() {
         for style in AppSurfaceStyle.allCases {
-            XCTAssertLessThanOrEqual(ReadableColor.luminance(hex: Theme.surfaces(style).bookingAlternate.dark),
+            XCTAssertLessThanOrEqual(ReadableColor.luminance(hex: Theme.surfaces(style).rowAlternate.dark),
                                      ReadableColor.luminance(hex: ReadableColor.darkSurface), "\(style)")
         }
     }

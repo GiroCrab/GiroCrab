@@ -14,8 +14,8 @@ Das Zuklappen wartet das Doppelklick-Intervall ab; ein Doppelklick (außer auf m
 
 Die Liste liest sich wie eine Tabelle: Jeder Tag beginnt mit einem grauen Band, die Zeilen darunter wechseln zwischen fast
 weiß und hellgrau, und zwischen den Tagen gibt es keinen Abstand. Auf dem Mac trennt nur der Wechsel der Zeilenfarbe die
-Buchungen eines Tages, ohne Linie (`DayCardRow.showsLine`). Linien bleiben mit „Kontrast erhöhen“, in „Neue Umsätze“ (dort
-wechselt die Zeilenfarbe nicht) sowie auf iPhone und iPad. Die unsichtbare Linie behält ihren Platz, die Zeilenhöhe hängt also nicht davon ab. Links stehen Signet und Buchungstext, rechts der Betrag.
+Buchungen eines Tages, ohne Linie (`DayCardRow.showsLine`). Linien bleiben mit „Kontrast erhöhen“
+sowie auf iPhone und iPad, wo sie üblich sind. Die unsichtbare Linie behält ihren Platz, die Zeilenhöhe hängt also nicht davon ab. Links stehen Signet und Buchungstext, rechts der Betrag.
 
 ## Kopfbereich (macOS)
 
@@ -112,7 +112,7 @@ In Kompakt scrollen ↑ und ↓ nur so weit, bis die Auswahl sichtbar ist. Ist d
 | Fall | Hintergrund |
 | --- | --- |
 | Gerade Zeile | `Theme.row` (weiß / dunkles Blau) |
-| Ungerade Zeile | `SurfacePalette.bookingAlternate` (hellgrau / helleres Blau), kräftiger als `Theme.rowAlternate` in den Tabellen mit Linien; gezählt wird über die ganze Liste |
+| Ungerade Zeile | `Theme.rowAlternate` (hellgrau / etwas helleres Blau), dieselbe Farbe wie in den Tabellen von Depot und Vermögen; gezählt wird über die ganze Liste, in „Neue Umsätze“ je Konto |
 | Vorgemerkt (noch nicht gebucht) | Zeilenfarbe wie bei gebuchten Zeilen, darüber ein Schleier in derselben Farbe, siehe „Vorgemerkte Zeilen“. |
 | Ausgewählt | Mac: deckende Fläche und 4 pt breite Markierung links wie in der Seitenleiste (`ListSelectionFill`). iOS: `Theme.selection` darüber. |
 

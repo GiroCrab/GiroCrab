@@ -563,21 +563,19 @@ final class BookingDensityTests: XCTestCase {
         }
     }
 
-    /// Tinted rows stand without a line; „Kontrast erhöhen“ and lists without row tints („Neue Umsätze“) keep it.
+    /// The rows stand without a line; „Kontrast erhöhen“ brings it back and moves nothing.
     func testRowTintsReplaceTheLineWithoutMovingARow() throws {
-        XCTAssertFalse(DayCardRow.showsLine(striped: true, contrast: .standard))
-        XCTAssertFalse(DayCardRow.showsLine(striped: false, contrast: .standard))
-        XCTAssertTrue(DayCardRow.showsLine(striped: false, contrast: .increased))
-        XCTAssertTrue(DayCardRow.showsLine(striped: nil, contrast: .standard))
+        XCTAssertFalse(DayCardRow.showsLine(contrast: .standard))
+        XCTAssertTrue(DayCardRow.showsLine(contrast: .increased))
 
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         let booking = try XCTUnwrap(model.bookings.first)
-        func height(striped: Bool?, isLast: Bool = false) -> CGFloat {
-            NSHostingView(rootView: DayCardRow(booking: booking, isLast: isLast, striped: striped)
-                .environment(model).environment(\.bookingDensity, .standard).frame(width: 900)).fittingSize.height
+        func height(_ contrast: ColorSchemeContrast, isLast: Bool = false) -> CGFloat {
+            NSHostingView(rootView: DayCardRow(booking: booking, isLast: isLast, striped: true)
+                .environment(model).environment(\._colorSchemeContrast, contrast).environment(\.bookingDensity, .standard).frame(width: 900)).fittingSize.height
         }
-        XCTAssertEqual(height(striped: true), height(striped: nil))
-        XCTAssertGreaterThan(height(striped: true), height(striped: true, isLast: true), "control: the line has its own height")
+        XCTAssertEqual(height(.standard), height(.increased))
+        XCTAssertGreaterThan(height(.standard), height(.standard, isLast: true), "control: the line has its own height")
     }
 
     /// What the rows draw at their right edge, where no text stands.
@@ -587,10 +585,10 @@ final class BookingDensityTests: XCTestCase {
         XCTAssertEqual(bookings.count, 3)
         for style in AppSurfaceStyle.allCases {
             let surfaces = Theme.surfaces(style)
-            func edge(tinted: Bool, contrast: ColorSchemeContrast) throws -> (tint: Bool, line: Bool) {
+            func edge(_ contrast: ColorSchemeContrast) throws -> (tint: Bool, line: Bool) {
                 let view = NSHostingView(rootView: VStack(spacing: 0) {
                     ForEach(0..<3, id: \.self) { i in
-                        DayCardRow(booking: bookings[i], isLast: i == 2, striped: tinted ? i == 1 : nil)
+                        DayCardRow(booking: bookings[i], isLast: i == 2, striped: i == 1)
                     }
                 }
                 .background(surfaces.row.color).environment(model).environment(\.surfaceStyle, style)
@@ -608,18 +606,15 @@ final class BookingDensityTests: XCTestCase {
                 var seen = (tint: false, line: false)
                 for y in 0..<rep.pixelsHigh {
                     let color = try XCTUnwrap(rep.colorAt(x: rep.pixelsWide - 4, y: y)?.usingColorSpace(.sRGB))
-                    if try isNear(color, surfaces.bookingAlternate.light) { seen.tint = true }
+                    if try isNear(color, surfaces.rowAlternate.light) { seen.tint = true }
                     else if try !isNear(color, surfaces.row.light) { seen.line = true }
                 }
                 return seen
             }
-            let list = try edge(tinted: true, contrast: .standard)
+            let list = try edge(.standard)
             XCTAssertTrue(list.tint, "\(style)")
             XCTAssertFalse(list.line, "\(style)")
-            XCTAssertTrue(try edge(tinted: true, contrast: .increased).line, "\(style), Kontrast erhöhen")
-            let untinted = try edge(tinted: false, contrast: .standard)
-            XCTAssertFalse(untinted.tint, "\(style)")
-            XCTAssertTrue(untinted.line, "\(style)")
+            XCTAssertTrue(try edge(.increased).line, "\(style), Kontrast erhöhen")
         }
     }
     #endif

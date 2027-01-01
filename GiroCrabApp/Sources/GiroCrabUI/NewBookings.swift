@@ -17,12 +17,13 @@ struct NewBookingsSection: Identifiable, Equatable {
 /// A heading or an individually addressable row of the unread booking stream.
 enum NewBookingsStreamItem: Identifiable {
     case heading(NewBookingsSection)
-    case row(Booking, isLast: Bool)
+    /// The row tints start again in every account, so checking a booking shifts only the rows of its own account.
+    case row(Booking, isLast: Bool, striped: Bool)
 
     var id: StreamSlot {
         switch self {
         case .heading(let section): .newBookingsHeading(section.id)
-        case .row(let booking, _): .newBooking(booking.id)
+        case .row(let booking, _, _): .newBooking(booking.id)
         }
     }
 
@@ -31,7 +32,7 @@ enum NewBookingsStreamItem: Identifiable {
         for section in sections {
             items.append(.heading(section))
             for (index, booking) in section.bookings.enumerated() {
-                items.append(.row(booking, isLast: index == section.bookings.count - 1))
+                items.append(.row(booking, isLast: index == section.bookings.count - 1, striped: index % 2 == 1))
             }
         }
         return items
