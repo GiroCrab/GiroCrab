@@ -203,6 +203,83 @@ class DebitApprovalExpiryTest {
     }
 
     @Test
+    fun privacyModeCancellationStillCompletesPostDebitReconciliation() {
+        val enteredSnapshot = CountDownLatch(1)
+        val releaseSnapshot = CountDownLatch(1)
+        val fresh = snapshot(unclearDue = due)
+        val vault = object : FakeDebitVault(
+            current = snapshot(),
+            buildResult = listOf(file),
+            startStep = { push(expiresInSeconds = 0) },
+            pollStep = { waiting(expiresInSeconds = 0) },
+            cancelOutcome = TransferCancel.Unknown(unclearReason),
+        ) {
+            var blockSnapshot = false
+            override fun snapshot(): VaultSnapshot {
+                if (blockSnapshot) {
+                    enteredSnapshot.countDown()
+                    releaseSnapshot.await(5, TimeUnit.SECONDS)
+                }
+                return super.snapshot()
+            }
+        }
+        val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+        vm.adoptOwnVault(snapshot(), vault)
+        awaitUntil { vm.state.value.collectionLocksLoaded }
+        vault.current = fresh
+        vault.blockSnapshot = true
+        vm.openCollection("1")
+        vm.buildCollectionFiles(1L, listOf(item), due.toString())
+        vm.lastCollectionBuild?.let { awaitUntil { it.isCompleted } }
+        assertEquals(listOf(file), vm.state.value.collectionFiles)
+        vm.submitCollection(b2bConfirmed = false, pin = "")
+        assertTrue("reload reached snapshot()", enteredSnapshot.await(3, TimeUnit.SECONDS))
+        awaitUntil(5_000) { "1" in vm.state.value.collectionReconcilingAccountIds }
+        val cancelled = vm.lastTransfer
+        vm.togglePrivacy()
+        releaseSnapshot.countDown()
+        awaitUntil(5_000) { "1" !in vm.state.value.collectionReconcilingAccountIds }
+        runBlocking { cancelled?.join() }
+        assertTrue(
+            "the completed reload stored its fresh snapshot despite cancellation",
+            vm.state.value.data === fresh,
+        )
+    }
+
+    @Test
+    fun loadingMessageGivesWayToPersistedUncertaintyOnceLocksArrive() {
+        val enteredSettings = CountDownLatch(1)
+        val releaseSettings = CountDownLatch(1)
+        val vault = object : FakeDebitVault(current = snapshot()) {
+            var blockSetting = true
+            override fun getSetting(key: String): String? {
+                if (blockSetting && key == AppViewModel.COLLECTION_UNCERTAIN_KEY) {
+                    enteredSettings.countDown()
+                    releaseSettings.await(5, TimeUnit.SECONDS)
+                }
+                return super.getSetting(key)
+            }
+        }
+        vault.settings[AppViewModel.COLLECTION_UNCERTAIN_KEY] = "1"
+        val vm = AppViewModel(ioDispatcher = Dispatchers.IO)
+        try {
+            vm.adoptOwnVault(snapshot(), vault)
+            assertTrue("settings read reached the lock key", enteredSettings.await(3, TimeUnit.SECONDS))
+            vm.openCollection("1")
+            assertTrue(
+                "the loading message is shown while locks are pending: ${vm.state.value.collectionError}",
+                vm.state.value.collectionError?.contains("werden noch geladen") == true,
+            )
+        } finally {
+            releaseSettings.countDown()
+        }
+        awaitUntil(5_000) { vm.state.value.collectionLocksLoaded }
+        awaitUntil(5_000) {
+            vm.state.value.collectionError?.contains("beim Abgleich mit der Bank noch ungeklärt") == true
+        }
+    }
+
+    @Test
     fun expiredApprovalOnSecondFileSeparatesSubmittedUnclearAndUnsentFiles() {
         val items = listOf(
             CollectionItem(11L, 1_250, "Beitrag", false),

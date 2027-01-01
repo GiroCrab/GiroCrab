@@ -9921,18 +9921,20 @@ class AppViewModel(
                         val newLocks = persistedLocks - _state.value.collectionUncertainAccountIds
                         synchronized(recipientLock) {
                             newLocks.forEach { noteUncertainLock(it) }
-                            _state.update {
-                                it.copy(
+                            _state.update { old ->
+                                val loaded = old.copy(
                                     settings = rows.first,
                                     useOwnFintsId = rows.second == FINTS_MODE_OWN,
-                                    collectionUncertainAccountIds = it.collectionUncertainAccountIds + persistedLocks,
+                                    collectionUncertainAccountIds = old.collectionUncertainAccountIds + persistedLocks,
                                     collectionLocksLoaded = true,
+                                )
+                                loaded.copy(
                                     // On the false→true transition the stale "locks still loading"
-                                    // placeholder gives way to the account's current state; an
-                                    // unrelated collectionError stays untouched.
-                                    collectionError = if (!it.collectionLocksLoaded) {
-                                        collectionErrorAfterLocksLoaded(it)
-                                    } else it.collectionError,
+                                    // placeholder gives way to the account's current state (including
+                                    // a just-loaded fallback lock); unrelated collectionError stays.
+                                    collectionError = if (!old.collectionLocksLoaded) {
+                                        collectionErrorAfterLocksLoaded(loaded)
+                                    } else old.collectionError,
                                 )
                             }
                         }
