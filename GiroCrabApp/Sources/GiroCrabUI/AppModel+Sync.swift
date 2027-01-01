@@ -1413,9 +1413,11 @@ extension AppModel {
         let starting = fetchesStarting.map(\.fetch)
         if let run = syncRun { stopped.add(run) }
         if let run = syncRun, syncRunActive {
-            // Not the run's own, which are open in it, also if it is of another vault. Another one goes on beside it if
-            // a login of the run was retried meanwhile.
-            for s in [running].compactMap({ $0 }) + starting where s.login.map(run.isOpen) != true { stopped.add(s) }
+            // Beside a login of the run that was retried, an earlier fetch goes on: of a login that is not open in the
+            // run, or of only a part of one. The run fetches its own whole.
+            if let running, running.login.map(run.isOpen) != true || running.targets != SyncTargets() { stopped.add(running) }
+            // without a stop, the run drops what waits for a login it contains (`requestSync`)
+            for s in starting where s.login.map(run.contains) != true { stopped.add(s) }
             setupRequest = nil
             portalBatchConnectionID = nil  // as in cancelAllSync
             webLoginConnection = nil

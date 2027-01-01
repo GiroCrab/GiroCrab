@@ -738,6 +738,45 @@ final class FetchOrOrderTests: XCTestCase {
         try await checkRepeats([c[1].id], after: 2)
     }
 
+    /// The statements of an account run alone while its login is retried in the window: the run brings the login only.
+    func testStatementsBesideARetryOfTheirLoginAreRepeatedToo() async throws {
+        let c = try login
+        let account = try XCTUnwrap(model.allAccounts.first { $0.connectionId == c.id && !$0.isArchived })
+        var run = SyncRun(logins: [(c.id, c.displayName)], vaultRevision: model.vaultRevision)
+        run.fail(c.id, message: "x")
+        model.syncRun = run
+        model.fetchStatements(for: account)
+        try await waitUntil("the statements") { fetches.count == 1 && model.activeSession != nil }
+        model.retryInSyncRun(c.id)
+        XCTAssertTrue(model.syncRun?.isOpen(c.id) == true && model.statementsAccountID == account.id, "control")
+        try await refuseAndPause()
+        XCTAssertEqual(model.stoppedFetch?.starts.map(\.targets.statementsAccountID), [account.id])
+        closeForm()
+        try await waitUntil("the run") { fetches.count == 2 && model.activeSession === fetches[1] }
+        try await end(fetches[1], .finished)
+        try await waitUntil("the end of the run") { model.syncRun?.isFinished == true }
+        model.closeSyncRun()
+        try await checkRepeats([nil], after: 2)  // the statements: of no whole login
+    }
+
+    /// A login of the run is asked for once more, waits for the policy and is skipped: it stays skipped.
+    func testALoginSkippedInTheRunDoesNotComeBack() async throws {
+        model.requestSyncAll()
+        try await waitUntil("the first login") { fetches.count == 1 && model.activeSession != nil }
+        let c = try XCTUnwrap(model.connections.first { $0.id == fetches[0].login })
+        try holdPolicy()
+        model.requestFullSync(c)
+        XCTAssertTrue(model.fetchesStarting.contains { $0.fetch.login == c.id }, "control")
+        model.skipCurrentSync()
+        try await waitUntil("the skip") { model.syncingConnectionID == nil && model.syncRun?.isOpen(c.id) == false }
+        try await refuseAndPause()
+        XCTAssertEqual(model.stoppedFetch?.starts.count, 0)
+        XCTAssertNotNil(model.stoppedFetch?.run)
+        try await releasePolicy()
+        model.cancelAllSync()
+        closeForm()
+    }
+
     /// Two of Advanzia's flows at once: the second would end the first. The others share the queue.
     func testFetchesWithAStartOfTheirOwnComeBackAlone() {
         var stopped = StoppedFetch(vaultRevision: 1)
