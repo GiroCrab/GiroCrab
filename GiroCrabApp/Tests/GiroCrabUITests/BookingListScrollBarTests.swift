@@ -1,4 +1,3 @@
-// test: serial-defaults (sets the scroll bar style of its own process)
 #if os(macOS)
 import AppKit
 import SwiftUI
@@ -11,10 +10,11 @@ final class BookingListScrollBarTests: XCTestCase {
     /// If a short list is wider than a long one, the window can lay itself out forever (#4517). The test compares the
     /// widths in a window high enough for the short list, because the loop itself would hang the run.
     func testRowsKeepTheirWidthWhetherOrNotTheListNeedsAScrollBar() throws {
-        // only in this process, nothing is stored
-        let defaults = UserDefaults.standard, before = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
-        defaults.setVolatileDomain(before.merging(["AppleShowScrollBars": "Always"]) { $1 }, forName: UserDefaults.argumentDomain)
-        defer { defaults.setVolatileDomain(before, forName: UserDefaults.argumentDomain) }
+        // AppKit reads the system setting once per process, so the test answers in its place.
+        let style = try XCTUnwrap(class_getClassMethod(NSScroller.self, #selector(getter: NSScroller.preferredScrollerStyle)))
+        let always: @convention(block) (AnyObject) -> Int = { _ in NSScroller.Style.legacy.rawValue }
+        let system = method_setImplementation(style, imp_implementationWithBlock(always))
+        defer { method_setImplementation(style, system) }
         XCTAssertEqual(NSScroller.preferredScrollerStyle, .legacy, "control: scroll bars take up width")
 
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
