@@ -8688,6 +8688,8 @@ fn a_new_login_starts_without_settings_left_under_its_id() {
             "sync.schedule.{}",
             "sync.all_excluded.{}",
             "sync.all_includes_portal.{}",
+            "autoSync.attempt.{}",
+            "autoSync.sca_block.{}",
         ] {
             let key = key.replace("{}", &id.to_string());
             v.set_setting(key, "rest".into()).unwrap();

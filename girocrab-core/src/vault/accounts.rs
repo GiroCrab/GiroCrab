@@ -326,6 +326,8 @@ impl Vault {
             "sync.schedule",
             "sync.all_excluded",
             "sync.all_includes_portal",
+            "autoSync.attempt",
+            "autoSync.sca_block",
         ] {
             db.execute(
                 "DELETE FROM settings WHERE key = ?1",
