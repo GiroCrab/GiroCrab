@@ -117,6 +117,8 @@ enum ViewLayout {
     static let cardGap: CGFloat = 4
     /// Gap between the blocks of an asset account view (header, metrics, analysis, content).
     static let assetBlockSpacing: CGFloat = 14
+    /// Side inset of the blocks of a holdings page (depot, Sachwerte).
+    static let assetBlockInset: CGFloat = 20
     /// Bottom padding for the demo banner inside a stack with `stackSpacing`, so the
     /// banner sits `cardGap` above the next card in every view (#1538).
     static func demoBannerBottomPadding(stackSpacing: CGFloat) -> CGFloat { cardGap - stackSpacing }

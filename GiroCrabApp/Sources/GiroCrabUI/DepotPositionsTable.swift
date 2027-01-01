@@ -178,12 +178,17 @@ struct DepotPositionsTable<RowMenu: View>: View {
         if let export {
             Button(action: export) {
                 Image(systemName: "square.and.arrow.up").appFont(.callout).foregroundStyle(Theme.secondary)
+                    #if os(iOS)
+                    // a finger's size that takes the header row no height
+                    .mobileTouchTarget().padding(-12)
+                    #else
                     .padding(.horizontal, 4).contentShape(Rectangle())
+                    #endif
             }
             .buttonStyle(.plain)
             .disabled(!model.exportAllowed)
             .help("Als CSV exportieren …")
-            .accessibilityLabel("Als CSV exportieren")
+            .accessibilityLabel("Als CSV exportieren …")
         }
     }
 

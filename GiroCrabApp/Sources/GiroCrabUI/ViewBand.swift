@@ -156,7 +156,8 @@ struct FetchTimeLabel: View {
 
     var body: some View {
         Label { Text(fetch.text) } icon: { Image(systemName: "clock") }
-            .appFont(.caption, monospacedDigit: true)
+            .appFont(.caption2, monospacedDigit: true)
+            .foregroundStyle(BandText.tertiary)
             .accessibilityLabel("Letzter Abruf")
             .accessibilityValue(Text(fetch.text))
             .help(fetch.tooltip)
