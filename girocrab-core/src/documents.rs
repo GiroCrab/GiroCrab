@@ -198,7 +198,7 @@ pub(crate) fn insert_doc_once(
     let sha = sync::content_sha256(bytes);
     if !bytes.is_empty() && adopt_copy(conn, &sha, booking_id, account_id)?.is_some() {
         // the connector knows it by this name from now on
-        remember_source(conn, &sha, source_url)?;
+        remember_source(conn, &sha, booking_id, source_url)?;
         return Ok(None);
     }
     insert_doc(
