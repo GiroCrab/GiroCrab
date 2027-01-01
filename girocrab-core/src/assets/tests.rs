@@ -566,6 +566,10 @@ fn item_history_and_values_on_a_day() {
 
     let h = v.asset_item_history(id).unwrap();
     assert_eq!(h.len(), 11);
+    let bounded = v.asset_item_history_last(id, 3).unwrap();
+    assert_eq!(bounded.len(), 3);
+    assert_eq!(bounded.first().unwrap().date, days_ago(2));
+    assert_eq!(bounded.last().unwrap().date, days_ago(0));
     assert_eq!(h.first().unwrap().date, days_ago(10));
     assert_eq!(h[0].balance_cents, 4_000_00);
     assert_eq!(h[5].balance_cents, 4_400_00);

@@ -420,6 +420,7 @@ data class AppUiState(
     val depotDetailsError: String? = null,
     /** 4.7: classification override dialog for one holding. */
     val classificationHoldingId: String? = null,
+    val classificationAccountId: Long? = null,
     val classificationKey: String? = null,
     val classificationAssetClass: String = "",
     val classificationAssetClassSource: String = "",
@@ -1147,6 +1148,7 @@ class AppViewModel(
                     cryptoRefreshing = if (sameHandle) it.cryptoRefreshing else false,
                     cryptoError = if (sameHandle) it.cryptoError else null,
                     classificationHoldingId = null,
+                    classificationAccountId = null,
                     classificationKey = null,
                     classificationAssetClass = "",
                     classificationAssetClassSource = "",
@@ -4622,6 +4624,7 @@ class AppViewModel(
         _state.update {
             it.copy(
                 classificationHoldingId = holding.id,
+                classificationAccountId = accountId,
                 classificationKey = null,
                 classificationAssetClass = "",
                 classificationAssetClassSource = "",
@@ -4684,6 +4687,8 @@ class AppViewModel(
     /** 4.7: saves the chosen overrides (`null` = automatic) and closes the dialog. */
     fun saveHoldingClassification(assetClass: String?, instrument: String?) {
         val key = _state.value.classificationKey ?: return
+        val accountId = _state.value.classificationAccountId
+        val vault = ownVault
         val gen = synchronized(recipientLock) { classificationGen }
         writeThrough(
             "Klassifikation speichern",
@@ -4695,6 +4700,7 @@ class AppViewModel(
                             _state.update {
                                 it.copy(
                                     classificationHoldingId = null,
+                                    classificationAccountId = null,
                                     classificationKey = null,
                                     classificationError = null,
                                 )
@@ -4702,6 +4708,30 @@ class AppViewModel(
                         } else {
                             val message = _state.value.error ?: "Klassifikation konnte nicht gespeichert werden."
                             _state.update { it.copy(classificationError = message) }
+                            // Beide Overrides sind eigene Kern-Transaktionen. Nach einem Teil-Erfolg
+                            // die tatsächlich gespeicherten Werte nachladen, damit der Dialog nicht
+                            // weiter einen veralteten „Kern“-Stand beschriftet; der Entwurf im
+                            // Dialog bleibt unverändert (gleicher classificationKey).
+                            if (accountId != null && vault != null) {
+                                lastWrite = viewModelScope.launch(ioDispatcher) {
+                                    val rows = runCatching { vault.classifiedAssets(accountId) }.getOrNull()
+                                    val row = rows?.firstOrNull { it.securityKey == key } ?: return@launch
+                                    synchronized(recipientLock) {
+                                        if (classificationGen == gen && ownVault === vault &&
+                                            _state.value.classificationKey == key
+                                        ) {
+                                            _state.update {
+                                                it.copy(
+                                                    classificationAssetClass = row.assetClass,
+                                                    classificationAssetClassSource = row.assetClassSource,
+                                                    classificationInstrument = row.instrument,
+                                                    classificationInstrumentSource = row.instrumentSource,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

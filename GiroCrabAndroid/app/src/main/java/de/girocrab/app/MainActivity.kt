@@ -1663,7 +1663,7 @@ fun GiroCrabRoot(
 
 /** Nicht wegklickbar: der Schlüssel wird genau einmal gezeigt und muss aktiv bestätigt werden. */
 @Composable
-private fun RecoveryKeyDialog(key: String, onCopied: () -> Unit, onDone: () -> Unit) {
+internal fun RecoveryKeyDialog(key: String, onCopied: () -> Unit, onDone: () -> Unit) {
     androidx.compose.ui.window.Dialog(
         onDismissRequest = {},
         properties = androidx.compose.ui.window.DialogProperties(

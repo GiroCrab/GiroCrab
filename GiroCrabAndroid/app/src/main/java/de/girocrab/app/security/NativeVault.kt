@@ -2324,7 +2324,8 @@ class NativeVaultOpener {
         }
         @Suppress("UNCHECKED_CAST")
         override fun assetItemHistory(itemId: Long): List<AssetHistoryPoint> {
-            val raw = callWith("assetItemHistory", itemId) as? List<*>
+            // Der Dialog zeigt nur die letzten 90 Tage; der Kern baut deshalb auch nur diese.
+            val raw = callWith("assetItemHistoryLast", itemId, 90u) as? List<*>
                 ?: throw IllegalStateException("assetItemHistory lieferte keine Historie")
             return raw.map { row ->
                 val point = row as? CoreDailyBalance
