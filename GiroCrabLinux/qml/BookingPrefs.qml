@@ -4,7 +4,7 @@ import QtCore
 
 // Local presentation preferences of the booking list, stored like the Mac's UserDefaults in
 // GiroCrab.conf (never in the vault): NegativeAmountStyle.swift (`negativeAmountStyle`),
-// BookingDensity.swift (`bookingDensity`) and ViewLayout.swift (`hiddenCategoryChipAccounts`).
+// BookingDensity.swift (`bookingDensity`) and ViewLayout.swift (`hiddenCategoryChipAccounts`, `showCategoryChips`).
 QtObject {
     id: prefs
 
@@ -12,6 +12,7 @@ QtObject {
         property string negativeAmountStyle: "neutral"
         property string bookingDensity: "standard"
         property string hiddenCategoryChipAccounts: ""
+        property bool showCategoryChips: true
     }
 
     // MARK: NegativeAmountStyle.swift (#218, #571)
@@ -52,7 +53,14 @@ QtObject {
         for (const s of store.hiddenCategoryChipAccounts.split(",")) if (s !== "" && !isNaN(Number(s))) out[Number(s)] = true
         return out
     }
-    function showsCategoryChip(accountID) { return !hiddenCategoryChipIDs[accountID] }
+    /// Einstellungen › Allgemein › Kategorie in Buchungen anzeigen (#3387): off hides the chip in
+    /// every booking row; the booking's details still show the category.
+    readonly property bool categoryChips: store.showCategoryChips
+    function setCategoryChips(show) { store.showCategoryChips = show }
+    /// The account's own switch in the sidebar menu; it keeps its value while the setting is off.
+    function accountShowsCategoryChip(accountID) { return !hiddenCategoryChipIDs[accountID] }
+    /// A booking row shows its chip unless the setting is off or its account hides it.
+    function showsCategoryChip(accountID) { return categoryChips && accountShowsCategoryChip(accountID) }
     function setShowsCategoryChip(show, accountID) {
         const ids = Object.assign({}, hiddenCategoryChipIDs)
         if (show) delete ids[accountID]; else ids[accountID] = true
