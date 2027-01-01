@@ -339,6 +339,7 @@ pub struct ConnectContext {
     /// Sync of one account (external ref) of the login, from its sidebar menu
     /// (#1124): the result is cut down to it in [`FetchResult::keep_only`];
     /// connectors that request accounts one by one (FinTS) ask only for it.
+    /// A Trade Republic depot keeps its cash account too.
     pub only_account: Option<String>,
     /// Asks the user for a TAN or an app approval during `fetch` (#1730). Set
     /// by `SyncSession` for syncs the user started; `None` at login, for
@@ -769,9 +770,10 @@ pub struct FetchResult {
     /// like accounts another login already delivers.
     pub confirm_new_accounts: bool,
     /// Cut down to one account ([`keep_only`](Self::keep_only)): the login's
-    /// last sync time and its documents catch-up stay as they are.
+    /// last sync time and its documents catch-up stay as they are (Trade
+    /// Republic notes a catch-up from its last full sync).
     pub single_account: bool,
-    /// The account (external ref, after renames) that cut kept.
+    /// The account (external ref, after renames) that cut was made for.
     pub only_account: Option<String>,
     /// Nobody started this sync ([`SyncSession`](super::SyncSession) sets it).
     pub quiet: bool,
@@ -822,7 +824,8 @@ impl FetchResult {
     /// Cuts the result down to one account (external ref, #1124): the
     /// login's other accounts keep what they have and none of them counts as
     /// missing. Renames and accounts the bank reported as revoked stay: the
-    /// connector does not report them again.
+    /// connector does not report them again. A Trade Republic depot keeps its
+    /// cash account ([`stored_along`](super::trade_republic::stored_along)).
     pub fn keep_only(&mut self, account_ref: &str) {
         let renamed = self
             .renamed_refs
@@ -835,8 +838,12 @@ impl FetchResult {
             .iter()
             .find(|s| s.cash == account_ref)
             .map(|s| s.depot.clone());
+        let along = super::trade_republic::stored_along(account_ref);
         self.retain_accounts(|r| {
-            r == account_ref || renamed.as_deref() == Some(r) || depot.as_deref() == Some(r)
+            r == account_ref
+                || renamed.as_deref() == Some(r)
+                || depot.as_deref() == Some(r)
+                || along == Some(r)
         });
         self.accounts_complete = false;
         self.account_inventory = None;

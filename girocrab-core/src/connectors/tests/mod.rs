@@ -4695,6 +4695,7 @@ mod standing_order_unclear;
 mod statements_auto;
 mod stored_before_end;
 mod sync_session_retry;
+mod trade_republic_single;
 mod transfer_cancel;
 mod uberspace_pages;
 mod unclear_scheduled;

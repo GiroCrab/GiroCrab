@@ -124,8 +124,9 @@ struct DepotDetailView: View {
         return nil
     }
 
+    /// The login's last sync or the depot's own fetch, like the time in the band (`lastFetchText`).
     private var syncStamp: Int64 {
-        model.connections.first { $0.id == account.connectionId }?.lastSyncUnix ?? 0
+        max(model.connections.first { $0.id == account.connectionId }?.lastSyncUnix ?? 0, account.lastFetchUnix ?? 0)
     }
 
     /// Anything that can change what the depot shows reloads it: the account's value, a sync, a
