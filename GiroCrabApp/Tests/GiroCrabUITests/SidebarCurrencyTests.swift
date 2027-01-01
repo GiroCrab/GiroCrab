@@ -253,37 +253,96 @@ final class SidebarCurrencyTests: XCTestCase {
 
     // MARK: Tooltip, VoiceOver, privacy
 
-    /// Both parts carry the tooltip and VoiceOver reads whole amounts, also where only symbols are drawn.
-    func testTooltipAndVoiceOverNameEveryAmount() throws {
-        let amounts = amounts(Self.several)
-        let sum = Money.format(-1_234_56)
-        for (width, stacked) in [(CGFloat(300), false), (150, false), (300, true), (150, true)] {
-            let (read, tooltips) = try described(row(Self.several, width: width, stacked: stacked))
-            XCTAssertEqual(read.compactMap(\.label).filter { $0.contains("€") || $0.contains("Zusätzlich") }, ["\(sum), Zusätzlich: \(amounts)"], "\(width)")
-            let help = "Zusätzlich: \(amounts)\nWeitere Währungen werden nicht umgerechnet und nicht in die Summe einbezogen."
-            XCTAssertEqual(read.compactMap(\.help), [help])
-            // regions of AppKit: `.help` is dead below the drop zones of a category row
-            XCTAssertEqual(tooltips, [help, help], "on the sum and on the others")
+    private static let explanation = "Weitere Währungen werden nicht umgerechnet und nicht in die Summe einbezogen."
+
+    /// A tag row beside a category row with the same amounts, in both layouts, with and without a sum.
+    /// The sums of the tags are in a currency of their own, so a wrong one shows.
+    private func eachRow(_ others: [CurrencyAmount],
+                         _ check: (_ row: AnyView, _ sum: String?, _ place: String) throws -> Void) throws {
+        if model.tags.isEmpty {
+            _ = try XCTUnwrap(model.vault).createTag(name: "Urlaub", colorHex: "")
+            model.reloadTags()
         }
-        let plain = try described(row([], width: 300))
-        XCTAssertTrue(plain.read.compactMap(\.help).isEmpty && plain.tooltips.isEmpty)
-        let only = try described(row([Self.usd], cents: 0, width: 300)).read.compactMap(\.label)
-        XCTAssertTrue(only.contains("Zusätzlich: \(Money.format(-48_15, currency: "USD"))"), "\(only)")
+        let tag = try XCTUnwrap(model.tags.first)
+        for density in SidebarDensity.allCases {
+            for stacked in density == .compact ? [false] : [false, true] {
+                for cents in [Int64(-1_234_56), 0] {
+                    let place = "\(density), \(stacked ? "sum below the name" : "one line"), \(cents) cents"
+                    try check(AnyView(row(others, cents: cents, width: 300, density: density, stacked: stacked)),
+                              cents == 0 ? nil : Money.format(cents), "category, \(place)")
+                    var total = TagTotal(tagId: tag.id, bookingCount: 1, sumCents: 0, otherCurrencies: [])
+                    (total.netCents, total.netOtherCurrencies) = (cents, others)
+                    (model.tagSums, model.tagSumsCurrency) = ([tag.id: total], "NOK")
+                    let columns = SidebarValueColumns(sidebarWidth: stacked ? 1 : 2_000, valueWidth: 100, textScale: 1)
+                    try check(AnyView(SidebarTagRow(tag: tag).environment(model).defaultAppStorage(AppDefaults.store)
+                        .environment(\.sidebarValueColumns, columns).frame(width: 300)),
+                              cents == 0 ? nil : Money.format(cents, currency: "NOK"), "tag, \(place)")
+                }
+            }
+        }
     }
 
-    func testPrivacyModeHidesTheAmountsAndTheTooltip() throws {
-        let hidden = try row(Self.several, width: 300).environment(\.reportRedaction, [.amounts, .labels])
-        XCTAssertTrue(try DrawnContent(row(Self.several, width: 300)).contains(Money.symbol("GBP")), "control")
-        XCTAssertEqual(try DrawnContent(hidden).text, "")
-        let (read, tooltips) = described(hidden)
-        XCTAssertFalse(read.compactMap(\.label).contains { $0.contains("Zusätzlich") }, "\(read)")
-        let help = read.compactMap(\.help) + tooltips
-        XCTAssertEqual(tooltips.count, 2)
-        XCTAssertFalse(help.contains { $0.contains(where: \.isNumber) }, "\(help)")
+    func testTagRowsDrawTheSumInItsCurrencyAndTheOthers() throws {
+        try eachRow([Self.usd]) { row, sum, place in
+            let drawn = try DrawnContent(row)
+            XCTAssertTrue(drawn.contains(amounts([Self.usd])), "\(place): \(drawn.text)")
+            if let sum { XCTAssertTrue(drawn.contains(sum), "\(place): \(drawn.text)") }
+        }
+        try eachRow([]) { row, sum, place in
+            let drawn = try DrawnContent(row)
+            XCTAssertEqual(drawn.text.contains(where: \.isNumber), sum != nil, "\(place): \(drawn.text)")
+        }
     }
 
-    /// What VoiceOver reads and the tooltips of AppKit.
-    private func described(_ view: some View) -> (read: [(label: String?, help: String?)], tooltips: [String]) {
+    /// Every amount is read once: the sum, then the others. The hint is only the explanation, the tooltip names the others.
+    func testEveryAmountIsReadOnceAndNamedInTheTooltip() throws {
+        for others in Self.counts {
+            let additional = "Zusätzlich: \(amounts(others))"
+            try eachRow(others) { row, sum, place in
+                let (read, tooltips) = described(row)
+                XCTAssertEqual(read.filter { $0.contains(where: \.isNumber) }, [[sum, additional].compactMap { $0 }.joined(separator: ", ")], place)
+                XCTAssertEqual(read.filter { $0.contains("Währungen") }, [Self.explanation], place)
+                // regions of AppKit: `.help` is dead below the drop zones of a category row
+                XCTAssertEqual(tooltips, Array(repeating: "\(additional)\n\(Self.explanation)", count: sum == nil ? 1 : 2), place)
+            }
+        }
+        try eachRow([]) { row, sum, place in
+            let (read, tooltips) = described(row)
+            XCTAssertEqual(read.filter { $0.contains(where: \.isNumber) }, [sum].compactMap { $0 }, place)
+            XCTAssertFalse(read.contains { $0.contains("Währungen") }, place)
+            XCTAssertEqual(tooltips, [], place)
+        }
+    }
+
+    /// Privacy mode and the picture of a bug report: no amount and no currency is left, drawn, read or in the tooltip.
+    func testHiddenAmountsAreNeitherDrawnNorReadNorInTheTooltip() throws {
+        let symbols = ["€", Money.symbol("NOK")] + Self.counts[3].map { Money.symbol($0.currency) }
+        func named(_ texts: [String]) -> [String] {
+            texts.filter { text in text.contains(where: \.isNumber) || symbols.contains { text.contains($0) } }
+        }
+        for others in [[]] + Self.counts {
+            try eachRow(others) { row, sum, place in
+                guard sum != nil || !others.isEmpty else { return }
+                let place = "\(place), \(others.count) others"
+                let shown = described(row)
+                XCTAssertFalse(named(shown.read).isEmpty, "control: \(place)")
+                XCTAssertEqual(named(shown.tooltips).isEmpty, others.isEmpty, "control: \(place)")
+                XCTAssertFalse(named([try DrawnContent(row).text]).isEmpty, "control: \(place)")
+                for redaction in [ReportRedaction.amounts, .personal] { // the second one includes the first
+                    let hidden = row.environment(\.reportRedaction, redaction)
+                    XCTAssertEqual(named([try DrawnContent(hidden).text]), [], place)
+                    let (read, tooltips) = described(hidden)
+                    XCTAssertEqual(named(read), [], place)
+                    XCTAssertEqual(named(tooltips), [], place)
+                    XCTAssertEqual(tooltips.count, shown.tooltips.count, place)
+                    XCTAssertEqual(read.filter { $0.contains("•••") }.count, 1, "the amounts stay one element: \(place): \(read)")
+                }
+            }
+        }
+    }
+
+    /// Every text of the accessibility tree (label, title, value, help) and the tooltips of AppKit.
+    private func described(_ view: some View) -> (read: [String], tooltips: [String]) {
         // what assistive programs set in the running app; without it SwiftUI builds no tree
         func assistive(_ on: NSNumber) {
             NSApplication.shared.perform(NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: on, with: "AXEnhancedUserInterface")
@@ -296,9 +355,15 @@ final class SidebarCurrencyTests: XCTestCase {
         window.contentView = host
         defer { window.close() }
         host.layoutSubtreeIfNeeded()
-        func read(_ element: NSObject) -> [(label: String?, help: String?)] {
-            func text(_ key: String) -> String? { (element.value(forKey: key) as? String).flatMap { $0.isEmpty ? nil : $0 } }
-            return [(text("accessibilityLabel") ?? text("accessibilityValue"), text("accessibilityHelp"))]
+        func read(_ element: NSObject) -> [String] {
+            func text(_ key: String) -> String? {
+                guard element.responds(to: NSSelectorFromString(key)) else { return nil }
+                return (element.value(forKey: key) as? String).flatMap { $0.isEmpty ? nil : $0 }
+            }
+            let own = ["accessibilityLabel", "accessibilityTitle", "accessibilityValue", "accessibilityValueDescription", "accessibilityHelp"]
+                .compactMap(text)
+            // the same text as label and value of one element is read once
+            return own.enumerated().filter { !own.prefix($0.offset).contains($0.element) }.map(\.element)
                 + (element.value(forKey: "accessibilityChildren") as? [NSObject] ?? []).flatMap(read)
         }
         func tooltips(_ view: NSView) -> [String] { [view.toolTip].compactMap { $0 } + view.subviews.flatMap(tooltips) }

@@ -1373,46 +1373,53 @@ struct SidebarSumRow<Title: View>: View {
             + (others.count < 3 ? [] : [symbols.prefix(2).joined(separator: " ") + " …"])
     }
 
+    /// For VoiceOver and the tooltip: hidden together with the drawn amounts.
+    private func masked(_ amounts: String) -> String { redaction.masking(amounts, .amounts) }
+
     var body: some View {
+        let sum = Money.format(cents, currency: currency)
         let amounts = others.map { Money.format($0.cents, currency: $0.currency) }.joined(separator: " · ")
-        let help = others.isEmpty ? "" : String(localized: "Zusätzlich: \(redaction.masking(amounts, .amounts))") + "\n"
-            + String(localized: "Weitere Währungen werden nicht umgerechnet und nicht in die Summe einbezogen.")
-        let sum = Money.format(cents, currency: currency), spoken = String(localized: "Zusätzlich: \(amounts)")
+        let additional = others.isEmpty ? nil : String(localized: "Zusätzlich: \(masked(amounts))")
+        let spoken = [cents == 0 ? nil : masked(sum), additional].compactMap { $0 }.joined(separator: ", ")
         SidebarSumLayout(stacked: stacked) {
             title
             if cents != 0 {
-                Text(sum)
-                    .accessibilityLabel(Text(verbatim: others.isEmpty ? sum : "\(sum), \(spoken)"))
-                    .sensitive(.amounts)
-                    .appFont(.caption, monospacedDigit: true)
-                    .foregroundStyle(SidebarInk.secondary)
-                    .background { if !others.isEmpty { tooltip(help) } }
-                    .accessibilityHint(Text(verbatim: help))
-                    .layoutValue(key: SidebarSumLayout.Part.self, value: .sum)
+                part(.sum, additional: additional, spoken: spoken) { Text(sum) }
             }
             if !others.isEmpty {
-                ViewThatFits(in: .horizontal) {
-                    ForEach(steps(amounts), id: \.self) { step in
-                        // no-break spaces: an ordinary one at the end has no width
-                        Text(verbatim: cents == 0 || stacked ? step : step + "\u{a0}·\u{a0}").fixedSize()
+                part(.others, additional: additional, spoken: cents == 0 ? spoken : nil) {
+                    ViewThatFits(in: .horizontal) {
+                        ForEach(steps(amounts), id: \.self) { step in
+                            // no-break spaces: an ordinary one at the end has no width
+                            Text(verbatim: cents == 0 || stacked ? step : step + "\u{a0}·\u{a0}").fixedSize()
+                        }
                     }
                 }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Text(verbatim: spoken))
-                .sensitive(.amounts)
-                .appFont(.caption, monospacedDigit: true)
-                .foregroundStyle(SidebarInk.secondary)
-                .background { tooltip(help) }
-                .accessibilityHint(Text(verbatim: help))
-                .accessibilityHidden(cents != 0) // read with the sum, after it
-                .layoutValue(key: SidebarSumLayout.Part.self, value: .others)
             }
         }
     }
 
+    /// The sum or the other currencies. What is drawn never reaches the accessibility tree, hidden or not:
+    /// VoiceOver gets only `spoken`, which is masked. nil: the other part reads it.
+    private func part(_ part: SidebarSumLayout.Part, additional: String?, spoken: String?,
+                      @ViewBuilder drawn: () -> some View) -> some View {
+        let explanation = String(localized: "Weitere Währungen werden nicht umgerechnet und nicht in die Summe einbezogen.")
+        return drawn()
+            .sensitive(.amounts)
+            .appFont(.caption, monospacedDigit: true)
+            .foregroundStyle(SidebarInk.secondary)
+            .background { if let additional { tooltip(additional + "\n" + explanation) } }
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isStaticText)
+            .accessibilityLabel(Text(verbatim: spoken ?? ""))
+            .accessibilityHint(Text(verbatim: additional == nil ? "" : explanation))
+            .accessibilityHidden(spoken == nil)
+            .layoutValue(key: SidebarSumLayout.Part.self, value: part)
+    }
+
     /// Not `.help`: it never shows in a category row, whose drop zones lie on top of the row (`DropSlot`).
     private func tooltip(_ text: String) -> some View {
-        Color.clear.toolbarHelp(text).accessibilityHidden(true)
+        Color.clear.toolbarHelp(text)
     }
 }
 
@@ -2093,6 +2100,7 @@ struct CategoryRow: View {
             .sensitive(.amounts)
             .appFont(.caption2, monospacedDigit: true)
             .foregroundStyle(SidebarInk.secondary)
+            .help("Weitere Währungen werden nicht umgerechnet und nicht in die Summe einbezogen.") // the VoiceOver hint
     }
     #endif
 }
@@ -2350,7 +2358,7 @@ private struct SidebarLeadingSlot: View {
 
 #if os(macOS)
 /// A tag in the sidebar: its colour and name, and the sum of its bookings.
-private struct SidebarTagRow: View {
+struct SidebarTagRow: View {
     @Environment(AppModel.self) private var model
     @AppStorage(SidebarDensity.defaultsKey) private var density: SidebarDensity = .defaultValue
     @Environment(\.selectedSidebarPalette) private var selection
