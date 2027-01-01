@@ -230,6 +230,7 @@ struct StatementDoc {
     source: String,
     sha256: String,
     len: u64,
+    title: String,
 }
 
 /// `state` is being stored: a statement fetched by number stays remembered only while all of its

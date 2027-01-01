@@ -6402,6 +6402,82 @@ async fn a_tan_still_demanded_after_the_approval_ends_the_fetch_by_number() {
     );
 }
 
+const APPROVAL_3955: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+3060::Bitte beachten Sie die enthaltenen Hinweise.'HIRMS:3:2:4+3955::Sicherheitsfreigabe erfolgt ueber anderen Kanal.'HITAN:4:6:4+4++TASK1+Bitte in der App freigeben.'";
+const STILL_0030: &str =
+    "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'HIRMS:3:2:3+0030::TAN erforderlich.'";
+
+/// [`STATEMENTS_STATE`] with a two-step method and a TAN for `tx`, the user polling an app approval.
+async fn fetch_with_approval_for(
+    tx: &str,
+    replies: Vec<&'static str>,
+) -> (crate::connectors::FetchResult, Vec<String>) {
+    let state = STATEMENTS_STATE
+        .replace(r#""sec_func": "999""#, r#""sec_func": "946""#)
+        .replace(r#""HKQTG": [1]"#, r#""HKQTG": [1], "HKTAN": [6]"#)
+        .replace(
+            r#""tan_required": {}"#,
+            &format!(r#""tan_required": {{"{tx}": true}}"#),
+        );
+    let (url, seen) = mock_bank_with(replies, statement_label);
+    let mut c = statements_connector(&url, &state, &["HKSAL", "HKEKA", "HKKAU"]);
+    let (prompt, _asked) = answering_prompt(|_| Some(crate::connectors::PromptAnswer::Poll));
+    let ctx = ConnectContext {
+        prompt: Some(prompt),
+        ..statements_ctx()
+    };
+    let r = c.fetch(&ctx).await.unwrap();
+    drop(ctx);
+    let orders = orders(&seen.lock().unwrap());
+    (r, orders)
+}
+
+/// The plain request still demands a TAN after the approval: the overview is not asked for.
+#[tokio::test]
+async fn a_tan_still_demanded_for_the_plain_request_leaves_out_the_overview() {
+    let (r, orders) =
+        fetch_with_approval_for("HKEKA", vec![APPROVAL_3955, STILL_0030, KAU, EKA_10]).await;
+    assert!(r.documents.is_empty());
+    assert_eq!(orders, ["HKEKA /"]);
+    assert_eq!(
+        r.warnings,
+        ["Ältere Kontoauszüge konnten nicht vollständig geladen werden."]
+    );
+}
+
+/// A later page of the overview still demands a TAN after the approval: no statement is asked for.
+#[tokio::test]
+async fn a_tan_still_demanded_for_the_overview_asks_for_no_statement() {
+    const KAU_MORE: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'HIRMS:3:2:3+3040::Fortsetzung:next'HIKAU:4:2:3+10+0+J+2026+20261031'";
+    let (r, orders) = fetch_with_approval_for(
+        "HKKAU",
+        vec![EKA_NONE, KAU_MORE, APPROVAL_3955, STILL_0030, EKA_10],
+    )
+    .await;
+    assert!(r.documents.is_empty());
+    assert_eq!(orders, ["HKEKA /", "HKKAU", "HKKAU"]);
+    assert_eq!(
+        r.warnings,
+        ["Die Übersicht der Kontoauszüge konnte nicht vollständig geladen werden."]
+    );
+}
+
+/// An overview with pages left after the page limit is reported, not taken as empty.
+#[tokio::test]
+async fn an_overview_left_at_its_page_limit_is_reported() {
+    const MORE: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'HIRMS:3:2:3+3040::Fortsetzung:next'";
+    let mut replies = vec![EKA_NONE];
+    replies.extend([MORE; 12]);
+    let (url, seen) = mock_bank_with(replies, statement_label);
+    let mut c = statements_connector(&url, STATEMENTS_STATE, &["HKSAL", "HKEKA", "HKKAU"]);
+    let r = c.fetch(&statements_ctx()).await.unwrap();
+    assert_eq!(orders(&seen.lock().unwrap()).len(), 13, "the limit stays");
+    assert!(r.hints.is_empty(), "{:?}", r.hints);
+    assert_eq!(
+        r.warnings,
+        ["Die Übersicht der Kontoauszüge konnte nicht vollständig geladen werden."]
+    );
+}
+
 /// A statement asked for by number that comes without a PDF is reported and asked for again.
 #[tokio::test]
 async fn a_statement_by_number_without_a_pdf_is_reported() {
@@ -6456,6 +6532,8 @@ async fn a_refusal_after_a_tan_ends_the_fetch_by_number() {
     let (url, seen) = mock_bank_with(vec![EKA_NONE, KAU, REFUSED, EKA_9], statement_label);
     let mut c = statements_connector(&url, STATEMENTS_STATE, &["HKSAL", "HKEKA", "HKKAU"]);
     c.sca_asked.insert("HKEKA".into());
+    // the TAN for the plain request was given
+    c.sca_approved.insert("HKEKA".into());
     assert!(
         c.fetch(&statements_ctx())
             .await
@@ -6736,6 +6814,45 @@ mod same_period {
         keep_statements_in_vault(&db, &mut failed).unwrap();
         let failed: serde_json::Value = failed.decode().unwrap();
         assert_eq!(remembered(&failed.to_string()), ["2026/12"]);
+    }
+
+    /// Two statements of one period with PDFs of the same length are both kept and remembered.
+    #[tokio::test]
+    async fn the_same_length_is_not_the_same_statement() {
+        const EKA_11_SAME_LENGTH: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'HIEKA:3:5:3+3+20261231:20261231++2026+11+@9@%PDF-1.7b'";
+        let x = vault();
+        let (_, r) = fetch(
+            vec![EKA_NONE, KAU_2, EKA_12, EKA_11_SAME_LENGTH],
+            STATEMENTS_STATE,
+        )
+        .await;
+        x.store(r);
+        let stored: i64 =
+            x.v.db()
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM booking_documents", [], |r| r.get(0))
+                .unwrap();
+        assert_eq!(stored, 2);
+        assert_eq!(remembered(&x.state()), ["2026/11", "2026/12"]);
+
+        // fetched anew with other bytes of the same length, the same statement is not stored twice
+        let (_, r) = fetch(
+            vec![
+                EKA_NONE,
+                KAU_2,
+                EKA_12.replace("7a'", "7z'").leak(),
+                EKA_11_SAME_LENGTH,
+            ],
+            STATEMENTS_STATE,
+        )
+        .await;
+        x.store(r);
+        let stored: i64 =
+            x.v.db()
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM booking_documents", [], |r| r.get(0))
+                .unwrap();
+        assert_eq!(stored, 2);
     }
 
     #[tokio::test]

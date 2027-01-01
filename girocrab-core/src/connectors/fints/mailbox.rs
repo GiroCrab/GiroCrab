@@ -231,11 +231,14 @@ pub(crate) fn stored_already(
 /// The `source_url` to store an HKEKA document under. The one the connector gives names only
 /// account and period, which a statement, a closing of accounts and a notice of the same day
 /// share (Sparda-Bank, #2378): another document already stored there gets its content added.
-/// The same document comes back with the one it is stored under, so it is not stored twice;
-/// equal length counts as the same, as a bank may create the PDF anew with each fetch.
+/// The same document comes back with the one it is stored under, so it is not stored twice. The
+/// same content is the same document; so is one of the same length and title (number and year),
+/// as a bank may create the PDF anew with each fetch. Length alone is not: two statements of one
+/// period can have it.
 pub(crate) fn statement_source(
     db: &rusqlite::Connection,
     source: &str,
+    title: &str,
     bytes: &[u8],
 ) -> CoreResult<String> {
     if !source.starts_with(super::statements::HKEKA_PREFIX) || bytes.is_empty() {
@@ -244,13 +247,14 @@ pub(crate) fn statement_source(
     let hash = crate::documents::sync::content_sha256(bytes);
     let stored: Vec<(String, bool)> = db
         .prepare(
-            "SELECT source_url, length(pdf_bytes) = ?2 OR content_sha256 IS ?3
+            "SELECT source_url, content_sha256 IS ?3 OR (length(pdf_bytes) = ?2 AND title IS ?4)
                FROM booking_documents
               WHERE source_url = ?1 OR (source_url > ?1 || ':' AND source_url < ?1 || ';')",
         )?
-        .query_map(rusqlite::params![source, bytes.len() as i64, hash], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })?
+        .query_map(
+            rusqlite::params![source, bytes.len() as i64, hash, title],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?
         .collect::<Result<_, _>>()?;
     if let Some((same, _)) = stored.iter().find(|(_, same)| *same) {
         return Ok(same.clone());
@@ -263,8 +267,8 @@ pub(crate) fn statement_source(
     })
 }
 
-/// Whether the vault has `doc`: under its source or a further one of its period, with its content
-/// or, as [`statement_source`] counts it, its length.
+/// Whether the vault has `doc`: under its source or a further one of its period, the same
+/// document as [`statement_source`] counts it.
 pub(super) fn statement_stored(
     db: &rusqlite::Connection,
     doc: &super::StatementDoc,
@@ -272,8 +276,8 @@ pub(super) fn statement_stored(
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM booking_documents
            WHERE (source_url = ?1 OR (source_url > ?1 || ':' AND source_url < ?1 || ';'))
-             AND (content_sha256 IS ?2 OR length(pdf_bytes) = ?3))",
-        rusqlite::params![doc.source, doc.sha256, doc.len as i64],
+             AND (content_sha256 IS ?2 OR (length(pdf_bytes) = ?3 AND title IS ?4)))",
+        rusqlite::params![doc.source, doc.sha256, doc.len as i64, doc.title],
         |r| r.get(0),
     )?)
 }

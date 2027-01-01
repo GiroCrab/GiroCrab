@@ -222,6 +222,10 @@ fn statement_key(s: &syntax::Segment) -> Option<String> {
     statement_number(s).map(|(year, number)| format!("{year}/{number}"))
 }
 
+fn overview_incomplete() -> String {
+    tr("Die Übersicht der Kontoauszüge konnte nicht vollständig geladen werden.").into()
+}
+
 fn older_incomplete() -> String {
     tr("Ältere Kontoauszüge konnten nicht vollständig geladen werden.").into()
 }
@@ -773,6 +777,11 @@ impl FinTsConnector {
         label: &str,
     ) -> OlderStatements {
         let mut out = OlderStatements::default();
+        // the plain request still waits for a TAN or an approval: nothing more goes to the bank
+        if self.sca_asked.contains("HKEKA") && !self.sca_approved.contains("HKEKA") {
+            out.warning = Some(older_incomplete());
+            return out;
+        }
         let mut entries = Vec::new();
         let mut touchdown: Option<String> = None;
         for _page in 0..12 {
@@ -786,18 +795,26 @@ impl FinTsConnector {
                 Ok(r) => r,
                 Err(e) => {
                     log_statement_error("HKKAU", &e);
-                    out.warning = Some(tr("Die Übersicht der Kontoauszüge konnte nicht vollständig geladen werden.").into());
+                    out.warning = Some(overview_incomplete());
                     if !self.may_ask_on("HKKAU", &e) {
                         return out;
                     }
                     break;
                 }
             };
+            if super::dialog::demands_sca(&r) {
+                out.warning = Some(overview_incomplete());
+                return out;
+            }
             entries.extend(r.all("HIKAU").filter_map(overview_entry));
             touchdown = r.code("3040").and_then(|c| c.3.first().cloned());
             if touchdown.is_none() {
                 break;
             }
+        }
+        // pages left after the page limit: the overview is not complete
+        if touchdown.is_some() {
+            out.warning = Some(overview_incomplete());
         }
         let listed = entries.len();
         entries.retain(|e| e.retrievable);
@@ -827,6 +844,7 @@ impl FinTsConnector {
                         source: d.source_url.clone(),
                         sha256: crate::documents::sync::content_sha256(&d.bytes),
                         len: d.bytes.len() as u64,
+                        title: d.title.clone(),
                     });
                     self.st
                         .statement_sources

@@ -2970,7 +2970,8 @@ fn store_fetch_inner(
                     params![booking_id, d.source_url, connection_id],
                 )?;
             }
-            let source_url = fints::mailbox::statement_source(&tx, &d.source_url, &d.bytes)?;
+            let source_url =
+                fints::mailbox::statement_source(&tx, &d.source_url, &d.title, &d.bytes)?;
             let stored_already = match acc_id {
                 Some(id) => fints::mailbox::stored_already(&tx, id, &d.source_url, &d.bytes)?,
                 None => false,
