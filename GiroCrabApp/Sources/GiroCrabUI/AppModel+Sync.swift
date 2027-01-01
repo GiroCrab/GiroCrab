@@ -1429,7 +1429,7 @@ extension AppModel {
                 if stored, let running { stoppedFetch?.remove(running) } else if stored { stoppedFetch?.quiet = nil }
                 fetchPaused()
             })
-        }
+        } else if promptedLogin == nil { clearSyncTargets() }  // else an open prompt needs them
         stoppedFetch = stopped  // after `cancelSync`, which drops it
         if syncingConnectionID == nil { fetchPaused() }
         repeatStoppedFetch()

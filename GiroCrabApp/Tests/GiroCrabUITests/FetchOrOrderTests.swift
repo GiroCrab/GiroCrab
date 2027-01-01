@@ -684,6 +684,36 @@ final class FetchOrOrderTests: XCTestCase {
         }
     }
 
+    /// "Kontoauszüge abrufen", stopped while it waits for the banking policy: a fetch without targets of its own gets the
+    /// whole login, unless a prompt is open that was asked for the statements.
+    func testStatementsStoppedBeforeTheyBeganLeaveNothingToTheNextFetch() async throws {
+        let c = try login
+        let account = try XCTUnwrap(model.allAccounts.first { $0.connectionId == c.id && !$0.isArchived })
+        try holdPolicy()
+        model.fetchStatements(for: account)
+        XCTAssertEqual(model.statementsAccountID, account.id, "control")
+        try await refuseAndPause()
+        try await releasePolicy()
+        XCTAssertNil(model.statementsAccountID)
+        model.requestSync(c, by: .app)
+        try await waitUntil("the whole login") { fetches.count == 1 }
+        XCTAssertEqual(fetches[0].login, c.id)
+        try await end(fetches[0], .finished)
+        closeForm()
+        try await waitUntil("the statements") { fetches.count == 2 }
+        XCTAssertTrue(fetches[1].login == nil && model.statementsAccountID == account.id)
+        try await end(fetches[1], .finished)
+        model.toast = nil
+
+        model.statementsAccountID = account.id
+        model.pendingLogin = PendingLogin(connection: c)
+        try holdPolicy()
+        model.requestFullSync(model.syncAllConnections()[1])
+        try await refuseAndPause()
+        try await releasePolicy()
+        XCTAssertEqual(model.statementsAccountID, account.id, "the open prompt needs it")
+    }
+
     #if os(macOS)
     /// "Ausgewähltes Konto abrufen" is stopped while it waits for the banking policy, and another account is selected.
     func testTheStoppedSelectedAccountIsFetchedAlsoAfterAnotherSelection() async throws {
