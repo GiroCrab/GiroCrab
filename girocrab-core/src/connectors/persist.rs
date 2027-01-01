@@ -178,9 +178,14 @@ fn legacy_candidates(
 
 /// `source_url != ''` repeats the condition of the partial index
 /// `booking_documents_source`, so the row is found through that index and not
-/// by scanning the table (`documents::DOCUMENT_EXISTS_SQL`).
+/// by scanning the table (`documents::DOCUMENT_EXISTS_SQL`). The receipt may also be known under
+/// a further bank name (`document_sources`, #4111).
 pub(crate) const LINK_RECEIPT_BOOKING_SQL: &str = "UPDATE booking_documents SET booking_id = ?1
-                      WHERE source_url = ?2 AND source_url != '' AND booking_id IS NULL
+                      WHERE id IN (SELECT id FROM booking_documents
+                                    WHERE source_url = ?2 AND source_url != ''
+                                   UNION ALL
+                                   SELECT document_id FROM document_sources WHERE source_url = ?2)
+                        AND booking_id IS NULL
                         AND NOT EXISTS (SELECT 1 FROM settings
                               WHERE key = 'doc.unlinked.' || booking_documents.id)
                         AND EXISTS (SELECT 1 FROM transactions WHERE id = ?1 AND deleted_ms IS NULL)

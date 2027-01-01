@@ -428,3 +428,52 @@ fn the_bank_name_goes_with_the_copy_at_the_named_booking() {
         "deleted with the copy it was found as"
     );
 }
+
+/// A Trade Republic receipt found as a stored copy links to its booking when the booking comes
+/// in a later fetch, as a receipt stored under the bank's name does (#1660, #4111).
+#[test]
+fn a_receipt_found_as_a_copy_links_to_its_later_booking() {
+    let (_dir, v) = vault("girocrab-dedup-receipt-link");
+    let c = v
+        .add_bank_connection(ConnectorKind::TradeRepublic, String::new(), "login".into())
+        .unwrap();
+    let store = |transactions: Vec<RemoteTransaction>, documents: Vec<RemoteDocument>| {
+        let data = FetchResult {
+            accounts: vec![account("tr:cash")],
+            transactions,
+            documents,
+            ..Default::default()
+        };
+        store_fetch(&v, ConnectorKind::TradeRepublic, c, data).unwrap();
+    };
+    store(vec![], vec![]);
+    let copy = imported(&v, Some(account_id(&v, "tr:cash")), None);
+    store(vec![], vec![fetched("tr:cash", "tr:doc:1")]);
+    assert_eq!(stored(&v).len(), 1, "the import is the receipt");
+    let booking = RemoteTransaction {
+        account_ref: "tr:cash".into(),
+        external_id: "item-1".into(),
+        booking_date: "2026-11-30".into(),
+        value_date: "2026-11-30".into(),
+        amount_cents: -10_00,
+        currency: "EUR".into(),
+        ..Default::default()
+    };
+    // the later pass sends the known receipt without its bytes
+    let stub = RemoteDocument {
+        booking_external_id: Some("item-1".into()),
+        bytes: Vec::new(),
+        ..fetched("tr:cash", "tr:doc:1")
+    };
+    store(vec![booking], vec![stub]);
+    let linked: Option<i64> = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT booking_id FROM booking_documents WHERE id = ?1",
+            [copy],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(linked.is_some(), "linked through the bank's name");
+}
