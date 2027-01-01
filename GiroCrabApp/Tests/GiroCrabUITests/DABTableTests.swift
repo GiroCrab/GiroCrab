@@ -178,7 +178,7 @@ final class DABTableTests: XCTestCase {
         let depot = JSContext()!
         depot.evaluateScript("""
         const location = {origin:"https://b2b.dab-bank.de", pathname:"/Tradingcenter/Depot/Depotuebersicht/index.xhtml"};
-        const node = textContent => ({textContent});
+        const node = textContent => ({textContent,getClientRects:()=>[1],hidden:false});
         const cell = map => ({querySelectorAll:s=>(map[s]||[]).map(node),querySelector:s=>node((map[s]||[])[0])});
         const show=el=>({...el,getClientRects:()=>[1],hidden:false});
         const pos = (id,amount,ccy,units="10 Stück",kind="Aktie") => show({classList:{contains:()=>false},cells:[
@@ -197,6 +197,19 @@ final class DABTableTests: XCTestCase {
         }
         let positions = snapshot()!
         XCTAssertTrue(positions.count == 2 && positions[1][9] == "CAD" && positions[1][10] == "100,00")
+
+        // Reconcile against exactly one displayed total, never a hidden first match.
+        depot.evaluateScript("const hiddenTotal=node('240,00 EUR');hiddenTotal.hidden=true;footer.querySelectorAll=()=>[hiddenTotal,node('240,01 EUR')]")
+        XCTAssertEqual(depot.evaluateScript(DABTable.depotScript)?.toDictionary()?["error"] as? String, "D12")
+        depot.evaluateScript("footer.querySelectorAll=()=>[hiddenTotal]")
+        XCTAssertEqual(depot.evaluateScript(DABTable.depotScript)?.toDictionary()?["error"] as? String, "D05")
+        depot.evaluateScript("footer.querySelectorAll=()=>[node('240,00 EUR'),node('240,00 EUR')]")
+        XCTAssertEqual(depot.evaluateScript(DABTable.depotScript)?.toDictionary()?["error"] as? String, "D05")
+        depot.evaluateScript("hiddenTotal.textContent='240,01 EUR';footer.querySelectorAll=()=>[hiddenTotal,node('240,00 EUR')]")
+        XCTAssertEqual(snapshot(), positions)
+        depot.evaluateScript("hiddenTotal.getClientRects=()=>[];hiddenTotal.hidden=false")
+        XCTAssertEqual(snapshot(), positions)
+        depot.evaluateScript("footer.querySelectorAll=()=>[node('240,00 EUR')]")
 
         // Hidden stale rows neither add a zero position nor duplicate a WKN.
         depot.evaluateScript("rows.splice(1,0,pos('STALE1','0,00','EUR'));rows[1].hidden=true")

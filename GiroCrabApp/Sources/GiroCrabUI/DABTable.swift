@@ -47,7 +47,9 @@ enum DABTable {
           const footer = rows.pop();
           if (!footer.classList?.contains("saldo_btm") ||
               !/^Summe in Wertpapierart\s*\(Alle\)/i.test(text(footer.cells[0]))) return {error:"D04"};
-          const total = values(footer,".betrag")[0] || "";
+          const amounts = Array.from(footer.querySelectorAll(".betrag")).filter(visible);
+          if (amounts.length !== 1) return {error:"D05"};
+          const total = text(amounts[0]);
           if (!/ EUR$/.test(total)) return {error:"D05"};
           const target = cents(total.slice(0,-4));
           if (target === null) return {error:"D05"};
