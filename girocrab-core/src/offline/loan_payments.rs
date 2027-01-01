@@ -1,5 +1,9 @@
 //! Source links for mirrored principal bookings. Both endpoints are local booking
 //! IDs, translated by the ordinary booking merge and by MoneyMoney twin folding.
+//!
+//! Deleting a principal booking is final (ADR 0005). Taking the rate over again adds a new
+//! booking of the next round (#4465), so neither an old copy nor its deletion on another
+//! device can touch it.
 
 use std::collections::HashMap;
 
@@ -26,6 +30,7 @@ pub(crate) fn is_payment_key(external_id: &str) -> bool {
     external_id.starts_with(PREFIX)
 }
 
+/// The key of the first round; the following ones are `<key>#1`, `<key>#2`, …
 pub(super) fn payment_key(source_key: &str, source_external_id: &str) -> String {
     let identity = format!("{}:{source_key}{source_external_id}", source_key.len());
     let id = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, identity.as_bytes());
@@ -83,16 +88,38 @@ const SOURCE_ALIASES: &str = "WITH RECURSIVE aliases(id) AS (
     UNION SELECT m.old_id FROM offline_loan_source_moves m JOIN aliases a ON a.id = m.new_id
 )";
 
-pub(super) fn already_mirrored(conn: &Connection, source: i64, loan: i64) -> CoreResult<bool> {
+/// The round of the principal booking `t`. A key without `#` reads as 0.
+const ROUND: &str = "CAST(substr(t.external_id, instr(t.external_id, '#') + 1) AS INTEGER)";
+
+/// The key for taking `source` over into `loan`, one round after the deleted bookings. `None`
+/// while a live one exists. Devices that do this independently get the same key.
+pub(super) fn next_key(
+    conn: &Connection,
+    source: i64,
+    loan: i64,
+    first_key: &str,
+) -> CoreResult<Option<String>> {
     // A destination can become a tombstone before the next reconciliation.
     // Check the entire alias group, including links to its former representative.
-    Ok(conn
+    // The key finds bookings of version 44 whose link could not be recovered.
+    let (live, last_round): (bool, Option<i64>) = conn
         .prepare_cached(&format!(
             "{SOURCE_ALIASES}
-             SELECT EXISTS(SELECT 1 FROM aliases a JOIN offline_loan_payments p ON p.source_id = a.id
-                JOIN transactions t ON t.id = p.payment_id WHERE t.account_id = ?2)"
+             SELECT COALESCE(MAX(t.deleted_ms IS NULL), 0), MAX({ROUND})
+               FROM transactions t
+              WHERE t.account_id = ?2
+                AND (t.external_id = ?3 OR t.external_id GLOB ?3 || '#*'
+                     OR t.id IN (SELECT p.payment_id FROM offline_loan_payments p
+                                   JOIN aliases a ON a.id = p.source_id))"
         ))?
-        .query_row(params![source_root(conn, source)?, loan], |r| r.get(0))?)
+        .query_row(params![source_root(conn, source)?, loan, first_key], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
+    Ok(match last_round {
+        _ if live => None,
+        None => Some(first_key.to_string()),
+        Some(round) => Some(format!("{first_key}#{}", round.saturating_add(1))),
+    })
 }
 
 pub(super) fn is_mirrored(conn: &Connection, booking: i64) -> CoreResult<bool> {
@@ -282,28 +309,30 @@ pub(crate) fn remap_folded(conn: &Connection, bookings: &HashMap<i64, i64>) -> C
 }
 
 /// At most one live principal booking per source and target. If independent
-/// copies meet, retain the latest amount edit, then date edit, then a stable key.
-/// A user deletion from either copy wins. Shadows can be unhidden if a later
-/// merge corrects a source mapping, so they never act as user deletions.
+/// copies meet, retain the last round, then the latest amount edit, then date edit,
+/// then a stable key. A user deletion from either copy of a round wins, but leaves
+/// later rounds alone. Shadows can be unhidden if a later merge corrects a source
+/// mapping, so they never act as user deletions.
 pub(crate) fn reconcile(conn: &Connection) -> CoreResult<()> {
     normalize_sources(conn)?;
-    let mut update = conn.prepare_cached(
+    let mut update = conn.prepare_cached(&format!(
         "WITH ranked AS (
             SELECT t.id, a.deleted_ms AS account_deleted,
                 MAX(CASE WHEN t.deleted_ms > 0 AND t.deleted_ms IS NOT a.deleted_ms
-                         THEN t.deleted_ms END) OVER cohort AS removed,
-                ROW_NUMBER() OVER (cohort ORDER BY t.splits_ms DESC, t.date_ms DESC, t.external_id) AS rank
+                         THEN t.deleted_ms END)
+                    OVER (PARTITION BY p.source_id, t.account_id, {ROUND}) AS removed,
+                ROW_NUMBER() OVER (PARTITION BY p.source_id, t.account_id
+                    ORDER BY {ROUND} DESC, t.splits_ms DESC, t.date_ms DESC, t.external_id) AS rank
             FROM offline_loan_payments p JOIN transactions t ON t.id = p.payment_id
                  JOIN accounts a ON a.id = t.account_id
-            WINDOW cohort AS (PARTITION BY p.source_id, t.account_id)
          ), desired AS (
             SELECT id, COALESCE(removed, account_deleted, CASE WHEN rank > 1 THEN ?1 END) AS stamp
             FROM ranked
          )
          UPDATE transactions SET deleted_ms = desired.stamp FROM desired
           WHERE transactions.id = desired.id AND transactions.deleted_ms IS NOT desired.stamp
-         RETURNING account_id",
-    )?;
+         RETURNING account_id"
+    ))?;
     let mut accounts = update
         .query_map([SHADOW], |r| r.get::<_, i64>(0))?
         .collect::<Result<Vec<_>, _>>()?;
