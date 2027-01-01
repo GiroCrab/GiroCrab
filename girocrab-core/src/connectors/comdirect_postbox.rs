@@ -23,7 +23,9 @@
 //! instead of landing on a likely one (#4112). The user can move a document to
 //! another account.
 
+use regex::Regex;
 use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -579,29 +581,22 @@ pub(crate) fn assign_account<'a>(
     }
 }
 
-/// Byte ranges of IBANs printed in blocks: „DE43 2004 … 00“, ended by a block shorter than four.
-fn iban_spans(text: &str) -> Vec<std::ops::Range<usize>> {
-    let mut spans: Vec<std::ops::Range<usize>> = Vec::new();
-    let mut open = false;
-    let mut at = 0;
-    for block in text.split(' ') {
-        let bytes = block.as_bytes();
-        let starts = bytes.len() == 4
-            && bytes[..2].iter().all(u8::is_ascii_uppercase)
-            && bytes[2..].iter().all(u8::is_ascii_digit);
-        let goes_on = open
-            && (1..=4).contains(&bytes.len())
-            && bytes.iter().all(u8::is_ascii_alphanumeric)
-            && bytes.iter().any(u8::is_ascii_digit);
-        if starts {
-            spans.push(at..at + block.len());
-        } else if goes_on && let Some(span) = spans.last_mut() {
-            span.end = at + block.len();
-        }
-        open = starts || (goes_on && block.len() == 4);
-        at += block.len() + 1;
-    }
-    spans
+/// Numbers split by one space behind their label, as in „Depotnr.: 1234567 00“, without leading
+/// zeros. Without the label, two groups of digits are no number: the blocks of a printed IBAN or
+/// the parts of a reference number must not name an account.
+pub(crate) fn split_numbers(text: &str) -> Vec<String> {
+    static LABELLED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)(?:depot|konto)(?:nummer|[- ]?nr\.?)?\s*:?\s*(\d+) (\d+)\b")
+            .expect("valid regex")
+    });
+    LABELLED
+        .captures_iter(text)
+        .map(|c| {
+            format!("{}{}", &c[1], &c[2])
+                .trim_start_matches('0')
+                .to_string()
+        })
+        .collect()
 }
 
 /// The accounts `text` names by IBAN or account number; `true` = named by IBAN.
@@ -620,28 +615,7 @@ pub(crate) fn named_accounts<'a>(
         .filter(|n| !n.is_empty())
         .map(str::to_string)
         .collect();
-    // a number split by one space, as in „Depotnr.: 1234567 00“, counts as one; the blocks of a
-    // printed IBAN do not
-    let ibans = iban_spans(text);
-    // sorted and disjoint: binary search, a long document has many of both
-    let in_iban = |at: usize| {
-        let next = ibans.partition_point(|s| s.end <= at);
-        ibans.get(next).is_some_and(|s| s.start <= at)
-    };
-    let mut runs: Vec<(usize, usize)> = Vec::new();
-    for (i, _) in text.match_indices(|c: char| c.is_ascii_digit()) {
-        match runs.last_mut() {
-            Some((_, end)) if *end == i => *end = i + 1,
-            _ => runs.push((i, i + 1)),
-        }
-    }
-    for pair in runs.windows(2) {
-        let [(a, a_end), (b, b_end)] = [pair[0], pair[1]];
-        if b == a_end + 1 && text.as_bytes()[a_end] == b' ' && !in_iban(a) && !in_iban(b) {
-            let joined = format!("{}{}", &text[a..a_end], &text[b..b_end]);
-            numbers.push(joined.trim_start_matches('0').to_string());
-        }
-    }
+    numbers.extend(split_numbers(text));
     let by_iban = |a: &RemoteAccount| {
         let iban: String = a.iban.chars().filter(|c| !c.is_whitespace()).collect();
         iban.len() >= 15 && compact.contains(&iban.to_uppercase())
@@ -1486,6 +1460,16 @@ mod tests {
         // a split depot number beside the IBAN still counts
         let named = format!("{text} Depotnr.: 0115501 00");
         assert!(assign_account("Wertpapierabrechnung Kauf", &named, &refs).is_some());
+    }
+
+    #[test]
+    fn only_a_labelled_pair_of_digit_groups_is_one_number() {
+        let depot = acc("depot", "", "123456789", AccountKind::Brokerage);
+        let refs = [&depot];
+        let named = |text: &str| !named_accounts(text, &refs).is_empty();
+        assert!(named("IBAN AT61 1904 3002 3457 3201 Depot-Nr. 1234567 89"));
+        assert!(named("Depotnummer: 1234567 89"));
+        assert!(!named("Depotnr.: 9999999 00 Auftragsnummer 1234567 89"));
     }
 
     #[test]
