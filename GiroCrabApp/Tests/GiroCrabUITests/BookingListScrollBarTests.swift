@@ -10,7 +10,7 @@ func alwaysShowScrollBars() throws -> () -> Void { try useScrollBars(.legacy) }
 
 /// AppKit reads the setting once per process, so this answers in its place.
 @MainActor
-private func useScrollBars(_ wanted: NSScroller.Style) throws -> () -> Void {
+func useScrollBars(_ wanted: NSScroller.Style) throws -> () -> Void {
     let style = try XCTUnwrap(class_getClassMethod(NSScroller.self, #selector(getter: NSScroller.preferredScrollerStyle)))
     let always: @convention(block) (AnyObject) -> Int = { _ in wanted.rawValue }
     let system = method_setImplementation(style, imp_implementationWithBlock(always))

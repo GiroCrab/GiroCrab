@@ -85,9 +85,6 @@ enum ViewLayout {
     #endif
     static let sectionPadding: CGFloat = 8
     static let sectionSpacing: CGFloat = 4
-    /// Card-less lists under a band (planned, mandates): the text of rows and headings sits on the edges
-    /// of the band title and amount. A row pads its own content by `listRowPadding`.
-    static let listRowPadding: CGFloat = 14
     /// Row names and their amounts, and the sidebar's navigation entries: the Mac knows two weights only.
     #if os(macOS)
     static let rowTitleWeight: Font.Weight = .semibold
@@ -98,11 +95,15 @@ enum ViewLayout {
     #endif
     #if os(macOS)
     static let controlInset: CGFloat = sectionInset
-    static let listInset: CGFloat = sectionInset - listRowPadding
-    static let listHeadingPadding: CGFloat = listRowPadding
+    /// Payment lists under a band (planned, mandates, subscriptions) run from edge to edge like the booking list:
+    /// rows and headings pad their own content, so it sits on the edges of the band title and amount.
+    static let listInset: CGFloat = 0
+    static let listRowPadding: CGFloat = sectionInset
+    static let listHeadingPadding: CGFloat = sectionInset
     #else
     static let controlInset: CGFloat = 20
     static let listInset: CGFloat = 20
+    static let listRowPadding: CGFloat = 14
     static let listHeadingPadding: CGFloat = 16
     #endif
     /// Shared card spacing so the three cards above the list line up (GitHub #603).

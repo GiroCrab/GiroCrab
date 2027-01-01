@@ -182,8 +182,7 @@ struct BookingStreamView: View {
                     .frame(maxWidth: .infinity)
                     #if os(macOS)
                     .background(BookingScrollerInsets(stream: streamScrollView).accessibilityHidden(true))
-                    .environment(\.compactBookingWidth, (listWidth ?? .infinity) - scrollerInset
-                                 - (isNewBookings ? 2 * ViewLayout.streamRowInset : 0))
+                    .environment(\.compactBookingWidth, (listWidth ?? .infinity) - scrollerInset)
                     .frame(width: scrollerInset > 0 ? listWidth.map { max(0, $0 - scrollerInset) } : nil)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     #endif

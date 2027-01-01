@@ -24,10 +24,8 @@ struct NewBookingsCards: View {
             case .heading(let section):
                 NewBookingsCardHeader(section: section)
                     .padding(.top, 14)
-                    .macStreamInset()
             case .row(let booking, let isLast, let striped):
                 DayCardRow(booking: booking, isLast: isLast, striped: striped)
-                    .macStreamInset()
             }
         }
     }
