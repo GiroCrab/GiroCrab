@@ -151,6 +151,7 @@ extension AppModel {
     func stopAutoSync() {
         autoSyncTask?.cancel()
         autoSyncTask = nil
+        scheduledRunClock = nil
     }
 
     /// Lock state of the Mac's screen (#3641). While locked the schedule only
@@ -185,13 +186,29 @@ extension AppModel {
     }
     #endif
 
-    /// Starts at most one quiet sync when nothing else is going on.
+    /// Fetches every due login quietly, one after the other, when nothing else is going on (#1997).
     func autoSyncTick(now: Date = Date()) {
-        guard let initialVault = vault, canStartScheduledBankSync else { return }
+        guard canStartScheduledBankSync else { return }
         // Preserve the legacy periodic refresh of gold prices.
         if inheritedAutoSyncHours > 0 || hasScheduledBankSync { refreshAssetPrices() }
-        // The longest waiting one first: with more logins due than one interval has
-        // ticks, the list order would leave the last ones out for good (#1997).
+        startNextScheduledFetch(now: now, goesOn: false)
+    }
+
+    /// A scheduled fetch is over, however it ended: a login the user asked for meanwhile is next, else
+    /// the next due one. After a cancel by the user the rest waits for the next tick.
+    func continueAfterScheduledSync() {
+        resumeAfterScheduledSync()
+        guard let clock = scheduledRunClock else { return }
+        startNextScheduledFetch(now: Date(timeIntervalSinceNow: clock), goesOn: true)
+    }
+
+    /// `goesOn`: not the first one of this tick. The attempt of each login counts, so none comes again before its
+    /// interval has passed, not even in a long run.
+    private func startNextScheduledFetch(now: Date, goesOn: Bool) {
+        scheduledRunClock = nil
+        guard let initialVault = vault, canStartScheduledBankSync else { return }
+        // The longest waiting one first: a run can end early (lock, cancel), and the
+        // list order would then leave the last ones out again and again (#1997).
         let waiting = connections.sorted { (lastScheduledTouch($0), $0.id) < (lastScheduledTouch($1), $1.id) }
         guard let due = waiting.first(where: { isScheduledSyncDue($0, now: now, beforePolicyCheck: true) }) else { return }
         withFreshBankingPolicy { [self] in
@@ -201,7 +218,9 @@ extension AppModel {
                   isScheduledSyncDue(current, now: now) else { return }
             quietSyncConnectionID = current.id
             AppDefaults.store.set(now.timeIntervalSince1970, forKey: AutoSync.attemptKey(current.id))
-            autoSyncStatus = AutoSyncStatus(lastRun: now, failureDetail: nil)
+            // a login that failed earlier in this run stays reported
+            autoSyncStatus = AutoSyncStatus(lastRun: now, failureDetail: goesOn ? autoSyncStatus.failureDetail : nil)
+            scheduledRunClock = now.timeIntervalSinceNow
             startSync(current, secret: "")
         }
     }
