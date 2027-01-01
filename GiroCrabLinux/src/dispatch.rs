@@ -1886,13 +1886,11 @@ fn session_step(method: &str, a: &Value) -> R {
                     Session::Transfer(t) if step.get("Finished").is_some() => {
                         Some(RUNTIME.block_on(t.cancel()))
                     }
-                    Session::Transfer(_) if step.get("OutcomeUnknown").is_some() => Some(
+                    Session::Transfer(_) => step["OutcomeUnknown"]["reason"].as_str().map(|r| {
                         girocrab_core::connectors::CancelOutcome::CancellationUnknown {
-                            reason: crate::i18n::tr(
-                                "Ob die Überweisung ausgeführt wurde, ist unklar.",
-                            ),
-                        },
-                    ),
+                            reason: r.to_string(),
+                        }
+                    }),
                     _ => None,
                 };
                 crate::sessions::ended(id, outcome);
@@ -3117,6 +3115,37 @@ mod tests {
         crate::sessions::ended(next, None);
         assert!(crate::sessions::get(next).is_err());
         crate::sessions::remove(id);
+
+        // a lock has cancelled it: a step that ends later does not replace what the lock found out,
+        // neither before nor after the lock's own cancellation is through
+        let unclear = || {
+            Some(
+                girocrab_core::connectors::CancelOutcome::CancellationUnknown {
+                    reason: "spät".into(),
+                },
+            )
+        };
+        let cancel =
+            |id: u64| call_ok("session_cancel", json!({ "session": id }))["outcome"].clone();
+        for wait in [false, true] {
+            let id = begin_demo_transfer();
+            let crate::sessions::Session::Transfer(t) = crate::sessions::get(id).unwrap() else {
+                panic!("a transfer");
+            };
+            crate::sessions::cancel_all();
+            for _ in 0..200 {
+                if !wait || std::sync::Arc::strong_count(&t) == 1 {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            crate::sessions::ended(id, unclear());
+            assert_eq!(cancel(id), json!("Cancelled"), "waited: {wait}");
+        }
+        // without a lock the step's own reason is what a late cancellation tells
+        let id = begin_demo_transfer();
+        crate::sessions::ended(id, unclear());
+        assert_eq!(cancel(id)["CancellationUnknown"]["reason"], json!("spät"));
     }
 
     /// TAN-Abgleich (#949): every step of a transfer says whether its challenge is the TAN of

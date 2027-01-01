@@ -15,9 +15,12 @@ function fn(source, name) {
         ? source.indexOf("\n", start) : source.indexOf("\n    }\n", start) + 6);
 }
 function property(name) {
-    const m = model.match(new RegExp(`readonly property bool ${name}: ((?:.+\\|\\|\\n\\s+|.+\\n\\s+(?=\\|\\|))*.+)`));
-    assert.ok(m, name);
-    return m[1];
+    const marker = `readonly property bool ${name}: `, at = model.indexOf(marker);
+    assert.ok(at >= 0, name);
+    const lines = model.slice(at + marker.length).split("\n");
+    let end = 1;   // an expression goes on where a line ends or the next one begins with ||
+    while (lines[end - 1].trim().endsWith("||") || lines[end].trim().startsWith("||")) end++;
+    return lines.slice(0, end).join("\n");
 }
 const EXECUTED = { CancellationFailed: { reason: "bereits ausgeführt" } };
 const UNKNOWN = { CancellationUnknown: { reason: "unklar" } };

@@ -86,7 +86,9 @@ pub fn ended(id: u64, outcome: Option<CancelOutcome>) {
         return;
     }
     if let Some(outcome) = outcome {
-        LEFT.lock().unwrap().insert(id, Left::Ended(outcome));
+        // what a lock left there is its own cancellation's to tell
+        let mut left = LEFT.lock().unwrap();
+        left.entry(id).or_insert(Left::Ended(outcome));
     }
     sessions.remove(&id);
 }
