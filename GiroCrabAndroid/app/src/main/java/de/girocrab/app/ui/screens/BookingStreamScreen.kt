@@ -151,6 +151,18 @@ private data class BookingFilterDraft(
     val scope: Scope,
 )
 
+/**
+ * Der Filterdialog verwaltet die Kategorie nicht selbst. Eine aus der Suche aufgelöste Kategorie
+ * darf deshalb nicht als explizite Auswahl in den Entwurf wandern, sonst bliebe sie nach dem
+ * Leeren oder Ändern der Suche stehen (CodeRabbit review #4529).
+ */
+internal fun dialogBaseFilter(filter: BookingFilter, searchAppliedCategoryId: String?): BookingFilter =
+    if (searchAppliedCategoryId != null && filter.categoryId == searchAppliedCategoryId) {
+        filter.copy(categoryId = null)
+    } else {
+        filter
+    }
+
 private val DE: Locale = Locale.GERMANY
 private val dayFmt: DateTimeFormatter = DateTimeFormatter.ofPattern("dd.MM.", DE)
 private val tabular = FontFamily.Default
@@ -605,7 +617,7 @@ fun BookingStreamScreen(
     if (showFilterDialog) {
         BookingFilterDialog(
             search = state.search,
-            filter = state.filter,
+            filter = dialogBaseFilter(state.filter, state.searchAppliedCategoryId),
             range = range,
             paymentMethod = paymentMethod,
             statusFilter = statusFilter,
