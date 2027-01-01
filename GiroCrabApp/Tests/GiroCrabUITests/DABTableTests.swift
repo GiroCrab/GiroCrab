@@ -235,6 +235,23 @@ final class DABTableTests: XCTestCase {
         XCTAssertEqual(depot.evaluateScript(DABTable.depotScript)?.toDictionary()?["error"] as? String, "D12")
         depot.evaluateScript("rows[1]=pos('TEST01','140,00','EUR')")
 
+        // A hidden value keeps its place: later values never move into its role.
+        func amounts(_ list: String) {
+            depot.evaluateScript("rows[1]=pos('TEST01','140,00','EUR');rows[1].cells[3]=cell({'.betrag':\(list)})")
+        }
+        func error() -> String? { depot.evaluateScript(DABTable.depotScript)?.toDictionary()?["error"] as? String }
+        amounts("['140,00',ghost('+35,00'),'+33,33%']")
+        XCTAssertEqual(snapshot()?[0][11], "—")
+        XCTAssertEqual(snapshot()?[0][12], "+33,33%")
+        // Hidden market value: the profit must not stand in for it, although the total would match.
+        amounts("[ghost('140,00'),'100,00','+33,33%']")
+        depot.evaluateScript("footer.querySelectorAll=()=>[node('200,00 EUR')]")
+        XCTAssertEqual(error(), "D10")
+        // Neither all roles nor all visible: nobody can tell which value is which.
+        amounts("[ghost('1,00'),ghost('140,00'),'140,00','+33,33%']")
+        XCTAssertEqual(error(), "D06")
+        depot.evaluateScript("rows[1]=pos('TEST01','140,00','EUR');footer.querySelectorAll=()=>[node('240,00 EUR')]")
+
         // The balances reconcile even with invalid quantities, so validate
         // the holding itself, for shares as well as EUR nominal bonds.
         for units in ["0 Stück","-10 Stück","0,000 Stück","-0,1 Stück"] {

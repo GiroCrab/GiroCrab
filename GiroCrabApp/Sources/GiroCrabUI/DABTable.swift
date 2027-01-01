@@ -36,7 +36,14 @@ enum DABTable {
           // A hidden row left by an AJAX update is not part of the visible depot.
           const rows = Array.from(tables[0].rows).filter(r => visible(r) && r.cells?.length !== 0);
           const text = node => (node?.textContent || "").replace(/[\u200B-\u200D\uFEFF]/g,"").replace(/−/g,"-").replace(/\s+/g," ").trim();
-          const values = (node, selector) => Array.from(node.querySelectorAll(selector)).filter(visible).map(text);
+          // Values are told apart by their position. A complete list keeps hidden places empty;
+          // otherwise hidden leftovers are dropped only if exactly the expected values remain.
+          const values = (node, selector, count) => {
+            const all = Array.from(node.querySelectorAll(selector)), shown = all.filter(visible);
+            if (shown.length === all.length) return all.map(text);
+            if (all.length === count) return all.map(el => visible(el) ? text(el) : "");
+            return shown.length === count ? shown.map(text) : null;
+          };
           const number = /^[-+]?(?:\d{1,12}|\d{1,3}(?:\.\d{3}){1,3})(?:,\d{1,8})?$/;
           function cents(s) {
             if (!number.test(s) || !/,\d{2}$/.test(s)) return null;
@@ -59,14 +66,19 @@ enum DABTable {
             const line = result.length + 1;
             if (row.cells.length < 4) return {error:"D06",line};
             const [stock,buy,quote,value] = row.cells;
-            const name = values(stock,".bestand_cols .link_pfeil")[0] || values(stock,".bestand_cols a")[0];
-            const [wkn,units] = values(stock,".bestand_cols .bez");
+            const titles = values(stock,".bestand_cols .link_pfeil",1), links = values(stock,".bestand_cols a",1);
+            const ids = values(stock,".bestand_cols .bez",2), dates = values(buy,".inakt",3), buys = values(buy,".betrag",2);
+            const currencies = values(quote,".inakt",1), strong = values(quote,".betrag strong",1);
+            const prices = strong?.length ? strong : values(quote,".betrag",1), sums = values(value,".betrag",3);
+            if ([ids,dates,buys,currencies,strong,prices,sums].includes(null)) return {error:"D06",line};
+            const name = titles?.[0] || links?.[0];
+            const [wkn,units] = ids;
             const holding = (units || "").match(/^(.+?) (Stück|EUR)$/);
-            const [costCurrency,date,kind] = values(buy,".inakt");
-            const [entry,cost] = values(buy,".betrag");
-            const [currency] = values(quote,".inakt");
-            const price = values(quote,".betrag strong")[0] || values(quote,".betrag")[0];
-            const [amount,profit,percent] = values(value,".betrag");
+            const [costCurrency,date,kind] = dates;
+            const [entry,cost] = buys;
+            const [currency] = currencies;
+            const price = prices[0];
+            const [amount,profit,percent] = sums;
             const amountCents = cents(amount || "");
             if (!name || name.length > 512 || !/^[A-Z0-9]{6}$/.test(wkn || "")) return {error:"D07",line};
             if (seen.has(wkn)) return {error:"D08",line};
