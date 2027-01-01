@@ -39,8 +39,9 @@ extension AppModel {
         let inRun = syncRunActive
         if inRun, syncRun?.entries.first(where: { $0.connectionID == connection.id })?.isOpen != true {
             if refusesFetch(connection) { return }
-            if origin == .user { dropStoppedFetch() }  // as in `startFetch`
             _ = waitsForBankDialog(connection, targets)
+            // as in `startFetch`, if the run takes it: not a login it has fetched
+            if origin == .user, syncRun?.isOpen(connection.id) == true { dropStoppedFetch() }
             return
         }
         // A login of a run waits here for the policy check: "Alle abbrechen", a lock or a
@@ -519,7 +520,11 @@ extension AppModel {
               promptedLogin == nil, syncQueue.isEmpty else { return }
         // iOS: the sync window cannot appear over the Einstellungen sheet (#1831)
         if showSettings {
-            afterSettingsDismiss = { [weak self] in self?.requestSyncBatch(logins) }
+            let current = vault
+            afterSettingsDismiss = { [weak self] in
+                guard let self, let current, self.vault === current else { return }  // as in `requestSync`
+                self.requestSyncBatch(logins)
+            }
             showSettings = false
             return
         }

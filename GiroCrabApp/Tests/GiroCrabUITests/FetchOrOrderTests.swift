@@ -777,12 +777,16 @@ final class FetchOrOrderTests: XCTestCase {
         closeForm()
     }
 
-    /// A login the user adds to the repeated run drops what else was stopped, like every fetch by hand.
-    func testAFetchByHandIntoTheRepeatedRunDropsTheRest() async throws {
+    /// A login the user adds to the repeated run drops what else was stopped, like every fetch by hand. One the run has
+    /// fetched already is not added, so its own stopped fetch still comes.
+    func testAFetchByHandIntoTheRepeatedRunDropsTheRest() async throws { try await checkFetchByHandIntoTheRun(taken: true) }
+    func testAFetchByHandTheRunDoesNotTakeDropsNothing() async throws { try await checkFetchByHandIntoTheRun(taken: false) }
+    private func checkFetchByHandIntoTheRun(taken: Bool) async throws {
         let c = model.syncAllConnections()
         XCTAssertGreaterThan(c.count, 2, "control")
-        var run = SyncRun(logins: [(c[0].id, c[0].displayName)], vaultRevision: model.vaultRevision)
+        var run = SyncRun(logins: c.prefix(2).map { ($0.id, $0.displayName) }, vaultRevision: model.vaultRevision)
         run.fail(c[0].id, message: "x")
+        run.finish(c[1].id, imported: 0, detail: nil)
         model.syncRun = run
         model.requestSync(c[1], targets: SyncTargets())
         try await waitUntil("the single one") { fetches.count == 1 && model.activeSession != nil }
@@ -791,16 +795,20 @@ final class FetchOrOrderTests: XCTestCase {
         closeForm()
         try await waitUntil("the run") { fetches.count == 2 && model.activeSession === fetches[1] }
         XCTAssertEqual(model.stoppedFetch?.starts.map(\.login), [c[1].id], "control")
-        model.requestSync(c[2], targets: SyncTargets())
-        XCTAssertTrue(model.syncRun?.isOpen(c[2].id) == true && model.stoppedFetch == nil)
+        let clicked = c[taken ? 2 : 1].id
+        model.requestSync(taken ? c[2] : c[1], targets: SyncTargets())
+        XCTAssertEqual(model.syncRun?.isOpen(clicked), taken)
+        XCTAssertEqual(model.stoppedFetch == nil, taken)
         fetches[1].answer.open(.success(.finished(summary: summary)))
-        try await waitUntil("the added one") { fetches.count == 3 && model.activeSession === fetches[2] }
-        XCTAssertEqual(fetches[2].login, c[2].id)
-        try await end(fetches[2], .finished)
+        if taken {
+            try await waitUntil("the added one") { fetches.count == 3 && model.activeSession === fetches[2] }
+            XCTAssertEqual(fetches[2].login, clicked)
+            try await end(fetches[2], .finished)
+        }
         try await waitUntil("the end of the run") { model.syncRun?.isFinished == true }
         model.closeSyncRun()
         model.toast = nil
-        try await noRepeat("by hand", fetches: 3)
+        if taken { try await noRepeat("by hand", fetches: 3) } else { try await checkRepeats([clicked], after: 2) }
     }
 
     /// "Alle abrufen" waits for the policy while another vault is opened: that one's logins were not asked for.
