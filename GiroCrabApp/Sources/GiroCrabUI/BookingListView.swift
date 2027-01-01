@@ -1763,8 +1763,8 @@ struct BookingRow: View {
         .background { rowBackground }
         #if os(macOS)
         .background {
-            // the selected row, also where it stays on one line: `SelectionScroller` stops aiming once it is in view
-            if density == .compact && (showsDetails || (inspectorReplacesDetails && model.singleSelectedBookingID == booking.id)) {
+            // the selected row, also closed or on one line: `SelectionScroller` does not aim while it is in view
+            if density == .compact && model.singleSelectedBookingID == booking.id {
                 ExpandedBookingMarker(id: booking.id)
                 GeometryReader { row in
                     let height = row.bounds(of: .scrollView)?.height ?? .infinity
@@ -2207,8 +2207,8 @@ private struct OversizedBookingKey: PreferenceKey {
     static func reduce(value: inout Booking.ID?, nextValue: () -> Booking.ID?) { value = value ?? nextValue() }
 }
 
-/// An empty view as large as the expanded row, for `StreamScrollView.showsExpanded`.
-private struct ExpandedBookingMarker: NSViewRepresentable {
+/// An empty view as large as the selected row, for `StreamScrollView.showsExpanded`.
+struct ExpandedBookingMarker: NSViewRepresentable {
     final class Marker: NSView { var id: Booking.ID? }
     let id: Booking.ID
 
@@ -2281,14 +2281,15 @@ private struct SelectionScroller: View {
         // A far jump (End, Home) aims with estimated heights of rows not yet laid out and can stop
         // short of its target. After a window resize the stack also keeps the old heights of the rows
         // above and takes an unbuilt target for visible (#3490). So aim again, explicitly, while the
-        // expanded row is not in view, unless the selection moved on or the user scrolls.
+        // expanded row is not in view, unless the list was sent elsewhere, the selection changed or the user scrolls.
+        let wanted = model.streamPosition
         #if os(macOS)
         let userScroll = UserScrollWatch(streamScrollView.view)
         #endif
         Task { @MainActor in
             for (attempt, delay) in [150, 100, 100, 100, 100].enumerated() {
                 try? await Task.sleep(for: .milliseconds(delay))
-                guard model.selectedBookingID == id else { return }
+                guard model.streamPosition == wanted, model.singleSelectedBookingID == id else { return }
                 let retryAnchor = SelectionScrollAnchor.retryAnchor(density: density, first: anchor, attempt: attempt)
                 #if os(macOS)
                 if userScroll.hasScrolled { return } // aiming on would pull the list back
@@ -2310,7 +2311,7 @@ private struct SelectionScroller: View {
 final class StreamScrollView {
     weak var view: NSScrollView?
 
-    /// Whether a tenth of the expanded row (of the viewport, if the row is taller) is in view; false for a row not
+    /// Whether a tenth of the selected row (of the viewport, if the row is taller) is in view; false for a row not
     /// built. Asked of AppKit: as a preference the answer sometimes got lost in the lazy stack, and the list swung.
     func showsExpanded(_ id: Booking.ID) -> Bool {
         guard let clip = view?.contentView else { return false }
