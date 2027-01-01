@@ -77,7 +77,9 @@ private fun money(cents: Long, currency: String = "EUR", masked: Boolean = false
 private fun pct(value: Double, masked: Boolean): String =
     if (masked) MASK else String.format(Locale.GERMANY, "%+.2f %%", value)
 
-private fun parseDecimal(s: String): Double? = s.trim().replace(".", "").replace(',', '.').toDoubleOrNull()
+/** An interest rate has no grouping: "4.125" and "4,125" are both 4.125 %. */
+internal fun parseRatePct(s: String): Double? =
+    s.trim().takeIf { t -> t.all { it in '0'..'9' || it == '.' || it == ',' } }?.replace(',', '.')?.toDoubleOrNull()
 
 /** Purchase-price input: German grouped comma values and dot-decimal values both work. */
 private fun parsePurchasePrice(s: String): Double? {
@@ -85,8 +87,6 @@ private fun parsePurchasePrice(s: String): Double? {
     if (t.isEmpty()) return null
     return if (',' in t) t.replace(".", "").replace(',', '.').toDoubleOrNull() else t.toDoubleOrNull()
 }
-
-private fun parsePortfolioCents(s: String): Long? = parseDecimal(s)?.let { Math.round(it * 100) }
 
 private fun qtyText(q: Double): String =
     NumberFormat.getNumberInstance(Locale.GERMANY).apply { maximumFractionDigits = 6 }.format(q)
@@ -744,6 +744,7 @@ private fun LoansTab(state: AppUiState, onUpsert: (ManualLoan, (Boolean, String?
             initial = editing,
             saving = saving,
             serverError = editorError,
+            onDraftChanged = { editorError = null },
             onDismiss = { if (!saving) { creating = false; editing = null; editorError = null } },
             onSave = { loan ->
                 saving = true
@@ -832,23 +833,27 @@ private fun LoanEditorDialog(
     initial: ManualLoan?,
     saving: Boolean = false,
     serverError: String? = null,
+    onDraftChanged: () -> Unit = {},
     onDismiss: () -> Unit,
     onSave: (ManualLoan) -> Unit,
     onDelete: (() -> Unit)?,
 ) {
     var confirmDelete by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf(initial?.name ?: "") }
-    var principal by remember { mutableStateOf(initial?.originalCents?.let { plainCents(it) } ?: "") }
-    var balance by remember { mutableStateOf(initial?.let { plainCents(it.anchorBalanceCents) } ?: "") }
+    var principal by remember { mutableStateOf(initial?.originalCents?.let { centsInput(it) } ?: "") }
+    var balance by remember { mutableStateOf(initial?.let { centsInput(it.anchorBalanceCents) } ?: "") }
     val initialRateText = remember(initial) {
         initial?.interestRatePpm?.let { String.format(Locale.GERMANY, "%.2f", it / 10_000.0) } ?: ""
     }
     var rate by remember { mutableStateOf(initialRateText) }
     var stand by remember { mutableStateOf((initial?.anchorDate ?: LocalDate.now()).toString()) }
 
-    val principalC = if (principal.isBlank()) null else parsePortfolioCents(principal)
-    val balanceC = parsePortfolioCents(balance)
-    val ratePct = if (rate.isBlank()) 0.0 else parseDecimal(rate)
+    // A rejection from the core belongs to the draft that was sent, not to the corrected one.
+    LaunchedEffect(name, principal, balance, rate, stand) { onDraftChanged() }
+
+    val principalC = if (principal.isBlank()) null else parseBalanceCents(principal)
+    val balanceC = parseBalanceCents(balance)
+    val ratePct = if (rate.isBlank()) 0.0 else parseRatePct(rate)
     val standD = parseDate(stand)
     val error = when {
         name.isBlank() -> "Bitte einen Namen angeben."
@@ -1119,7 +1124,7 @@ private fun AssetEditorDialog(
     var date by remember { mutableStateOf((initial?.acquiredDate ?: LocalDate.now()).toString()) }
     var note by remember { mutableStateOf(initial?.note ?: "") }
 
-    val valueC = parsePortfolioCents(value)
+    val valueC = parseBalanceCents(value)
     val dateD = parseDate(date)
     val error = when {
         name.isBlank() -> "Bitte einen Namen angeben."
