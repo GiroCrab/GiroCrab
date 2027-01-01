@@ -3178,10 +3178,8 @@ fn store_fetch_inner(
             }
         }
         if kind == ConnectorKind::ScalableCapital && data.postbox_auth_failed {
-            tx.execute(
-                "DELETE FROM settings WHERE key = ?1",
-                [scalable_web_session_key(connection_id)],
-            )?;
+            // only the session this fetch used: a newer one saved meanwhile stays
+            drop_rejected_scalable_session(&tx, connection_id, data.scalable_session)?;
         }
         // listed, even when single documents did not come (those are in the warnings)
         let postbox_listed =
@@ -3566,17 +3564,12 @@ fn c24_window_reset_key(connection_id: i64) -> String {
 
 /// Forgets the C24 statement window, also for a retrieval that is running.
 pub(crate) fn reset_c24_window(db: &rusqlite::Connection, connection_id: i64) -> CoreResult<()> {
-    reset_postbox_window(db, connection_id)?;
-    db.execute(
-        "INSERT INTO settings(key, value) VALUES (?1, '1')
-         ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1",
-        [c24_window_reset_key(connection_id)],
-    )?;
-    Ok(())
+    reset_postbox_window(db, connection_id)
 }
 
 /// Deletes the saved PostBox cutoff date so the next fetch reopens the document window
-/// (e.g. after reactivating an archived Scalable account, #4543).
+/// (e.g. after reactivating an archived Scalable account, #4543), also for a retrieval that
+/// is running: it no longer moves the window (`FetchResult::c24_window_generation`).
 pub(crate) fn reset_postbox_window(
     db: &rusqlite::Connection,
     connection_id: i64,
@@ -3584,6 +3577,11 @@ pub(crate) fn reset_postbox_window(
     db.execute(
         "DELETE FROM settings WHERE key = ?1",
         [postbox_last_key(connection_id)],
+    )?;
+    db.execute(
+        "INSERT INTO settings(key, value) VALUES (?1, '1')
+         ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1",
+        [c24_window_reset_key(connection_id)],
     )?;
     Ok(())
 }
@@ -3598,6 +3596,38 @@ fn scalable_cost_info_key(connection_id: i64) -> String {
 
 fn scalable_web_session_key(connection_id: i64) -> String {
     format!("scalable.postbox.session.{connection_id}")
+}
+
+/// Identifies the saved web session (without keeping its cookies), so a fetch can tell whether
+/// the session it rejected is still the saved one.
+pub(crate) fn scalable_session_fingerprint(
+    db: &rusqlite::Connection,
+    connection_id: i64,
+) -> CoreResult<Option<u64>> {
+    use std::hash::{Hash, Hasher};
+    use zeroize::Zeroize;
+    let Some(mut raw) = Vault::setting_inner(db, &scalable_web_session_key(connection_id))? else {
+        return Ok(None);
+    };
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    raw.hash(&mut hasher);
+    raw.zeroize();
+    Ok(Some(hasher.finish()))
+}
+
+/// Deletes the saved web session if it is still the one (`used`) that Scalable rejected.
+pub(super) fn drop_rejected_scalable_session(
+    db: &rusqlite::Connection,
+    connection_id: i64,
+    used: Option<u64>,
+) -> CoreResult<()> {
+    if scalable_session_fingerprint(db, connection_id)? == used {
+        db.execute(
+            "DELETE FROM settings WHERE key = ?1",
+            [scalable_web_session_key(connection_id)],
+        )?;
+    }
+    Ok(())
 }
 
 fn load_scalable_cookies(
@@ -3856,10 +3886,7 @@ impl Vault {
         if enabled {
             // Re-open the window so previously skipped cost disclosures can be fetched; already
             // stored PDFs are still skipped via `scalable_known_documents`.
-            db.execute(
-                "DELETE FROM settings WHERE key = ?1",
-                [postbox_last_key(connection_id)],
-            )?;
+            reset_postbox_window(&db, connection_id)?;
         }
         Ok(())
     }
@@ -4456,6 +4483,7 @@ impl Vault {
         // read before the window: a later reset keeps this retrieval from moving it
         let c24_window_generation =
             Vault::setting_inner(&*self.db()?, &c24_window_reset_key(connection_id))?;
+        let mut scalable_session = None;
         if !demo && is_comdirect_fints(&key_str) {
             if let Some(since) = self.postbox_since(connection_id, &ctx, postbox, true)? {
                 let known = self.comdirect_known_documents()?;
@@ -4509,6 +4537,7 @@ impl Vault {
         {
             let cookies = {
                 let db = self.db()?;
+                scalable_session = scalable_session_fingerprint(&db, connection_id)?;
                 load_scalable_cookies(&db, connection_id)?
             };
             if let Some(cookies) = cookies {
@@ -4535,6 +4564,7 @@ impl Vault {
         }
         let mut session = SyncSession::new(self.clone(), kind, connector, ctx, history);
         session.c24_window_generation = c24_window_generation;
+        session.scalable_session = scalable_session;
         Ok(Arc::new(session))
     }
 

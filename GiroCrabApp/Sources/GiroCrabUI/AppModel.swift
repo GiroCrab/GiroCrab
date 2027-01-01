@@ -1450,6 +1450,9 @@ public final class AppModel {
     /// Scalable Capital login whose web session was just handed over by `ScalableWebLoginSheet`:
     /// prevents auto-reopening the browser in a loop if Scalable immediately rejects it (#4543).
     var scalableWebSessionJustAppliedID: Int64?
+    /// Scalable logins whose handed-over web session asked for a forced Postbox fetch while "Alle abrufen" ran: a run
+    /// fetches every login whole, so the forced target is put back when that login is taken from the run's queue.
+    var forcedPostboxInRun: Set<Int64> = []
     /// Account whose login syncs only it ("<Konto> abrufen", #1124). Set by
     /// `requestSyncAccount`, kept through prompts and retries, cleared by a
     /// finished or cancelled sync and by `requestFullSync`.
@@ -2980,6 +2983,7 @@ public final class AppModel {
         afterSettingsDismiss = nil
         webLoginConnection = nil
         scalableWebSessionJustAppliedID = nil
+        forcedPostboxInRun = []
         syncingConnectionID = nil
         historyIncomplete = [:]
         quietSyncConnectionID = nil

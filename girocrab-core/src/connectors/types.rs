@@ -725,6 +725,9 @@ pub struct FetchResult {
     pub postbox_partial: bool,
     /// The PostBox web login was rejected as unauthenticated (expired/invalid session).
     pub postbox_auth_failed: bool,
+    /// Which saved Scalable web session this fetch used (`scalable_session_fingerprint`): a
+    /// rejection deletes only that one, not a newer session saved meanwhile.
+    pub scalable_session: Option<u64>,
     /// One or more optional product sub-requests failed during this fetch (e.g. Scalable overnight,
     /// fixed-term or wealth); tells a postbox wrapper not to advance its cutoff past accounts that
     /// were temporarily absent (#4543).
@@ -884,6 +887,11 @@ pub trait BankConnector: Send {
     /// stores it before it reports the error. `None`: nothing worth keeping.
     fn state_after_failed_fetch(&self) -> Option<SecretJson> {
         None
+    }
+    /// Whether the web session of the PostBox was rejected although `fetch` failed (the
+    /// bookings error is the one reported): the saved session is deleted nonetheless.
+    fn postbox_session_rejected(&self) -> bool {
+        false
     }
     /// User cancelled a transfer that is not finished. Connectors whose order
     /// can outlive the session (bunq draft) override this to withdraw it and

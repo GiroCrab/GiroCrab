@@ -1633,6 +1633,14 @@ fn take_wealth(
     go_on
 }
 
+/// The balance of a fixed-term account. An unreadable one leaves the account out and marks the
+/// products partial, so the Postfach keeps its window open for that account's documents.
+fn fixed_term_balance(acc: &Value, out: &mut FetchResult) -> Option<i64> {
+    let balance = json_number_to_cents(&acc["totalAmount"]).ok();
+    out.partial_products |= balance.is_none();
+    balance
+}
+
 /// The balance of one Tagesgeld account from its `OvernightSummary`. A failed summary or an
 /// unreadable balance leaves the account out of this fetch and marks the products partial, so the
 /// Postfach keeps its window open instead of skipping the account's documents (#4543).
@@ -2784,7 +2792,7 @@ impl ScalableConnector {
             {
                 continue;
             }
-            let Ok(balance) = json_number_to_cents(&acc["totalAmount"]) else {
+            let Some(balance) = fixed_term_balance(&acc, out) else {
                 continue;
             };
             let name = str_of(&acc["personalizations"]["name"]);
@@ -3432,6 +3440,21 @@ mod tests {
         ] {
             let mut out = FetchResult::default();
             assert_eq!(overnight_balance(summary, &mut out), None);
+            assert!(out.partial_products);
+        }
+    }
+
+    #[test]
+    fn an_unreadable_fixed_term_balance_marks_the_products_partial() {
+        let mut out = FetchResult::default();
+        assert_eq!(
+            fixed_term_balance(&json!({"totalAmount": 1000.5}), &mut out),
+            Some(100_050)
+        );
+        assert!(!out.partial_products);
+        for acc in [json!({}), json!({"totalAmount": "n/a"})] {
+            let mut out = FetchResult::default();
+            assert_eq!(fixed_term_balance(&acc, &mut out), None);
             assert!(out.partial_products);
         }
     }

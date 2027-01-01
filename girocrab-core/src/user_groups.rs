@@ -573,6 +573,18 @@ pub(crate) fn pass_archive_on(conn: &Connection, from: i64, to: i64) -> CoreResu
     let mut merged = mine.clone();
     merged.merge_by(&theirs, ArchiveState::rank);
     if merged != mine {
+        // read before the update: the lookups ask for an account archived right now
+        let restored = merged.value.archived_unix.is_none() && mine.value.archived_unix.is_some();
+        let c24 = if restored {
+            archived_c24_connection(conn, to)?
+        } else {
+            None
+        };
+        let scalable = if restored {
+            archived_scalable_connection(conn, to)?
+        } else {
+            None
+        };
         conn.execute(
             "UPDATE accounts SET archived_unix = ?2, archived_ms = ?3, archive_unknown = ?4
               WHERE id = ?1",
@@ -583,6 +595,13 @@ pub(crate) fn pass_archive_on(conn: &Connection, from: i64, to: i64) -> CoreResu
                 merged.value.unknown
             ],
         )?;
+        // a bank account restored by its folded twin fetches its older documents again
+        if let Some(connection) = c24 {
+            crate::connectors::reset_c24_window(conn, connection)?;
+        }
+        if let Some(connection) = scalable {
+            crate::connectors::reset_postbox_window(conn, connection)?;
+        }
     }
     Ok(())
 }

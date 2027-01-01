@@ -1010,12 +1010,14 @@ fn scalable_postbox_switches_and_cost_info_reopens_window() {
     v.set_scalable_web_session(c, "session=revoked".into())
         .unwrap();
     assert!(v.has_scalable_web_session(c).unwrap());
+    let used = scalable_session_fingerprint(&v.db().unwrap(), c).unwrap();
     store_fetch(
         &v,
         ConnectorKind::ScalableCapital,
         c,
         FetchResult {
             postbox_auth_failed: true,
+            scalable_session: used,
             ..Default::default()
         },
     )
@@ -1087,6 +1089,141 @@ fn scalable_postbox_now_without_cookies_asks_for_browser_and_unarchive_reopens_w
         .unwrap();
     v.set_account_archived(account_id, false).unwrap();
     assert_eq!(v.get_setting(postbox_last_key(c)).unwrap(), None);
+}
+
+fn scalable_account(external_ref: &str) -> FetchResult {
+    FetchResult {
+        accounts: vec![RemoteAccount {
+            external_ref: external_ref.into(),
+            name: "Tagesgeld".into(),
+            owner: String::new(),
+            iban: String::new(),
+            account_number: String::new(),
+            currency: "EUR".into(),
+            kind: AccountKind::Savings,
+            balance_cents: 0,
+            balance_date: "2026-12-20".into(),
+        }],
+        ..Default::default()
+    }
+}
+
+/// What a Scalable retrieval that began with the window at `generation` reports.
+fn finished_scalable_retrieval(v: &Vault, c: i64, generation: Option<&str>) {
+    let data = FetchResult {
+        postbox_fetched: true,
+        documents_only: true,
+        c24_window_generation: generation.map(Into::into),
+        ..Default::default()
+    };
+    store_fetch(v, ConnectorKind::ScalableCapital, c, data).unwrap();
+}
+
+#[test]
+fn cost_info_switched_on_during_a_retrieval_keeps_the_window_open() {
+    let (_dir, v) = vault("scalable-cost-info-running");
+    let c = connection(&v, crate::connectors::scalable_postbox::SCALABLE_KEY);
+    // the retrieval began before the switch
+    v.set_scalable_cost_info(c, true).unwrap();
+    finished_scalable_retrieval(&v, c, None);
+    assert_eq!(v.get_setting(postbox_last_key(c)).unwrap(), None);
+    // one that began after it moves the window
+    finished_scalable_retrieval(&v, c, Some("1"));
+    assert!(v.get_setting(postbox_last_key(c)).unwrap().is_some());
+}
+
+#[test]
+fn a_scalable_account_restored_during_a_retrieval_keeps_the_window_open() {
+    let (_dir, v) = vault("scalable-restore-running");
+    let c = connection(&v, crate::connectors::scalable_postbox::SCALABLE_KEY);
+    store_fetch(
+        &v,
+        ConnectorKind::ScalableCapital,
+        c,
+        scalable_account("sc:overnight:ov1"),
+    )
+    .unwrap();
+    let account_id = v.list_accounts().unwrap()[0].id;
+    v.set_account_archived(account_id, true).unwrap();
+    v.set_account_archived(account_id, false).unwrap();
+    finished_scalable_retrieval(&v, c, None);
+    assert_eq!(v.get_setting(postbox_last_key(c)).unwrap(), None);
+}
+
+#[test]
+fn a_scalable_account_restored_by_its_folded_twin_fetches_older_documents() {
+    let (_dir, v) = vault("scalable-restore-twin");
+    let c = connection(&v, crate::connectors::scalable_postbox::SCALABLE_KEY);
+    store_fetch(
+        &v,
+        ConnectorKind::ScalableCapital,
+        c,
+        scalable_account("sc:overnight:ov1"),
+    )
+    .unwrap();
+    let other = connection(&v, "enablebanking:DE:X");
+    store_fetch(
+        &v,
+        ConnectorKind::EnableBanking,
+        other,
+        scalable_account("twin"),
+    )
+    .unwrap();
+    let id_of = |connection_id: i64| -> i64 {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT id FROM accounts WHERE connection_id = ?1",
+                [connection_id],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    let (bank, twin) = (id_of(c), id_of(other));
+    v.set_account_archived(bank, true).unwrap();
+    v.set_setting(postbox_last_key(c), "2026-12-20".into())
+        .unwrap();
+    // the twin is restored later than the bank account was archived
+    let db = v.db().unwrap();
+    db.execute(
+        "UPDATE accounts SET archived_unix = NULL,
+                archived_ms = (SELECT archived_ms FROM accounts WHERE id = ?2) + 1000
+          WHERE id = ?1",
+        [twin, bank],
+    )
+    .unwrap();
+    crate::user_groups::pass_archive_on(&db, twin, bank).unwrap();
+    drop(db);
+    assert_eq!(v.get_setting(postbox_last_key(c)).unwrap(), None);
+    // and a retrieval that began before does not bring the cutoff back
+    finished_scalable_retrieval(&v, c, None);
+    assert_eq!(v.get_setting(postbox_last_key(c)).unwrap(), None);
+}
+
+#[test]
+fn a_rejected_scalable_session_does_not_delete_a_newer_one() {
+    let (_dir, v) = vault("scalable-session-replaced");
+    let c = connection(&v, crate::connectors::scalable_postbox::SCALABLE_KEY);
+    v.set_scalable_web_session(c, "session=old".into()).unwrap();
+    let used = scalable_session_fingerprint(&v.db().unwrap(), c).unwrap();
+    assert!(used.is_some());
+    // the browser login saves a new session while the fetch with the old one runs
+    v.set_scalable_web_session(c, "session=new".into()).unwrap();
+    let rejected = FetchResult {
+        postbox_auth_failed: true,
+        scalable_session: used,
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::ScalableCapital, c, rejected.clone()).unwrap();
+    assert!(v.has_scalable_web_session(c).unwrap());
+    // the session the fetch used is deleted
+    let used = scalable_session_fingerprint(&v.db().unwrap(), c).unwrap();
+    let rejected = FetchResult {
+        scalable_session: used,
+        ..rejected
+    };
+    store_fetch(&v, ConnectorKind::ScalableCapital, c, rejected).unwrap();
+    assert!(!v.has_scalable_web_session(c).unwrap());
 }
 
 #[test]

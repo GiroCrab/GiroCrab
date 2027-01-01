@@ -40,6 +40,40 @@ final class SyncBatchTests: XCTestCase {
         }
     }
 
+    /// A failed handoff of a login that is not the running one must not fail the running sync (#4543 review).
+    func testFailedWebSessionHandoffLeavesTheRunningSyncAlone() async throws {
+        let logins = batch
+        try XCTSkipIf(logins.count < 3, "demo vault needs at least three logins")
+        model.requestSyncAll()
+        try await waitForChallenge(of: logins[0])
+
+        // not a Scalable login: storing the session throws
+        model.applyScalableWebSession(logins[2], cookies: "a=b")
+
+        XCTAssertEqual(model.syncingConnectionID, logins[0].id)
+        XCTAssertEqual(model.activeChallenge?.connection.id, logins[0].id)
+        XCTAssertEqual(model.syncRun?.status(of: logins[0].id), .running)
+        XCTAssertFalse(model.forcedPostboxInRun.contains(logins[2].id))
+    }
+
+    /// The "just handed over" marker survives a reset while its handoff fetch still waits in the queue.
+    func testJustAppliedMarkerStaysWhileItsFetchIsQueued() async throws {
+        let logins = batch
+        try XCTSkipIf(logins.count < 2, "demo vault needs at least two logins")
+        model.requestSyncAll()
+        try await waitForChallenge(of: logins[0])
+        let queued = model.syncQueue.first { $0.id != logins[0].id }
+        let waiting = try XCTUnwrap(queued)
+
+        model.scalableWebSessionJustAppliedID = waiting.id
+        model.clearScalableJustApplied()
+        XCTAssertEqual(model.scalableWebSessionJustAppliedID, waiting.id)
+
+        model.scalableWebSessionJustAppliedID = logins[0].id  // running, not queued
+        model.clearScalableJustApplied()
+        XCTAssertNil(model.scalableWebSessionJustAppliedID)
+    }
+
     func testSkippingGoesOnWithTheNextLoginAndKeepsTheSkippedOnesInTheWindow() async throws {
         let logins = batch
         try XCTSkipIf(logins.count < 3, "demo vault needs at least three logins")

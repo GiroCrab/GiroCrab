@@ -89,7 +89,7 @@ extension AppModel {
             }
             if syncingConnectionID == nil {  // a running sync still needs its own for its result
                 // a run fetches every login whole; startSync drops one that is not of exactly this login
-                syncTargets = syncRunActive ? SyncTargets() : targets
+                syncTargets = syncRunActive ? runTargets(targets, for: connection) : targets
             }
             requestSyncChecked(connection, advanziaAccountID: targets.advanziaAccountID)
         }
@@ -907,13 +907,21 @@ extension AppModel {
         }
         // run over: the window stays with its summary until "Fertig"
         if let run = syncRun, run.isFinished {
+            forcedPostboxInRun = []
             AccessibilityNotification.Announcement(Self.syncRunSummary(run)).post()
         }
+    }
+
+    /// In a run every login is fetched whole; only the Postbox a fresh Scalable web session asked for stays forced.
+    private func runTargets(_ targets: SyncTargets, for connection: BankConnection) -> SyncTargets {
+        guard targets.postboxConnectionID == connection.id, forcedPostboxInRun.remove(connection.id) != nil else { return SyncTargets() }
+        return SyncTargets(postboxConnectionID: connection.id)
     }
 
     /// Takes the next login that waits out of the queue, with what it was asked for; in a run every login whole.
     private func takeNextInQueue() -> (BankConnection, SyncTargets) {
         let next = syncQueue.removeFirst()
+        if syncRunActive, forcedPostboxInRun.contains(next.id) { return (next, SyncTargets(postboxConnectionID: next.id)) }
         guard !syncRunActive, queuedSyncTargets[next.id]?.isEmpty == false else { return (next, SyncTargets()) }
         return (next, queuedSyncTargets[next.id]!.removeFirst())
     }
@@ -999,6 +1007,13 @@ extension AppModel {
     /// the login's bookings: statements, Postbox, one account.
     func clearSyncTargets() {
         syncTargets = SyncTargets()
+        clearScalableJustApplied()
+    }
+
+    /// Forgets the "session just handed over" marker, unless that login's handoff fetch still waits in the queue:
+    /// a fetch that failed or was cancelled before it must not make the handoff reopen the browser (#4543).
+    func clearScalableJustApplied() {
+        guard let id = scalableWebSessionJustAppliedID, !syncQueue.contains(where: { $0.id == id }) else { return }
         scalableWebSessionJustAppliedID = nil
     }
 
@@ -1711,7 +1726,7 @@ extension AppModel {
         let asked = syncTargets  // what a retry keeps to
         statementsAccountID = nil
         postboxConnectionID = nil
-        scalableWebSessionJustAppliedID = nil
+        clearScalableJustApplied()
         // syncAccountID stays: the prompts below keep to the account
         syncingConnectionIDBeforeError = syncingConnectionID
         endFetchPrompt()

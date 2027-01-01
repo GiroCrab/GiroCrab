@@ -136,6 +136,9 @@ extension AppModel {
 
     func applyScalableWebSession(_ connection: BankConnection, cookies: String) {
         guard let vault else { return }
+        // Decided before the window closes (closing goes on with the batch): does this handoff own the running sync?
+        let ownsRun = syncRunActive && (portalBatchConnectionID == connection.id || syncingConnectionID == connection.id)
+        if syncRunActive { forcedPostboxInRun.insert(connection.id) }  // a run fetches whole; keep the forced Postbox
         webLoginConnection = nil
         do {
             try vault.setScalableWebSession(connectionId: connection.id, cookies: cookies)
@@ -147,11 +150,17 @@ extension AppModel {
             requestSync(connection, by: .user, targets: SyncTargets(postboxConnectionID: connection.id))
         } catch {
             scalableWebSessionJustAppliedID = nil
-            if syncRunActive {
+            forcedPostboxInRun.remove(connection.id)
+            if ownsRun {
                 finishSync(error: error)
                 return
             }
-            showSingleSyncError(String(localized: "Anmeldung konnte nicht übernommen werden"), describe(error))
+            let title = String(localized: "Anmeldung konnte nicht übernommen werden")
+            if syncRunActive || syncingConnectionID != nil {
+                showError(title, describe(error))  // another fetch runs: report only, leave it and its session alone
+            } else {
+                showSingleSyncError(title, describe(error))
+            }
         }
     }
 

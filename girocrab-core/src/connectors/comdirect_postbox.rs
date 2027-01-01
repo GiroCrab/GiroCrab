@@ -146,6 +146,8 @@ pub(crate) struct FintsWithPostbox {
     fallback_accounts: Vec<RemoteAccount>,
     /// The bookings failed: the approval must not say they are fetched.
     bookings_failed: bool,
+    /// The PostBox web session was rejected, also in a fetch that then failed.
+    session_rejected: bool,
 }
 
 /// What the PostBox part brought.
@@ -195,6 +197,7 @@ impl FintsWithPostbox {
             fints_ended: false,
             fallback_accounts: Vec::new(),
             bookings_failed: false,
+            session_rejected: false,
         }
     }
 
@@ -527,6 +530,7 @@ impl BankConnector for FintsWithPostbox {
         out.postbox_partial = got.partial;
         out.postbox_failed = got.failed;
         out.postbox_auth_failed = got.auth_failed;
+        self.session_rejected = got.auth_failed;
         let label = self.rest.label();
         out.warnings.extend(
             got.warnings
@@ -555,6 +559,10 @@ impl BankConnector for FintsWithPostbox {
 
     fn state_after_failed_fetch(&self) -> Option<SecretJson> {
         self.fints.state_after_failed_fetch()
+    }
+
+    fn postbox_session_rejected(&self) -> bool {
+        self.session_rejected
     }
 }
 
@@ -871,6 +879,7 @@ mod tests {
 
     use crate::connectors::{FetchPrompt, PromptAnswer, SyncSession, SyncStep};
     use crate::error::CoreError;
+    use crate::models::ConnectorKind;
     use crate::secret::SecretString;
     use std::sync::{Arc, Mutex};
 
@@ -1244,6 +1253,80 @@ mod tests {
             )
             .unwrap();
         assert_eq!(assigned, 1);
+    }
+
+    /// A Scalable login with a saved web session, whose bookings are refused while the web
+    /// login rejects that session. The session fetched with is the one `used` names.
+    async fn rejected_session_after_refused_bookings(
+        replace_meanwhile: bool,
+    ) -> (Vault2, i64, CoreError) {
+        let dir = crate::test_support::thread_temp_path("gc-scalable-rejected");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("v.db").to_string_lossy().into();
+        let vault = crate::vault::Vault::open(path, vec![7u8; 32]).unwrap();
+        let connection_id = {
+            let db = vault.db().unwrap();
+            db.execute(
+                "INSERT INTO bank_connections(connector, display_name, login_name)
+                 VALUES (?1, 'Scalable', 'x')",
+                [crate::connectors::scalable_postbox::SCALABLE_KEY],
+            )
+            .unwrap();
+            db.last_insert_rowid()
+        };
+        vault
+            .set_scalable_web_session(connection_id, "session=old".into())
+            .unwrap();
+        let used =
+            crate::connectors::scalable_session_fingerprint(&vault.db().unwrap(), connection_id)
+                .unwrap();
+        let (mut w, _) = wrapped_with(true, None, |_| {});
+        w.fints = Box::new(Refusing(rate_limit));
+        let w = w.with_fallback_accounts(accounts());
+        let ctx = ConnectContext {
+            connection_id,
+            ..ctx(&[])
+        };
+        let mut session = SyncSession::new(
+            vault.clone(),
+            ConnectorKind::ScalableCapital,
+            Box::new(w),
+            ctx,
+            None,
+        );
+        session.scalable_session = used;
+        if replace_meanwhile {
+            vault
+                .set_scalable_web_session(connection_id, "session=new".into())
+                .unwrap();
+        }
+        let mut step = session.start().await;
+        for _ in 0..10 {
+            match step {
+                Ok(SyncStep::Finished { .. }) => panic!("the bookings were refused"),
+                Ok(SyncStep::NeedsChallenge { .. }) => step = session.skip().await,
+                Ok(_) => step = session.poll().await,
+                Err(e) => return (vault, connection_id, e),
+            }
+        }
+        panic!("the sync did not end");
+    }
+
+    type Vault2 = Arc<crate::vault::Vault>;
+
+    #[tokio::test]
+    async fn a_session_rejected_while_the_bookings_fail_is_deleted() {
+        let (vault, connection_id, error) = rejected_session_after_refused_bookings(false).await;
+        // the bookings error is the one reported
+        assert!(matches!(error, CoreError::Bank { .. }), "{error:?}");
+        assert!(!vault.has_scalable_web_session(connection_id).unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_newer_session_survives_the_rejection_of_the_old_one() {
+        let (vault, connection_id, error) = rejected_session_after_refused_bookings(true).await;
+        assert!(matches!(error, CoreError::Bank { .. }), "{error:?}");
+        assert!(vault.has_scalable_web_session(connection_id).unwrap());
     }
 
     #[tokio::test]

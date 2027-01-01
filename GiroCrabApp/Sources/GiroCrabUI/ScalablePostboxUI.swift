@@ -19,6 +19,10 @@ struct ScalableWebLoginSheet: View {
     @State private var webHolder = ScalableWebHolder()
     @State private var currentURL: URL?
     @State private var foundCookies: String?
+    /// Restarts the cookie polling after a confirmation found the session gone.
+    @State private var pollRound = 0
+    /// Vault the sheet was opened in: a login handed to another vault would name another connection there.
+    @State private var openedRevision: Int?
     @State private var info = String(localized: "Melden Sie sich wie gewohnt bei Scalable Capital an und bestätigen Sie die Freigabe in der Scalable-App. Danach schließt sich das Fenster automatisch.")
 
     @MainActor private static var lastAutoApply: [Int64: Date] = [:]
@@ -68,7 +72,7 @@ struct ScalableWebLoginSheet: View {
             Divider()
             SyncPromptButtons(cancel: { model.cancelWebLogin() }) {
                 Button {
-                    if let c = foundCookies { handOver(cookies: c) }
+                    confirm()
                 } label: {
                     Text("Sitzung übernehmen").frame(maxWidth: .infinity)
                 }
@@ -78,7 +82,8 @@ struct ScalableWebLoginSheet: View {
             }
             .padding(12)
         }
-        .task {
+        .onAppear { if openedRevision == nil { openedRevision = model.vaultRevision } }
+        .task(id: pollRound) {
             while !Task.isCancelled {
                 if Self.isCockpitURL(currentURL), await Self.scalableCookies(in: webHolder.store) != nil {
                     guard !Task.isCancelled else { return }
@@ -111,7 +116,28 @@ struct ScalableWebLoginSheet: View {
         }
     }
 
+    /// Hands over the browser's current session, not the header cached when the sheet found it: the portal may
+    /// have replaced or dropped its cookies since. Without a usable session the login stays open.
+    private func confirm() {
+        Task { @MainActor in
+            if let fresh = await Self.scalableCookies(in: webHolder.store) {
+                handOver(cookies: fresh)
+            } else {
+                foundCookies = nil
+                info = String(localized: "Die Sitzung ist nicht mehr gültig. Bitte melden Sie sich erneut bei Scalable Capital an.")
+                pollRound += 1
+            }
+        }
+    }
+
     private func handOver(cookies: String) {
+        if let openedRevision, openedRevision != model.vaultRevision {
+            model.cancelWebLogin()
+            dismiss()
+            model.showError(String(localized: "Anmeldung nicht übernommen"),
+                            String(localized: "Der Tresor wurde gewechselt, während das Anmeldefenster offen war."))
+            return
+        }
         model.applyScalableWebSession(connection, cookies: cookies)
         dismiss()
     }

@@ -718,10 +718,9 @@ fn download_id_from_path(path: &str, fallback_id: &str) -> Option<String> {
 
 fn iso_date_prefix(s: &str) -> String {
     let s = s.trim();
-    if s.len() >= 10 && crate::dates::parse_iso(&s[..10]).is_some() {
-        s[..10].to_string()
-    } else {
-        String::new()
+    match s.get(..10) {
+        Some(day) if crate::dates::parse_iso(day).is_some() => day.to_string(),
+        _ => String::new(),
     }
 }
 
@@ -751,7 +750,7 @@ fn default_file_name(title: &str, date: &str) -> String {
 /// Annual `Ex-post Kosteninformation` / `Jährliche Kosteninformation` documents live in
 /// `documentMailbox` and are never filtered by this check.
 fn is_ex_ante_cost_info(label: &str) -> bool {
-    let lower = label.trim().to_ascii_lowercase();
+    let lower = label.trim().to_lowercase();
     lower == "kosteninformation"
         || lower == "cost information"
         || lower.starts_with("ex-ante")
@@ -1091,6 +1090,7 @@ mod tests {
             "Verlustschwellenreport",
             "Ex-post Kosteninformation (Scalable Capital Bank)",
             "Jährliche Kosteninformation 2026",
+            "JÄHRLICHE KOSTENINFORMATION 2026",
             "Vorabpauschale 2026",
             "Steuerausgleichsrechnung",
         ] {
@@ -1264,5 +1264,7 @@ mod tests {
         assert_eq!(iso_date_prefix("2026-02-29"), "");
         assert_eq!(iso_date_prefix("2026-02-30"), "");
         assert_eq!(iso_date_prefix("2026-13-01"), "");
+        // byte 10 inside a multi-byte character: no panic
+        assert_eq!(iso_date_prefix("123456789ä"), "");
     }
 }

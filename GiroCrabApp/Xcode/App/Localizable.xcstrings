@@ -7089,6 +7089,16 @@
         }
       }
     },
+    "Anmeldung nicht übernommen" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sign-in not taken over"
+          }
+        }
+      }
+    },
     "Anpassen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14739,6 +14749,16 @@
         }
       }
     },
+    "Der Tresor wurde gewechselt, während das Anmeldefenster offen war." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The vault was switched while the sign-in window was open."
+          }
+        }
+      }
+    },
     "Der Tresor wurde während des Abrufs gewechselt – es wurde nichts übernommen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -16113,6 +16133,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The backup contains all accounts, transactions, categories, rules and settings of the vault, encrypted with a password of your choice. It can be restored on any device, even without this keychain – but not without the password."
+          }
+        }
+      }
+    },
+    "Die Sitzung ist nicht mehr gültig. Bitte melden Sie sich erneut bei Scalable Capital an." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The session is no longer valid. Please sign in to Scalable Capital again."
           }
         }
       }

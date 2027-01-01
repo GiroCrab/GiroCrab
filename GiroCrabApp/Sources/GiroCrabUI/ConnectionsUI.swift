@@ -757,6 +757,7 @@ struct ConnectionEditSheet: View {
                             if hasScalableWebSession {
                                 Button {
                                     guard save() else { return }
+                                    guard saveFullHistoryIfChanged(force: true) else { return }
                                     let id = connection.id
                                     let draft = selection
                                     Task { @MainActor in
@@ -771,6 +772,7 @@ struct ConnectionEditSheet: View {
                                     .disabled(model.syncingConnectionID != nil || documentsBlocked || selection.saving)
                                 Button {
                                     guard save() else { return }
+                                    guard saveFullHistoryIfChanged(force: true) else { return }
                                     let id = connection.id
                                     let draft = selection
                                     Task { @MainActor in
@@ -790,6 +792,7 @@ struct ConnectionEditSheet: View {
                             } else {
                                 Button {
                                     guard save() else { return }
+                                    guard saveFullHistoryIfChanged(force: true) else { return }
                                     let id = connection.id
                                     let draft = selection
                                     Task { @MainActor in
