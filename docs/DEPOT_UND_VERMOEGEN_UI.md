@@ -157,8 +157,9 @@ Regeln:
 
 - **Als CSV exportieren** (`DepotCSV`): Positionen und Aktivitäten, genau was die Tabelle zeigt (Suche, Zeitraum, Art
   und Klickfilter der Zusammensetzung). Bei Positionen stehen Mengen- und Kurseinheit mit in der Datei (Anleihen: Nominal und Kurs in %, Positionen in
-  Fremdwährung: Kurs in deren Währung). Die Sparpläne haben keinen Export. Der Knopf der Positionen steht über der
-  Tabelle, der der Aktivitäten in deren Filterzeile.
+  Fremdwährung: Kurs in deren Währung). Die Sparpläne haben keinen Export. Der Knopf der Positionen steht als
+  Symbol am Ende des Tabellenkopfs, in Depot und `Vermögen › Wertpapiere` gleich, dazu als Eintrag im Kontextmenü der
+  Zeilen; der der Aktivitäten steht in deren Filterzeile.
 - **Jahr** (nur Aktivitäten): Menü mit den Jahren, in denen es Aktivitäten im gewählten Zeitraum gibt, zusätzlich zu
   Art und Suche; es setzt sich beim Wechsel des Depots und des Zeitraums zurück. Die Zeile unter dem Filter nennt
   „Jahr: 2026“ neben dem Zeitraum.

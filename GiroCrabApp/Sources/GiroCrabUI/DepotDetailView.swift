@@ -231,16 +231,6 @@ struct DepotDetailView: View {
         showCSVExporter = true
     }
 
-    private func exportButton(_ data: DepotData) -> some View {
-        HStack {
-            Spacer()
-            Button { exportCSV(data) } label: { Label("Als CSV exportieren …", systemImage: "square.and.arrow.up") }
-                .buttonStyle(.borderless)
-                .disabled(!model.exportAllowed)
-                .help("Exportiert, was die Tabelle gerade zeigt (Suche, Zeitraum und Filter)")
-        }
-    }
-
     /// iPhone: the tab switch sits in the page (macOS: in the toolbar).
     @ViewBuilder
     private var tabPicker: some View {
@@ -275,8 +265,6 @@ extension DepotDetailView {
         } else if let data {
             VStack(alignment: .leading, spacing: 8) {
                 historyBanner
-                // activities: the button sits in their filter row; positions have none
-                if model.depotTab == .positions, !data.assets.isEmpty { exportButton(data) }
                 switch model.depotTab {
                 case .positions: positionsTab(data, wide: wide)
                 case .activities: activitiesTab(data, wide: wide)
@@ -519,6 +507,7 @@ extension DepotDetailView {
                         activityYear = nil
                         model.depotTab = .activities
                     })
+                    .csvExport { exportCSV(data) }
                 if crypto {
                     // the positions are kept by hand: their purchase price is part of the position
                     table.ownPositions(edit: { model.cryptoStore.editor = .edit(accountId: account.id, $0) },
