@@ -66,10 +66,6 @@ internal open class FakeDebitVault(
             lastRun = it
         }
 
-    override fun markCollected(mandateIds: List<Long>, dueDate: String) {
-        marked += mandateIds to dueDate
-    }
-
     override fun creditorId(accountId: Long): String = "DE98ZZZ09999999999"
 
     override fun snapshot(): VaultSnapshot {
@@ -108,7 +104,6 @@ internal open class FakeDebitVault(
     override val accountCount: Int get() = 1
     override val accountNames: List<String> get() = listOf("Girokonto")
     override fun writeBackup(destPath: String, password: String): Unit = unused("writeBackup")
-    override fun restoreBackup(backupPath: String, password: String): Unit = unused("restoreBackup")
     override fun createOfflineAccount(name: String, kind: String, currency: String, openingCents: Long): Long =
         unused("createOfflineAccount")
     override fun checkpoint() = Unit
