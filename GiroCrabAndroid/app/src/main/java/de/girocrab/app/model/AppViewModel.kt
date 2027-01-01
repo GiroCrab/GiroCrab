@@ -60,6 +60,7 @@ import java.time.LocalDate
 import java.time.YearMonth
 import java.time.temporal.ChronoUnit
 import kotlin.math.abs
+import kotlin.math.roundToLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withTimeoutOrNull
@@ -167,6 +168,8 @@ data class AppUiState(
     val loading: Boolean = false,
     /** A write through the core plus the reload behind it is running (#1430). */
     val saving: Boolean = false,
+    /** A user-initiated metal/asset price refresh is running. */
+    val assetPriceRefreshing: Boolean = false,
     val privacyMode: Boolean = false,
     /**
      * #1428 (2.5): the app left the foreground. The vault stays open and the data stays loaded —
@@ -394,6 +397,36 @@ data class AppUiState(
     val cryptoLoading: Boolean = false,
     val cryptoRefreshing: Boolean = false,
     val cryptoError: String? = null,
+    /** #3927: total wealth history across all counted accounts/items. */
+    val wealthHistory: List<WealthHistoryPointRow> = emptyList(),
+    val wealthHistoryOther: List<CurrencyWealthHistoryRow> = emptyList(),
+    val wealthHistoryLoading: Boolean = false,
+    val wealthHistoryError: String? = null,
+    /** Open tangible-asset history dialog (4.7). */
+    val assetHistoryItemId: String? = null,
+    val assetHistoryName: String = "",
+    val assetHistoryPoints: List<AssetHistoryPoint> = emptyList(),
+    val assetHistoryLoading: Boolean = false,
+    val assetHistoryError: String? = null,
+    /** 4.7: per-depot detail lists for the currently selected single depot. */
+    val depotDetailsAccountId: String? = null,
+    val depotSecurityTransactions: List<SecurityTransactionRow> = emptyList(),
+    val depotValuePositions: List<ValuePositionRow> = emptyList(),
+    val depotSavingsPlans: List<SavingsPlanRow> = emptyList(),
+    /** 4.7: lookback in months for the depot savings-plan recognition. */
+    val depotSavingsMonths: Int = 12,
+    val depotDetailsLoading: Boolean = false,
+    val depotDetailsError: String? = null,
+    /** 4.7: classification override dialog for one holding. */
+    val classificationHoldingId: String? = null,
+    val classificationAccountId: Long? = null,
+    val classificationKey: String? = null,
+    val classificationAssetClass: String = "",
+    val classificationAssetClassSource: String = "",
+    val classificationInstrument: String = "",
+    val classificationInstrumentSource: String = "",
+    val classificationLoading: Boolean = false,
+    val classificationError: String? = null,
     /** What the last `apply_rule` from the editor changed; null until one ran. */
     val ruleApplied: Int? = null,
     /** Why that apply left matching bookings alone ("3 gesplittet, …", #2376); null = nothing or not asked. */
@@ -892,6 +925,10 @@ class AppViewModel(
     @Volatile private var depotHistoryGen = 0
     @Volatile private var cryptoPositionsGen = 0
     @Volatile private var cryptoRefreshGen = 0
+    @Volatile private var wealthHistoryGen = 0
+    @Volatile private var assetHistoryGen = 0
+    @Volatile private var depotDetailsGen = 0
+    @Volatile private var classificationGen = 0
     /** 4.1a: Generation der Dokumentliste; ein älterer Filter darf keinen neueren Stand überschreiben. */
     @Volatile private var documentsGen = 0
     /** 4.1a: zuletzt angeforderter Filter, mit dem auch nach einem Write neu gelesen wird. */
@@ -933,6 +970,7 @@ class AppViewModel(
         private set
     /** 4.8b: Generationszähler des Logo-Ladens; späte Antworten verfallen. */
     @Volatile private var merchantLogoGen = 0
+    @Volatile private var assetPriceRefreshGen = 0
     /**
      * 4.8b: Sitzungs-Cache je Domain; begrenzt auf 64 Einträge und 8 MiB rohe Bytes, damit lange
      * Lesesitzungen keinen Speicher füllen (#974, #1004). Der Byte-Stand wird inkrementell geführt
@@ -987,6 +1025,9 @@ class AppViewModel(
 
     /** The last write queued through the core; tests wait on it instead of guessing at timing. */
     var lastWrite: Job? = null
+        private set
+    /** The last asset-history read; kept separate so opening history never hides an in-flight write. */
+    var assetHistoryJob: Job? = null
         private set
     /** The preview call in flight; a newer keystroke drops it instead of racing it (#1880). */
     private var previewJob: Job? = null
@@ -1047,6 +1088,10 @@ class AppViewModel(
             ++merchantHistoryGen
             ++depotHistoryGen
             ++cryptoRefreshGen
+            ++assetHistoryGen
+            // 4.7: eine laufende Klassifikationsabfrage darf ihren Stand nicht in den nächsten
+            // Tresor tragen (#4529 review).
+            ++classificationGen
             // 4.8b: dasselbe für das Händler-Logo.
             invalidateMerchantLogoLocked()
             // Ein anderer Tresor heißt: der alte Abruf gehört niemandem mehr (#2660 review). Ohne
@@ -1102,6 +1147,15 @@ class AppViewModel(
                     cryptoLoading = if (sameHandle) it.cryptoLoading else false,
                     cryptoRefreshing = if (sameHandle) it.cryptoRefreshing else false,
                     cryptoError = if (sameHandle) it.cryptoError else null,
+                    classificationHoldingId = null,
+                    classificationAccountId = null,
+                    classificationKey = null,
+                    classificationAssetClass = "",
+                    classificationAssetClassSource = "",
+                    classificationInstrument = "",
+                    classificationInstrumentSource = "",
+                    classificationLoading = false,
+                    classificationError = null,
                     // Ein anderer Tresor-Handle beginnt mit einem leeren Beleg-Abzeichen.
                     unseenDocuments = if (sameHandle) it.unseenDocuments else 0,
                     backgroundLocked = locked || it.backgroundLocked,
@@ -1124,9 +1178,18 @@ class AppViewModel(
                     streamCoreTotals = null, streamCoreTotalsLoading = false,
                     merchantHistory = null,
                     depotHistory = emptyList(),
+                    wealthHistory = emptyList(),
+                    wealthHistoryOther = emptyList(),
+                    wealthHistoryLoading = false,
+                    wealthHistoryError = null,
                     depotHistoryDays = null,
                     depotHistoryScopeKey = null,
                     depotHistoryCurrency = "EUR",
+                    assetHistoryItemId = null,
+                    assetHistoryName = "",
+                    assetHistoryPoints = emptyList(),
+                    assetHistoryLoading = false,
+                    assetHistoryError = null,
                     merchantLogo = null,
                     splitShownCents = null,
                     categorySuggestions = emptyMap(),
@@ -1157,7 +1220,7 @@ class AppViewModel(
         reloadSplitShownCents()
         reloadCategorySuggestions()
         loadKnownRecipients(vault)
-        loadDepotHistory()
+        loadDepotHistory(); loadWealthHistory()
         if (vault != null) reloadOfflineAccountIds(vault)
         else _state.update { it.copy(offlineAccountIds = emptySet()) }
     }
@@ -1483,6 +1546,7 @@ class AppViewModel(
                 ++merchantHistoryGen
                 ++depotHistoryGen
                 ++cryptoRefreshGen
+                ++assetHistoryGen
                 ++documentsGen
                 clearPreviewFilesLocked()
                 ++splitShownGen
@@ -1549,6 +1613,15 @@ class AppViewModel(
                     cryptoLoading = false,
                     cryptoRefreshing = false,
                     cryptoError = null,
+                    wealthHistory = emptyList(),
+                    wealthHistoryOther = emptyList(),
+                    wealthHistoryLoading = false,
+                    wealthHistoryError = null,
+                    assetHistoryItemId = null,
+                    assetHistoryName = "",
+                    assetHistoryPoints = emptyList(),
+                    assetHistoryLoading = false,
+                    assetHistoryError = null,
                     splitShownCents = null,
                     categorySuggestions = demoSuggestions,
                     scope = Scope.All, filter = BookingFilter(), search = "", searchAppliedCategoryId = null, error = null,
@@ -2872,7 +2945,7 @@ class AppViewModel(
                     pruneSelection()
                     reloadOfflineAccountIds(vault)
                     loadKnownRecipients(vault)
-                    loadDepotHistory()
+                    loadDepotHistory(); loadWealthHistory()
                     if (_state.value.analyticsCashflow.isNotEmpty() && _state.value.vaultState == VaultState.Own) {
                         reloadAnalytics(_state.value.analyticsMonths)
                     }
@@ -3031,6 +3104,10 @@ class AppViewModel(
                     knownRecipients = emptyList(),
                     merchantHistory = null,
                     depotHistory = emptyList(),
+                    wealthHistory = emptyList(),
+                    wealthHistoryOther = emptyList(),
+                    wealthHistoryLoading = false,
+                    wealthHistoryError = null,
                     depotHistoryDays = null,
                     merchantLogo = null,
                     recurring = emptyList(),
@@ -3159,7 +3236,7 @@ class AppViewModel(
         refreshSelectionKpi()
         reloadFlowTotals()
         reloadSplitShownCents()
-        loadDepotHistory()
+        loadDepotHistory(); loadWealthHistory()
     }
 
     fun selectGroup(groupId: String) {
@@ -3167,7 +3244,7 @@ class AppViewModel(
         refreshSelectionKpi()
         reloadFlowTotals()
         reloadSplitShownCents()
-        loadDepotHistory()
+        loadDepotHistory(); loadWealthHistory()
     }
 
     fun selectAccount(accountId: String) {
@@ -3175,7 +3252,7 @@ class AppViewModel(
         refreshSelectionKpi()
         reloadFlowTotals()
         reloadSplitShownCents()
-        loadDepotHistory()
+        loadDepotHistory(); loadWealthHistory()
     }
 
     /** Long-Press/erkannter Tap: die Buchung kommt zur Auswahl hinzu oder fällt heraus. */
@@ -4152,7 +4229,97 @@ class AppViewModel(
                 }
             }
         }
-        if (changed && days != null) loadDepotHistory()
+        if (changed && days != null) {
+            loadDepotHistory(); loadWealthHistory()
+        }
+    }
+
+    /**
+     * #3927: total wealth history from the core (`Vault::wealth_history`) for the visible
+     * window, using every counted account bucket and all tangible asset items.
+     */
+    fun loadWealthHistory() {
+        var gen = 0
+        var current: OwnVault? = null
+        val state = synchronized(recipientLock) {
+            val s = _state.value
+            val own = ownVault != null && s.vaultState == VaultState.Own
+            gen = ++wealthHistoryGen
+            current = ownVault.takeIf { own }
+            s
+        }
+        val days = state.depotHistoryDays
+        if (current == null || days == null) {
+            _state.update {
+                it.copy(
+                    wealthHistory = emptyList(), wealthHistoryOther = emptyList(),
+                    wealthHistoryLoading = false, wealthHistoryError = null,
+                )
+            }
+            return
+        }
+        val cashKinds = setOf(
+            AccountKind.Giro, AccountKind.Savings, AccountKind.TimeDeposit,
+            AccountKind.BuildingSavings, AccountKind.Wallet, AccountKind.Cash, AccountKind.Order,
+        )
+        // History keeps archived accounts until their archive cutoff; inHistory encodes the
+        // user/group switch without inTotal's archived exclusion.
+        val historyEligible = state.data.accounts.filterNot { it.hidden || !it.inHistory }
+        // The core filters both series by currency; pass every eligible account so USD (or other)
+        // accounts survive in wealthHistoryOtherCurrencies and EUR accounts when EUR is primary.
+        val tangibleAccountIds = state.data.assets.map { it.accountId }.filter { it.isNotBlank() }.toSet()
+        val plain = historyEligible.filter { it.id !in tangibleAccountIds }
+        val cashIds = plain.filter { it.kind in cashKinds }.mapNotNull { it.id.toLongOrNull() }
+        val depotIds = plain.filter { it.kind == AccountKind.Depot }.mapNotNull { it.id.toLongOrNull() }
+        val liabilityIds = plain
+            .filter { it.kind == AccountKind.CreditCard || it.kind == AccountKind.Loan }
+            .mapNotNull { it.id.toLongOrNull() }
+        val itemAccountIds = historyEligible
+            .filter { it.currency.ifBlank { "EUR" } == "EUR" }
+            .map { it.id }
+            .toSet()
+        val itemIds = state.data.assets
+            .filter { it.accountId.isBlank() || it.accountId in itemAccountIds }
+            .mapNotNull { it.id.toLongOrNull() }
+        _state.update { it.copy(wealthHistoryLoading = true, wealthHistoryError = null) }
+        val owner = current ?: return
+        viewModelScope.launch(ioDispatcher) {
+            val mainOutcome = runCatching {
+                owner.wealthHistory(cashIds, depotIds, itemIds, liabilityIds, days.coerceAtLeast(0))
+            }
+            val other = runCatching {
+                owner.wealthHistoryOtherCurrencies(cashIds, depotIds, itemIds, liabilityIds, days.coerceAtLeast(0))
+            }.getOrDefault(emptyList())
+            synchronized(recipientLock) {
+                if (cleared || gen != wealthHistoryGen || ownVault !== owner ||
+                    _state.value.vaultState != VaultState.Own
+                ) {
+                    return@launch
+                }
+                mainOutcome.fold(
+                    onSuccess = { rows ->
+                        _state.update {
+                            it.copy(
+                                wealthHistory = rows,
+                                wealthHistoryOther = other,
+                                wealthHistoryLoading = false,
+                                wealthHistoryError = null,
+                            )
+                        }
+                    },
+                    onFailure = { e ->
+                        _state.update {
+                            it.copy(
+                                wealthHistory = emptyList(),
+                                wealthHistoryOther = emptyList(),
+                                wealthHistoryLoading = false,
+                                wealthHistoryError = errorText("Gesamtverlauf", e),
+                            )
+                        }
+                    },
+                )
+            }
+        }
     }
 
     /** 4.7: loads all crypto positions from the core's crypto accounts. */
@@ -4283,6 +4450,294 @@ class AppViewModel(
         }
     }
 
+    /** 4.7: loads the value history of one tangible asset for the history dialog. */
+    fun openAssetItemHistory(asset: TangibleAsset) {
+        val id = asset.id.toLongOrNull()
+        if (id == null) {
+            _state.update { it.copy(notice = "Sachwertverlauf gibt es nur für Werte aus dem Kern.") }
+            return
+        }
+        val vault = ownVault?.takeIf { _state.value.vaultState == VaultState.Own } ?: return
+        val gen = synchronized(recipientLock) {
+            ++assetHistoryGen
+            assetHistoryGen
+        }
+        _state.update {
+            it.copy(
+                assetHistoryItemId = asset.id,
+                assetHistoryName = asset.name,
+                assetHistoryPoints = emptyList(),
+                assetHistoryLoading = true,
+                assetHistoryError = null,
+            )
+        }
+        assetHistoryJob = viewModelScope.launch(ioDispatcher) {
+            val outcome = runCatching { vault.assetItemHistory(id) }
+            synchronized(recipientLock) {
+                if (cleared || gen != assetHistoryGen || ownVault !== vault ||
+                    _state.value.vaultState != VaultState.Own
+                ) {
+                    return@launch
+                }
+                outcome.fold(
+                    onSuccess = { points ->
+                        _state.update { it.copy(assetHistoryPoints = points, assetHistoryLoading = false) }
+                    },
+                    onFailure = { e ->
+                        _state.update {
+                            it.copy(
+                                assetHistoryPoints = emptyList(),
+                                assetHistoryLoading = false,
+                                assetHistoryError = errorText("Sachwertverlauf", e),
+                            )
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    /** Closes the tangible-asset history dialog and drops late results. */
+    fun closeAssetItemHistory() {
+        synchronized(recipientLock) { ++assetHistoryGen }
+        _state.update {
+            it.copy(
+                assetHistoryItemId = null,
+                assetHistoryName = "",
+                assetHistoryPoints = emptyList(),
+                assetHistoryLoading = false,
+                assetHistoryError = null,
+            )
+        }
+    }
+
+    /** 4.7: changes the savings-plan lookback and reloads the selected depot detail. */
+    fun setDepotSavingsMonths(months: Int) {
+        val bounded = months.coerceIn(1, 60)
+        _state.update { it.copy(depotSavingsMonths = bounded) }
+        setDepotDetailsAccount(_state.value.depotDetailsAccountId)
+    }
+
+    /** 4.7: loads activities, value positions and savings plans of one selected depot. */
+    fun setDepotDetailsAccount(accountId: String?) {
+        val gen = synchronized(recipientLock) {
+            ++depotDetailsGen
+            depotDetailsGen
+        }
+        if (accountId == null) {
+            _state.update {
+                it.copy(
+                    depotDetailsAccountId = null,
+                    depotSecurityTransactions = emptyList(),
+                    depotValuePositions = emptyList(),
+                    depotSavingsPlans = emptyList(),
+                    depotDetailsLoading = false,
+                    depotDetailsError = null,
+                )
+            }
+            return
+        }
+        val id = accountId.toLongOrNull()
+        val vault = ownVault?.takeIf {
+            _state.value.vaultState == VaultState.Own && id != null
+        }
+        _state.update {
+            it.copy(
+                depotDetailsAccountId = accountId,
+                depotSecurityTransactions = emptyList(),
+                depotValuePositions = emptyList(),
+                depotSavingsPlans = emptyList(),
+                depotDetailsLoading = vault != null,
+                depotDetailsError = null,
+            )
+        }
+        if (vault == null || id == null) return
+        lastWrite = viewModelScope.launch(ioDispatcher) {
+            val outcome = runCatching {
+                val txs = vault.listSecurityTransactions(id)
+                val positions = vault.depotValuePositions(id)
+                val plans = vault.depotSavingsPlans(id, _state.value.depotSavingsMonths, 0)
+                Triple(txs, positions, plans)
+            }
+            synchronized(recipientLock) {
+                if (cleared || gen != depotDetailsGen || ownVault !== vault ||
+                    _state.value.vaultState != VaultState.Own
+                ) {
+                    return@launch
+                }
+                outcome.fold(
+                    onSuccess = { (txs, positions, plans) ->
+                        _state.update {
+                            it.copy(
+                                depotSecurityTransactions = txs,
+                                depotValuePositions = positions,
+                                depotSavingsPlans = plans,
+                                depotDetailsLoading = false,
+                            )
+                        }
+                    },
+                    onFailure = { e ->
+                        _state.update {
+                            it.copy(
+                                depotSecurityTransactions = emptyList(),
+                                depotValuePositions = emptyList(),
+                                depotSavingsPlans = emptyList(),
+                                depotDetailsLoading = false,
+                                depotDetailsError = errorText("Depot-Details", e),
+                            )
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    /** 4.7: loads the core classification and override key for one holding. */
+    fun openHoldingClassification(holding: Holding) {
+        val vault = ownVault?.takeIf { _state.value.vaultState == VaultState.Own } ?: return
+        val accountId = holding.accountId.toLongOrNull() ?: return
+        val gen = synchronized(recipientLock) {
+            ++classificationGen
+            classificationGen
+        }
+        _state.update {
+            it.copy(
+                classificationHoldingId = holding.id,
+                classificationAccountId = accountId,
+                classificationKey = null,
+                classificationAssetClass = "",
+                classificationAssetClassSource = "",
+                classificationInstrument = "",
+                classificationInstrumentSource = "",
+                classificationLoading = true,
+                classificationError = null,
+            )
+        }
+        lastWrite = viewModelScope.launch(ioDispatcher) {
+            val outcome = runCatching { vault.classifiedAssets(accountId) }
+            synchronized(recipientLock) {
+                if (cleared || gen != classificationGen || ownVault !== vault ||
+                    _state.value.vaultState != VaultState.Own
+                ) {
+                    return@launch
+                }
+                outcome.fold(
+                    onSuccess = { rows ->
+                        val row = rows.firstOrNull {
+                            holding.isin.isNotBlank() && it.holdingIsin == holding.isin
+                        } ?: rows.firstOrNull {
+                            holding.wkn.isNotBlank() && it.holdingWkn == holding.wkn
+                        } ?: rows.firstOrNull { it.holdingName == holding.name }
+                        if (row?.securityKey == null) {
+                            _state.update {
+                                it.copy(
+                                    classificationHoldingId = null,
+                                    classificationLoading = false,
+                                    notice = "Für diese Position ist keine Klassifikation verfügbar.",
+                                )
+                            }
+                        } else {
+                            _state.update {
+                                it.copy(
+                                    classificationKey = row.securityKey,
+                                    classificationAssetClass = row.assetClass,
+                                    classificationAssetClassSource = row.assetClassSource,
+                                    classificationInstrument = row.instrument,
+                                    classificationInstrumentSource = row.instrumentSource,
+                                    classificationLoading = false,
+                                )
+                            }
+                        }
+                    },
+                    onFailure = { e ->
+                        _state.update {
+                            it.copy(
+                                classificationHoldingId = null,
+                                classificationLoading = false,
+                                notice = errorText("Klassifikation", e),
+                            )
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    /** 4.7: saves the chosen overrides (`null` = automatic) and closes the dialog. */
+    fun saveHoldingClassification(assetClass: String?, instrument: String?) {
+        val key = _state.value.classificationKey ?: return
+        val accountId = _state.value.classificationAccountId
+        val vault = ownVault
+        val gen = synchronized(recipientLock) { classificationGen }
+        writeThrough(
+            "Klassifikation speichern",
+            { it },
+            onResult = { success ->
+                synchronized(recipientLock) {
+                    if (classificationGen == gen) {
+                        if (success) {
+                            _state.update {
+                                it.copy(
+                                    classificationHoldingId = null,
+                                    classificationAccountId = null,
+                                    classificationKey = null,
+                                    classificationError = null,
+                                )
+                            }
+                        } else {
+                            val message = _state.value.error ?: "Klassifikation konnte nicht gespeichert werden."
+                            _state.update { it.copy(classificationError = message) }
+                            // Beide Overrides sind eigene Kern-Transaktionen. Nach einem Teil-Erfolg
+                            // die tatsächlich gespeicherten Werte nachladen, damit der Dialog nicht
+                            // weiter einen veralteten „Kern“-Stand beschriftet; der Entwurf im
+                            // Dialog bleibt unverändert (gleicher classificationKey).
+                            if (accountId != null && vault != null) {
+                                lastWrite = viewModelScope.launch(ioDispatcher) {
+                                    val rows = runCatching { vault.classifiedAssets(accountId) }.getOrNull()
+                                    val row = rows?.firstOrNull { it.securityKey == key } ?: return@launch
+                                    synchronized(recipientLock) {
+                                        if (classificationGen == gen && ownVault === vault &&
+                                            _state.value.classificationKey == key
+                                        ) {
+                                            _state.update {
+                                                it.copy(
+                                                    classificationAssetClass = row.assetClass,
+                                                    classificationAssetClassSource = row.assetClassSource,
+                                                    classificationInstrument = row.instrument,
+                                                    classificationInstrumentSource = row.instrumentSource,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+        ) { v ->
+            v.setAssetClassOverride(key, assetClass)
+            v.setInstrumentOverride(key, instrument)
+        }
+    }
+
+    /** Closes the classification dialog without writing. */
+    fun closeHoldingClassification() {
+        synchronized(recipientLock) { ++classificationGen }
+        _state.update {
+            it.copy(
+                classificationHoldingId = null,
+                classificationKey = null,
+                classificationAssetClass = "",
+                classificationAssetClassSource = "",
+                classificationInstrument = "",
+                classificationInstrumentSource = "",
+                classificationLoading = false,
+                classificationError = null,
+            )
+        }
+    }
+
     /**
      * #3927: echter Depotwertverlauf aus dem Kern (`Vault::depot_value_history_aggregate`).
      * Nur für das sichtbare Zeitfenster der Depotkarte; ohne ausdrücklichen Konto-Scope zählt
@@ -4348,6 +4803,74 @@ class AppViewModel(
                     onSuccess = { rows -> _state.update { it.copy(depotHistory = rows, depotHistoryScopeKey = scopeKey, depotHistoryCurrency = currency) } },
                     onFailure = { e -> _state.update { it.copy(depotHistory = emptyList(), depotHistoryScopeKey = null, error = errorText("Depotverlauf", e)) } },
                 )
+            }
+        }
+    }
+
+    /**
+     * 4.7: user-initiated refresh of missing metal/asset prices. Only automatic items contact the
+     * API; the core keeps the last known prices on network errors. A change reloads the snapshot.
+     */
+    private fun sameAssetPriceHandle(vault: OwnVault, gen: Int): Boolean =
+        gen == assetPriceRefreshGen && ownVault === vault
+
+    private fun sameAssetPriceOwner(vault: OwnVault, gen: Int): Boolean =
+        sameAssetPriceHandle(vault, gen) && _state.value.vaultState == VaultState.Own
+
+    fun refreshAssetPrices(force: Boolean = true) {
+        val current = _state.value
+        if (current.vaultState != VaultState.Own) {
+            _state.update { it.copy(notice = "Metallkurse lassen sich nur im eigenen Tresor aktualisieren.") }
+            return
+        }
+        if (current.assetPriceRefreshing) return
+        val vault = ownVault ?: return
+        val gen = synchronized(recipientLock) {
+            val g = ++assetPriceRefreshGen
+            _state.update { it.copy(assetPriceRefreshing = true) }
+            g
+        }
+        lastWrite = viewModelScope.launch {
+            try {
+                val result = withContext(ioDispatcher) { vault.refreshAssetPrices(force) }
+                val outcome = if (sameAssetPriceHandle(vault, gen) && result.requested) {
+                    runWrite("Metallkurse aktualisieren", vault) {}
+                } else null
+                if (outcome == WriteOutcome.Dropped) return@launch
+                if (!sameAssetPriceOwner(vault, gen)) return@launch
+                val message = when {
+                    result.error != null -> "Metallkurse konnten nicht geladen werden: ${result.error}"
+                    result.requested && outcome == WriteOutcome.Written -> "Metallkurse aktualisiert"
+                    result.requested -> null
+                    else -> "Keine automatischen Metallkurse vorhanden."
+                }
+                if (message != null) _state.update { it.copy(notice = message) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (ownVault === vault) {
+                    writeLock.withLock {
+                        if (ownVault !== vault) return@withLock
+                        val refreshed = withContext(ioDispatcher) {
+                            runCatching { vault.snapshot() }.getOrNull()
+                        }
+                        synchronized(recipientLock) {
+                            if (refreshed != null && !cleared && ownVault === vault) ownSnapshot = refreshed
+                            if (!cleared && ownVault === vault && _state.value.vaultState == VaultState.Own) {
+                                _state.update {
+                                    it.copy(
+                                        notice = errorText("Metallkurse aktualisieren", e),
+                                        data = refreshed ?: it.data,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } finally {
+                if (gen == assetPriceRefreshGen) {
+                    _state.update { it.copy(assetPriceRefreshing = false) }
+                }
             }
         }
     }
@@ -4947,7 +5470,7 @@ class AppViewModel(
                         reloadFlowTotals()
                         reloadSplitShownCents()
                         reloadCategorySuggestions()
-                        loadDepotHistory()
+                        loadDepotHistory(); loadWealthHistory()
                         WriteOutcome.Written
                     },
                     onFailure = { e ->
@@ -4990,7 +5513,7 @@ class AppViewModel(
                                     // mit dem neuen Snapshot nachziehen, ohne den ursprünglichen
                                     // Schreibfehler zu überschreiben (#4102 review).
                                     reloadStreamTotals()
-                                    loadDepotHistory()
+                                    loadDepotHistory(); loadWealthHistory()
                                 } else {
                                     _state.update { it.copy(error = errorText(what, e)) }
                                 }
@@ -8069,11 +8592,121 @@ class AppViewModel(
 
     fun deleteLoan(accountId: String) = editData { d -> d.copy(loans = d.loans.filterNot { it.accountId == accountId }) }
 
-    fun upsertAsset(asset: TangibleAsset) = editData { d ->
-        d.copy(assets = if (d.assets.any { it.id == asset.id }) d.assets.map { if (it.id == asset.id) asset else it } else d.assets + asset)
+    fun upsertAsset(asset: TangibleAsset, onResult: (String?) -> Unit = {}) {
+        val existing = asset.id.takeIf { it.isNotBlank() }
+            ?.let { id -> _state.value.data.assets.firstOrNull { it.id == id } }
+        val local: (VaultSnapshot) -> VaultSnapshot = { d ->
+            d.copy(
+                assets = if (d.assets.any { it.id == asset.id }) {
+                    d.assets.map { if (it.id == asset.id) asset else it }
+                } else {
+                    d.assets + asset
+                },
+            )
+        }
+        writeThrough(
+            "Sachwert speichern",
+            local,
+            reloadOnFailedWrite = true,
+            onResult = { ok ->
+                val saved = ok || _state.value.demoActive
+                onResult(if (saved) null else _state.value.error ?: "Sachwert konnte nicht gespeichert werden.")
+            },
+        ) { v ->
+            val itemId = asset.id.toLongOrNull()
+            val quantity = existing?.quantity?.takeIf { it > 0.0 }
+                ?: asset.quantity.takeIf { it > 0.0 } ?: 1.0
+            validateAssetSetup(asset, quantity)
+            var accountId = asset.accountId.toLongOrNull()
+            if (itemId == null) {
+                accountId = accountId
+                    ?: v.listTangibleAccountIds().firstOrNull { id ->
+                        _state.value.data.accounts.any { it.id == id.toString() && !it.archived }
+                    }
+                    ?: v.createTangibleAccount("Sachwerte")
+            }
+            if (accountId == null) throw IllegalStateException("Sachwert hat kein gültiges Konto.")
+            if (existing != null && itemId != null) {
+                val newDate = asset.acquiredDate.toString()
+                val oldPurchase = existing.acquiredDate.toString()
+                if (newDate != oldPurchase) {
+                    val overwritesLaterPoint = v.assetItemPointDates(itemId)
+                        .any { it > oldPurchase && it <= newDate }
+                    if (overwritesLaterPoint) {
+                        throw IllegalStateException(
+                            "Das neue Erwerbsdatum würde eine spätere Bestands- oder Wertänderung überschreiben. " +
+                                "Bitte ein Datum wählen, das davor liegt.",
+                        )
+                    }
+                }
+            }
+            // The stored purchase-date value is the value of one piece on that date, not today's
+            // total: keep it for metadata edits and use setAssetValue(today) for a value change.
+            val startValue = existing?.startValueCents
+                ?: unitCentsForTotal(asset.valueCents, quantity, "Der Kaufwert")
+            // Validate the explicit value change before committing the setup. With a rejected
+            // acquisition-date collision the post-save quantity is still currentQuantity.
+            val valueUnit = if (existing != null && asset.valueCents != existing.valueCents) {
+                val currentQuantity = asset.currentQuantity.takeIf { it > 0.0 }
+                    ?: throw IllegalStateException("Für den aktuellen Wert fehlt die Stückzahl.")
+                unitCentsForTotal(asset.valueCents, currentQuantity, "Der aktuelle Wert")
+            } else null
+            val savedId = v.saveAssetItem(
+                asset.copy(
+                    id = itemId?.toString() ?: "",
+                    accountId = accountId.toString(),
+                    quantity = quantity,
+                    startValueCents = startValue,
+                ),
+            )
+            if (valueUnit != null) {
+                v.setAssetValue(savedId, LocalDate.now().toString(), valueUnit)
+            }
+        }
     }
 
-    fun deleteAsset(id: String) = editData { d -> d.copy(assets = d.assets.filterNot { it.id == id }) }
+    /** Mirrors the core's manual-asset validation before creating a missing tangible account. */
+    private fun validateAssetSetup(asset: TangibleAsset, quantity: Double) {
+        val name = asset.name.trim()
+        if (name.isEmpty()) throw IllegalArgumentException("Bitte einen Namen angeben.")
+        if (name.codePointCount(0, name.length) > 100) {
+            throw IllegalArgumentException("Der Name ist zu lang (höchstens 100 Zeichen).")
+        }
+        if (asset.acquiredDate.isAfter(LocalDate.now())) {
+            throw IllegalArgumentException("Das Datum darf nicht in der Zukunft liegen.")
+        }
+        if (!(quantity.isFinite() && quantity > 0.0)) {
+            throw IllegalArgumentException("Die Anzahl muss größer als 0 sein.")
+        }
+        if (asset.valueCents < 0) throw IllegalArgumentException("Der Wert darf nicht negativ sein.")
+    }
+
+    /** Per-piece integer cents for a total; reject totals the core cannot reconstruct exactly. */
+    private fun unitCentsForTotal(totalCents: Long, quantity: Double, label: String): Long {
+        if (!(quantity.isFinite() && quantity > 0.0)) {
+            throw IllegalArgumentException("$label braucht eine Stückzahl größer 0.")
+        }
+        val unit = (totalCents / quantity).roundToLong()
+        if ((unit * quantity).roundToLong() != totalCents) {
+            throw IllegalArgumentException(
+                "$label lässt sich bei dieser Stückzahl nicht centgenau abbilden. " +
+                    "Bitte Stückzahl oder Wert anpassen.",
+            )
+        }
+        return unit
+    }
+
+    fun deleteAsset(id: String) {
+        val local: (VaultSnapshot) -> VaultSnapshot = { d ->
+            d.copy(assets = d.assets.filterNot { it.id == id })
+        }
+        val itemId = id.toLongOrNull()
+        if (itemId == null) {
+            editData(local)
+            return
+        }
+        writeThrough("Sachwert löschen", local) { v -> v.deleteAssetItem(itemId) }
+    }
 
     // ---- Settings ----
 
@@ -8703,7 +9336,7 @@ class AppViewModel(
                     if (_state.value.vaultState == VaultState.Own) loadDocuments(documentFilter, silent = true)
                     reloadFlowTotals()
                     reloadSplitShownCents()
-                    loadDepotHistory()
+                    loadDepotHistory(); loadWealthHistory()
                     WriteOutcome.Written
                 },
                 onFailure = { e ->

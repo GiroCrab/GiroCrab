@@ -218,6 +218,7 @@ object VaultSnapshotMapper {
         // würde den Schalter in der Kontobearbeitung falsch vorbelegen.
         includeInTotal = row.includeInTotal,
         effectiveInTotal = row.inTotal,
+        inHistory = row.inHistory,
         ibanEditable = row.ibanEditable,
         note = row.note,
         colorHex = color(row.colorHex, 0xFF607D8B),
@@ -515,6 +516,16 @@ object VaultSnapshotMapper {
         valueCents = row.holding.valueCents,
         acquiredDate = date(row.setup.purchaseDate),
         note = row.setup.note,
+        priceSource = row.setup.priceSource,
+        quantity = row.setup.quantity,
+        currentQuantity = row.holding.quantity,
+        weightGrams = row.setup.weightGrams,
+        purityPermille = row.setup.purityPermille,
+        interpolation = row.setup.interpolation.name,
+        purchasePriceCents = row.setup.purchasePriceCents,
+        startValueCents = row.setup.startValueCents,
+        symbol = row.setup.symbol,
+        acquiredDateRaw = row.setup.purchaseDate,
     )
 
     /**
