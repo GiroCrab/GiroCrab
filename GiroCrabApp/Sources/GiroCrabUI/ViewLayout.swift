@@ -46,7 +46,12 @@ enum ViewLayout {
     /// Hide the header diagram and its chart controls on Mac, iPhone and iPad (toolbar „Diagramm“).
     static let compactHeaderKey = "compactHeader"
     /// Height of the header band (`ViewBand`) at standard text size.
+    #if os(macOS)
+    /// Room for the figure, its label and one more line.
+    static let bandHeight: CGFloat = 68
+    #else
     static let bandHeight: CGFloat = 84
+    #endif
     /// Cashflow / monthly budget cards folded to a one-line header (GitHub #603).
     static let cashflowCollapsedKey = "cashflowCollapsed"
     static let budgetsCollapsedKey = "budgetsCollapsed"
