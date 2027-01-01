@@ -143,12 +143,20 @@ struct SubscriptionExtraLines: View {
 /// a cancelled contract that still runs (green); a contract that is over is struck through.
 struct SubscriptionRow: View {
     private static let sidePadding: CGFloat = 10
+    /// On the Mac the fill of a booking's tags: `card` is as light as one of the two row tints.
+    #if os(macOS)
+    private static let tagFill = Theme.neutralTint
+    #else
+    private static let tagFill = Theme.card
+    #endif
     @Environment(\.listSelectionPalette) private var palette
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.negativeAmountStyle) private var amountStyle
     @Environment(AppModel.self) private var model
     let item: SubscriptionItem
     let basis: SubscriptionAmountBasis
+    /// Position in its group, for the row tint.
+    let index: Int
 
     private var selected: Bool { model.selectedSubscriptionID == item.id }
 
@@ -173,8 +181,14 @@ struct SubscriptionRow: View {
                 rowContent(attention)
             }
             .buttonStyle(.plain)
-            Divider()
+            Divider().touchRowLine()
         }
+        #if os(macOS)
+        // as wide as the highlight: beyond the column's edges, the content sits on them
+        .padding(.horizontal, Self.sidePadding)
+        .listRowGround(index)
+        .padding(.horizontal, -Self.sidePadding)
+        #endif
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
@@ -198,7 +212,7 @@ struct SubscriptionRow: View {
                         if item.isManual {
                             Text("Manuell").appFont(.caption2).foregroundStyle(ink.secondary)
                                 .padding(.horizontal, 5).padding(.vertical, 1)
-                                .background(ink.selection?.tagFill ?? Theme.card, in: Capsule())
+                                .background(ink.selection?.tagFill ?? Self.tagFill, in: Capsule())
                         }
                     }
                     SubscriptionContractLine(item: item, ink: ink)
@@ -218,6 +232,10 @@ struct SubscriptionRow: View {
             if let selection = ink.selection {
                 ListSelectionFill(palette: selection).clipShape(shape)
             } else {
+                #if os(macOS)
+                // never on the row tint, which would take the status text below 4.5:1
+                if attention.color != nil { shape.fill(Theme.row) }
+                #endif
                 shape.fill(background(attention))
             }
         }

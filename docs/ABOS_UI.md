@@ -16,6 +16,9 @@ Sidebar › Zahlungen › **Abos & Verträge** (`SubscriptionsView`, `SidebarIte
 - **Auswahl am Mac:** Die Zeile folgt dem Kopfband wie in der Buchungsliste. Der Streifen am linken Rand
   markiert die Auswahl. Daneben bleibt Platz für den farbigen Hinweis auf eine Frist oder einen gekündigten,
   noch laufenden Vertrag. Beendete Verträge bleiben durchgestrichen. Der Inspektor behält seine eigenen Farben.
+- **Zeilen am Mac:** Jede zweite Zeile einer Gruppe ist getönt, ohne Linie; mit „Kontrast erhöhen“ kommen Linien dazu
+  (`listRowGround`). Die Statusfarbe (Frist, gekündigt) liegt immer auf der ungetönten Zeile, sonst wäre ihr Text schlechter
+  lesbar. iPhone und iPad behalten die Linien.
 - **Ausgaben und Einnahmen getrennt:** zwei Blöcke (Ausgaben zuerst). Die Kopfzeile zeigt beide nebeneinander, je
   Spalte Betrag / Monat über Betrag / Jahr (nur aktive Einträge, je Währung getrennt, #569).
 - **Betragsbasis (Umschalter):** „Original“ zeigt jeden Eintrag in seinem eigenen Turnus („29,90 € / Quartal“),
