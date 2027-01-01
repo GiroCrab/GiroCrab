@@ -1432,7 +1432,7 @@ enum FetchOrigin {
     case app
 }
 
-/// A fetch as it was asked for, and how to ask for it again.
+/// A fetch as it was asked for.
 struct RequestedFetch {
     /// nil: a run that has not begun.
     let login: Int64?
@@ -1441,7 +1441,8 @@ struct RequestedFetch {
     let vaultRevision: Int
     /// A login of `StoppedFetch.run`.
     var inRun = false
-    let start: @MainActor () -> Void
+    /// Only what does not go through `AppModel.syncQueue`: a run that has not begun, Advanzia's own flow.
+    var start: (@MainActor () -> Void)?
 
     /// Not one of another account of the login.
     func asksForSame(as other: RequestedFetch) -> Bool { login == other.login && targets == other.targets }
@@ -1459,7 +1460,7 @@ struct StoppedFetch {
     var quiet: Int64?
 
     /// One of them brings all accounts of `login`.
-    func bringsWhole(_ login: Int64) -> Bool { starts.contains { $0.login == login && $0.targets.wholeLogin } }
+    func bringsWhole(_ login: Int64) -> Bool { starts.contains { $0.login == login && $0.targets == SyncTargets() } }
 
     /// Not one asked for in another vault.
     mutating func add(_ fetch: RequestedFetch) {
@@ -1472,10 +1473,12 @@ struct StoppedFetch {
         if fetch.vaultRevision == vaultRevision { starts.removeAll(where: fetch.asksForSame) }
     }
 
-    /// What is asked for next; the rest stays for later. The logins of a run go together, it takes no others.
+    /// What is asked for next. A run comes alone and the rest after it: it fetches every login whole, and would make
+    /// that of a request for statements or one account.
     mutating func takeNext() -> [RequestedFetch] {
-        let next = run == nil ? Array(starts.prefix(1)) : starts.filter(\.inRun)
-        if run == nil { starts.removeFirst(next.count) } else { starts.removeAll(where: \.inRun) }
+        let next = run != nil ? starts.filter(\.inRun)
+            : starts.first?.login == nil ? Array(starts.prefix(1)) : Array(starts.prefix { $0.login != nil })
+        starts.removeAll { s in next.contains(where: s.asksForSame) }
         run = nil
         return next
     }
@@ -1491,7 +1494,4 @@ struct SyncTargets: Equatable {
     var strictConnectionID: Int64?
     /// The card for Advanzia's own flow, which takes it as an argument: nothing in the model keeps it.
     var advanziaAccountID: Int64?
-
-    /// The bookings of all accounts of the login.
-    var wholeLogin: Bool { statementsAccountID == nil && postboxConnectionID == nil && syncAccountID == nil && advanziaAccountID == nil }
 }

@@ -1124,8 +1124,6 @@ public final class AppModel {
     /// `vaultRevision` when the running sync started: a result from another vault must not
     /// write this vault's per-connection state (`historyIncomplete`, #1660).
     @ObservationIgnored var syncVaultRevision = 0
-    /// What the running sync was started for; the targets in the model may be changed for another one meanwhile.
-    @ObservationIgnored var syncingTargets = SyncTargets()
     /// Any assignment other than `showToast` marks the text as unchecked again.
     var toast: String? { didSet { toastHiding = nil; toastIsNotice = false } }
     /// Names inside `toast` to mask while personal data is hidden; nil = not checked,
@@ -1299,8 +1297,8 @@ public final class AppModel {
     var stoppedFetch: StoppedFetch?
     /// The click in the form on screen was refused because of a fetch (`orderRefusal`).
     var orderRefused = false
-    /// Cancelled ones outside a run that may still store what the bank sent (`cancelSync`).
-    @ObservationIgnored var fetchesEnding = 0
+    /// Cancelled ones outside a run that may still store what the bank sent (`cancelSync`). Observed: see `waitingOrderStart`.
+    var fetchesEnding = 0
     /// A fetch and an order share one bank dialog (`activeChallenge`, `pollTask`), so only one of them runs.
     /// `startOrder` asks the first, `refusesFetch` the second: every start goes through one of the two.
     /// Advanzia has a dialog of its own; it counts all the same.
