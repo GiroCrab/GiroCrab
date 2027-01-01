@@ -623,7 +623,11 @@ pub(crate) fn named_accounts<'a>(
     // a number split by one space, as in „Depotnr.: 1234567 00“, counts as one; the blocks of a
     // printed IBAN do not
     let ibans = iban_spans(text);
-    let in_iban = |at: usize| ibans.iter().any(|s| s.contains(&at));
+    // sorted and disjoint: binary search, a long document has many of both
+    let in_iban = |at: usize| {
+        let next = ibans.partition_point(|s| s.end <= at);
+        ibans.get(next).is_some_and(|s| s.start <= at)
+    };
     let mut runs: Vec<(usize, usize)> = Vec::new();
     for (i, _) in text.match_indices(|c: char| c.is_ascii_digit()) {
         match runs.last_mut() {
