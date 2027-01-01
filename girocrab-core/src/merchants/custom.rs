@@ -216,6 +216,7 @@ fn custom_merchant(spec: CustomSpec) -> CustomMerchant {
         key: custom_key(&spec.uuid),
         name: spec.name.clone(),
         needles: spec.needles.clone(),
+        raw_needles: spec.needles.clone(),
         base: entry_by_key(&spec.based_on),
     }
     .info();

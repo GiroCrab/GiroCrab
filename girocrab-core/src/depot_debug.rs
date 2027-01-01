@@ -212,6 +212,7 @@ fn append(path: &Path, msg: &str) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     fn tmp(name: &str) -> PathBuf {
         let p =
             std::env::temp_dir().join(format!("girocrab-debug-test-{}-{name}", std::process::id()));

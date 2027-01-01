@@ -804,8 +804,8 @@ struct StreamHeaderCard: View {
         #endif
         #if os(macOS)
         case .refreshAccount:
-            headerIconButton("Aktualisieren", symbol: "arrow.clockwise") { model.requestSelectedAccountSync() }
-                .disabled(model.selectedAccountForSync == nil)
+            headerIconButton("Aktualisieren", symbol: "arrow.clockwise") { model.requestSelectionSync() }
+                .disabled(!model.canSyncSelection)
         #endif
         case .documents: documentsButton
         case .analytics: analyticsButton

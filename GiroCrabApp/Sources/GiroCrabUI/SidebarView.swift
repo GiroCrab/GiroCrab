@@ -810,10 +810,7 @@ struct SidebarView: View {
         ExportBookingsMenuItem(item: .account(account.id))
         ManualLoanAccountMenu(model: model, account: account)
         OfflineAccountMenuItems(model: model, account: account)
-        if !account.isArchived, let cid = account.connectionId, let conn = model.connections.first(where: { $0.id == cid }) {
-            Button("\(account.name) abrufen", systemImage: "arrow.triangle.2.circlepath") { model.requestSyncAccount(account, by: .user) }
-                .disabled(model.bankingGate(for: conn) != nil || model.syncingConnectionID != nil)
-        }
+        AccountFetchMenuItem(model: model, account: account)
         AccountCopyMenu(account: account)
         Button("Belege anzeigen", systemImage: "doc.text.magnifyingglass") {
             model.documentsAccountFilter = account.id
@@ -2605,3 +2602,20 @@ extension EnvironmentValues {
     }
 }
 #endif
+
+/// "<Konto> abrufen", or "Ausgewählte Konten abrufen" on a row of a ⌘/⇧ selection. A view of its
+/// own: read in the row's body, `sidebarSelection` would re-run every account row on each click.
+private struct AccountFetchMenuItem: View {
+    let model: AppModel
+    let account: Account
+
+    var body: some View {
+        if case .accounts(let ids) = model.sidebarSelection, ids.contains(account.id) {
+            Button("Ausgewählte Konten abrufen", systemImage: "arrow.triangle.2.circlepath") { model.requestPickedAccountsSync() }
+                .disabled(!model.canSyncPickedAccounts)
+        } else if !account.isArchived, let cid = account.connectionId, let conn = model.connections.first(where: { $0.id == cid }) {
+            Button("\(account.name) abrufen", systemImage: "arrow.triangle.2.circlepath") { model.requestSyncAccount(account, by: .user) }
+                .disabled(model.bankingGate(for: conn) != nil || model.syncingConnectionID != nil)
+        }
+    }
+}
