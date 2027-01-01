@@ -36,7 +36,7 @@ enum DABTable {
           // A hidden row left by an AJAX update is not part of the visible depot.
           const rows = Array.from(tables[0].rows).filter(r => visible(r) && r.cells?.length !== 0);
           const text = node => (node?.textContent || "").replace(/[\u200B-\u200D\uFEFF]/g,"").replace(/−/g,"-").replace(/\s+/g," ").trim();
-          const values = (node, selector) => Array.from(node.querySelectorAll(selector), text);
+          const values = (node, selector) => Array.from(node.querySelectorAll(selector)).filter(visible).map(text);
           const number = /^[-+]?(?:\d{1,12}|\d{1,3}(?:\.\d{3}){1,3})(?:,\d{1,8})?$/;
           function cents(s) {
             if (!number.test(s) || !/,\d{2}$/.test(s)) return null;
@@ -59,13 +59,13 @@ enum DABTable {
             const line = result.length + 1;
             if (row.cells.length < 4) return {error:"D06",line};
             const [stock,buy,quote,value] = row.cells;
-            const name = text(stock.querySelector(".bestand_cols .link_pfeil")) || text(stock.querySelector(".bestand_cols a"));
+            const name = values(stock,".bestand_cols .link_pfeil")[0] || values(stock,".bestand_cols a")[0];
             const [wkn,units] = values(stock,".bestand_cols .bez");
             const holding = (units || "").match(/^(.+?) (Stück|EUR)$/);
             const [costCurrency,date,kind] = values(buy,".inakt");
             const [entry,cost] = values(buy,".betrag");
-            const currency = text(quote.querySelector(".inakt"));
-            const price = text(quote.querySelector(".betrag strong")) || values(quote,".betrag")[0];
+            const [currency] = values(quote,".inakt");
+            const price = values(quote,".betrag strong")[0] || values(quote,".betrag")[0];
             const [amount,profit,percent] = values(value,".betrag");
             const amountCents = cents(amount || "");
             if (!name || name.length > 512 || !/^[A-Z0-9]{6}$/.test(wkn || "")) return {error:"D07",line};

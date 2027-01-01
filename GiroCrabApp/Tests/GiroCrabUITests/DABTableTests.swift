@@ -179,7 +179,9 @@ final class DABTableTests: XCTestCase {
         depot.evaluateScript("""
         const location = {origin:"https://b2b.dab-bank.de", pathname:"/Tradingcenter/Depot/Depotuebersicht/index.xhtml"};
         const node = textContent => ({textContent,getClientRects:()=>[1],hidden:false});
-        const cell = map => ({querySelectorAll:s=>(map[s]||[]).map(node),querySelector:s=>node((map[s]||[])[0])});
+        const make = v => typeof v === "object" ? v : node(v);
+        const ghost = t => ({...node(t),hidden:true});
+        const cell = map => ({querySelectorAll:s=>(map[s]||[]).map(make),querySelector:s=>make((map[s]||[])[0])});
         const show=el=>({...el,getClientRects:()=>[1],hidden:false});
         const pos = (id,amount,ccy,units="10 Stück",kind="Aktie") => show({classList:{contains:()=>false},cells:[
          cell({".bestand_cols .link_pfeil":["Beispiel AG"],".bestand_cols .bez":[id,units]}),
@@ -221,6 +223,17 @@ final class DABTableTests: XCTestCase {
         depot.evaluateScript("rows[1]=pos('STALE1','0,01','EUR');rows[1].hidden=true;footer.querySelectorAll=()=>[node('240,01 EUR')]")
         XCTAssertEqual(depot.evaluateScript(DABTable.depotScript)?.toDictionary()?["error"] as? String, "D12")
         depot.evaluateScript("rows.splice(1,1);footer.querySelectorAll=()=>[node('240,00 EUR')]")
+
+        // Hidden fields inside a visible row never replace or complete the shown values.
+        depot.evaluateScript("""
+        rows[1]=pos('TEST01','140,00','EUR');
+        rows[1].cells[0]=cell({".bestand_cols .link_pfeil":[ghost("Alt AG"),"Beispiel AG"],
+          ".bestand_cols .bez":[ghost("OLD001"),ghost("20 Stück"),"TEST01","10 Stück"]});
+        """)
+        XCTAssertEqual(snapshot(), positions)
+        depot.evaluateScript("rows[1].cells[3]=cell({'.betrag':[ghost('140,00'),'140,01','+35,00','+33,33%']})")
+        XCTAssertEqual(depot.evaluateScript(DABTable.depotScript)?.toDictionary()?["error"] as? String, "D12")
+        depot.evaluateScript("rows[1]=pos('TEST01','140,00','EUR')")
 
         // The balances reconcile even with invalid quantities, so validate
         // the holding itself, for shares as well as EUR nominal bonds.
