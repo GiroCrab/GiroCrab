@@ -111,6 +111,9 @@ fun PortfolioAndAssetsScreen(
     onDeleteCrypto: (CryptoPositionRow) -> Unit = {},
     /** 4.7: user-initiated refresh of missing metal/asset prices. */
     onRefreshAssetPrices: () -> Unit = {},
+    /** 4.7: selected single depot whose detail lists should be loaded; null = none. */
+    onDepotDetailsAccount: (String?) -> Unit = {},
+    onDepotSavingsMonths: (Int) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var tab by rememberSaveable { mutableStateOf(0) }
@@ -124,7 +127,7 @@ fun PortfolioAndAssetsScreen(
         when (tab) {
             0 -> AllesTab(state, onDepotHistoryDays)
             1 -> CashTab(state)
-            2 -> DepotTab(state, onScope, onDepotHistoryDays, onRefreshAssetPrices)
+            2 -> DepotTab(state, onScope, onDepotHistoryDays, onRefreshAssetPrices, onDepotDetailsAccount, onDepotSavingsMonths)
             3 -> AssetsTab(state, onUpsertAsset, onDeleteAsset, onLoadCrypto, onRefreshCrypto, onSaveCrypto, onDeleteCrypto, onOpenAssetHistory)
             else -> LoansTab(state, onUpsertLoan, onDeleteLoan)
         }
@@ -235,12 +238,19 @@ private fun DepotTab(
     onScope: (String?) -> Unit = {},
     onDepotHistoryDays: (Int?) -> Unit = {},
     onRefreshAssetPrices: () -> Unit = {},
+    onDepotDetailsAccount: (String?) -> Unit = {},
+    onDepotSavingsMonths: (Int) -> Unit = {},
 ) {
     val m = state.privacyMode
     var range by rememberSaveable { mutableStateOf(2) }
     val days = DepotRanges[range].second
     LaunchedEffect(days, state.vaultSession) { onDepotHistoryDays(days) }
     DisposableEffect(Unit) { onDispose { onDepotHistoryDays(null) } }
+    val detailAccountId = state.selectedAccountId?.takeIf { id ->
+        state.data.accounts.any { it.id == id && it.kind == AccountKind.Depot }
+    }
+    LaunchedEffect(detailAccountId, state.vaultSession, state.analyticsEpoch) { onDepotDetailsAccount(detailAccountId) }
+    DisposableEffect(Unit) { onDispose { onDepotDetailsAccount(null) } }
     val wealth = remember(state.data) { wealthBreakdown(state) }
     val holdings = state.data.holdings.filter { it.accountId in state.scopedAccountIds }
     val value = holdings.sumOf { it.valueCents }
@@ -304,6 +314,118 @@ private fun DepotTab(
             item { Text("Keine Positionen.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         items(holdings.sortedByDescending { it.valueCents }, key = { it.id }) { HoldingRow(it, m) }
+        val detailCurrency = state.data.accounts
+            .firstOrNull { it.id == detailAccountId }?.currency ?: "EUR"
+        if (detailAccountId != null && state.depotDetailsAccountId == detailAccountId &&
+            state.vaultState == de.girocrab.app.model.VaultState.Own) {
+            item {
+                Text("Wertpapieraktivitäten", style = MaterialTheme.typography.titleMedium)
+            }
+            when {
+                state.depotDetailsLoading -> item { Text("Depot-Details werden geladen …") }
+                state.depotDetailsError != null -> item {
+                    Text(state.depotDetailsError, color = MaterialTheme.colorScheme.error)
+                }
+                state.depotSecurityTransactions.isEmpty() -> item {
+                    Text("Keine Wertpapieraktivitäten.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                else -> items(
+                    state.depotSecurityTransactions.take(50),
+                    key = { "st-${it.id}" },
+                ) { tx ->
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(tx.name, Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                                Text(money(tx.valueCents, tx.currency, m), fontWeight = FontWeight.SemiBold)
+                            }
+                            Text(
+                                "${tx.date} · ${tx.direction} · ${if (m) MASK else qtyText(tx.quantity)} Stk.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+            val sold = state.depotValuePositions
+                .filter { !it.held && !it.name.contains("Liquidität", ignoreCase = true) }
+                .sortedByDescending { it.lastDate }
+            if (sold.isNotEmpty()) {
+                item { Text("Nicht gehaltene Positionen", style = MaterialTheme.typography.titleMedium) }
+                items(sold, key = { "vp-${it.id}" }) { p ->
+                    Card(Modifier.fillMaxWidth()) {
+                        Row(
+                            Modifier.padding(12.dp).fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(p.name, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "${p.firstDate} bis ${p.lastDate}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Text(money(p.lastValueCents, p.currency, m))
+                        }
+                    }
+                }
+            }
+            item {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("Sparpläne (${state.depotSavingsMonths} Monate)", style = MaterialTheme.typography.titleMedium)
+                    TextButton(
+                        onClick = {
+                            val next = when (state.depotSavingsMonths) {
+                                3 -> 12
+                                12 -> 36
+                                36 -> 60
+                                else -> 3
+                            }
+                            onDepotSavingsMonths(next)
+                        },
+                    ) { Text("Zeitraum") }
+                }
+            }
+            if (state.depotSavingsPlans.isEmpty()) {
+                if (!state.depotDetailsLoading && state.depotDetailsError == null) {
+                    item {
+                        Text("Keine Sparpläne erkannt.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            } else {
+                items(state.depotSavingsPlans, key = { "sp-${it.id}" }) { plan ->
+                    Card(Modifier.fillMaxWidth()) {
+                        Row(
+                            Modifier.padding(12.dp).fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(plan.merchant, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "${if (plan.active) "aktiv" else "beendet"} · zuletzt ${plan.lastDate}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text("${money(plan.monthlyCents, detailCurrency, masked = m)} / Monat")
+                                Text(
+                                    "insgesamt ${money(plan.totalInvestedCents, detailCurrency, masked = m)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

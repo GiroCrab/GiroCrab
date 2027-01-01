@@ -20,6 +20,9 @@ import de.girocrab.app.model.CoreCategoryBudgetProgress
 import de.girocrab.app.model.CoreKpiShare
 import de.girocrab.app.model.CryptoRefreshResult
 import de.girocrab.app.model.CryptoPositionRow
+import de.girocrab.app.model.SavingsPlanRow
+import de.girocrab.app.model.SecurityTransactionRow
+import de.girocrab.app.model.ValuePositionRow
 import de.girocrab.app.model.DepotValuePoint
 import de.girocrab.app.model.WealthHistoryPointRow
 import de.girocrab.app.model.CurrencyWealthHistoryRow
@@ -105,11 +108,16 @@ import uniffi.girocrab_core.MerchantStats as CoreMerchantStats
 import uniffi.girocrab_core.MergeStats as CoreMergeStatsRecord
 import uniffi.girocrab_core.DocumentInfo as CoreDocumentInfo
 import uniffi.girocrab_core.DocumentFilter as CoreDocumentFilter
+import uniffi.girocrab_core.SavingsPlan as CoreSavingsPlan
+import uniffi.girocrab_core.SecurityTransaction as CoreSecurityTransaction
+import uniffi.girocrab_core.ValuePosition as CoreValuePosition
+import uniffi.girocrab_core.SecurityDirection as CoreSecurityDirection
 import uniffi.girocrab_core.DepotValuePoint as CoreDepotValuePoint
 import uniffi.girocrab_core.CryptoPosition as CoreCryptoPosition
 import uniffi.girocrab_core.CryptoPriceRefresh as CoreCryptoPriceRefresh
 import uniffi.girocrab_core.WealthHistoryPoint as CoreWealthHistoryPoint
 import uniffi.girocrab_core.CurrencyWealthHistory as CoreCurrencyWealthHistory
+import uniffi.girocrab_core.InvestmentDashboard as CoreInvestmentDashboard
 
 /**
  * Handle on an open vault of `girocrab-core`, reached through the UniFFI bindings.
@@ -415,6 +423,17 @@ interface OwnVault : AutoCloseable {
     /** 4.7: value history of one tangible asset (`Vault::asset_item_history`). */
     fun assetItemHistory(itemId: Long): List<AssetHistoryPoint> =
         throw UnsupportedOperationException("assetItemHistory läuft hier nicht über den Kern")
+    /** 4.7: securities activities of one depot (`Vault::list_security_transactions`). */
+    fun listSecurityTransactions(accountId: Long): List<SecurityTransactionRow> =
+        throw UnsupportedOperationException("listSecurityTransactions läuft hier nicht über den Kern")
+
+    /** 4.7: value-history positions of one depot (`Vault::depot_value_positions`). */
+    fun depotValuePositions(accountId: Long): List<ValuePositionRow> =
+        throw UnsupportedOperationException("depotValuePositions läuft hier nicht über den Kern")
+
+    /** 4.7: recognized savings plans of one depot (`Vault::depot_savings_plans`). */
+    fun depotSavingsPlans(accountId: Long, months: Int, endOffsetMonths: Int): List<SavingsPlanRow> =
+        throw UnsupportedOperationException("depotSavingsPlans läuft hier nicht über den Kern")
 
     /**
      * 4.8b: Setzt (`domain`) oder entfernt (`null`) die manuelle Logo-Domain eines Händlers
@@ -2195,6 +2214,32 @@ class NativeVaultOpener {
             }
         }
 
+        override fun listSecurityTransactions(accountId: Long): List<SecurityTransactionRow> {
+            val raw = callWith("listSecurityTransactions", accountId) as? List<*>
+                ?: throw IllegalStateException("listSecurityTransactions lieferte keine Aktivitäten")
+            return raw.map { row ->
+                val tx = row as? CoreSecurityTransaction
+                    ?: throw IllegalStateException("listSecurityTransactions lieferte einen ungültigen Eintrag")
+                SecurityTransactionRow(
+                    id = tx.id.toString(),
+                    date = tx.bookingDate,
+                    name = tx.name,
+                    direction = when (tx.direction) {
+                        CoreSecurityDirection.BUY -> "Kauf"
+                        CoreSecurityDirection.SELL -> "Verkauf"
+                        CoreSecurityDirection.DIVIDEND -> "Dividende"
+                        CoreSecurityDirection.FEE -> "Gebühr"
+                        CoreSecurityDirection.TAX -> "Steuer"
+                        CoreSecurityDirection.TAX_REFUND -> "Steuererstattung"
+                        CoreSecurityDirection.OTHER -> "Sonstiges"
+                    },
+                    quantity = tx.quantity,
+                    valueCents = tx.valueCents,
+                    currency = tx.currency.ifBlank { "EUR" },
+                )
+            }
+        }
+
         override fun saveCryptoPosition(
             accountId: Long,
             previousSymbol: String?,
@@ -2226,6 +2271,40 @@ class NativeVaultOpener {
                 val point = row as? CoreDailyBalance
                     ?: throw IllegalStateException("assetItemHistory lieferte einen ungültigen Punkt")
                 AssetHistoryPoint(date = point.date, valueCents = point.balanceCents)
+            }
+        }
+
+        override fun depotValuePositions(accountId: Long): List<ValuePositionRow> {
+            val raw = callWith("depotValuePositions", accountId) as? List<*>
+                ?: throw IllegalStateException("depotValuePositions lieferte keine Positionen")
+            return raw.map { row ->
+                val p = row as? CoreValuePosition
+                    ?: throw IllegalStateException("depotValuePositions lieferte eine ungültige Position")
+                ValuePositionRow(
+                    id = p.position,
+                    name = p.name,
+                    currency = p.currency.ifBlank { "EUR" },
+                    firstDate = p.firstDate,
+                    lastDate = p.lastDate,
+                    lastValueCents = p.lastValueCents,
+                    held = p.held,
+                )
+            }
+        }
+
+        override fun depotSavingsPlans(accountId: Long, months: Int, endOffsetMonths: Int): List<SavingsPlanRow> {
+            val dashboard = callWith("depotSavingsPlans", accountId, months, endOffsetMonths)
+                as? CoreInvestmentDashboard
+                ?: return emptyList()
+            return dashboard.plans.map { plan ->
+                SavingsPlanRow(
+                    id = plan.merchant.key.ifBlank { plan.merchant.name },
+                    merchant = plan.merchant.name.ifBlank { plan.merchant.key },
+                    monthlyCents = plan.monthlyCents,
+                    active = plan.active,
+                    lastDate = plan.lastDate,
+                    totalInvestedCents = plan.totalInvestedCents,
+                )
             }
         }
 

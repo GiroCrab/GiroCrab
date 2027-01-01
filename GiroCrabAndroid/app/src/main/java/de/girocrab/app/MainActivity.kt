@@ -1102,6 +1102,8 @@ fun GiroCrabRoot(
                             onRefreshAssetPrices = { vm.refreshAssetPrices() },
                             onOpenAssetHistory = vm::openAssetItemHistory,
                             onCloseAssetHistory = vm::closeAssetItemHistory,
+                            onDepotDetailsAccount = vm::setDepotDetailsAccount,
+                            onDepotSavingsMonths = vm::setDepotSavingsMonths,
                           )
                         }
                         MainTab.More -> if (showDocuments) {
