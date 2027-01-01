@@ -315,13 +315,14 @@ fn remove_stored(conn: &Connection, ids: &[i64]) -> CoreResult<()> {
     let (mut volkswagen, mut sparkasse) = (false, false);
     let mut mailbox: Vec<String> = Vec::new();
     for &doc_id in ids {
-        let source: Option<String> = conn
-            .query_row(
-                "SELECT source_url FROM booking_documents WHERE id = ?1",
-                [doc_id],
-                |r| r.get(0),
-            )
-            .optional()?;
+        // its own name and the further names of the banks (#4111), which go with it
+        let sources: Vec<String> = conn
+            .prepare_cached(
+                "SELECT source_url FROM booking_documents WHERE id = ?1
+                 UNION ALL SELECT source_url FROM document_sources WHERE document_id = ?1",
+            )?
+            .query_map([doc_id], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
         conn.execute("DELETE FROM booking_documents WHERE id = ?1", [doc_id])?;
         conn.execute(
             "DELETE FROM settings WHERE key IN (?1, ?2)",
@@ -330,7 +331,7 @@ fn remove_stored(conn: &Connection, ids: &[i64]) -> CoreResult<()> {
                 format!("doc.match_days.{doc_id}")
             ],
         )?;
-        if let Some(source) = source {
+        for source in sources {
             volkswagen |= source.starts_with(crate::connectors::volkswagen_bank::SOURCE_PREFIX);
             sparkasse |= source.starts_with(crate::connectors::sparkasse_postfach::SOURCE_PREFIX);
             if source.starts_with(crate::connectors::fints::mailbox::SOURCE_PREFIX) {
