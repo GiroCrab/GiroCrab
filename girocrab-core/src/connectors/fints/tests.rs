@@ -4652,6 +4652,53 @@ async fn the_closing_balance_of_the_bookings_is_the_balance_with_its_date() {
 }
 
 #[tokio::test]
+async fn mt940_nonref_preserves_debits_credits_and_reversals_on_reimport() {
+    // #1834: the placeholder and an empty :86: say nothing about the direction.
+    // All four bookings have the same absolute amount and booking day.
+    let mt940 = ":20:STARTUMSE\r\n:25:52090000/0012345678\r\n:60F:C250101EUR100,00\r\n\
+        :61:2501020102DR7,43NDDTNONREF\r\n\
+        :61:2501020102CR7,43NTRFNONREF\r\n:86:\r\n\
+        :61:2501020102RDR7,43NDDTNONREF\r\n\
+        :61:2501020102RCR7,43NTRFNONREF\r\n:86:105?00TEST\r\n\
+        :62F:C250102EUR100,00\r\n";
+    let (url, _) = mock_bank(vec![reply_with_binary("HIKAZ:3:7:3+", mt940)]);
+    let state = serde_json::json!({
+        "system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "",
+        "versions": {"HKKAZ": [7]}, "tan_required": {}
+    });
+    let mut c = two_step_connector(&url, state);
+    c.upd = vec![upd_acc("0532013000", "", IBAN_A, "Kreditkarte", &["HKKAZ"])];
+    let ctx = ConnectContext {
+        only_account: Some(IBAN_A.into()),
+        ..test_ctx()
+    };
+    let result = c.fetch(&ctx).await.unwrap();
+    assert_eq!(
+        result
+            .transactions
+            .iter()
+            .map(|t| t.amount_cents)
+            .collect::<Vec<_>>(),
+        [-743, 743, 743, -743]
+    );
+    let (_dir, vault) = crate::test_support::open("mt940-nonref");
+    let kind = crate::models::ConnectorKind::FinTsGeneric;
+    let id = vault
+        .add_bank_connection(kind, String::new(), "login".into())
+        .unwrap();
+    for (fetch, expected) in [(result.clone(), 4), (result, 0)] {
+        let summary = crate::connectors::store_fetch(&vault, kind, id, fetch).unwrap();
+        assert_eq!(summary.transactions_imported, expected);
+    }
+    let rows = vault.db().unwrap()
+        .prepare("SELECT amount_cents FROM transactions WHERE booking_date = '2025-01-02' ORDER BY amount_cents")
+        .unwrap()
+        .query_map([], |row| row.get::<_, i64>(0)).unwrap()
+        .collect::<Result<Vec<_>, _>>().unwrap();
+    assert_eq!(rows, [-743, -743, 743, 743]);
+}
+
+#[tokio::test]
 async fn mt940_fallback_does_not_store_a_booking_the_camt_fetch_stored_again() {
     // #2549: camt first, MT940 later (fallback): the camt row stays the only one
     let mt940 = ":20:STARTUMSE\r\n:25:52090000/0012345678\r\n:28C:00000/001\r\n:60F:C250101EUR1000,00\r\n\
