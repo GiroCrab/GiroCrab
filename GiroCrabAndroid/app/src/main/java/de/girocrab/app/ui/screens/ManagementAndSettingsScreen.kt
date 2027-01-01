@@ -440,9 +440,6 @@ fun AddBankDialog(
 // Rule editor (#759)
 // ---------------------------------------------------------------------------------------------
 
-private fun parseRuleCents(s: String): Long? =
-    s.trim().replace(',', '.').toDoubleOrNull()?.let { Math.round(it * 100) }
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RuleEditorDialog(
@@ -464,8 +461,8 @@ fun RuleEditorDialog(
     var pattern by remember { mutableStateOf(initial?.pattern.orEmpty()) }
     var categoryId by remember { mutableStateOf(initial?.categoryId) }
     var tagIds by remember { mutableStateOf(initial?.tagIds ?: emptySet()) }
-    var minText by remember { mutableStateOf(initial?.minCents?.let { "%.2f".format(it / 100.0) }.orEmpty()) }
-    var maxText by remember { mutableStateOf(initial?.maxCents?.let { "%.2f".format(it / 100.0) }.orEmpty()) }
+    var minText by remember { mutableStateOf(initial?.minCents?.let(::centsInput).orEmpty()) }
+    var maxText by remember { mutableStateOf(initial?.maxCents?.let(::centsInput).orEmpty()) }
 
     // A new rule is id 0 in the core's own convention; the ViewModel gives it the next priority.
     // Once the core has saved the draft, its id (and the priority it stored) replace both — a
@@ -486,8 +483,8 @@ fun RuleEditorDialog(
         categoryId = categoryId,
         tagIds = tagIds,
         enabled = initial?.enabled ?: true,
-        minCents = parseRuleCents(minText),
-        maxCents = parseRuleCents(maxText),
+        minCents = parseBalanceCents(minText),
+        maxCents = parseBalanceCents(maxText),
         // Keep what the dialog does not edit, or saving would widen the rule to all accounts.
         caseSensitive = initial?.caseSensitive ?: false,
         accountIds = initial?.accountIds ?: emptySet(),
@@ -496,8 +493,12 @@ fun RuleEditorDialog(
     )
     // The demo snapshot has no core to ask, so it can neither preview nor apply.
     val hasCore = !state.demoActive
-    LaunchedEffect(rule, hasCore) { if (hasCore) onPreview(rule) }
-    val valid = rule.hasAction && rule.hasCondition && rule.name.isNotBlank()
+    // An unreadable bound must not count as "no bound": the rule would match more than intended.
+    val minInvalid = minText.isNotBlank() && rule.minCents == null
+    val maxInvalid = maxText.isNotBlank() && rule.maxCents == null
+    val boundsInvalid = minInvalid || maxInvalid
+    LaunchedEffect(rule, hasCore, boundsInvalid) { if (hasCore && !boundsInvalid) onPreview(rule) }
+    val valid = rule.hasAction && rule.hasCondition && rule.name.isNotBlank() && !boundsInvalid
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -527,12 +528,19 @@ fun RuleEditorDialog(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
-                        minText, { minText = it }, label = { Text("Betrag ab") }, singleLine = true,
+                        minText, { minText = it }, label = { Text("Betrag ab") }, singleLine = true, isError = minInvalid,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f),
                     )
                     OutlinedTextField(
-                        maxText, { maxText = it }, label = { Text("Betrag bis") }, singleLine = true,
+                        maxText, { maxText = it }, label = { Text("Betrag bis") }, singleLine = true, isError = maxInvalid,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f),
+                    )
+                }
+                if (boundsInvalid) {
+                    Text(
+                        "Bitte einen gültigen Betrag eingeben, z. B. -45,50, oder das Feld leer lassen.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
                     )
                 }
                 // The range is signed like in the core: expenses need negative bounds.
@@ -562,10 +570,11 @@ fun RuleEditorDialog(
                 HorizontalDivider()
                 when {
                     !hasCore -> Text(
-                        "Vorschau und Anwenden brauchen den eigenen Tresor — der Demo-Tresor hat keinen Kern.",
+                        "Vorschau und Anwenden sind nur mit dem eigenen Tresor möglich, nicht im Demo-Modus.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    boundsInvalid -> Text("Keine Vorschau, solange ein Betrag ungültig ist.", style = MaterialTheme.typography.bodySmall)
                     state.rulePreviewLoading -> Text("Vorschau läuft …", style = MaterialTheme.typography.bodySmall)
                     state.rulePreviewError != null -> Text(
                         // A half-typed regex is not an app failure: say it here, not in a snackbar.
@@ -578,7 +587,7 @@ fun RuleEditorDialog(
                         style = MaterialTheme.typography.titleSmall,
                     )
                 }
-                state.rulePreview.take(5).forEach {
+                if (!boundsInvalid) state.rulePreview.take(5).forEach {
                     Text(
                         // The rows carry their own currency: a USD booking must not read as "10,00 €"
                         // (#2311 review). The euro sign stays only for EUR.
@@ -1532,7 +1541,7 @@ fun SettingsScreen(
             2 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             SettingsSection("Bankzugänge") {
                 Text(
-                    "Zugänge und Konten führt der Kern; GiroCrab speichert keine Bank-PIN. Konten und Buchungen kommen mit dem Abruf.",
+                    "GiroCrab verwaltet Zugänge und Konten. Eine Bank-PIN wird nur auf deinen Wunsch verschlüsselt im Tresor gespeichert. Konten und Buchungen erscheinen nach dem Abruf.",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 if (state.bankConnections.isEmpty()) {
@@ -1828,13 +1837,13 @@ fun SettingsScreen(
                     }
                 }
                 if (backupBusy) Text("Sicherung läuft …", style = MaterialTheme.typography.bodySmall)
-                Text("Hinweis: Beim Wiederherstellen auf einem neuen Gerät werden Geräteeinstellungen (Privatsphäre, FinTS-ID, Sync-Ordner) nicht übernommen und müssen neu gesetzt werden.", style = MaterialTheme.typography.bodySmall)
+                Text("Hinweis: Beim Wiederherstellen auf einem neuen Gerät werden Geräteeinstellungen (Privatsphäre, FinTS-ID, Ordner für den Geräteabgleich) nicht übernommen und müssen neu gesetzt werden.", style = MaterialTheme.typography.bodySmall)
                 if (state.demoActive) Text("Im Demo-Modus nicht verfügbar.", style = MaterialTheme.typography.bodySmall)
             }
             SettingsSection("Tresor zusammenführen") {
                 Text(
                     "Fehlende Konten, Buchungen, Regeln und Kategorien aus einer anderen Tresordatei " +
-                        "übernehmen (z. B. dem Sync-Ordner eines zweiten Geräts). Löschungen aus der " +
+                        "übernehmen (z. B. dem Ordner für den Geräteabgleich eines zweiten Geräts). Löschungen aus der " +
                         "anderen Datei werden ebenfalls übernommen und können auch hier vorhandene " +
                         "Einträge entfernen; vorhandene Buchungen behalten den neueren Stand.",
                     style = MaterialTheme.typography.bodySmall,
@@ -1866,7 +1875,7 @@ fun SettingsScreen(
             5 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 SettingsSection("Tresore") {
                     Text(
-                        "Benannte Tresore liegen im App-Ordner und werden über den Kern verwaltet. Der geöffnete Tresor bleibt unverändert; „Exportieren“ kopiert eine .girocrab-Datei an einen selbst gewählten Ort.",
+                        "Benannte Tresore werden von GiroCrab im App-Ordner verwaltet. Der geöffnete Tresor bleibt unverändert; „Exportieren“ kopiert eine .girocrab-Datei an einen selbst gewählten Ort.",
                         style = MaterialTheme.typography.bodySmall,
                     )
                     Button(
@@ -1936,7 +1945,7 @@ fun SettingsScreen(
                             singleLine = true,
                             enabled = !vaultActionLocked,
                             supportingText = {
-                                Text("Der Kern prüft den Namen und lehnt leere, zu lange oder doppelte Namen ab.")
+                                Text("GiroCrab prüft den Namen und lehnt leere, zu lange oder doppelte Namen ab.")
                             },
                         )
                         vaultManagement.createError?.let { message ->
@@ -2102,7 +2111,7 @@ fun SettingsScreen(
                             Text("Gespeicherte PIN entfernen")
                         }
                         Text(
-                            "Ändert sich der Anmeldename, verwirft der Kern die gespeicherte Sitzung. " +
+                            "Ändert sich der Anmeldename, verwirft GiroCrab die gespeicherte Anmeldung. " +
                                 "Die PIN liegt nur verschlüsselt im Tresor und wird nie angezeigt.",
                             style = MaterialTheme.typography.bodySmall,
                         )
@@ -2186,7 +2195,7 @@ private fun SettingEditDialog(
                                 setting.isSecret && setting.hasValue ->
                                     "Ein Wert ist hinterlegt, angezeigt wird er nicht — zum Ändern neu eingeben."
                                 setting.isSecret -> "Noch kein Wert hinterlegt."
-                                else -> "Gespeicherter Wert oder Standard des Kerns."
+                                else -> "Gespeicherter Wert oder Standardwert."
                             },
                         )
                     },
