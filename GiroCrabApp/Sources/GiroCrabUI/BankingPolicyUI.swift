@@ -7,12 +7,17 @@ extension AppModel {
     /// Runs `action` once the banking policy is fresh (at most one download
     /// per 15 minutes). With the feature off (placeholder key) `action` runs
     /// right away, so nothing changes for builds without a policy key.
+    /// Requests that wait together run in the order they were made: those
+    /// behind one download resume in no defined order, so each also waits
+    /// for the one before it.
     func withFreshBankingPolicy(_ action: @escaping @MainActor () -> Void) {
         let policy = bankingPolicy
         guard policy.isEnabled else { action(); return }
         requestsAwaitingPolicy += 1
-        Task { @MainActor in
+        let before = lastPolicyRequest
+        lastPolicyRequest = Task { @MainActor in
             await policy.refresh()
+            await before?.value
             requestsAwaitingPolicy -= 1
             action()
         }

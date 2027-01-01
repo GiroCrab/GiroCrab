@@ -14,6 +14,7 @@ final class FetchOrOrderTests: XCTestCase {
 
     private var model: AppModel!
     private var fetcher: HeldFetcher?
+    private var fetchesBefore = 0
     private let iban = "DE89370400440532013000"
     private let notSent = String(localized: "Der Auftrag wurde nicht gesendet, weil gerade ein Abruf läuft. Warten Sie ihn ab oder unterbrechen Sie ihn, und geben Sie den Auftrag dann noch einmal frei. Ein unterbrochener Abruf startet danach von selbst neu.")
     private let stopping = String(localized: "Der Auftrag wurde nicht gesendet, weil gerade ein Abruf läuft. Bitte warten Sie einen Moment und geben Sie den Auftrag dann noch einmal frei.")
@@ -50,10 +51,10 @@ final class FetchOrOrderTests: XCTestCase {
     private func settle() async throws { try await Task.sleep(for: .milliseconds(60)) }
 
     /// From now on a start waits for a download that the test ends.
-    private func holdPolicy() throws {
+    private func holdPolicy(failing: Bool = false) throws {
         let key = Curve25519.Signing.PrivateKey()
         let open = Data(#"{"schema":1,"sequence":1,"rules":[]}"#.utf8)
-        let held = HeldFetcher(.success((open, try key.signature(for: open))))
+        let held = HeldFetcher(failing ? .failure(Refused()) : .success((open, try key.signature(for: open))))
         fetcher = held
         model.bankingPolicy = BankingPolicy(publicKeys: [key.publicKey.rawRepresentation.base64EncodedString()],
                                             store: MemoryStore(), fetcher: held, bundled: nil,
@@ -1679,6 +1680,188 @@ final class FetchOrOrderTests: XCTestCase {
 
     private func swapVault() throws {
         model.useVault(BankVault(unsafeFromHandle: try XCTUnwrap(model.vault).uniffiCloneHandle()), demo: true)
+    }
+
+    // MARK: clicks that wait for the banking policy together
+
+    private typealias Click = (name: String, click: @MainActor () -> Void)
+
+    /// The clicks one after the other, then the end of the download. Nothing starts before it.
+    private func whilePolicyIsHeld(_ clicks: [Click], then: () throws -> Void = {}) async throws {
+        try holdPolicy()
+        fetchesBefore = fetches.count
+        for c in clicks {
+            c.click()
+            try await settle()
+        }
+        XCTAssertTrue(model.bankingPolicyChecking && fetches.count == fetchesBefore, "control: all wait")
+        try then()
+        try await releasePolicy()
+    }
+
+    /// Ends each fetch since `whilePolicyIsHeld` once it began: these logins (nil: the scripted statements, which name
+    /// none), one at a time and no other. `inRun`: in one window.
+    private func checkFetches(_ logins: [Int64?], inRun: Bool, _ what: String, line: UInt = #line) async throws {
+        let before = fetchesBefore
+        for (i, login) in logins.enumerated() {
+            try await waitUntil("fetch \(i) (\(what))") { fetches.count == before + 1 + i }
+            try await settle()
+            XCTAssertEqual(fetches.count, before + 1 + i, "one at a time (\(what))", line: line)
+            XCTAssertEqual(fetches[before + i].login, login, "fetch \(i) (\(what))", line: line)
+            XCTAssertEqual(model.syncRunActive, inRun, "fetch \(i) (\(what))", line: line)
+            fetches[before + i].answer.open(.success(.finished(summary: summary)))
+            try await waitUntil("the end of fetch \(i) (\(what))") { model.activeSession !== fetches[before + i] }
+        }
+        try await settle()
+        XCTAssertEqual(fetches.count, before + logins.count, "no other (\(what))", line: line)
+        XCTAssertTrue(!model.fetchUsesBankDialog && model.syncQueue.isEmpty, what, line: line)
+        if inRun { XCTAssertEqual(model.syncRun?.doneCount, logins.count, what, line: line) }
+        model.closeSyncRun()
+        model.toast = nil
+    }
+
+    private func click(_ c: BankConnection) -> Click { ("login \(c.id)", { [self] in model.requestFullSync(c) }) }
+    private var clickAll: Click { ("all", { [self] in model.requestSyncAll() }) }
+    private func clickStatements(of c: BankConnection) throws -> Click {
+        let account = try XCTUnwrap(model.allAccounts.first { $0.connectionId == c.id && !$0.isArchived })
+        return ("statements \(c.id)", { [self] in
+            model.requestSync(c, targets: SyncTargets(statementsAccountID: account.id))
+        })
+    }
+
+    /// The run takes along a login that was asked for alone, before or after it: one window, each login once.
+    func testAllAccountsAndSingleLoginsClickedTogetherAreOneRun() async throws {
+        let c = model.syncAllConnections()
+        XCTAssertGreaterThan(c.count, 2, "control")
+        let (a, b) = (click(c[0]), click(c[2]))
+        for clicks in [[clickAll, a], [clickAll, b], [a, clickAll], [b, clickAll], [clickAll, clickAll],
+                       [clickAll, a, b], [b, clickAll, a], [b, a, clickAll]] {
+            let what = clicks.map(\.name).joined(separator: ", ")
+            try await whilePolicyIsHeld(clicks)
+            try await checkFetches(c.map(\.id), inRun: true, what)
+        }
+    }
+
+    func testSingleLoginsClickedTogetherAreFetchedInTheirOrder() async throws {
+        let c = model.syncAllConnections()
+        for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0]] {
+            try await whilePolicyIsHeld(order.map { click(c[$0]) })
+            try await checkFetches(order.map { c[$0].id }, inRun: false, "\(order)")
+        }
+    }
+
+    /// What the run does not bring comes before it, as clicked. The run cannot begin over it, so its logins wait like
+    /// single ones: none is lost and none is fetched twice.
+    func testAllAccountsAfterAClickTheRunDoesNotBring() async throws {
+        let extra = try XCTUnwrap(model.syncAllConnections().last)
+        XCTAssertTrue(model.setSyncAllIncludes(extra.id, false))
+        defer { _ = model.setSyncAllIncludes(extra.id, true) }
+        let c = model.syncAllConnections()
+        let ids = c.map(\.id)
+        let statements = try clickStatements(of: c[0])
+        try await whilePolicyIsHeld([statements, clickAll])
+        try await checkFetches([nil] + ids, inRun: false, "statements, all")
+        try await whilePolicyIsHeld([click(extra), clickAll])
+        try await checkFetches([extra.id] + ids, inRun: false, "left out, all")
+        try await whilePolicyIsHeld([click(extra), clickAll, clickAll, click(c[1])])
+        try await checkFetches([extra.id] + ids, inRun: false, "left out, all, all, login")
+        // control: the run first takes the other login in at its end
+        try await whilePolicyIsHeld([clickAll, click(extra)])
+        try await checkFetches(ids + [extra.id], inRun: true, "all, left out")
+    }
+
+    /// "Konten abrufen" of a group and "Alle abrufen": the run that began takes the logins it misses in at its end.
+    func testAGroupAndAllAccountsClickedTogetherAreOneRun() async throws {
+        let ids = model.syncAllConnections().map(\.id)
+        let accounts = try ids.suffix(2).map { id in
+            try XCTUnwrap(model.allAccounts.first { $0.connectionId == id && !$0.isArchived })
+        }
+        let uuid = model.createUserGroup(name: "Abruftest", moving: accounts[0].id)
+        model.moveAccount(accounts[1].id, to: uuid)
+        let group = try XCTUnwrap(model.userGroups.first { $0.uuid == uuid })
+        let inGroup = model.groupSyncConnections(group).map(\.id)
+        XCTAssertTrue(inGroup.count == 2 && ids.count > 2, "control")
+        let clickGroup: Click = ("group", { [self] in model.requestSyncGroup(group) })
+        try await whilePolicyIsHeld([clickGroup, clickAll])
+        try await checkFetches(inGroup + ids.filter { !inGroup.contains($0) }, inRun: true, "group, all")
+        try await whilePolicyIsHeld([clickAll, clickGroup])
+        try await checkFetches(ids, inRun: true, "all, group")
+    }
+
+    /// The PIN prompt of the first click stays; all others come after it.
+    func testAllAccountsAfterALoginThatAsksForItsPin() async throws {
+        let c = model.syncAllConnections()
+        let prompt = PendingLogin(connection: c[1])
+        try await whilePolicyIsHeld([clickAll], then: { model.pendingLogin = prompt })
+        XCTAssertTrue(model.pendingLogin?.id == prompt.id && model.syncRun == nil && fetches.isEmpty)
+        XCTAssertEqual(model.syncQueue.map(\.id), c.map(\.id).filter { $0 != c[1].id })
+        model.cancelPendingLogin()
+        try await waitUntil("the next login") { fetches.count == 1 }
+        try await checkFetches(c.map(\.id).filter { $0 != c[1].id }, inRun: false, "after the prompt")
+    }
+
+    /// Ids repeat across vaults: no click that waits begins in another one, or after a lock.
+    func testClicksThatWaitTogetherEndWithTheirVault() async throws {
+        let c = model.syncAllConnections()
+        let statements = try clickStatements(of: c[0])
+        for clicks in [[click(c[1]), clickAll], [clickAll, click(c[1])], [statements, clickAll, click(c[1])]] {
+            let what = clicks.map(\.name).joined(separator: ", ")
+            try await whilePolicyIsHeld(clicks, then: { try swapVault() })
+            try await noRepeat(what, fetches: 0)
+            XCTAssertTrue(model.syncRun == nil && model.syncQueue.isEmpty && !model.fetchUsesBankDialog, what)
+            try await waitUntil("the accounts") { model.accountsLoaded && !model.transferAccounts.isEmpty }
+        }
+        // one asked for in the new vault is the only one that begins
+        try await whilePolicyIsHeld([clickAll, click(c[1])], then: { try swapVault(); model.requestFullSync(c[2]) })
+        try await checkFetches([c[2].id], inRun: false, "asked for after the swap")
+
+        let before = fetches.count
+        try await whilePolicyIsHeld([statements, clickAll, click(c[1])], then: { model.releaseVaultState() })
+        try await noRepeat("locked", fetches: before)
+        XCTAssertTrue(model.syncRun == nil && model.syncQueue.isEmpty && !model.fetchUsesBankDialog)
+    }
+
+    /// An order is never sent beside a fetch, wherever its click stands among those that wait.
+    func testAnOrderAmongClicksThatWaitNeverRunsBesideAFetch() async throws {
+        let c = model.syncAllConnections()
+        fillTransfer()
+        let order: Click = ("order", { [self] in model.startTransfer() })
+        try await whilePolicyIsHeld([click(c[1]), order, click(c[0])])
+        XCTAssertTrue(orders.isEmpty && model.waitingOrderStart == nil && !model.transferBusy)
+        XCTAssertEqual(model.orderRefusal, notSent)
+        try await checkFetches([c[1].id, c[0].id], inRun: false, "login, order, login")
+
+        let before = fetches.count
+        try await whilePolicyIsHeld([order, click(c[1]), clickAll])
+        XCTAssertTrue(orders.count == 1 && fetches.count == before && model.activeTransfer === orders[0])
+        XCTAssertTrue(model.syncRun == nil && model.syncQueue.isEmpty)
+        XCTAssertEqual(model.toast, AppModel.skippedByOrder)
+        try await end(orders[0], .finished)
+        try await noRepeat("refused is refused", fetches: before)
+    }
+
+    /// Every entry point to a bank shares this: in the order of the clicks, each once and none before the check is
+    /// over. What an action asks for itself comes after those that wait.
+    func testWhatWaitsForThePolicyRunsInTheOrderOfTheClicks() async throws {
+        for failing in [false, true] {
+            try holdPolicy(failing: failing)
+            var ran: [Int] = [], checking = 0
+            for i in 0..<6 {
+                model.withFreshBankingPolicy { [self] in
+                    ran.append(i)
+                    // after a failed check, what 1 asks for checks again
+                    if i < 2, model.bankingPolicyChecking { checking += 1 }
+                    if i == 1 { model.withFreshBankingPolicy { ran.append(10) } }
+                }
+            }
+            try await settle()
+            XCTAssertTrue(ran.isEmpty && model.requestsAwaitingPolicy == 6, "control: all wait")
+            fetcher?.release()
+            try await waitUntil("all of them") { ran.count == 7 }
+            try await settle()
+            XCTAssertEqual(ran, [0, 1, 2, 3, 4, 5, 10], "failing: \(failing)")
+            XCTAssertTrue(checking == 0 && model.requestsAwaitingPolicy == 0, "failing: \(failing)")
+        }
     }
 
     // MARK: each prompt has its owner, even if both ran

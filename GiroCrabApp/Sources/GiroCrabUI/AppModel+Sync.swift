@@ -97,8 +97,9 @@ extension AppModel {
 
     /// Waits for the banking policy with a fetch asked for by hand: not beside an order, neither now nor after the wait.
     /// `connection`: nil for "Alle abrufen". `stillWanted` is asked after the wait and first: a request that is void
-    /// says nothing and leaves what others asked for alone.
+    /// says nothing and leaves what others asked for alone. `bringing`: the logins of a run.
     private func startFetch(_ connection: BankConnection?, by origin: FetchOrigin, targets: SyncTargets = SyncTargets(),
+                            bringing logins: @escaping @MainActor () -> [BankConnection] = { [] },
                             if stillWanted: @escaping @MainActor () -> Bool = { true },
                             _ action: @escaping @MainActor () -> Void) {
         let refused = { [self] in refusesFetch(connection) || (connection == nil && refusesRunBehindOrderForm()) }
@@ -106,7 +107,10 @@ extension AppModel {
         if origin == .user { dropStoppedFetch() }
         let id = UUID()
         var fetch = RequestedFetch(login: connection?.id, targets: targets, vaultRevision: vaultRevision)
-        if connection == nil { fetch.start = { [weak self] in self?.startFetch(nil, by: .app, if: stillWanted, action) } }
+        if connection == nil { fetch.start = { [weak self] in self?.startFetch(nil, by: .app, bringing: logins, if: stillWanted, action) } }
+        // clicked before the run and still waiting: the run fetches that login whole, in its window
+        let brought = Set(logins().map(\.id))
+        fetchesStarting.removeAll { $0.fetch.targets == SyncTargets() && $0.fetch.login.map(brought.contains) == true }
         fetchesStarting.append((id, fetch))
         withFreshBankingPolicy { [self] in
             guard let i = fetchesStarting.firstIndex(where: { $0.id == id }) else { return }  // stopped (`pauseFetch`)
@@ -530,10 +534,18 @@ extension AppModel {
         }
         refreshAssetPrices()
         let revision = vaultRevision  // not the logins of another vault opened meanwhile
-        startFetch(nil, by: .user, if: { [self] in vaultRevision == revision }) { [self] in
-            guard syncingConnectionID == nil, syncRun == nil, portalBatchConnectionID == nil,
-                  promptedLogin == nil, syncQueue.isEmpty else { return }
+        startFetch(nil, by: .user, bringing: logins, if: { [self] in vaultRevision == revision }) { [self] in
             let batch = logins()
+            guard syncingConnectionID == nil, syncRun == nil, portalBatchConnectionID == nil,
+                  promptedLogin == nil, syncQueue.isEmpty else {
+                // A fetch began during the wait, e.g. of statements clicked before. No run over it, but the click
+                // counts: what neither a run nor the open prompt brings is asked for like single logins.
+                let prompted = syncTargets == SyncTargets() ? promptedLogin?.id : nil
+                for c in batch where c.id != prompted && syncRun?.contains(c.id) != true && bankingGate(for: c) == nil {
+                    if !waitsForBankDialog(c, SyncTargets()) { requestSync(c, by: .app, targets: SyncTargets()) }
+                }
+                return
+            }
             // Logins the banking policy blocks are skipped; the window names them.
             let blocked = batch.filter { bankingGate(for: $0) != nil }
             let allowed = batch.filter { bankingGate(for: $0) == nil }

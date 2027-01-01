@@ -88,6 +88,11 @@ Weg: Einstellungen, „Speichern & abrufen“, Seitenleiste, neuer Bankzugang, �
   auch diese Wünsche.
 - „Alle abrufen“ beginnt nicht, solange ein einzelner Abruf läuft, nach seiner PIN fragt oder
   ein weiterer wartet.
+- Klicks, während GiroCrab noch die Sicherheitssperre prüft, gelten in ihrer Reihenfolge. „Alle abrufen“ nimmt
+  Zugänge mit, die kurz davor oder danach einzeln angeklickt wurden. Kommt etwas davor, das der Lauf nicht
+  mitbringt (Kontoauszüge, Postbox, ein einzelnes Konto, ein ausgenommener Zugang), beginnt kein Lauf: Seine Zugänge
+  folgen einzeln, ohne Abruf-Fenster. Kontoauszüge und Postbox, die erst nach „Alle abrufen“ angeklickt wurden,
+  entfallen, wenn der Lauf ihren Zugang enthält.
 - Außerhalb eines Laufs können mehrere warten. Sie folgen in der Reihenfolge der Klicks, auch
   Umsätze und Kontoauszüge desselben Zugangs. Derselbe Knopf zweimal zählt einmal. Die PIN im
   offenen Fenster gilt nur für den Abruf, der nach ihr gefragt hat.

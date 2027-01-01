@@ -1334,6 +1334,8 @@ public final class AppModel {
     @ObservationIgnored var bankingPolicy: BankingPolicy = .shared
     /// Requests in `withFreshBankingPolicy` that have not started yet.
     @ObservationIgnored var requestsAwaitingPolicy = 0
+    /// The newest of them, done or not: the next one runs after it.
+    @ObservationIgnored var lastPolicyRequest: Task<Void, Never>?
     /// Scheduled PSD2 sync loop (see PSD2Consent.swift).
     @ObservationIgnored var autoSyncTask: Task<Void, Never>?
     /// The Mac's screen is locked (#3641): no scheduled fetch starts, so no bank
