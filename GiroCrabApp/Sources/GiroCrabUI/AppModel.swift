@@ -30,6 +30,7 @@ public final class AppModel {
             vaultRevision &+= 1
             cancelOrderStart()  // a click that waits for the policy check was made for the vault before (also a restore)
             dropWaitingSync()   // so was one that waits for a sync
+            stoppedFetch = nil
             selectionKpiTask?.cancel()
             selectionKpiTask = nil
             selectionShares = [:]
@@ -1290,16 +1291,23 @@ public final class AppModel {
     /// Bumped by every toggle of `netRefundsInStats`: only the newest write publishes its result.
     var netRefundsWriteGeneration = 0
     var transferBusy = false
-    @ObservationIgnored var waitingOrderStart: (id: UUID, action: @MainActor () -> Void)?
+    /// Observed: a stopped fetch waits for its end (`mayRepeatFetch`).
+    var waitingOrderStart: (id: UUID, action: @MainActor () -> Void)?
     /// Fetches waiting for the banking policy (`startFetch`).
-    @ObservationIgnored var fetchesStarting = 0
-    /// Cancelled ones outside a run that may still store what the bank sent (`cancelSync`).
-    @ObservationIgnored var fetchesEnding = 0
+    var fetchesStarting: [(id: UUID, fetch: RequestedFetch)] = []
+    /// Dropped by a fetch the user asks for or cancels (`dropStoppedFetch`), and with the vault.
+    var stoppedFetch: StoppedFetch?
+    /// The click in the form on screen was refused because of a fetch (`orderRefusal`).
+    var orderRefused = false
+    /// Cancelled ones outside a run that may still store what the bank sent (`cancelSync`). Observed: see `waitingOrderStart`.
+    var fetchesEnding = 0
     /// A fetch and an order share one bank dialog (`activeChallenge`, `pollTask`), so only one of them runs.
     /// `startOrder` asks the first, `refusesFetch` the second: every start goes through one of the two.
-    /// Advanzia has a dialog of its own; it counts all the same.
+    /// Advanzia has a dialog of its own; it counts all the same. After „Abruf unterbrechen“ so does one cancelled
+    /// before that still closes.
     var fetchUsesBankDialog: Bool {
-        syncingConnectionID != nil || fetchesStarting > 0 || syncRunActive || advanziaWorkflow?.usesBank == true
+        syncingConnectionID != nil || !fetchesStarting.isEmpty || syncRunActive || advanziaWorkflow?.usesBank == true
+            || (stoppedFetch != nil && fetchesEnding > 0)
     }
     var orderUsesBankDialog: Bool { activeTransfer != nil || waitingOrderStart != nil || orderEnding }
     var syncQueue: [BankConnection] = []
@@ -1742,7 +1750,7 @@ public final class AppModel {
         case "error":
             if let c = connections.first {
                 showError(String(localized: "Abruf von „\(c.displayName)“ fehlgeschlagen"),
-                          String(localized: "Die Bank hat nicht geantwortet (Zeitüberschreitung).")) { [weak self] in self?.requestSync(c) }
+                          String(localized: "Die Bank hat nicht geantwortet (Zeitüberschreitung).")) { [weak self] in self?.requestSync(c, by: .app) }
             }
         case "payee-match", "payee-close", "payee-nomatch":
             guard let connection = connections.first else { break }
