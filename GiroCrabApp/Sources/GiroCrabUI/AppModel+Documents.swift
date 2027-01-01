@@ -248,7 +248,8 @@ extension AppModel {
             }
             return
         }
-        statementsAccountID = account.id  // its button is off from now on
+        // its button is off from now on; an open prompt still needs what it was opened for
+        if promptedLogin == nil { statementsAccountID = account.id }
         requestSync(connection, targets: SyncTargets(statementsAccountID: account.id,
                                                      statementsCountBefore: accountDocuments(account.id).count))
     }

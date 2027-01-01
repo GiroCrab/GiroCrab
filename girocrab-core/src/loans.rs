@@ -512,13 +512,14 @@ pub(crate) fn unlink_mismatched_currency_links(conn: &Connection) -> CoreResult<
 }
 
 /// Links unlinked bookings by the loans' search expressions (see `link_by_rules`),
-/// then refreshes every manual loan's balance. Called after every
-/// import (via `apply_rules_inner`) and after loan edits.
+/// then refreshes every manual loan's balance. Called when the user applies all
+/// rules (`Vault::apply_rules`) and after loan edits.
 pub(crate) fn apply_loan_rules(conn: &Connection) -> CoreResult<u32> {
     link_and_refresh(conn, None)
 }
 
-/// `apply_loan_rules` that links only the bookings in `ids`: a fetch its new ones (#2957).
+/// `apply_loan_rules` that links only the bookings in `ids`: the new ones of a fetch, an import
+/// or another step (#2957).
 pub(crate) fn apply_loan_rules_to(conn: &Connection, ids: &HashSet<i64>) -> CoreResult<u32> {
     link_and_refresh(conn, Some(ids))
 }
@@ -1338,7 +1339,7 @@ impl Vault {
                 }
                 if whole && previous.is_some() {
                     // another loan's expression may claim it now, if this loan's does not match
-                    apply_loan_rules(&tx)?;
+                    apply_loan_rules_for(&tx, transaction_id)?;
                 }
             }
         }

@@ -201,6 +201,24 @@ pub fn public_terms_removed(terms: Vec<String>, banks: &HashSet<String>) -> Vec<
         .collect()
 }
 
+/// Setting with the customer ID of a FinTS login (#3859).
+pub fn customer_id_key(connection_id: i64) -> String {
+    format!("fints.customer_id.{connection_id}")
+}
+
+/// Customer IDs replaced since the app started (BugReport.formerCustomerIDs): a fetch that was
+/// running may still have logged one.
+static FORMER_CUSTOMER_IDS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+pub fn remember_customer_id(id: String) {
+    let mut former = FORMER_CUSTOMER_IDS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !id.is_empty() && !former.contains(&id) {
+        former.push(id);
+    }
+}
+
 /// Everything personal the vault knows that might turn up in a log line: own
 /// accounts, owners, IBANs and logins, and the counterparties of all bookings.
 pub fn known_terms(
@@ -221,7 +239,18 @@ pub fn known_terms(
     }
     for c in &connections {
         terms.extend([c.display_name.clone(), c.login_name.clone()]);
+        terms.extend(
+            v.get_setting(customer_id_key(c.id))
+                .map_err(|e| e.to_string())?,
+        );
     }
+    terms.extend(
+        FORMER_CUSTOMER_IDS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .cloned(),
+    );
     terms.extend(counterparty_terms(counterparties));
     // Bank and connector names are not personal, and an account named like its
     // bank ("PayPal") must not blank the bank out of every message.

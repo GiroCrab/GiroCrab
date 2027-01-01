@@ -22,6 +22,7 @@ use super::{
     ApiError, ApiErrorCode, ApiResult, ApiTransaction, MAX_PAGE, ShareScope, api_transaction,
     shared_account_ids, shared_text,
 };
+use crate::booking_category::{Assignment, Stamp, write_category};
 use crate::error::CoreError;
 use crate::models::TransactionSplitInput;
 use crate::vault::Vault;
@@ -297,8 +298,7 @@ impl Vault {
             } else if t.source == "manual" && !p.overwrite_manual {
                 "skipped_manual"
             } else {
-                // the app's own write: it also marks a cleared Advanzia hold
-                crate::vault::bookings::write_manual_category(&tx, id, p.category_id)?;
+                write_category(&tx, id, Assignment::by_hand(p.category_id), Stamp::Edit)?;
                 "changed"
             };
             results.push(ApiEditResult {

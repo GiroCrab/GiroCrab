@@ -1247,12 +1247,7 @@ struct MainSplitView: View {
                 .environment(model)
                 .interactiveDismissDisabled()
         }
-        .capturableSheet(item: outsideSyncRun(\.webLoginConnection), onDismiss: {
-            // "Alle Konten abrufen": the next login once this window is really gone
-            let next = model.afterWebLoginDismiss
-            model.afterWebLoginDismiss = nil
-            next?()
-        }) { c in
+        .capturableSheet(item: outsideSyncRun(\.webLoginConnection), onDismiss: { model.loginPromptDismissed() }) { c in
             WebLoginContent(connection: c)
                 // "Alle Konten abrufen": where the batch stands, and a way to end it from here
                 .safeAreaInset(edge: .top, spacing: 0) {
@@ -1268,12 +1263,13 @@ struct MainSplitView: View {
                 }
                 .environment(model)
         }
-        .capturableSheet(item: outsideSyncRun(\.setupRequest)) { req in
-            BankSetupSheet(request: req)
+        .capturableSheet(item: outsideSyncRun(\.setupRequest), onDismiss: { model.loginPromptDismissed() }) { req in
+            BankSetupSheet(request: req).id(req.id)
                 .environment(model)
         }
-        .capturableSheet(item: outsideSyncRun(\.pendingLogin)) { login in
-            PinSheet(connection: login.connection)
+        .capturableSheet(item: outsideSyncRun(\.pendingLogin), onDismiss: { model.loginPromptDismissed() }) { login in
+            // another login's prompt can take its place: never with the PIN typed for this one
+            PinSheet(connection: login.connection).id(login.id)
                 .environment(model)
         }
         #if os(iOS)

@@ -98,7 +98,12 @@ impl Vault {
                 }
                 store_splits(&tx, id, &[])?;
             }
-            crate::vault::bookings::write_manual_category(&tx, id, category_id)?;
+            crate::booking_category::write_category(
+                &tx,
+                id,
+                crate::booking_category::Assignment::by_hand(category_id),
+                crate::booking_category::Stamp::Edit,
+            )?;
             if !t.split_state.is_empty() {
                 // a loan link the split took away comes back (#1662)
                 crate::loans::apply_loan_rules_for(&tx, id)?;
