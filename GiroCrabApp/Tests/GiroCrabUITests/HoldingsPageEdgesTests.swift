@@ -24,18 +24,19 @@ final class HoldingsPageEdgesTests: XCTestCase {
         XCTAssertEqual(inAccount, tangibles)
     }
 
-    /// Distance of the column heads' band from the left edge of the page; the right one has to be the same.
+    /// Distance of the column heads and tinted rows from the left edge of the page; the right one has to be the same.
     private func tableEdges(_ page: some View, _ model: AppModel) async throws -> CGFloat {
         let drawn = DrawnPage(page, model, defaults: try XCTUnwrap(UserDefaults(suiteName: testDefaultsSuite("PageEdges"))))
         defer { drawn.close() }
         let band = Theme.surfaces(.tinted).dayBand.light
         let edges = try await drawn.wait { page -> (left: Int, right: Int)? in
-            // the rows that are mostly band or tint; the widest ones, not those at the rounded corners
-            let rows = (0..<page.height).compactMap { y -> (Int, Int)? in
+            var seen: [[Int]: Int] = [:]
+            for y in 0..<page.height {
                 let xs = (0..<page.width).filter { page.has(band, $0, y) }
-                return xs.count > page.width / 2 ? (xs[0], page.width - 1 - xs[xs.count - 1]) : nil
+                if xs.count > page.width / 2 { seen[[xs[0], page.width - 1 - xs[xs.count - 1]], default: 0] += 1 }
             }
-            return rows.count > 30 ? (rows.map(\.0).min() ?? 0, rows.map(\.1).min() ?? 0) : nil
+            // the head and the tinted rows, not the lines at the rounded corners
+            return seen.max { $0.value < $1.value }.flatMap { $0.value > 30 ? ($0.key[0], $0.key[1]) : nil }
         }
         XCTAssertEqual(edges.left, edges.right)
         return CGFloat(edges.left)
