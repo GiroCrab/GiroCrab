@@ -1579,6 +1579,7 @@ private fun RecoveryKeyDialog(key: String, onCopied: () -> Unit, onDone: () -> U
         properties = androidx.compose.ui.window.DialogProperties(
             dismissOnBackPress = false,
             dismissOnClickOutside = false,
+            securePolicy = androidx.compose.ui.window.SecureFlagPolicy.SecureOn,
         ),
     ) {
         androidx.compose.material3.Card(
@@ -1606,11 +1607,35 @@ private fun RecoveryKeyDialog(key: String, onCopied: () -> Unit, onDone: () -> U
                         "und ohne vorherige Sicherung sind die Daten dauerhaft verloren.",
                     style = MaterialTheme.typography.bodySmall,
                 )
-                androidx.compose.foundation.layout.Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
-                    androidx.compose.material3.Button(onClick = onCopied) {
+                // Der Schlüssel wird weder geloggt noch in ein Bundle geschrieben und darf nicht
+                // über das System-Auswahlmenü kopiert werden: Das würde die sensible Markierung
+                // und das Löschen der Zwischenablage nach 60 s umgehen.
+                androidx.compose.material3.Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.surface,
+                ) {
+                    Text(
+                        recoveryKeyDisplayText(key),
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+                androidx.compose.foundation.layout.Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+                ) {
+                    androidx.compose.material3.Button(
+                        onClick = onCopied,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         Text("Schlüssel kopieren")
                     }
-                    androidx.compose.material3.TextButton(onClick = onDone) {
+                    androidx.compose.material3.TextButton(
+                        onClick = onDone,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         Text("Ich habe ihn sicher gespeichert")
                     }
                 }
@@ -1618,6 +1643,9 @@ private fun RecoveryKeyDialog(key: String, onCopied: () -> Unit, onDone: () -> U
         }
     }
 }
+
+/** Angezeigter Text des einmalig gezeigten Tresor-Schlüssels: unverändert und vollständig. */
+internal fun recoveryKeyDisplayText(key: String): String = key
 
 /** Kopiert den Schlüssel und löscht die Zwischenablage nach 60 s, falls sie unverändert blieb. */
 private fun copyRecoveryKey(context: android.content.Context, key: String) {
