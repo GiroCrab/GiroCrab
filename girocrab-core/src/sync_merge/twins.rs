@@ -201,13 +201,14 @@ fn bank_twin(conn: &Connection, mm: &Ident, connection_id: Option<i64>) -> CoreR
     // A twin without IBAN folded unlinked or from another login was matched
     // as a depot; folded, it follows its bank depot's kind (#2164), so it
     // still counts as one here. A live account has to be a depot.
-    let depot = mm.kind == "brokerage" || mm.iban.is_empty() && is_folded(conn, mm.id)?;
+    let folded_without_iban = mm.iban.is_empty() && is_folded(conn, mm.id)?;
+    let depot = mm.kind == "brokerage" || folded_without_iban;
     // unlinked: any login, by IBAN; a depot by number, name and bank, if unambiguous
     let unlinked_depot = connection_id.is_none() && mm.iban.is_empty();
     if unlinked_depot && (!depot || mm.number.is_empty()) {
         return Ok(None);
     }
-    let banks: Vec<Ident> = conn
+    let mut banks: Vec<Ident> = conn
         .prepare(&format!(
             "SELECT {IDENT_COLUMNS} FROM main.accounts
               WHERE connection_id IS NOT NULL
@@ -221,7 +222,24 @@ fn bank_twin(conn: &Connection, mm: &Ident, connection_id: Option<i64>) -> CoreR
         ))?
         .query_map(params![connection_id, depot], ident)?
         .collect::<Result<_, _>>()?;
-    if let Some(id) = switched_depot_twin(conn, mm, &banks)? {
+    let found = twin_among(conn, mm, unlinked_depot, &banks)?;
+    if found.is_some() || !folded_without_iban {
+        return Ok(found);
+    }
+    // Folded while neither had an IBAN; the bank account may have got its bank's from
+    // another device since. The number still decides, or the twin would lose its account.
+    banks.iter_mut().for_each(|b| b.iban.clear());
+    twin_among(conn, mm, unlinked_depot, &banks)
+}
+
+/// The one of `banks` that [`bank_twin`] picks for `mm`.
+fn twin_among(
+    conn: &Connection,
+    mm: &Ident,
+    unlinked_depot: bool,
+    banks: &[Ident],
+) -> CoreResult<Option<i64>> {
+    if let Some(id) = switched_depot_twin(conn, mm, banks)? {
         return Ok(Some(id));
     }
     if unlinked_depot {

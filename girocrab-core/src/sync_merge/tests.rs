@@ -5876,6 +5876,48 @@ fn kind_and_owner_on_an_already_folded_twin_reach_the_bank_account() {
     );
 }
 
+/// A twin folded without an IBAN stays with its bank account after another device brought the
+/// bank's IBAN for it, whether the field was empty here or typed in.
+#[test]
+fn an_edit_on_a_folded_twin_reaches_the_bank_account_after_its_iban_arrived() {
+    for typed in [false, true] {
+        let dir = temp_dir("twin-iban-arrives");
+        let [a, b, c] = ["a.db", "b.db", "c.db"].map(|f| open(&dir, f));
+        let [ca, cb, cc] = [&a, &b, &c].map(|v| comdirect(v));
+        giro(&a, ca, MM_GIRO, &["mm-1", "mm-2"]);
+        let bank = giro(&a, ca, "API1", &["mm-1", "mm-2", "b1"]);
+        let twin = giro(&b, cb, MM_GIRO, &["mm-1", "mm-2"]);
+        giro(&c, cc, "API1", &["mm-1", "mm-2", "b1"]);
+        for v in [&a, &b, &c] {
+            exec(v, "UPDATE bank_connections SET created_ms = 1");
+            exec(v, "UPDATE accounts SET created_ms = 1");
+        }
+        for v in [&a, &b] {
+            exec(v, "UPDATE accounts SET iban = ''");
+        }
+        drop(a);
+        let a = open(&dir, "a.db");
+        if typed {
+            a.set_account_iban(bank, "DE89370400440532013000".into())
+                .unwrap();
+        }
+        merge(&a, &c);
+        assert_eq!(
+            text(&a, &format!("SELECT iban FROM accounts WHERE id = {bank}")),
+            GIRO_IBAN,
+            "typed: {typed}"
+        );
+        b.set_account_owner(twin, "Anna".into()).unwrap();
+        merge(&a, &b);
+        assert_eq!(
+            text(&a, &format!("SELECT owner FROM accounts WHERE id = {bank}")),
+            "Anna",
+            "typed: {typed}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 /// #2164 review: without an IBAN a twin matches its bank account by kind and
 /// number. After the bank account's kind changed, a later edit of the folded
 /// twin from a device that hadn't folded it yet still reaches it.
