@@ -797,6 +797,11 @@ data class DirectDebitMandate(
     val lastCollected: LocalDate?,
     /** `FRST`, `RCUR` or `OOFF` — what the next collection gets. */
     val nextSequence: String,
+    /**
+     * Due date of a collection whose outcome is unknown (the bank may have it), or null once
+     * settled or past. Maps the core's `Mandate.unclear_due` (#4041 / #4055).
+     */
+    val unclearDue: LocalDate? = null,
 )
 
 /** 4.7: result of refreshing crypto prices (`Vault::refresh_crypto_prices`). */
