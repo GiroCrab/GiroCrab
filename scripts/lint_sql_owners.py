@@ -82,7 +82,7 @@ def load_rules(path: pathlib.Path) -> RuleSet:
                         rf"(?:\bUPDATE\s+(?:OR\s+\w+\s+)?(?:[\w{{}}]+\.)?{re.escape(table)}\b"
                         r"(?:\s+(?:AS\s+)?(?!SET\b|INDEXED\b|NOT\b)\w+)?"
                         r"(?:\s+INDEXED\s+BY\s+\w+|\s+NOT\s+INDEXED)?"
-                        rf"|\bINSERT\s+(?:OR\s+\w+\s+)?INTO\s+(?:[\w{{}}]+\.)?{re.escape(table)}\b"
+                        rf"|\b(?:INSERT\s+(?:OR\s+\w+\s+)?|REPLACE\s+)INTO\s+(?:[\w{{}}]+\.)?{re.escape(table)}\b"
                         r".*?\bDO\s+UPDATE)\s+SET\b(.*)",
                         re.S | re.I,
                     ),
@@ -98,7 +98,8 @@ def load_rules(path: pathlib.Path) -> RuleSet:
                     owners=owners,
                     hint=hint,
                     insert_re=re.compile(
-                        rf"\b(?:INSERT\s+(?:OR\s+\w+\s+)?|REPLACE\s+)INTO\s+(?:[\w{{}}]+\.)?{re.escape(table)}\s*\(([^)]*)\)",
+                        rf"\b(?:INSERT\s+(?:OR\s+\w+\s+)?|REPLACE\s+)INTO\s+(?:[\w{{}}]+\.)?{re.escape(table)}"
+                        r"(?:\s+AS\s+\w+)?\s*\(([^)]*)\)",
                         re.S | re.I,
                     ),
                     col_re=re.compile(name, re.I),

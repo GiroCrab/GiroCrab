@@ -56,6 +56,7 @@ mod tests {
     def test_catches_upserts_and_column_names_filled_in_by_the_code(self) -> None:
         for sql in [
             "INSERT INTO transactions(id, purpose) VALUES (1, 'a') ON CONFLICT(id) DO UPDATE SET note = excluded.purpose",
+            "REPLACE INTO transactions(id) VALUES (1) ON CONFLICT(id) DO UPDATE SET note = 'a'",
             "UPDATE transactions SET {column} = ?1 WHERE id = ?2",
         ]:
             src = f'fn bad() {{ let _ = "{sql}"; }}'
@@ -126,6 +127,8 @@ mod tests {
         self.assertEqual(len(linter.check_text("girocrab-core/src/other.rs", src, self.rules)), 1)
         replace = src.replace("INSERT INTO", "REPLACE INTO")
         self.assertEqual(len(linter.check_text("girocrab-core/src/other.rs", replace, self.rules)), 1)
+        alias = src.replace("transactions(", "transactions AS t(")
+        self.assertEqual(len(linter.check_text("girocrab-core/src/other.rs", alias, self.rules)), 1)
         self.assertEqual(linter.check_text("girocrab-core/src/offline.rs", src, self.rules), [])
         self.assertEqual(
             linter.check_text("girocrab-core/src/sync_merge/bookings.rs", src, self.rules),
