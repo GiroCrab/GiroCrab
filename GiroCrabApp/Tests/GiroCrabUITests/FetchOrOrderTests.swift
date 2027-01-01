@@ -777,6 +777,54 @@ final class FetchOrOrderTests: XCTestCase {
         closeForm()
     }
 
+    /// A login the user adds to the repeated run drops what else was stopped, like every fetch by hand.
+    func testAFetchByHandIntoTheRepeatedRunDropsTheRest() async throws {
+        let c = model.syncAllConnections()
+        XCTAssertGreaterThan(c.count, 2, "control")
+        var run = SyncRun(logins: [(c[0].id, c[0].displayName)], vaultRevision: model.vaultRevision)
+        run.fail(c[0].id, message: "x")
+        model.syncRun = run
+        model.requestSync(c[1], targets: SyncTargets())
+        try await waitUntil("the single one") { fetches.count == 1 && model.activeSession != nil }
+        model.retryInSyncRun(c[0].id)
+        try await refuseAndPause()
+        closeForm()
+        try await waitUntil("the run") { fetches.count == 2 && model.activeSession === fetches[1] }
+        XCTAssertEqual(model.stoppedFetch?.starts.map(\.login), [c[1].id], "control")
+        model.requestSync(c[2], targets: SyncTargets())
+        XCTAssertTrue(model.syncRun?.isOpen(c[2].id) == true && model.stoppedFetch == nil)
+        fetches[1].answer.open(.success(.finished(summary: summary)))
+        try await waitUntil("the added one") { fetches.count == 3 && model.activeSession === fetches[2] }
+        XCTAssertEqual(fetches[2].login, c[2].id)
+        try await end(fetches[2], .finished)
+        try await waitUntil("the end of the run") { model.syncRun?.isFinished == true }
+        model.closeSyncRun()
+        model.toast = nil
+        try await noRepeat("by hand", fetches: 3)
+    }
+
+    /// "Alle abrufen" waits for the policy while another vault is opened: that one's logins were not asked for.
+    func testARunWaitingForThePolicyDoesNotBeginInAnotherVault() async throws {
+        for swaps in [true, false] {
+            try holdPolicy()
+            model.requestSyncAll()
+            XCTAssertEqual(model.fetchesStarting.count, 1, "control")
+            if swaps {
+                try swapVault()
+                try await waitUntil("the accounts") { model.accountsLoaded && !model.transferAccounts.isEmpty }
+            }
+            try await releasePolicy()
+            if swaps {
+                try await noRepeat("another vault", fetches: 0)
+                XCTAssertTrue(model.syncRun == nil && model.fetchesStarting.isEmpty)
+            } else {
+                try await waitUntil("control: the same vault") { fetches.count == 1 && model.syncRunActive }
+            }
+        }
+        model.cancelAllSync()
+        try await settle()
+    }
+
     /// Two of Advanzia's flows at once: the second would end the first. The others share the queue.
     func testFetchesWithAStartOfTheirOwnComeBackAlone() {
         var stopped = StoppedFetch(vaultRevision: 1)

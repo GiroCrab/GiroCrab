@@ -38,7 +38,9 @@ extension AppModel {
         // "Alle abbrechen" ends it like the others. The policy is checked when it is its turn.
         let inRun = syncRunActive
         if inRun, syncRun?.entries.first(where: { $0.connectionID == connection.id })?.isOpen != true {
-            if !refusesFetch(connection) { _ = waitsForBankDialog(connection, targets) }
+            if refusesFetch(connection) { return }
+            if origin == .user { dropStoppedFetch() }  // as in `startFetch`
+            _ = waitsForBankDialog(connection, targets)
             return
         }
         // A login of a run waits here for the policy check: "Alle abbrechen", a lock or a
@@ -522,7 +524,8 @@ extension AppModel {
             return
         }
         refreshAssetPrices()
-        startFetch(nil, by: .user) { [self] in
+        let revision = vaultRevision  // not the logins of another vault opened meanwhile
+        startFetch(nil, by: .user, if: { [self] in vaultRevision == revision }) { [self] in
             guard syncingConnectionID == nil, syncRun == nil, portalBatchConnectionID == nil,
                   promptedLogin == nil, syncQueue.isEmpty else { return }
             let batch = logins()
