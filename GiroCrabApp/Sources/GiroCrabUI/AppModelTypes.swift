@@ -1439,8 +1439,6 @@ struct RequestedFetch {
     let targets: SyncTargets
     /// The `AppModel.vaultRevision` it was asked for in: ids repeat across vaults.
     let vaultRevision: Int
-    /// A login of `StoppedFetch.run`.
-    var inRun = false
     /// Only what does not go through `AppModel.syncQueue`: a run that has not begun, Advanzia's own flow.
     var start: (@MainActor () -> Void)?
 
@@ -1452,34 +1450,55 @@ struct RequestedFetch {
 struct StoppedFetch {
     /// The vault that is open; another one drops this whole record (`AppModel.vault`).
     let vaultRevision: Int
-    /// What is still missing, in order, each once.
+    /// What is still missing outside `run`, in order, each once.
     private(set) var starts: [RequestedFetch] = []
-    /// The window of a stopped run, kept with the logins it has fetched.
-    var run: SyncRun?
+    /// A stopped run as it was at the press, its window with it: what is open in it is still missing.
+    private(set) var run: SyncRun?
     /// The login of a scheduled fetch: only the schedule starts it again.
     var quiet: Int64?
 
+    /// Nothing is missing, and no window of a run has to come back.
+    var isEmpty: Bool { starts.isEmpty && run == nil && quiet == nil }
+
     /// One of them brings all accounts of `login`.
-    func bringsWhole(_ login: Int64) -> Bool { starts.contains { $0.login == login && $0.targets == SyncTargets() } }
+    func bringsWhole(_ login: Int64) -> Bool {
+        run?.isOpen(login) == true || starts.contains { $0.login == login && $0.targets == SyncTargets() }
+    }
 
     /// Not one asked for in another vault.
     mutating func add(_ fetch: RequestedFetch) {
-        if fetch.vaultRevision == vaultRevision, !starts.contains(where: fetch.asksForSame) { starts.append(fetch) }
+        guard fetch.vaultRevision == vaultRevision, !starts.contains(where: fetch.asksForSame) else { return }
+        if let login = fetch.login, fetch.targets == SyncTargets(), run?.isOpen(login) == true { return }
+        starts.append(fetch)
+    }
+
+    /// A run of another vault does not come back here.
+    mutating func add(_ stopped: SyncRun) {
+        guard stopped.vaultRevision == vaultRevision else { return }
+        starts.removeAll { s in s.targets == SyncTargets() && s.login.map(stopped.isOpen) == true }
+        run = stopped
+        run?.pause()
     }
 
     /// `fetch` is complete after all; what else was asked for of its login is still missing. One of another vault
     /// completes nothing here.
-    mutating func remove(_ fetch: RequestedFetch) {
-        if fetch.vaultRevision == vaultRevision { starts.removeAll(where: fetch.asksForSame) }
+    mutating func finish(_ fetch: RequestedFetch, imported: Int, detail: String?) {
+        guard fetch.vaultRevision == vaultRevision else { return }
+        starts.removeAll(where: fetch.asksForSame)
+        if let login = fetch.login, fetch.targets == SyncTargets() { run?.finish(login, imported: imported, detail: detail) }
     }
 
-    /// What is asked for next. A run comes alone and the rest after it: it fetches every login whole, and would make
-    /// that of a request for statements or one account.
+    /// The run comes first and alone: it fetches every login whole, and would make that of a request for statements or
+    /// one account.
+    mutating func takeRun() -> SyncRun? {
+        defer { run = nil }
+        return run
+    }
+
+    /// What is asked for next once the run is over. One that has not begun comes alone too.
     mutating func takeNext() -> [RequestedFetch] {
-        let next = run != nil ? starts.filter(\.inRun)
-            : starts.first?.login == nil ? Array(starts.prefix(1)) : Array(starts.prefix { $0.login != nil })
-        starts.removeAll { s in next.contains(where: s.asksForSame) }
-        run = nil
+        let next = starts.first?.login == nil ? Array(starts.prefix(1)) : Array(starts.prefix { $0.login != nil })
+        starts.removeFirst(next.count)
         return next
     }
 }

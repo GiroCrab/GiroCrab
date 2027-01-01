@@ -1331,8 +1331,8 @@ extension AppModel {
     private var promptedFetch: (any SyncSessionDriving)? { activeChallenge?.session ?? activeSession }
 
     /// `pausing`: for an order (`pauseFetch`). The fetch then counts as running until its bank dialog is closed; this is
-    /// told whether it was just being stored and is complete after all.
-    func cancelSync(pausing: (@MainActor (_ stored: Bool) -> Void)? = nil) {
+    /// told what it stored, if it was just being stored and is complete after all.
+    func cancelSync(pausing: (@MainActor (_ stored: SyncSummary?) -> Void)? = nil) {
         pollTask?.cancel()
         if let t = promptedOrder {
             endOrder(t, message: activeTransferIsDebit
@@ -1379,7 +1379,7 @@ extension AppModel {
         Task {
             await self.end(session, givenUp, message: message)
             guard self.syncGeneration == generation else { return }
-            pausing?(session.stored() != nil)
+            pausing?(session.stored())
             self.syncingConnectionID = nil
             self.syncNextInQueue()
         }
@@ -1404,10 +1404,8 @@ extension AppModel {
             quietSyncConnectionID == id ? nil : RequestedFetch(login: id, targets: syncTargets, vaultRevision: syncVaultRevision)
         }
         let starting = fetchesStarting.map(\.fetch)
+        if let run = syncRun { stopped.add(run) }
         if let run = syncRun, syncRunActive {
-            for e in run.entries where e.isOpen {
-                stopped.add(RequestedFetch(login: e.connectionID, targets: SyncTargets(), vaultRevision: run.vaultRevision, inRun: true))
-            }
             for s in starting where s.login.map(run.contains) != true { stopped.add(s) }
             setupRequest = nil
             portalBatchConnectionID = nil  // as in cancelAllSync
@@ -1426,23 +1424,24 @@ extension AppModel {
         fetchesStarting = []
         if syncingConnectionID != nil || syncRunActive {
             cancelSync(pausing: { [self] stored in
-                if stored, let running { stoppedFetch?.remove(running) } else if stored { stoppedFetch?.quiet = nil }
+                if let stored, let running {
+                    let detail = connections.first { $0.id == running.login }.flatMap { syncRunDetail(stored, $0) }
+                    stoppedFetch?.finish(running, imported: Int(stored.transactionsImported), detail: detail)
+                } else if stored != nil { stoppedFetch?.quiet = nil }
                 fetchPaused()
             })
         } else if promptedLogin == nil { clearSyncTargets() }  // else an open prompt needs them
         stoppedFetch = stopped  // after `cancelSync`, which drops it
+        syncRun = nil  // from now on only the one in `stopped` counts; its window would take the order's TAN prompt
         if syncingConnectionID == nil { fetchPaused() }
         repeatStoppedFetch()
     }
 
     /// The bank dialog is closed.
     private func fetchPaused() {
-        guard var stopped = stoppedFetch else { return }  // dropped meanwhile
+        guard let stopped = stoppedFetch else { return }  // dropped meanwhile
         if let id = stopped.quiet { AppDefaults.store.removeObject(forKey: AutoSync.attemptKey(id)) }  // due again
-        // the window of a run would take the order's TAN prompt; that of another vault does not come back
-        if let run = syncRun, run.vaultRevision != vaultRevision { syncRun = nil }
-        if !stopped.starts.isEmpty { stopped.run = syncRun ?? stopped.run; syncRun = nil }
-        stoppedFetch = stopped.starts.isEmpty && stopped.quiet == nil ? nil : stopped
+        if stopped.isEmpty { stoppedFetch = nil }
     }
 
     /// No order is on screen, on its way or has an outcome nobody has read: a prompt of the fetch would cover it.
@@ -1453,10 +1452,11 @@ extension AppModel {
             && errorMessage == nil && toast == nil && !showSettings && OpenSheets.shared.ids.isEmpty
             && !syncRunPromptShown && webLoginConnection == nil  // asked for, but its sheet is not up yet
             && syncQueue.isEmpty && fetchesEnding == 0  // others are still to come
+            && syncRun == nil  // its window is still to be read, also before its sheet is up
     }
 
-    /// Gives the stopped fetch back to the queue as soon as `mayRepeatFetch`, whatever makes it true. What a run would
-    /// swallow comes after its end (`StoppedFetch.takeNext`).
+    /// Gives the stopped fetch back to the queue as soon as `mayRepeatFetch`, whatever makes it true: first the run, and
+    /// the rest once its window is closed.
     private func repeatStoppedFetch() {
         guard var stopped = stoppedFetch else { return }
         let free = withObservationTracking { mayRepeatFetch } onChange: { [weak self] in
@@ -1466,20 +1466,29 @@ extension AppModel {
             }
         }
         guard free else { return }
+        if var run = stopped.takeRun() {
+            stoppedFetch = stopped.isEmpty ? nil : stopped
+            let open = run.entries.filter(\.isOpen)
+            syncQueue = open.compactMap { e in connections.first { $0.id == e.connectionID } }
+            for e in open where !syncQueue.contains(where: { $0.id == e.connectionID }) {
+                run.skip(e.connectionID, reason: Self.syncRunCancelled)  // deleted
+            }
+            syncRun = run
+            syncNextInQueue()
+            repeatStoppedFetch()
+            return
+        }
         if stopped.starts.isEmpty {
             stoppedFetch = nil
             if stopped.quiet != nil { autoSyncTick() }
             return
         }
-        if let run = stopped.run { syncRun = run }
         let next = stopped.takeNext()
-        stoppedFetch = stopped.starts.isEmpty && stopped.quiet == nil ? nil : stopped
+        stoppedFetch = stopped.isEmpty ? nil : stopped
         for s in next {
             let connection = connections.first { $0.id == s.login }
             if s.login != nil, connection == nil { continue }  // deleted
-            if let start = s.start { start() } else if let connection {
-                if s.inRun { retryInSyncRun(connection.id) } else { addToQueue(connection, s.targets) }
-            }
+            if let start = s.start { start() } else if let connection { addToQueue(connection, s.targets) }
         }
         if !syncRunActive { resumeAfterScheduledSync() }
         repeatStoppedFetch()
@@ -1561,8 +1570,8 @@ extension AppModel {
                 if await self.placeBhwDocuments().placed > 0 { self.documentsVersion += 1 }
             }
         }
-        // its sheet cannot show over the sync window: asked once that is closed
-        if syncRun == nil { checkPendingAccountSelection() }
+        // its sheet cannot show over the sync window: asked once that is closed, also if it comes back after an order
+        if syncRun == nil, stoppedFetch?.run == nil { checkPendingAccountSelection() }
     }
 
     /// What the bank would not give is no success (#1627).

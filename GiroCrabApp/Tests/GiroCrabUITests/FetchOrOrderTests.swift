@@ -649,6 +649,52 @@ final class FetchOrOrderTests: XCTestCase {
         }
     }
 
+    /// The stopped run is the one of the press, also if somebody closes its window or retries in it while the bank
+    /// dialog still closes.
+    func testAStoppedRunDoesNotDependOnItsWindow() async throws {
+        let presses: [(String, (Int64) -> Void)] = [
+            ("closed", { _ in self.model.closeSyncRun() }), ("retried", { self.model.retryInSyncRun($0) }),
+        ]
+        for (what, press) in presses {
+            let before = fetches.count
+            model.requestSyncAll()
+            let logins = try XCTUnwrap(model.syncRun).entries.map(\.connectionID)
+            try await waitUntil("the first login") { fetches.count == before + 1 && model.activeSession != nil }
+            let closing = Gate<Void>()
+            fetches[before].closing = closing
+            try await refuseAndPause(closed: false)
+            try await settle()
+            press(logins[0])
+            closing.open(())
+            try await waitUntil("the end of the bank dialog") { !model.fetchUsesBankDialog }
+            try await noRepeat("\(what), behind the form", fetches: before + 1)
+            closeForm()
+            try await checkRepeats(logins, after: before + 1, what)
+            XCTAssertEqual(model.syncRun?.doneCount, logins.count, what)
+            model.closeSyncRun()
+        }
+    }
+
+    /// The last login of a run is just being stored: nothing is left to fetch. The window comes back with the result,
+    /// and a login asked for outside the run waits until it is closed.
+    func testARunThatIsCompleteAfterAllComesBackWithItsResult() async throws {
+        let c = model.syncAllConnections()
+        model.syncRun = SyncRun(logins: [(c[0].id, c[0].displayName)], vaultRevision: model.vaultRevision)
+        model.requestSync(c[0])
+        try await waitUntil("the login") { fetches.count == 1 && model.activeSession != nil }
+        fetches[0].kept = summary
+        try holdPolicy()
+        model.fetchesStarting.append((UUID(), RequestedFetch(login: c[1].id, targets: SyncTargets(), vaultRevision: model.vaultRevision)))
+        try await refuseAndPause()
+        XCTAssertNil(model.syncRun)
+        try await releasePolicy()
+        closeForm()
+        try await waitUntil("the window") { model.syncRun?.doneCount == 1 }
+        try await noRepeat("the window is open", fetches: 1)
+        model.closeSyncRun()
+        try await checkRepeats([c[1].id], after: 1)
+    }
+
     func testAFetchThatWasStoredAfterAllIsNotRepeated() async throws {
         try await runFetch().kept = summary
         try await refuseAndPause()

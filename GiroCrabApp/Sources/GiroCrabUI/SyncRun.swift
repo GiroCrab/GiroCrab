@@ -60,6 +60,7 @@ struct SyncRun: Equatable {
     }
 
     func contains(_ id: Int64) -> Bool { entries.contains { $0.connectionID == id } }
+    func isOpen(_ id: Int64) -> Bool { entries.contains { $0.connectionID == id && $0.isOpen } }
     func status(of id: Int64) -> SyncRunEntry.Status? { entries.first { $0.connectionID == id }?.status }
 
     /// The login's fetch begins (also again after a prompt, or after a `retry`). An ended
@@ -114,6 +115,11 @@ struct SyncRun: Equatable {
         for i in entries.indices where entries[i].isOpen {
             entries[i].status = .skipped(reason: reason)
         }
+    }
+
+    /// Stopped for an order: the login being fetched waits again.
+    mutating func pause() {
+        for i in entries.indices where entries[i].status == .running { entries[i].status = .waiting }
     }
 
     private mutating func updateOpen(_ id: Int64, _ change: (inout SyncRunEntry.Status) -> Void) {
