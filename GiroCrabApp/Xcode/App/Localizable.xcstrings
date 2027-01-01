@@ -4537,6 +4537,17 @@
         }
       }
     },
+    "Abrufzeit anzeigen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show Fetch Time"
+          }
+        }
+      }
+    },
     "Abschnitt" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -5094,17 +5105,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Updated %@"
-          }
-        }
-      }
-    },
-    "Aktualisiert %@ bis %@" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Updated %1$@ to %2$@"
           }
         }
       }
@@ -9766,6 +9766,17 @@
         }
       }
     },
+    "Bei Depots die Depotnummer." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "For securities accounts, the account number."
+          }
+        }
+      }
+    },
     "Bei Kontoauswahl" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14065,6 +14076,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Depot: positions instead of bookings"
+          }
+        }
+      }
+    },
+    "Depotnr. %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Securities account no. %@"
           }
         }
       }
@@ -24720,6 +24742,17 @@
         }
       }
     },
+    "Im Kopfband" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In the header band"
+          }
+        }
+      }
+    },
     "Im Privatmodus ausblenden" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -29024,6 +29057,17 @@
         }
       }
     },
+    "Kontonotiz, Kartenbetrag und Schaltflächen wirken auf dieser Seite nicht." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Account note, card amount and buttons have no effect on this page."
+          }
+        }
+      }
+    },
     "Kontonummer" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -30160,6 +30204,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Last fetch"
+          }
+        }
+      }
+    },
+    "Letzter Abruf: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Last fetch: %@"
           }
         }
       }
@@ -37582,17 +37637,6 @@
         }
       }
     },
-    "Rechts beim Kontostand" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Right, next to the balance"
-          }
-        }
-      }
-    },
     "Rechtzeitig gekündigt (Frist %@)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -41931,6 +41975,17 @@
         }
       }
     },
+    "Tags ausklappen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Expand tags"
+          }
+        }
+      }
+    },
     "Tags bearbeiten" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -41949,6 +42004,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Search Tags"
+          }
+        }
+      }
+    },
+    "Tags einklappen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Collapse tags"
           }
         }
       }
@@ -42312,13 +42378,13 @@
         }
       }
     },
-    "Teilweise noch nie aktualisiert" : {
+    "Teilweise noch nie" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Some connections never updated"
+            "value" : "Some never"
           }
         }
       }
@@ -43561,13 +43627,13 @@
         }
       }
     },
-    "Unter dem Kontostand" : {
+    "Unter dem Kopfband" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Below the balance"
+            "value" : "Below the header band"
           }
         }
       }
@@ -47299,6 +47365,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Shows which days of the value history have values and where there are gaps"
+          }
+        }
+      }
+    },
+    "Zeigt, wann Konten, Depots und Gruppen zuletzt abgerufen wurden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shows when accounts, depots and groups were last fetched."
           }
         }
       }

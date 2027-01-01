@@ -42,7 +42,7 @@ use reqwest::{Method, Url};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::comdirect_postbox::{PostboxSource, assign_account, named_accounts};
+use super::comdirect_postbox::{PostboxSource, assign_account, named_accounts, split_numbers};
 use super::html::{INPUT, LINK, attr, attrs, text};
 use super::{
     BROWSER_UA, Challenge, ChallengeKind, ChallengeResponse, ConnectContext, MAX_DOC_BYTES, Phase,
@@ -404,22 +404,26 @@ fn names_unknown_account(text: &str, accounts: &[&RemoteAccount]) -> bool {
                 .to_string()
         })
         .collect();
-    TOKENS.find_iter(text).any(|m| {
-        let token = m.as_str();
-        if token.to_uppercase().starts_with("DE") {
-            let compact: String = token
-                .chars()
-                .filter(|c| !c.is_whitespace())
-                .collect::<String>()
-                .to_uppercase();
-            !ibans.contains(&compact)
-        } else {
-            let digits = token.trim_start_matches('0');
-            // the account number is the end of its IBAN
-            !numbers.iter().any(|n| n == digits)
-                && !(token.len() == 10 && ibans.iter().any(|i| i.ends_with(token)))
-        }
-    })
+    let split_unknown = split_numbers(text)
+        .iter()
+        .any(|s| s.len() >= 10 && !numbers.contains(s));
+    split_unknown
+        || TOKENS.find_iter(text).any(|m| {
+            let token = m.as_str();
+            if token.to_uppercase().starts_with("DE") {
+                let compact: String = token
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .collect::<String>()
+                    .to_uppercase();
+                !ibans.contains(&compact)
+            } else {
+                let digits = token.trim_start_matches('0');
+                // the account number is the end of its IBAN
+                !numbers.iter().any(|n| n == digits)
+                    && !(token.len() == 10 && ibans.iter().any(|i| i.ends_with(token)))
+            }
+        })
 }
 
 /// Makes the keys of one Post-Box's listing unique without losing a document:

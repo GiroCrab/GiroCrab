@@ -78,7 +78,7 @@ private struct AccountHeaderCustomizePage: View {
     @AppStorage(ViewLayout.headerBankNameKey) private var showBankName = true
     @AppStorage(ViewLayout.headerAccountIdentifierKey) private var showIBAN = true
     @AppStorage(ViewLayout.headerAccountHolderKey) private var showHolder = true
-    @AppStorage(ViewLayout.lastFetchKey) private var showLastFetch = false
+    @AppStorage(ViewLayout.lastFetchKey) private var showLastFetch = true
     @AppStorage(ViewLayout.headerAccountNoteKey) private var showNote = true
 
     var body: some View {
@@ -89,7 +89,9 @@ private struct AccountHeaderCustomizePage: View {
                 SettingsInfoRow("Kontoinhaber", help: Text("Zeigt den in den Kontoeinstellungen hinterlegten Namen.")) {
                     Toggle("Kontoinhaber", isOn: $showHolder)
                 }
-                Toggle("Abrufzeit", isOn: $showLastFetch)
+                SettingsInfoRow("Abrufzeit", help: Text("Zeigt, wann Konten, Depots und Gruppen zuletzt abgerufen wurden.")) {
+                    Toggle("Abrufzeit", isOn: $showLastFetch)
+                }
                 Toggle("Kontonotiz", isOn: $showNote)
             } header: { Text("Kontoinformationen").appSectionHeader() }
         }

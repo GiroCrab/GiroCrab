@@ -451,6 +451,20 @@ final class BookingGroupingModelTests: XCTestCase {
         XCTAssertTrue(hidden.contains("Ausgaben") || hidden.contains("Expenses"), hidden)
     }
 
+    /// The path to an opened group starts with the tag from the sidebar, whose name can be a person's.
+    func testThePathHidesTheNameOfATag() async throws {
+        let model = demo(), tag = try XCTUnwrap(model.tags.first { $0.name == "Auto" })
+        model.sidebarSelection = .tag(tag.id)
+        await settle(model)
+        let group = try await openLargest(.category, model)
+        let name = group.title(uncategorized: model.uncategorizedLabel).filter { !$0.isWhitespace }
+        let shown = try await text([], of: model)
+        XCTAssertTrue(shown.contains("Auto") && shown.contains(name), shown)
+        let hidden = try await text(.tagNames, of: model)
+        XCTAssertFalse(hidden.contains("Auto"), hidden)
+        XCTAssertTrue(hidden.contains(name), "control, a category is no tag: \(hidden)")
+    }
+
     /// Read off the picture of a window: `DrawnContent` leaves out scroll views.
     private func text(_ hidden: ReportRedaction, of model: AppModel) async throws -> String {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 220), styleMask: [.titled], backing: .buffered, defer: false)

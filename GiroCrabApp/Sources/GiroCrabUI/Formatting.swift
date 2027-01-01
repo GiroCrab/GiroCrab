@@ -221,6 +221,27 @@ struct TableRowGround: ViewModifier {
     }
 }
 
+extension View {
+    /// Ground of row `index` of a payment or document list: on the Mac `TableRowGround`, on iPhone and iPad
+    /// none, there the rows keep their usual lines (`touchRowLine`).
+    @ViewBuilder func listRowGround(_ index: Int) -> some View {
+        #if os(macOS)
+        modifier(TableRowGround(index: index))
+        #else
+        self
+        #endif
+    }
+
+    /// The line below a row with `listRowGround`: seen on iPhone and iPad only. On the Mac it just keeps its room.
+    func touchRowLine() -> some View {
+        #if os(macOS)
+        opacity(0)
+        #else
+        self
+        #endif
+    }
+}
+
 /// Card with a 1px hairline border.
 struct CardBackground: ViewModifier {
     var padding: CGFloat = 16

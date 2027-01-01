@@ -26,7 +26,10 @@ public final class AppModel {
             if vault !== newValue { visaPortalWriteGate.close() }
         }
         didSet {
-            if vault !== oldValue { visaPortalWriteGate = VisaPortalWriteGate() }
+            if vault !== oldValue {
+                visaPortalWriteGate = VisaPortalWriteGate()
+                (tagSums, tagSumsLoaded) = ([:], nil) // the other vault's tags can have the same ids
+            }
             vaultRevision &+= 1
             cancelOrderStart()  // a click that waits for the policy check was made for the vault before (also a restore)
             dropWaitingSync()   // so was one that waits for a sync
@@ -163,6 +166,8 @@ public final class AppModel {
     @ObservationIgnored var otherCurrenciesTask: Task<Void, Never>?
     /// Live tags in list order with their booking counts (#228).
     var tags: [GiroCrabCore.Tag] = []
+    /// Counts the writes of tags (`reloadTags`): their number of bookings can stay the same.
+    var tagsRevision = 0
     var categoryTree: [CategoryNode] = [] {
         didSet { if oldValue.isEmpty != categoryTree.isEmpty { settleGrouping() } }
     }
@@ -811,6 +816,16 @@ public final class AppModel {
     var categoriesCollapsed: Bool = AppDefaults.store.bool(forKey: SidebarPart.categoriesCollapsedKey) {
         didSet { AppDefaults.store.set(categoriesCollapsed, forKey: SidebarPart.categoriesCollapsedKey) }
     }
+    var tagsCollapsed = AppModel.loadTagsCollapsed() {
+        didSet { AppDefaults.store.set(tagsCollapsed, forKey: SidebarPart.tagsCollapsedKey) }
+    }
+    /// Folded away until the user opens them.
+    static func loadTagsCollapsed() -> Bool { AppDefaults.store.object(forKey: SidebarPart.tagsCollapsedKey) as? Bool ?? true }
+    /// Sum per tag for the sidebar, as `loadTagSums` last read them.
+    var tagSums: [Int64: TagTotal] = [:]
+    /// The currency they were read in: the filters can be ahead of them.
+    var tagSumsCurrency = "EUR"
+    @ObservationIgnored var tagSumsLoaded: TagSumsRequest?
     /// Parts of the sidebar switched off (`SidebarPart`).
     var hiddenSidebarParts: Set<SidebarPart> = SidebarPart.loadHidden() {
         didSet {
@@ -1344,6 +1359,9 @@ public final class AppModel {
     @ObservationIgnored var screenLockObservers: [NSObjectProtocol] = []
     /// The running sync was started by the schedule: no login prompts, no error dialogs.
     var quietSyncConnectionID: Int64?
+    /// Set while a scheduled run goes on with the next due login: the seconds its clock is ahead of the real one
+    /// (0 outside of tests).
+    @ObservationIgnored var scheduledRunClock: TimeInterval?
     /// What the last scheduled fetch did, for the menu bar popover (GitHub #546).
     var autoSyncStatus = AutoSyncStatus()
     private(set) var scheduledBankSyncPaused = false
@@ -1543,7 +1561,10 @@ public final class AppModel {
                 // an exact group name selects the group (e.g. the order
                 // overview `--select Bestellungen`); otherwise the account whose
                 // name contains the text, else a group containing it
-                if let g = userGroups.first(where: { $0.name.lowercased() == q && !$0.isUngrouped }) {
+                if q.hasPrefix("tag:"), let tag = tags.first(where: { $0.name.lowercased() == q.dropFirst(4) }) {
+                    tagsCollapsed = false
+                    sidebarSelection = .tag(tag.id)
+                } else if let g = userGroups.first(where: { $0.name.lowercased() == q && !$0.isUngrouped }) {
                     sidebarSelection = .userGroup(g.uuid)
                 } else if let a = allAccounts.first(where: { $0.name.lowercased().contains(q) }) {
                     sidebarSelection = .account(a.id)

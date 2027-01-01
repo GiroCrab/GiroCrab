@@ -931,7 +931,7 @@ extension AppModel {
     /// After a scheduled fetch, or one that failed or was cancelled: a login asked for while it ran
     /// is next, unless another one runs (its end goes on with the queue). Without one nothing
     /// is left to do; the end of a finished run was announced already.
-    private func resumeAfterScheduledSync() {
+    func resumeAfterScheduledSync() {
         if syncingConnectionID == nil, promptedLogin == nil, !syncQueue.isEmpty { syncNextInQueue() }
     }
 
@@ -1096,7 +1096,7 @@ extension AppModel {
                     await s?.cancel()
                     guard self.syncGeneration == generation else { return }
                     self.syncingConnectionID = nil
-                    self.resumeAfterScheduledSync()
+                    self.continueAfterScheduledSync()
                 }
                 checkConsentExpiry()
                 return
@@ -1181,7 +1181,7 @@ extension AppModel {
             let wasQuiet = quietSyncConnectionID == connection.id
             quietSyncConnectionID = nil
             followUpStoredSync(s, of: connection, quiet: wasQuiet, statements: statementsFetch)
-            if wasQuiet { resumeAfterScheduledSync() } else { syncNextInQueue() }
+            if wasQuiet { continueAfterScheduledSync() } else { syncNextInQueue() }
         }
     }
 
@@ -1634,7 +1634,7 @@ extension AppModel {
             let name = connections.first { $0.id == quietID }?.displayName ?? ""
             toast = String(localized: "\(name): automatischer Abruf fehlgeschlagen – \(describe(error))")
             autoSyncStatus.failureDetail = describe(error)
-            resumeAfterScheduledSync()
+            continueAfterScheduledSync()
             return
         }
         let asked = syncTargets  // what a retry keeps to

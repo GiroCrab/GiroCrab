@@ -30,6 +30,9 @@ impl BankConnector for Accepting {
         assert!(!job.recipient_iban.is_empty());
         Ok(Phase::Ready)
     }
+    fn transfer_result(&self) -> TransferResult {
+        TransferResult::Executed { instant: false }
+    }
 }
 
 fn vault_with_order() -> (Arc<Vault>, i64) {

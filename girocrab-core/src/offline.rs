@@ -21,6 +21,7 @@ use std::collections::HashSet;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::booking_category::{Assignment, Stamp, Stored, clear_categories, write_category};
+use crate::booking_edits::{EditStamp, write_note};
 use crate::connectors::group_for;
 use crate::dates::{now_ms, today_iso as today};
 use crate::error::{CoreError, CoreResult};
@@ -474,10 +475,7 @@ impl Vault {
                     )?;
                 }
                 if old.1 != note {
-                    tx.execute(
-                        "UPDATE transactions SET note = ?1, note_ms = next_version_stamp(note_ms) WHERE id = ?2",
-                        params![note, id],
-                    )?;
+                    write_note(&tx, id, &note, EditStamp::Edit)?;
                 }
                 if old.0 != setup.category_id {
                     // never below the stored stamp: a split's sweep may have stamped a peer's clock (#1662)

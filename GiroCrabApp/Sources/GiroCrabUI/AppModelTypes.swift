@@ -32,6 +32,8 @@ enum SidebarItem: Hashable {
     /// Two or more categories picked together with ⌘/⇧ click (macOS); ids sorted.
     case categories([Int64])
     case uncategorized
+    /// Bookings that carry the tag.
+    case tag(Int64)
     /// "Belege & Postbox"
     case documents
     /// „Neue Umsätze“ (GitHub #352): unreviewed bookings of all accounts.
@@ -97,7 +99,7 @@ enum SidebarItem: Hashable {
     var usesTotalsContext: Bool {
         switch self {
         case .allAccounts, .group, .bank, .userGroup: true
-        case .account, .accounts, .category, .categories, .uncategorized, .documents, .newBookings, .planned, .directDebits, .subscriptions, .wealth:
+        case .account, .accounts, .category, .categories, .uncategorized, .tag, .documents, .newBookings, .planned, .directDebits, .subscriptions, .wealth:
             false
         }
     }
@@ -617,7 +619,7 @@ struct MerchantFocusReturn {
     let status: StatusFilter
     let direction: BookingDirection
     let search: String
-    let tags: BookingTagFilter
+    var tags: BookingTagFilter
     /// Set when the list was switched to all periods for the merchant list (a subscription's bookings).
     var period: Period?
     var amount: AmountFilter?
@@ -629,6 +631,9 @@ struct BookingTagFilter: Equatable {
     var tagIDs: Set<Int64> = []
     var untagged = false
     var isActive: Bool { untagged || !tagIDs.isEmpty }
+
+    /// Leaves out tags that are gone; no list could show their bookings.
+    func only(_ live: Set<Int64>) -> Self { Self(tagIDs: tagIDs.intersection(live), untagged: untagged) }
 }
 
 struct DayJump: Equatable {
@@ -1361,6 +1366,12 @@ extension CategoryReplacement {
         (refunds ? [String(localized: "Erstattungszuordnungen")] : [])
             + (loans ? [String(localized: "Darlehenszuordnungen")] : [])
     }
+}
+
+/// What the sums of the sidebar's tags were read for.
+struct TagSumsRequest: Equatable {
+    let filter: BookingFilter
+    let tagsRevision, revision, vaultRevision, totalsVersion: Int
 }
 
 extension Vault {

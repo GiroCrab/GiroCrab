@@ -504,23 +504,23 @@ extension AppModel {
     }
 
     /// The pin (#1469) sits in the filter row of the category views.
-    /// Several categories picked together have no filters of their own.
-    var showsCategorySumsPin: Bool { Self.isCategoryView(shownSelection) && Self.categoryFilterKey(shownSelection) != Self.severalCategoriesKey }
+    /// Several categories picked together and tags have no filters of their own.
+    var showsCategorySumsPin: Bool { Self.isCategoryView(shownSelection) && Self.categoryFilterKey(shownSelection) != Self.sharedFilterKey }
 
     static func offersAccountFilter(_ selection: SidebarItem?) -> Bool {
         switch selection {
-        case .category, .categories, .uncategorized, .allAccounts, .group, .bank, .userGroup, .accounts, .newBookings: true
+        case .category, .categories, .uncategorized, .tag, .allAccounts, .group, .bank, .userGroup, .accounts, .newBookings: true
         case .account, .documents, .planned, .directDebits, .subscriptions, .wealth, .none: false
         }
     }
 
-    /// The tiles of a category view („Ohne Kategorie“, a category) count what the list shows: the
+    /// The tiles of a category view („Ohne Kategorie“, a category, a tag) count what the list shows: the
     /// category and every list filter (accounts, status, type, amount, search) narrow them. So do those below an
     /// opened group. Elsewhere they keep summing the whole selection and period.
     var kpiFollowsList: Bool {
         if listsOpenedGroup { return true }
         switch sidebarSelection {
-        case .category, .categories, .uncategorized: return true
+        case .category, .categories, .uncategorized, .tag: return true
         default: return false
         }
     }
@@ -672,15 +672,15 @@ extension AppModel {
         (sums.period ?? requestedPeriod).range(salaryCycle: salaryCycle)
     }
 
-    /// Several categories picked together always use the filters all categories share.
-    static let severalCategoriesKey = "several"
+    /// Several categories picked together and tags always use the filters all categories share.
+    static let sharedFilterKey = "shared"
 
-    /// Key of a category view in the saved filters: „Ohne Kategorie“ or one category; nil for every other row.
+    /// Key of a category view in the saved filters: „Ohne Kategorie“, one category or the shared ones; nil for every other row.
     static func categoryFilterKey(_ selection: SidebarItem?) -> String? {
         switch selection {
         case .category(let id): "c\(id)"
         case .uncategorized: "u"
-        case .categories: severalCategoriesKey
+        case .categories, .tag: sharedFilterKey
         default: nil
         }
     }
@@ -773,7 +773,7 @@ extension AppModel {
     /// The pin of the shown category (#1469): pinned, its filters become its own (they start as the ones shown);
     /// released, it follows its main category's or the global filters again.
     func toggleCategoryPin() {
-        guard let key = Self.categoryFilterKey(sidebarSelection), key != Self.severalCategoriesKey else { return }
+        guard let key = Self.categoryFilterKey(sidebarSelection), key != Self.sharedFilterKey else { return }
         if pinnedCategoryKeys.contains(key) {
             pinnedCategoryKeys.remove(key)
             categorySets[key] = nil
@@ -845,12 +845,12 @@ extension AppModel {
         suspendsPeriodReload = false
     }
 
-    /// „Ohne Kategorie“ or a category is chosen (the sidebar's category views).
+    /// „Ohne Kategorie“, a category or a tag is chosen: these views share their filters.
     var showsCategoryView: Bool { Self.isCategoryView(sidebarSelection) }
 
     static func isCategoryView(_ selection: SidebarItem?) -> Bool {
         switch selection {
-        case .category, .categories, .uncategorized: true
+        case .category, .categories, .uncategorized, .tag: true
         default: false
         }
     }
@@ -867,18 +867,24 @@ extension AppModel {
         let sums = categorySumFilter
         let (from, to) = sumsRange(sums)
         var request = CategorySumsRequest(base: CategorySumQuery(from: from, to: to, filter: sums))
-        let shownKey = Self.categoryFilterKey(sidebarSelection)
-        func query(_ key: String) -> CategorySumQuery {
-            if key == shownKey { return request.base }
-            // the account's filters count for every category without pinned filters of its own or its main category's (#1469)
-            if sumsFollowAccountFilter, governingKey(for: key) == nil { return request.base }
-            let filter = sumFilter(of: filterSet(forKey: key))
-            let (f, t) = sumsRange(filter)
-            return CategorySumQuery(from: f, to: t, filter: filter)
-        }
-        for category in categories { request.perCategory[category.id] = query("c\(category.id)") }
-        request.uncategorized = query("u")
+        for category in categories { request.perCategory[category.id] = sumQuery(forKey: "c\(category.id)", base: request.base) }
+        request.uncategorized = sumQuery(forKey: "u", base: request.base)
         return request
+    }
+
+    private func sumQuery(forKey key: String, base: CategorySumQuery) -> CategorySumQuery {
+        // the account's filters count for every category without pinned filters of its own or its main category's (#1469)
+        if key == Self.categoryFilterKey(sidebarSelection) || sumsFollowAccountFilter && governingKey(for: key) == nil { return base }
+        let filter = sumFilter(of: filterSet(forKey: key))
+        let (from, to) = sumsRange(filter)
+        return CategorySumQuery(from: from, to: to, filter: filter)
+    }
+
+    /// What the sidebar's tag sums count: the same as the sums of the categories without own filters.
+    var tagSumsQuery: CategorySumQuery {
+        let sums = categorySumFilter
+        let (from, to) = sumsRange(sums)
+        return sumQuery(forKey: Self.sharedFilterKey, base: CategorySumQuery(from: from, to: to, filter: sums))
     }
 
     /// Hint under the sidebar's „Kategorien“ header while a filter narrows the sums; nil = none. Names the
@@ -958,6 +964,7 @@ extension AppModel {
         let (from, to) = periodRange
         var accountIDs: [Int64] = []
         var category: Int64?
+        var tagIDs = tagFilter.untagged ? [] : tagFilter.tagIDs
         var categories: [Int64] = []
         var uncategorized = false
         var excludeArchivedAccounts = false
@@ -971,6 +978,7 @@ extension AppModel {
         case .accounts(let ids): accountIDs = chosen.isEmpty ? ids : chosen
         case .category(let id): category = id; accountIDs = chosen
         case .categories(let ids): categories = ids; accountIDs = chosen
+        case .tag(let id): tagIDs.insert(id); accountIDs = chosen // the tag filter narrows further
         case .uncategorized:
             uncategorized = true
             (accountIDs, excludeArchivedAccounts) = shownAccountScope(chosen)
@@ -1001,7 +1009,7 @@ extension AppModel {
             direction: directionFilter,
             checked: statusFilter == .all ? nil : statusFilter == .checked,
             wholeDays: true,
-            tagIds: tagFilter.untagged ? [] : tagFilter.tagIDs.sorted(),
+            tagIds: tagIDs.sorted(),
             untaggedOnly: tagFilter.untagged,
             amountMinCents: amountFilter.minCents,
             amountMaxCents: amountFilter.maxCents,
@@ -1173,10 +1181,12 @@ extension AppModel {
         listBalances = balances
         bookings = keepingLingeringRow(p.transactions)
         if let id = selectedBookingID, booking(withID: id) == nil, stickyBookingID != id {
-            // what the new list still shows of a multiple selection stays selected; otherwise a switch and
-            // „Neue Umsätze“ select nothing: a booking chosen unasked would start the auto review (#1808)
+            // what the new list still shows of a multiple selection stays selected; otherwise a switch, „Neue Umsätze“
+            // and the list of a tag, which bookings leave with their tag, select nothing: a booking chosen unasked
+            // would start the auto review (#1808)
             let kept = bookings.first { selectedBookingIDs.contains($0.id) }?.id
-            selectedBookingID = kept ?? (viewSwitchPending || sidebarSelection == .newBookings ? nil : p.transactions.first?.id)
+            let selectsNothing = viewSwitchPending || isTagSelected || sidebarSelection == .newBookings
+            selectedBookingID = kept ?? (selectsNothing ? nil : p.transactions.first?.id)
         }
         viewSwitchPending = false
         pruneMultiSelection()
@@ -1211,7 +1221,7 @@ extension AppModel {
         ids.count == 1 && account(for: ids[0])?.kind == .loan ? "EUR" : sumCurrency(forAccounts: ids)
     }
 
-    /// Currency of the tag sums over `filter`. The bookings of an opened group are in the one of the groups, also
+    /// Currency the tag choice over `filter` names first. The bookings of an opened group are in the one of the groups, also
     /// for a loan (core: `net_currency`).
     func tagSumCurrency(_ filter: BookingFilter) -> String {
         filter.side == nil ? flowCurrency(forAccounts: filter.accountIds) : sumCurrency(forAccounts: filter.accountIds)
@@ -1876,8 +1886,11 @@ extension AppModel {
 
     /// The analyses cards show the investment dashboard only for money
     /// selections: a pure order selection is an evidence context even in the
-    /// investments scope (#337).
-    var showsInvestmentDashboard: Bool { scope == .investments && !isOrderSelection }
+    /// investments scope (#337). A tag shows its own sum: the dashboard counts every plan.
+    var showsInvestmentDashboard: Bool {
+        if case .tag = shownSelection { return false }
+        return scope == .investments && !isOrderSelection
+    }
 
     /// Primary-currency evidence of the selection (EUR first, else the entry
     /// with the largest order value) — what the tiles and the header show.
@@ -2021,6 +2034,7 @@ extension AppModel {
         case .categories(let ids):
             return ids.count > 2 ? String(localized: "\(ids.count) Kategorien") : categories.filter { ids.contains($0.id) }.map(\.name).joined(separator: ", ")
         case .uncategorized: return uncategorizedLabel
+        case .tag(let id): return tags.first { $0.id == id }?.name ?? String(localized: "Tag")
         case .documents: return String(localized: "Belege & Postbox")
         case .newBookings: return String(localized: "Neue Umsätze")
         case .planned: return String(localized: "Geplant")
@@ -2085,7 +2099,7 @@ extension AppModel {
         if let split = headerTotalSplit { return split.currency }
         switch shownSelection {
         case .account(let id): return sumCurrency(forAccounts: [id])
-        case .category, .categories: return shownCurrency // their sums came with the list
+        case .category, .categories, .tag: return shownCurrency // their sums came with the list
         // no `default`: a new kind of selection has to say whose currency its sum has
         case .group, .bank, .userGroup, .accounts, .allAccounts, .none: return "EUR" // one other currency is a split above
         case .uncategorized, .documents, .newBookings, .planned, .directDebits, .subscriptions, .wealth: return "EUR" // no sum
@@ -2178,14 +2192,15 @@ extension AppModel {
         case .allAccounts, .none: return (String(localized: "Verfügbar (Giro, Tagesgeld, Karten)"), liquidBalance)
         // The category total covers all accounts: no figure while accounts are filtered (#406).
         case .category(let id): return categoryAccountIDs.isEmpty ? categories.first { $0.id == id }.map { (String(localized: "Summe im Zeitraum"), $0.totalCents) } : nil
+        // of the bookings in the list: it follows every filter and the search
         // no figure below an opened group: the list then sums only the group, not what the title names
-        case .categories: return showsOpenedGroup ? nil : page.map { (String(localized: "Summe im Zeitraum"), $0.netCents) }
+        case .categories, .tag: return showsOpenedGroup ? nil : page.map { (String(localized: "Summe im Zeitraum"), $0.netCents) }
         case .uncategorized, .documents, .newBookings, .planned, .directDebits, .subscriptions, .wealth: return nil
         }
     }
 
     var lastSyncText: String {
-        let latest = connections.compactMap(\.lastSyncUnix).max()
+        let latest = (connections.compactMap(\.lastSyncUnix) + allAccounts.compactMap(\.lastFetchUnix)).max()
         guard let latest else { return String(localized: "Noch nie aktualisiert") }
         let relative = Self.relativeSyncText(latest)
         return String(localized: "Aktualisiert \(relative)")
@@ -2194,19 +2209,21 @@ extension AppModel {
     /// Last fetch shown in the header of a group, bank or "Alle Konten": only the active online accounts of the
     /// selection count, each with its own time (connection sync or its own single fetch, #1716), so fetching one
     /// bank does not make every other group look fresh. `nil` when the selection has no fetched accounts
-    /// (offline only). Views that are not an account list (categories, "Neue Umsätze", …) keep the vault-wide
-    /// `lastSyncText`.
+    /// (offline only) and for "Neue Umsätze". Categories count like "Alle Konten"; the account filter narrows all of
+    /// them, like the figure next to it (`filteredAccountsBandFigure`).
     var headerSyncText: (text: String, help: String?)? {
-        let accounts: [Account]
+        var accounts: [Account]
         switch shownSelection {
         // Order evidence (e.g. shop orders) is no bank account: its import must not mark "Alle Konten" stale.
-        case .allAccounts, .none: accounts = allAccounts.filter { $0.kind != .order }
+        case .allAccounts, .category, .categories, .uncategorized, .none: accounts = allAccounts.filter { $0.kind != .order }
         case .group(let id): accounts = groups.first { $0.id == id }?.accounts ?? []
         case .bank(let key): accounts = bankGroup(for: key)?.accounts ?? []
         case .userGroup(let uuid): let ids = Set(userGroupAccountIDs(uuid)); accounts = allAccounts.filter { ids.contains($0.id) }
         case .accounts(let ids): accounts = ids.compactMap { account(for: $0) }
-        default: return (lastSyncText, nil)
+        default: return nil
         }
+        let chosen = Set(categoryAccountIDs)
+        if !chosen.isEmpty { accounts = accounts.filter { chosen.contains($0.id) } }
         let byID = Dictionary(connections.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         // Per connection: the oldest fetch among its accounts here, i.e. up to when all of them are current.
         var fetched: [Int64: Int64?] = [:]
@@ -2223,13 +2240,13 @@ extension AppModel {
         return Self.syncSpanText(fetched.compactMap { id, t in byID[id].map { ($0.displayName, t) } })
     }
 
-    /// "Aktualisiert vor 2 Minuten", or the span from the oldest to the newest fetch when the connections differ;
-    /// the help lists each connection's exact time, newest first.
-    static func syncSpanText(_ fetches: [(name: String, unix: Int64?)], now: Date = Date()) -> (text: String, help: String?)? {
+    /// Date and time like `lastFetchText(absolute:)`, or the span from the oldest to the newest fetch when the
+    /// connections differ; the help lists each connection's exact time, newest first.
+    static func syncSpanText(_ fetches: [(name: String, unix: Int64?)]) -> (text: String, help: String?)? {
         guard !fetches.isEmpty else { return nil }
         let times = fetches.compactMap(\.unix)
         guard let oldest = times.min(), let newest = times.max() else {
-            return (String(localized: "Noch nie aktualisiert"), nil)
+            return (String(localized: "Noch nie"), nil)
         }
         let help = fetches
             .sorted { ($0.unix ?? 0, $1.name) > ($1.unix ?? 0, $0.name) }
@@ -2239,18 +2256,19 @@ extension AppModel {
                 return "\(f.name): \(when)"
             }
             .joined(separator: "\n")
-        if times.count < fetches.count { return (String(localized: "Teilweise noch nie aktualisiert"), help) }
-        let from = relativeSyncText(oldest, now: now), to = relativeSyncText(newest, now: now)
-        if from == to { return (String(localized: "Aktualisiert \(to)"), help) }
-        return (String(localized: "Aktualisiert \(from) bis \(to)"), help)
+        if times.count < fetches.count { return (String(localized: "Teilweise noch nie"), help) }
+        let from = Date(timeIntervalSince1970: TimeInterval(oldest)), to = Date(timeIntervalSince1970: TimeInterval(newest))
+        let last = to.formatted(date: .numeric, time: .shortened)
+        if from.formatted(date: .numeric, time: .shortened) == last { return (last, help) }
+        return ((from..<to).formatted(date: .numeric, time: .shortened), help)
     }
 
     /// Last fetch of the account (#815, #1716): the later of the connection's last full sync and the account's
     /// own single fetch. The core stores the connection's time per connection, so accounts of one bank show the
     /// same value until one of them is fetched on its own; then that account shows its own time and the tooltip
-    /// says so. `nil` for offline accounts (they are never fetched).
+    /// says so. `nil` for accounts that are never fetched: offline ones and depots without a connection.
     func lastFetchText(for account: Account, absolute: Bool = false) -> (text: String, help: String?)? {
-        guard !isOffline(account.id) else { return nil }
+        guard !isOffline(account.id), account.connectionId != nil || account.lastFetchUnix != nil else { return nil }
         let connection = connections.first(where: { $0.id == account.connectionId })?.lastSyncUnix
         guard let latest = [connection, account.lastFetchUnix].compactMap({ $0 }).max() else {
             return (absolute ? String(localized: "Noch nie") : String(localized: "Noch nie abgerufen"), nil)

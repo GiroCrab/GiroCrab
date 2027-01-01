@@ -49,13 +49,6 @@ enum DepotFormat {
     static func coverage(_ f: DepotFigure) -> String? {
         f.isPartial ? String(localized: "für \(f.covered) von \(f.total) Positionen") : nil
     }
-
-    static func relative(_ unix: Int64) -> String {
-        let f = RelativeDateTimeFormatter()
-        f.locale = .autoupdatingCurrent
-        f.unitsStyle = .full
-        return f.localizedString(for: Date(timeIntervalSince1970: TimeInterval(unix)), relativeTo: Date())
-    }
 }
 
 /// Toolbar switch (macOS) / header switch (iOS) of the depot view.
@@ -419,21 +412,13 @@ extension DepotDetailView {
             title: account.name,
             valueCents: value.cents,
             valueLabel: value.source == .positionSum ? String(localized: "Summe der Positionen") : String(localized: "Depotwert"),
-            bandExtra: showsDistributions || model.depotTab == .plans
-                ? data.flatMap { DepotKPIs.gainLine($0.assets, currency: currency) } : nil,
+            bandExtra: positionCountText.isEmpty ? nil : positionCountText,
+            showsIdentity: true,
             periodForDepot: true,
             valueHelp: "Depotwert laut Bank. Das Guthaben des Verrechnungskontos ist nicht enthalten.",
-            // the distributions tab has its own period and figures: name, bank and value only
+            // the distributions tab has its own period and figures: the band only
             plain: showsDistributions,
-            subtitle: {
-                if !account.bankName.isEmpty {
-                    Text(account.bankName).appFont(.caption).foregroundStyle(BandText.secondary).lineLimit(1)
-                }
-                if !showsDistributions { statusLine }
-                if !showsDistributions, !positionCountText.isEmpty, model.depotTab != .plans {
-                    Text(positionCountText).appFont(.caption).foregroundStyle(BandText.secondary).lineLimit(1)
-                }
-            },
+            subtitle: { EmptyView() },
             valueNote: {
                 if let diff = value.differenceCents {
                     Text("Positionen: \(Money.format(value.positionSumCents, currency: currency)) (\(Money.signed(diff, currency: currency)) Differenz)")
@@ -475,17 +460,6 @@ extension DepotDetailView {
     private var positionCountText: String {
         guard let data else { return "" }
         return String(localized: "\(data.assets.count) Positionen")
-    }
-
-    /// "Bewertung vom 14.11.2026 · Abruf vor 2 Stunden"; each part only when the data has it.
-    @ViewBuilder
-    private var statusLine: some View {
-        let parts = [
-            account.balanceDate.isEmpty ? nil : String(localized: "Bewertung vom \(DateText.medium(account.balanceDate))"),
-            syncStamp > 0 ? String(localized: "Abruf \(DepotFormat.relative(syncStamp))") : nil,
-        ].compactMap { $0 }
-        Text(parts.isEmpty ? String(localized: "Noch kein Abruf") : parts.joined(separator: " · "))
-            .appFont(.caption).foregroundStyle(BandText.secondary).lineLimit(2)
     }
 
     // MARK: four figures

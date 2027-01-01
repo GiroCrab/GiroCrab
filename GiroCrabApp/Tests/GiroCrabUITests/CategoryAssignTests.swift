@@ -216,6 +216,28 @@ final class CategoryAssignTests: XCTestCase {
         }
     }
 
+    /// The tiles of a category view count the list, so a search narrows them, too.
+    func testASearchNarrowsTheTilesOfACategory() async throws {
+        let used = Array(Set(model.bookings.filter { $0.splitCount == 0 && $0.flow == .consumption }.compactMap(\.categoryId))).sorted()
+        XCTAssertGreaterThan(used.count, 1)
+        for selection in [SidebarItem.category(used[0]), .categories(Array(used.prefix(2)))] {
+            model.sidebarSelection = selection
+            let before = derived().flow
+            XCTAssertNotEqual(before, [0, 0, 0], "\(selection)")
+            model.searchText = "no such booking"
+            model.searchTask?.cancel() // its own reload after a pause would replace this one
+            model.reloadListInBackground()
+            await model.scopeLoadTask?.value
+            XCTAssertEqual(model.bookings, [])
+            XCTAssertEqual(derived().flow, [0, 0, 0], "\(selection)")
+            model.searchText = ""
+            model.searchTask?.cancel() // its own reload after a pause would replace this one
+            model.reloadListInBackground()
+            await model.scopeLoadTask?.value
+            XCTAssertEqual(derived().flow, before, "\(selection)")
+        }
+    }
+
     private func assertFreshTiles(after refresh: Task<Void, Never>, _ name: String) async throws {
         await refresh.value
         await model.selectionLoadTask?.value
