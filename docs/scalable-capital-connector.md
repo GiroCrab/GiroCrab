@@ -49,6 +49,14 @@ Out of scope (now or ever):
 - Crypto transaction stream (can be added later; separate cursor and types).
 - Transaction documents in the CLI API (not exposed by the CLI endpoint; fetched optionally via the web mailbox `scalable_postbox.rs`, #4543).
 
+Document window of the web mailbox (#4543): it uses the shared PostBox window of
+`FintsWithPostbox` (`postbox_window`, as comdirect, C24, ING and Consorsbank do). The first
+fetch, and the one after the window was reset (cost information switched on, an account
+reactivated), deliberately loads the full available history instead of starting at the newest
+document per account (document rule 2): Scalable's listing has no per-account start date, and
+documents already in the vault are skipped by their source key before any download. Later
+fetches start at the last successful one minus 7 days.
+
 ## What the CLI tells us about the API
 
 ### Endpoints and OAuth client

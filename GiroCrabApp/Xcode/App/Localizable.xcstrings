@@ -2438,6 +2438,7 @@
       }
     },
     "%lld neue Dokumente aus dem Scalable-Postfach" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -7090,6 +7091,7 @@
       }
     },
     "Anmeldung nicht übernommen" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -14750,6 +14752,7 @@
       }
     },
     "Der Tresor wurde gewechselt, während das Anmeldefenster offen war." : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -16138,6 +16141,7 @@
       }
     },
     "Die Sitzung ist nicht mehr gültig. Bitte melden Sie sich erneut bei Scalable Capital an." : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -24827,6 +24831,7 @@
       }
     },
     "Im Browser-Fenster neu anmelden …" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -29064,6 +29069,7 @@
       }
     },
     "Kontoauszüge, Depotauszüge, Wertpapierabrechnungen und Steuerdokumente aus dem Scalable-Web-Postfach für das neue Scalable-Depot. Nach der Anmeldung und Freigabe im Browser-Fenster schließt es sich automatisch und GiroCrab lädt neue Dokumente im Hintergrund. Die Web-Sitzung bleibt verschlüsselt im Tresor gespeichert, bis Scalable sie bei einem Abruf ablehnt oder Sie sie löschen. Die Schnittstelle ist inoffiziell." : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -31435,6 +31441,7 @@
       }
     },
     "Melden Sie sich wie gewohnt bei Scalable Capital an und bestätigen Sie die Freigabe in der Scalable-App. Danach schließt sich das Fenster automatisch." : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -35904,6 +35911,7 @@
       }
     },
     "Order-Kosteninformationen (Ex-ante) mit abrufen" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -37162,6 +37170,7 @@
       }
     },
     "Postfach" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -37172,6 +37181,7 @@
       }
     },
     "Postfach abrufen" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -37193,6 +37203,7 @@
       }
     },
     "Postfach im Browser-Fenster abrufen …" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -37203,6 +37214,7 @@
       }
     },
     "Postfach jetzt abrufen" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -39058,6 +39070,7 @@
       }
     },
     "Scalable Capital – Anmeldung für das Postfach" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -39068,6 +39081,7 @@
       }
     },
     "Scalable-Postfach nicht abgerufen." : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -45946,6 +45960,7 @@
       }
     },
     "Web-Sitzung löschen" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -49306,6 +49321,7 @@
       }
     },
     "keine neuen Dokumente aus dem Scalable-Postfach" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
