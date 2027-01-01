@@ -120,6 +120,7 @@ impl Batch {
 pub(super) fn cancel(win: &MainWindow) {
     with_state(|st| st.pending_category = None);
     win.set_replace_category(Default::default());
+    win.set_replace_lost(Default::default());
 }
 
 fn choose(win: &MainWindow, index: i32, marked: bool) {
@@ -149,8 +150,7 @@ fn choose(win: &MainWindow, index: i32, marked: bool) {
             .map(|r| (r.id, r.split_count));
         let batch = Batch::plan(rows.clone());
         let split = if batch.ids.is_empty() && batch.skipped == 1 {
-            let id = rows.next()?.0;
-            Some(Pending::read(&vault, id, category, st.generation, marked))
+            Some((rows.next()?.0, st.generation))
         } else {
             None
         };
@@ -159,17 +159,10 @@ fn choose(win: &MainWindow, index: i32, marked: bool) {
     let Some((vault, category, label, batch, split)) = choice else {
         return;
     };
-    match split {
-        Some(Ok(pending)) if pending.split => {
-            win.set_replace_lost(pending.lost.as_str().into());
-            with_state(|st| st.pending_category = Some(pending));
-            win.set_replace_category(label.into());
-            return;
-        }
-        // the list still shows a split that is gone: nothing to ask, but still to check
-        Some(Ok(pending)) => return replace(win, vault, pending),
-        Some(Err(e)) => return win.set_sync_status(e.to_string().into()),
-        None => {}
+    if let Some((id, generation)) = split {
+        return ask(win, vault, label, move |v| {
+            Pending::read(v, id, category, generation, marked)
+        });
     }
     if batch.ids.is_empty() {
         win.set_sync_status(batch.notice().trim().into());
@@ -187,6 +180,43 @@ fn choose(win: &MainWindow, index: i32, marked: bool) {
                 win.set_category_busy(false);
                 win.set_sync_status(status.into());
                 reload(&win, vault);
+            }
+        });
+    });
+}
+
+/// Reads what a category would replace and asks before it does. Off the UI thread: the vault
+/// may be busy, e.g. applying rules.
+fn ask(
+    win: &MainWindow,
+    vault: Arc<Vault>,
+    label: String,
+    read: impl FnOnce(&Vault) -> Result<Pending, CoreError> + Send + 'static,
+) {
+    win.set_category_busy(true);
+    let weak = win.as_weak();
+    std::thread::spawn(move || {
+        let read = read(&vault);
+        let _ = weak.upgrade_in_event_loop(move |win| {
+            if !is_current(&vault) {
+                return;
+            }
+            win.set_category_busy(false);
+            if privacy_on(&win) {
+                return;
+            }
+            match read {
+                Ok(pending) if !with_state(|st| pending.still_selected(st)) => {
+                    win.set_sync_status("Auswahl geändert. Bitte erneut wählen.".into());
+                }
+                Ok(pending) if pending.split => {
+                    win.set_replace_lost(pending.lost.as_str().into());
+                    with_state(|st| st.pending_category = Some(pending));
+                    win.set_replace_category(label.into());
+                }
+                // the list still showed a split that is gone: nothing to ask, but still to check
+                Ok(pending) => replace(&win, vault, pending),
+                Err(e) => win.set_sync_status(e.to_string().into()),
             }
         });
     });
