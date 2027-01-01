@@ -281,8 +281,10 @@ fun BookingStreamScreen(
                     y > viewport - edge -> ((y - (viewport - edge)) / edge).coerceIn(0f, 1f) * maxStep
                     else -> 0f
                 }
+                // Der Finger darf beim Auto-Scroll unter dem sichtbaren Bereich liegen; dann
+                // müssen die Zeilen an der Kante ausgewählt werden, an denen er vorbeizieht.
+                selectBookingAt(y.coerceIn(0f, viewport))
             }
-            selectBookingAt(dragY)
             val step = edgeScroll
             if (step != 0f) listState.scrollBy(step)
             delay(16L)

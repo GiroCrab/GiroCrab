@@ -6128,6 +6128,21 @@ class AppViewModel(
      */
     private var uncertainMarksAfterLock = false
 
+    /**
+     * Zählt pro Konto hoch, sobald eine neue Unsicher-Sperre entsteht. Eine Bestätigung, die vor
+     * der Sperre begonnen hat, darf die neuere Sperre nicht mehr entfernen (#4529 review).
+     */
+    private val uncertainLockGenerations = mutableMapOf<String, Int>()
+
+    private fun noteUncertainLock(accountId: String) {
+        synchronized(recipientLock) {
+            uncertainLockGenerations[accountId] = (uncertainLockGenerations[accountId] ?: 0) + 1
+        }
+    }
+
+    private fun uncertainLockGeneration(accountId: String): Int =
+        synchronized(recipientLock) { uncertainLockGenerations[accountId] ?: 0 }
+
     /** Der laufende Überweisungslauf; die Tests warten darauf wie auf [lastWrite]. */
     var lastTransfer: Job? = null
 
@@ -7049,6 +7064,10 @@ class AppViewModel(
             return
         }
         if (accountId !in _state.value.collectionUncertainAccountIds) return
+        val lockGeneration = synchronized(recipientLock) {
+            if (accountId !in _state.value.collectionUncertainAccountIds) return
+            uncertainLockGenerations[accountId] ?: 0
+        }
         val vault = ownVault
         viewModelScope.launch {
             // Persist the release first and under the write lock, so a later uncertain lock for
@@ -7073,6 +7092,9 @@ class AppViewModel(
             synchronized(recipientLock) {
                 if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) return@launch
                 if (accountId !in _state.value.collectionUncertainAccountIds) return@launch
+                // Eine inzwischen neu entstandene Unsicher-Sperre (z. B. ein weiterer Einzug mit
+                // unklarem Ausgang) gehört nicht mehr zu dieser Bestätigung (#4529 review).
+                if (uncertainLockGeneration(accountId) != lockGeneration) return@launch
                 _state.update {
                     it.copy(collectionUncertainAccountIds = it.collectionUncertainAccountIds - accountId)
                 }
@@ -7728,6 +7750,7 @@ class AppViewModel(
             } == true
             if (saveWarning || reloadFailed || markerLost) {
                 locked = true
+                if (accountId !in _state.value.collectionUncertainAccountIds) noteUncertainLock(accountId)
                 _state.update {
                     it.copy(
                         collectionUncertainAccountIds = it.collectionUncertainAccountIds + accountId,
@@ -7814,8 +7837,10 @@ class AppViewModel(
         closeTransfer()
         debitRun = null
         activeTransferKind = ActiveTransferKind.Single
-        _state.update {
-            val progress = it.debitProgress
+        synchronized(recipientLock) {
+            if (accountId != null) noteUncertainLock(accountId)
+            _state.update {
+                val progress = it.debitProgress
             val done = progress?.done ?: 0
             val total = progress?.total ?: 0
             val partial = done > 0
@@ -7842,6 +7867,7 @@ class AppViewModel(
                         "Online-Banking prüfen und die Einzüge nicht erneut einreichen, bevor das geklärt ist. $reason"
                 },
             )
+            }
         }
         if (vault != null) {
             if (accountId != null) updatePersistedUncertain(vault, accountId, add = true)
@@ -10455,13 +10481,17 @@ class AppViewModel(
                         }
                         val persistedLocks = rows.third.split(',')
                             .map { it.trim() }.filter { it.isNotEmpty() }.toSet()
-                        _state.update {
-                            it.copy(
-                                settings = rows.first,
-                                useOwnFintsId = rows.second == FINTS_MODE_OWN,
-                                collectionUncertainAccountIds = it.collectionUncertainAccountIds + persistedLocks,
-                                collectionLocksLoaded = true,
-                            )
+                        val newLocks = persistedLocks - _state.value.collectionUncertainAccountIds
+                        synchronized(recipientLock) {
+                            newLocks.forEach { noteUncertainLock(it) }
+                            _state.update {
+                                it.copy(
+                                    settings = rows.first,
+                                    useOwnFintsId = rows.second == FINTS_MODE_OWN,
+                                    collectionUncertainAccountIds = it.collectionUncertainAccountIds + persistedLocks,
+                                    collectionLocksLoaded = true,
+                                )
+                            }
                         }
                         done = true
                     }

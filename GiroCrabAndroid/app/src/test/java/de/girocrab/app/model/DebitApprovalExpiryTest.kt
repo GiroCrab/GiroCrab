@@ -582,7 +582,7 @@ class DebitApprovalExpiryTest {
             startStep = { push(expiresInSeconds = null) },
             pollStep = {
                 pollEntered.countDown()
-                releasePoll.await(3, TimeUnit.SECONDS)
+                releasePoll.await()
                 waiting(expiresInSeconds = null)
             },
             cancelOutcome = TransferCancel.Unknown(unclearReason),
@@ -592,14 +592,19 @@ class DebitApprovalExpiryTest {
         try {
             submit(vm, vault)
             assertTrue("poll was reached", pollEntered.await(3, TimeUnit.SECONDS))
+            val pollDriver = requireNotNull(vm.lastTransfer) { "transfer driver missing" }
             vm.cancelTransfer()
             awaitUntil { vm.state.value.transferDone != null }
             assertNull("the approval closes on cancellation", vm.state.value.transferChallenge)
+            releasePoll.countDown()
+            // The retired driver must finish; waiting for it is the deterministic proof that the
+            // late poll ran before the assertions (no fixed sleep).
+            kotlinx.coroutines.runBlocking {
+                kotlinx.coroutines.withTimeout(3_000) { pollDriver.join() }
+            }
         } finally {
             releasePoll.countDown()
         }
-        // The in-flight poll resumes after the run retired; it must not publish its challenge.
-        Thread.sleep(250)
         val st = vm.state.value
         assertNull("late poll answer must not reopen the approval sheet", st.transferChallenge)
         assertFalse("no approval is busy any more", st.transferBusy)
