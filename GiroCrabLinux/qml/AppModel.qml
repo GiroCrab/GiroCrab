@@ -541,6 +541,7 @@ QtObject {
     /// open the vault off the GUI thread. A new key only while no vault file exists.
     function unlock() {
         if (vaultState === "unlocking") return
+        if (ownVaultRefused()) { lockPreview = false; openDemo(); return }   // from the lock screen shown to try it out
         demoDismissedLock = false
         lockPreview = false
         vaultState = "unlocking"
@@ -667,8 +668,18 @@ QtObject {
     function showDemo() { if (!demoActive) openDemo() }
     /// Switch back to the personal vault (unlocks it first if needed).
     function showOwnVault() {
+        if (ownVaultRefused()) return
         if (hasOwnVault) useVault(false)
         else { vaultState = "locked"; unlock() }
+    }
+    /// VaultKeyManager.ownVaultRefusal (#4377): a demo run (`optionDemoSeed`) opens no own vault. It would be encrypted
+    /// with the fixed developer key, which everyone can read in the source. True when refused; a message says why
+    /// (the Mac shows it as a toast, which is too long for one line here).
+    function ownVaultRefused() {
+        if (!optionDemoSeed) return false
+        errorTitle = qsTr("Demo-Daten")
+        errorMessage = qsTr("Das ist ein Demo-Lauf. Um eigene Konten anzulegen, starten Sie GiroCrab ohne Startoptionen oder Umgebungsvariablen für Demo oder Entwicklung.")
+        return true
     }
     function previewLock() {
         if (!demoActive || hasOwnVault || vaultMayHoldRealData()) return
