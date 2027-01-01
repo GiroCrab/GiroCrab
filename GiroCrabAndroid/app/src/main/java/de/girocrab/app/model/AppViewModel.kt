@@ -401,6 +401,12 @@ data class AppUiState(
     val wealthHistoryOther: List<CurrencyWealthHistoryRow> = emptyList(),
     val wealthHistoryLoading: Boolean = false,
     val wealthHistoryError: String? = null,
+    /** Open tangible-asset history dialog (4.7). */
+    val assetHistoryItemId: String? = null,
+    val assetHistoryName: String = "",
+    val assetHistoryPoints: List<AssetHistoryPoint> = emptyList(),
+    val assetHistoryLoading: Boolean = false,
+    val assetHistoryError: String? = null,
     /** What the last `apply_rule` from the editor changed; null until one ran. */
     val ruleApplied: Int? = null,
     /** Why that apply left matching bookings alone ("3 gesplittet, …", #2376); null = nothing or not asked. */
@@ -897,6 +903,7 @@ class AppViewModel(
     @Volatile private var cryptoPositionsGen = 0
     @Volatile private var cryptoRefreshGen = 0
     @Volatile private var wealthHistoryGen = 0
+    @Volatile private var assetHistoryGen = 0
     /** 4.1a: Generation der Dokumentliste; ein älterer Filter darf keinen neueren Stand überschreiben. */
     @Volatile private var documentsGen = 0
     /** 4.1a: zuletzt angeforderter Filter, mit dem auch nach einem Write neu gelesen wird. */
@@ -994,6 +1001,9 @@ class AppViewModel(
     /** The last write queued through the core; tests wait on it instead of guessing at timing. */
     var lastWrite: Job? = null
         private set
+    /** The last asset-history read; kept separate so opening history never hides an in-flight write. */
+    var assetHistoryJob: Job? = null
+        private set
     /** The preview call in flight; a newer keystroke drops it instead of racing it (#1880). */
     private var previewJob: Job? = null
     /**
@@ -1053,6 +1063,7 @@ class AppViewModel(
             ++merchantHistoryGen
             ++depotHistoryGen
             ++cryptoRefreshGen
+            ++assetHistoryGen
             // 4.8b: dasselbe für das Händler-Logo.
             invalidateMerchantLogoLocked()
             // Ein anderer Tresor heißt: der alte Abruf gehört niemandem mehr (#2660 review). Ohne
@@ -1139,6 +1150,11 @@ class AppViewModel(
                     depotHistoryDays = null,
                     depotHistoryScopeKey = null,
                     depotHistoryCurrency = "EUR",
+                    assetHistoryItemId = null,
+                    assetHistoryName = "",
+                    assetHistoryPoints = emptyList(),
+                    assetHistoryLoading = false,
+                    assetHistoryError = null,
                     merchantLogo = null,
                     splitShownCents = null,
                     categorySuggestions = emptyMap(),
@@ -1490,6 +1506,7 @@ class AppViewModel(
                 ++merchantHistoryGen
                 ++depotHistoryGen
                 ++cryptoRefreshGen
+                ++assetHistoryGen
                 ++documentsGen
                 clearPreviewFilesLocked()
                 ++splitShownGen
@@ -1560,6 +1577,11 @@ class AppViewModel(
                     wealthHistoryOther = emptyList(),
                     wealthHistoryLoading = false,
                     wealthHistoryError = null,
+                    assetHistoryItemId = null,
+                    assetHistoryName = "",
+                    assetHistoryPoints = emptyList(),
+                    assetHistoryLoading = false,
+                    assetHistoryError = null,
                     splitShownCents = null,
                     categorySuggestions = demoSuggestions,
                     scope = Scope.All, filter = BookingFilter(), search = "", searchAppliedCategoryId = null, error = null,
@@ -4382,6 +4404,67 @@ class AppViewModel(
             if (!cleared && ownVault === vault && _state.value.vaultState == VaultState.Own) {
                 loadCryptoPositions()
             }
+        }
+    }
+
+    /** 4.7: loads the value history of one tangible asset for the history dialog. */
+    fun openAssetItemHistory(asset: TangibleAsset) {
+        val id = asset.id.toLongOrNull()
+        if (id == null) {
+            _state.update { it.copy(notice = "Sachwertverlauf gibt es nur für Werte aus dem Kern.") }
+            return
+        }
+        val vault = ownVault?.takeIf { _state.value.vaultState == VaultState.Own } ?: return
+        val gen = synchronized(recipientLock) {
+            ++assetHistoryGen
+            assetHistoryGen
+        }
+        _state.update {
+            it.copy(
+                assetHistoryItemId = asset.id,
+                assetHistoryName = asset.name,
+                assetHistoryPoints = emptyList(),
+                assetHistoryLoading = true,
+                assetHistoryError = null,
+            )
+        }
+        assetHistoryJob = viewModelScope.launch(ioDispatcher) {
+            val outcome = runCatching { vault.assetItemHistory(id) }
+            synchronized(recipientLock) {
+                if (cleared || gen != assetHistoryGen || ownVault !== vault ||
+                    _state.value.vaultState != VaultState.Own
+                ) {
+                    return@launch
+                }
+                outcome.fold(
+                    onSuccess = { points ->
+                        _state.update { it.copy(assetHistoryPoints = points, assetHistoryLoading = false) }
+                    },
+                    onFailure = { e ->
+                        _state.update {
+                            it.copy(
+                                assetHistoryPoints = emptyList(),
+                                assetHistoryLoading = false,
+                                assetHistoryError = errorText("Sachwertverlauf", e),
+                            )
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    /** Closes the tangible-asset history dialog and drops late results. */
+    fun closeAssetItemHistory() {
+        synchronized(recipientLock) { ++assetHistoryGen }
+        _state.update {
+            it.copy(
+                assetHistoryItemId = null,
+                assetHistoryName = "",
+                assetHistoryPoints = emptyList(),
+                assetHistoryLoading = false,
+                assetHistoryError = null,
+            )
         }
     }
 

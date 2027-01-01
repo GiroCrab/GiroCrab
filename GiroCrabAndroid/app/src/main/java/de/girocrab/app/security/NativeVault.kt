@@ -1,6 +1,7 @@
 package de.girocrab.app.security
 
 import de.girocrab.app.model.AssetPriceRefresh
+import de.girocrab.app.model.AssetHistoryPoint
 import de.girocrab.app.model.BookingCategorySuggestion
 import de.girocrab.app.model.BookingsPaging
 import de.girocrab.app.model.DocumentFilter
@@ -38,6 +39,7 @@ import uniffi.girocrab_core.Account as CoreAccount
 import uniffi.girocrab_core.AccountKind as CoreAccountKind
 import uniffi.girocrab_core.AssetItem as CoreAssetItem
 import uniffi.girocrab_core.AssetPriceRefresh as CoreAssetPriceRefresh
+import uniffi.girocrab_core.DailyBalance as CoreDailyBalance
 import uniffi.girocrab_core.Mandate as CoreMandate
 import uniffi.girocrab_core.ManualLoan as CoreManualLoan
 import uniffi.girocrab_core.ManualBookingSetup as CoreManualBookingSetup
@@ -410,6 +412,9 @@ interface OwnVault : AutoCloseable {
         days: Int,
     ): List<CurrencyWealthHistoryRow> =
         throw UnsupportedOperationException("wealthHistoryOtherCurrencies läuft hier nicht über den Kern")
+    /** 4.7: value history of one tangible asset (`Vault::asset_item_history`). */
+    fun assetItemHistory(itemId: Long): List<AssetHistoryPoint> =
+        throw UnsupportedOperationException("assetItemHistory läuft hier nicht über den Kern")
 
     /**
      * 4.8b: Setzt (`domain`) oder entfernt (`null`) die manuelle Logo-Domain eines Händlers
@@ -2213,6 +2218,17 @@ class NativeVaultOpener {
                 error = value.error,
             )
         }
+        @Suppress("UNCHECKED_CAST")
+        override fun assetItemHistory(itemId: Long): List<AssetHistoryPoint> {
+            val raw = callWith("assetItemHistory", itemId) as? List<*>
+                ?: throw IllegalStateException("assetItemHistory lieferte keine Historie")
+            return raw.map { row ->
+                val point = row as? CoreDailyBalance
+                    ?: throw IllegalStateException("assetItemHistory lieferte einen ungültigen Punkt")
+                AssetHistoryPoint(date = point.date, valueCents = point.balanceCents)
+            }
+        }
+
         override suspend fun fetchLogo(domain: String): ByteArray? =
             callSuspendWith("fetchLogo", domain) as? ByteArray
 
