@@ -126,6 +126,7 @@ enum DepotFigures {
 
 /// Behind the info button: the figures the row leaves out, then what each figure means.
 struct DepotFigureInfo: View {
+    @Environment(\.textScale) private var textScale
     let figures: [DepotMetricTile]
 
     var body: some View {
@@ -134,8 +135,8 @@ struct DepotFigureInfo: View {
             ScrollView { content }
         }
         .padding()
-        .frame(width: 380)
-        .frame(maxHeight: 520)
+        .frame(width: 380 * textScale)
+        .frame(maxHeight: 520 * textScale)
         #if os(iOS)
         .presentationCompactAdaptation(.popover)
         #endif
@@ -180,6 +181,7 @@ private struct DepotFigureCell: View {
     /// A button of its own beside the title, over the cell that may be a button itself.
     var info: AnyView?
     @State private var hovered = false
+    @Environment(\.textScale) private var textScale
 
     var body: some View {
         cell.overlay(alignment: .topLeading) {
@@ -253,7 +255,7 @@ private struct DepotFigureCell: View {
                 .foregroundStyle(tile.tint.spec == Theme.textSpec ? BandText.secondary : tile.tint)
                 .lineLimit(1)
                 // as wide as the text, but a long item name (Sachwerte) is cut
-                .frame(maxWidth: 220, alignment: .leading).fixedSize(horizontal: true, vertical: false)
+                .frame(maxWidth: 220 * textScale, alignment: .leading).fixedSize(horizontal: true, vertical: false)
         }
     }
 }

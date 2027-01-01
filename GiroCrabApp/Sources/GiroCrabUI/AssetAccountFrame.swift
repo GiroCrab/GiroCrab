@@ -513,7 +513,7 @@ struct AssetValueChart: View {
             .capturablePopover(isPresented: $showsExplanation, arrowEdge: .bottom) {
                 Text(DepotValueHistory.footnote).appFont(.body)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding().frame(width: 290)
+                    .padding().frame(width: 290 * textScale)
                     #if os(iOS)
                     .presentationCompactAdaptation(.popover)
                     #endif
