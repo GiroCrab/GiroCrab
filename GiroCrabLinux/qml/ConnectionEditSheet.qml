@@ -45,6 +45,7 @@ Sheet {
         if (fullHistory !== initialFullHistory) return true
         if (syncSchedule !== initialSyncSchedule) return true
         if (isFinTs && tanChoice !== initialTanChoice) return true
+        if (isFinTs && customerID.trim() !== initialCustomerID) return true
         return selection.hasChanges
     }
     /// „… im Tresor speichern“ switched on with nothing stored and nothing typed: nothing to save.
@@ -64,6 +65,11 @@ Sheet {
     property var tanFunctions: []
     property string tanChoice: ""
     property string initialTanChoice: ""
+    /// ConnectionsUI.swift › „Kunden-ID“ (#3859): only for banks that issue one besides the user ID.
+    property string customerID: ""
+    property string initialCustomerID: ""
+    /// The login was merged into an older one: another try must not change the one that is gone.
+    property bool mergedAway: false
 
     readonly property string kind: connection ? connection.connector : ""
     readonly property var descriptor: connection ? AppModel.descriptor(kind) : null
@@ -123,7 +129,7 @@ Sheet {
 
     function edit(c) { connection = c; open() }
     onAboutToShow: load()
-    onClosed: { pin = ""; values = ({}); revealed = ({}); capabilitiesCopied = false; capabilitiesCopiedTimer.stop() }
+    onClosed: { pin = ""; customerID = ""; initialCustomerID = ""; values = ({}); revealed = ({}); capabilitiesCopied = false; capabilitiesCopiedTimer.stop() }
     Timer { id: capabilitiesCopiedTimer; interval: 2000; onTriggered: sheet.capabilitiesCopied = false }
 
     function setValue(key, v) { const x = Object.assign({}, values); x[key] = v; values = x }
@@ -159,6 +165,9 @@ Sheet {
         tanFunctions = isFinTs ? AppModel.finTsTanFunctions(connection.id) : []
         tanChoice = isFinTs ? AppModel.finTsTanChoice(connection.id, tanFunctions) : ""
         initialTanChoice = tanChoice
+        customerID = isFinTs ? AppModel.finTsCustomerID(connection.id) : ""
+        initialCustomerID = customerID.trim()
+        mergedAway = false
         revealed = ({})
         showAdvanced = false
         const v = {}
@@ -200,7 +209,14 @@ Sheet {
     /// False when the period of the next fetch, the TAN method or the document retrieval was not
     /// stored (the error is shown, nothing else saved): „Speichern & abrufen“ must not fetch with
     /// the previous switch.
+    /// After a merge this login is gone: when a later step fails, the sheet closes. Another try could
+    /// store the draft for whatever login has the name typed by then.
     function save() {
+        const stored = saveSteps()
+        if (!stored && mergedAway) close()
+        return stored
+    }
+    function saveSteps() {
         if (!saveTanChoiceIfChanged()) return false
         if (!saveFullHistoryIfChanged(false)) return false
         // stored for this login only: if a changed login name merges it into an older one, the core
@@ -220,13 +236,22 @@ Sheet {
         const l = isTR ? AppModel.core("normalize_phone_number", { input: login }) : login.trim()
         // Advanzia: another login is another profile with its own session (AdvanziaConnectionSettingsState.save)
         if (kind === "Advanzia" && l !== connection.login_name) AppModel.forgetWebCookies(connection.id)
-        AppModel.updateConnection(connection.id, name, l)
+        // nothing below may be stored for a login name the vault did not take
+        if (!mergedAway) {
+            if (!AppModel.updateConnection(connection.id, name, l)) return false
+            mergedAway = AppModel.connectionExists(connection.id) === false
+        }
         // a secret the vault did not take: the sheet stays open with the draft for another try
         if (usesPin) {
             if (!storePin && !AppModel.setConnectionPin(connection.id, null)) return false
             if (storePin && pin !== "" && !AppModel.setConnectionPin(connection.id, pin)) return false
         }
         if (!saveSettings(keys.concat(advancedKeys, postboxKeys))) return false
+        // an untouched field must not overwrite what the login it was merged into has
+        if (isFinTs && customerID.trim() !== initialCustomerID) {
+            if (!AppModel.setFinTsCustomerID(connection, l, customerID)) return false
+            initialCustomerID = customerID.trim()
+        }
         if (keys.concat(advancedKeys).some(isEBAppKey)) {
             const id = (values["enablebanking.application_id"] || "").trim()
             const pem = (values["enablebanking.private_key_pem"] || "").trim()
@@ -240,7 +265,7 @@ Sheet {
     }
     /// PayPal REST app / API signature: shown and saved for this login only (#1846).
     function isPayPalKey(key) { return kind === "PayPal" && AppModel.payPalCredentialKeys.indexOf(key) >= 0 }
-    /// False when the PayPal set was not stored: the draft stays unsaved.
+    /// False when the PayPal set or a setting was not stored: the draft stays unsaved.
     function saveSettings(list) {
         const loaded = JSON.parse(initialValues)
         if (list.some(isPayPalKey) && AppModel.payPalCredentialKeys.some(k => (values[k] || "") !== (loaded[k] || ""))
@@ -250,7 +275,7 @@ Sheet {
             const e = AppModel.settingEntry(key)
             const v = values[key] || ""
             const current = e && e.is_secret ? AppModel.revealSetting(key) : (e ? e.value : "")
-            if (v !== current) AppModel.saveSetting(key, v)
+            if (v !== current && !AppModel.saveSetting(key, v)) return false
         }
         return true
     }
@@ -449,6 +474,10 @@ Sheet {
                         text: sheet.pin; onTextEdited: sheet.pin = text
                         placeholderText: sheet.isRah10 ? qsTr("Passwort der Schlüsseldatei (leer = unverändert)") : sheet.kind === "Trading212" ? qsTr("API-Secret") : sheet.kind === "Bhw" ? (sheet.status && sheet.status.has_pin ? qsTr("Gespeicherte Anmeldedaten (leer = unverändert)") : qsTr("Vorname;TT.MM.JJJJ;PLZ")) : sheet.status && sheet.status.has_pin ? qsTr("Gespeicherte PIN (leer = unverändert)") : (sheet.kind === "Ibkr" ? qsTr("Flex-Query-ID") : sheet.kind === "Bitpanda" ? qsTr("API-Schlüssel") : sheet.usesPassword ? qsTr("Passwort") : qsTr("PIN"))
                     }
+                    // a key file brings its own customer ID
+                    SettingsFormRow { visible: sheet.isFinTs && !sheet.isRah10; label: qsTr("Kunden-ID")
+                        TextField { text: sheet.customerID; onTextEdited: sheet.customerID = text; placeholderText: qsTr("Optional"); Accessible.name: qsTr("Kunden-ID")
+                                    Layout.fillWidth: true; Layout.preferredWidth: 300; Sensitive { when: parent.text !== "" } } }
                     // ConnectionsUI.swift › „TAN-Verfahren“ (#2047): the bank's methods are known after
                     // the first sync; a key file login has no TAN.
                     SettingsFormRow {

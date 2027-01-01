@@ -72,12 +72,12 @@ fn a_backup_uses_the_full_number_of_rounds_and_can_be_restored() {
     assert!(!readable(&connect(&backup, 1000)), "too few rounds");
 
     let other = vault(&dir, "b.girocrab", 2);
-    assert!(
-        other
-            .restore_backup(backup.clone(), "falsches Passwort".into())
-            .is_err()
-    );
-    other.restore_backup(backup, PASSWORD.into()).unwrap();
+    let state = other.restore_preview().unwrap().state;
+    let restore = |password: &str| {
+        other.restore_confirmed_backup(backup.clone(), password.into(), state.clone())
+    };
+    assert!(restore("falsches Passwort").is_err());
+    assert!(restore(PASSWORD).unwrap());
     assert_eq!(
         other.account_count().unwrap(),
         source.account_count().unwrap()

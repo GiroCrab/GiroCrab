@@ -321,6 +321,7 @@ struct SchwaebischHallWebSheet: View {
                 progress = String(localized: "Bausparverträge und Umsätze abrufen …")
                 let snapshot = try await run(SchwaebischHallScripts.snapshot)
                 let summary = try await pin.run { try $0.importSchwaebischHallSnapshot(connectionId: connectionId, snapshotJson: snapshot) }
+                model.webLoginImportedInSyncRun(connection, summary)
                 var downloaded = 0
                 var failed = 0
                 // Held-back contracts: ask now, so their documents are fetched (or skipped) accordingly.

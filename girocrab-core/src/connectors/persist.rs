@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use rusqlite::{OptionalExtension, params};
 
+use crate::booking_category::take_manual_category;
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::{tr, trf};
 use crate::iban::{normalize_iban, validate_iban};
@@ -5613,10 +5614,7 @@ fn booking_of_hold(
 
 fn copy_hold_entries(tx: &rusqlite::Connection, hold: i64, booking: i64) -> CoreResult<()> {
     // SET expressions see the old values of the booking
-    // A category, note or check mark the user cleared on the booking stays cleared. Rules only count `category_ms`
-    // up by one; a time in it is the user's (or a rule applied or deleted by hand).
-    const TAKE: &str = "transactions.category_source <> 'manual' AND h.category_source = 'manual' AND h.category_id IS NOT NULL
-        AND NOT (transactions.category_source = 'none' AND transactions.category_ms > 1000000000)";
+    // a note or check mark the user cleared on the booking stays cleared
     const TAKE_NOTE: &str = "transactions.note = '' AND h.note <> '' AND transactions.note_ms = 0";
     const TAKE_CHECK: &str =
         "transactions.checked = 0 AND transactions.checked_ms = 0 AND h.checked = 1";
@@ -5626,17 +5624,13 @@ fn copy_hold_entries(tx: &rusqlite::Connection, hold: i64, booking: i64) -> Core
                 note = CASE WHEN {TAKE_NOTE} THEN h.note ELSE transactions.note END,
                 note_ms = CASE WHEN {TAKE_NOTE} THEN h.note_ms ELSE transactions.note_ms END,
                 checked = CASE WHEN {TAKE_CHECK} THEN 1 ELSE transactions.checked END,
-                checked_ms = CASE WHEN {TAKE_CHECK} THEN h.checked_ms ELSE transactions.checked_ms END,
-                category_id = CASE WHEN {TAKE} THEN h.category_id ELSE transactions.category_id END,
-                category_ms = CASE WHEN {TAKE} THEN h.category_ms ELSE transactions.category_ms END,
-                rule_id = CASE WHEN {TAKE} THEN NULL ELSE transactions.rule_id END,
-                category_source = CASE WHEN {TAKE} THEN 'manual' ELSE transactions.category_source END
-               FROM (SELECT note, note_ms, checked, checked_ms, category_id, category_ms, category_source
-                       FROM transactions WHERE id = ?2) AS h
+                checked_ms = CASE WHEN {TAKE_CHECK} THEN h.checked_ms ELSE transactions.checked_ms END
+               FROM (SELECT note, note_ms, checked, checked_ms FROM transactions WHERE id = ?2) AS h
               WHERE transactions.id = ?1"
         ),
         params![booking, hold],
     )?;
+    take_manual_category(tx, hold, booking)?;
     // an adopted import may be split: no category of its own next to the parts (#1662)
     crate::planning::enforce_split_rules_for(tx, booking)?;
     Ok(())
@@ -5668,7 +5662,7 @@ impl Vault {
                 booking_text
             ],
         )?;
-        Vault::apply_rules_inner(&db, true)?;
+        Vault::apply_rules_to_new(&db, &HashSet::from([db.last_insert_rowid()]))?;
         Ok(())
     }
 }

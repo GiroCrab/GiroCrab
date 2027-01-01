@@ -1052,7 +1052,12 @@ public final class AppModel {
                 let inBatch = portalBatchConnectionID == c.id
                 if inBatch { portalBatchConnectionID = nil }
                 webLoginConnection = nil
-                if inBatch { skipPortalInSyncBatch(c) } else { showError(gate.title, gate.detail) }
+                if inBatch {
+                    skipPortalInSyncBatch(c)
+                } else {
+                    showError(gate.title, gate.detail)
+                    resumeOnceErrorIsClosed()
+                }
                 return
             }
             if let c = webLoginConnection, orderUsesBankDialog {
@@ -1060,27 +1065,14 @@ public final class AppModel {
                 _ = refusesFetch(c)
                 return
             }
-            // a portal login of "Alle Konten abrufen" closed: on with the next login once
-            // its sheet is gone (RootView's onDismiss), so the next window is not opened
-            // while this one is still being dismissed
-            if webLoginConnection == nil, let id = portalBatchConnectionID, let closed = oldValue, closed.id == id {
-                portalBatchConnectionID = nil
-                let generation = syncBatchGeneration
-                let openedAt = portalBatchOpenedAt
-                afterWebLoginDismiss = { [weak self] in
-                    self?.continueSyncBatchAfterPortal(generation: generation, connection: closed, openedAt: openedAt)
-                }
+            if webLoginConnection == nil, let closed = oldValue {
+                if portalBatchConnectionID == closed.id { portalBatchConnectionID = nil }
+                webLoginClosedInSyncRun(closed)
             }
-            if webLoginConnection == nil, let closed = oldValue { webLoginClosedInSyncRun(closed) }
         }
     }
     /// The portal login "Alle Konten abrufen" opened and waits for (`webLoginConnection`).
     var portalBatchConnectionID: Int64?
-    /// When that window opened (Unix seconds): a login not fetched since then was closed
-    /// without an import and is named as skipped.
-    @ObservationIgnored var portalBatchOpenedAt: Int64 = 0
-    /// Run after the browser login sheet has been dismissed (goes on with "Alle Konten abrufen").
-    @ObservationIgnored var afterWebLoginDismiss: (@MainActor () -> Void)?
     /// Bumped whenever a sync batch starts or ends: a continuation scheduled for an
     /// earlier batch must not resume a later one.
     @ObservationIgnored var syncBatchGeneration = 0
@@ -1180,8 +1172,8 @@ public final class AppModel {
     @ObservationIgnored var errorAlternatives: [(title: String, action: @MainActor () -> Void)] = []
 
     // MARK: FinTS product registration (GiroCrab's own vs. the user's)
-    /// This build carries GiroCrab's own registration (release builds only).
-    let fintsBuiltinAvailable = fintsBuiltinProductIdAvailable()
+    /// This build carries GiroCrab's own registration (release builds only). Changed by tests only.
+    var fintsBuiltinAvailable = fintsBuiltinProductIdAvailable()
     /// Stored choice: "builtin", "own" or "" (not decided yet).
     var fintsProductIDMode = ""
     /// Registration that would be sent now: "builtin", "own" or "" (none).
@@ -1324,19 +1316,23 @@ public final class AppModel {
     }
     var orderUsesBankDialog: Bool { activeTransfer != nil || waitingOrderStart != nil || orderEnding }
     var syncQueue: [BankConnection] = []
-    /// What the login waiting in `syncQueue` outside a run was asked for (`waitsForBankDialog`).
-    @ObservationIgnored var queuedSyncTargets = SyncTargets()
+    /// What the logins waiting in `syncQueue` outside a run were asked for, oldest first: a login stands there once
+    /// per request (`waitsForBankDialog`).
+    @ObservationIgnored var queuedSyncTargets: [Int64: [SyncTargets]] = [:]
     /// "Alle abrufen" over several logins: every login with its status. Non-nil keeps the
     /// sync window (`SyncRunSheet`) open, also after the run until the user closes it.
     var syncRun: SyncRun?
     /// What a failed login of the run offers besides "Erneut versuchen" (another FinTS
     /// registration …). Shown once the run is over; using one closes the window first.
     @ObservationIgnored var syncRunActions: [Int64: [(title: String, action: @MainActor () -> Void)]] = [:]
-    /// Bookings a browser window of the run imported itself (FNZ), counted when it closes.
-    @ObservationIgnored var syncRunBrowserImports: [Int64: Int] = [:]
+    /// What a browser window of the run imported itself: new bookings and what it left out.
+    /// Counted when it closes.
+    @ObservationIgnored var syncRunBrowserImports: [Int64: (imported: Int, notes: [String])] = [:]
     /// Bumped by every sync start, cancel, skip and lock: a deferred step of
     /// an older one (e.g. the end of "Überspringen") checks it before acting.
     @ObservationIgnored var syncGeneration = 0
+    /// `syncGeneration` of the last fetch that started: another value means that it was given up.
+    @ObservationIgnored var fetchGeneration = 0
     /// How often a fetch of each login told the state of its history (`rememberHistory`).
     @ObservationIgnored var historyReports: [Int64: Int] = [:]
     /// Security lock for bank connections; tests swap in their own instance.

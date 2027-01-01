@@ -7,6 +7,7 @@ use rusqlite::{ToSql, params, params_from_iter};
 
 use super::Vault;
 use super::cache::DataStamp;
+use crate::booking_category::{Assignment, Stamp, write_category};
 use crate::error::CoreError;
 use crate::i18n::{tr, trf};
 use crate::iban::normalize_iban;
@@ -1054,8 +1055,11 @@ impl Vault {
                              OR REPLACE(UPPER(IFNULL(a.account_number, '')), ' ', '') LIKE ?{c} ESCAPE '\\'"
                         ));
                         if let Ok(cents) = parse_cents(term) {
-                            args.push(Box::new(cents.abs()));
-                            alt.push_str(&format!(" OR ABS(t.amount_cents) = ?{}", args.len()));
+                            // either sign; no ABS, which i64::MIN overflows here and in SQLite
+                            args.push(Box::new(cents));
+                            args.push(Box::new(cents.wrapping_neg()));
+                            let n = args.len();
+                            alt.push_str(&format!(" OR t.amount_cents IN (?{}, ?{n})", n - 1));
                         }
                     }
                     // The shown merchant name (#1373): an own merchant's name or a bundled
@@ -1503,39 +1507,6 @@ impl Vault {
         attach_split_categories(db, &mut out, visible)?;
         Ok(out)
     }
-}
-
-/// Writes a category the user chose (`None` = uncategorised) for one booking.
-pub(crate) fn write_manual_category(
-    conn: &rusqlite::Connection,
-    transaction_id: i64,
-    category_id: Option<i64>,
-) -> Result<(), CoreError> {
-    use rusqlite::OptionalExtension;
-    let stored: Option<i64> = conn
-        .query_row(
-            "SELECT category_ms FROM transactions WHERE id = ?1",
-            [transaction_id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let Some(stored) = stored else {
-        return Err(CoreError::NotFound {
-            what: trf("Buchung {0}", &[&transaction_id]),
-        });
-    };
-    conn.execute(
-        // one stamp for both: the Advanzia matching compares them
-        "UPDATE transactions SET category_id = ?1, rule_id = NULL,
-            category_source = CASE WHEN ?1 IS NULL THEN 'none' ELSE 'manual' END,
-            category_ms = ?3,
-            advanzia_category_clear_ms = CASE WHEN ?1 IS NULL AND
-                (external_id LIKE 'pending-hold-portal-advanzia-%' OR external_id LIKE 'advanzia-hold-%')
-                THEN ?3 ELSE advanzia_category_clear_ms END
-          WHERE id = ?2",
-        params![category_id, transaction_id, crate::dates::next_version_stamp(stored)],
-    )?;
-    Ok(())
 }
 
 /// `filter` has parts SQL can't apply: they need each booking's flow or merchant.
@@ -3098,7 +3069,12 @@ impl Vault {
         if let Some(category) = category_id {
             crate::planning::ensure_live_category(&db, category)?;
         }
-        write_manual_category(&db, transaction_id, category_id)
+        write_category(
+            &db,
+            transaction_id,
+            Assignment::by_hand(category_id),
+            Stamp::Edit,
+        )
     }
 
     /// Booking day of one booking ("2026-11-09"); `None` if it does not exist.

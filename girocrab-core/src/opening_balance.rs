@@ -6,7 +6,7 @@
 //! opening balance fixes that: `balance = opening + Σ bookings from its date
 //! on`. Same pattern as the anchor of a manual loan (`loans.rs`): a dated
 //! value in its own table, written to `accounts.balance_cents` by a refresh
-//! that runs after every import (via `apply_rules_inner`) and every edit.
+//! that runs after every import (via `apply_rules_to_new`) and every edit.
 //!
 //! Unlike the loan anchor ("Stand am Ende des Tages") the date is the start of
 //! the day, as in MoneyMoney: bookings on that day count. An empty date means
@@ -174,7 +174,7 @@ pub(crate) fn recompute(conn: &Connection, account_id: i64) -> CoreResult<()> {
 }
 
 /// Refreshes every account with an opening balance. Called after every import
-/// and booking change (via `apply_rules_inner`) and after vault merges.
+/// and new booking (via `apply_rules_to_new`) and after vault merges.
 pub(crate) fn refresh_all(conn: &Connection) -> CoreResult<()> {
     let ids: Vec<i64> = {
         let mut st = conn.prepare(&format!(
