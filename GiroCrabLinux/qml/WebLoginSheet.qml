@@ -4,8 +4,8 @@ import QtQuick.Layouts
 import QtWebEngine
 
 // RootView.swift › .sheet(item: $model.webLoginConnection): WebLoginSheet (Trade Republic,
-// ConnectionsUI.swift), AmazonWebSheet, FnzWebSheet, QuirionWebSheet, SchwaebischHallWebSheet, EquatePlusWebSheet,
-// the Advanzia browser (AdvanziaUI.swift) or PortalWebSheet
+// ConnectionsUI.swift), ScalableWebLoginSheet (ScalablePostboxUI.swift), AmazonWebSheet, FnzWebSheet, QuirionWebSheet,
+// SchwaebischHallWebSheet, EquatePlusWebSheet, the Advanzia browser (AdvanziaUI.swift) or PortalWebSheet
 // (Amex / Amazon Visa). The browser part is PortalBrowser (PortalUI.swift); the flow of
 // each login lives in its *WebLoginFlow.qml (texts, buttons, what is read from the page).
 // Main.qml loads this file on demand, so the app starts without QtWebEngine.
@@ -14,7 +14,9 @@ import QtWebEngine
 // Here the profile is off the record (nothing on disk); the portal's cookies are kept
 // encrypted in the vault per login instead (src/web_login.rs): saved after a successful
 // import and whenever the sheet closes, put back before the first page loads. The Trade
-// Republic session itself is the connection's session (`set_connection_session`).
+// Republic session itself is the connection's session (`set_connection_session`). Scalable
+// Capital's cookies are never kept (#4543): they go to the core's own Postfach session and
+// leave the profile when its login closes, like WKWebsiteDataStore.nonPersistent() on the Mac.
 Item {
     id: host
     // follow the cookie store from the start: "Sitzung löschen" must see every cookie
@@ -52,7 +54,8 @@ Item {
         property bool loading: false
         /// Host (or scheme) of the last main-frame navigation refused as not https.
         property string blockedHost: ""
-        /// Trade Republic: last automatic session hand-over per login (ms), see TrWebLoginFlow.
+        /// Trade Republic / Scalable Capital: last automatic session hand-over per login (ms), see
+        /// TrWebLoginFlow and ScalableWebLoginFlow.
         property var lastAutoApply: ({})
         readonly property int mainWorld: WebEngineScript.MainWorld
         readonly property int appWorld: WebEngineScript.ApplicationWorld
@@ -256,8 +259,9 @@ Item {
 
         // A new connection (or none): fresh flow and fresh page; the profile (cookies) stays.
         onConnectionChanged: {
-            // the login that was shown: keep its session in the vault
+            // the login that was shown: keep its session in the vault (Scalable: drop it from the profile)
             if (lastConnection) AppModel.saveWebCookies(lastConnection)
+            if (lastConnection && lastConnection.connector === "ScalableCapital") AppModel.clearScalableWebData()
             lastConnection = connection
             cookiesRestored = false
             rejectJobs()
@@ -277,7 +281,7 @@ Item {
             if (kind === "Advanzia" || kind === "UnionInvestment") AppModel.clearPortalSession(kind)
             AppModel.restoreWebCookies(connection)
             restoreSettle.restart()
-            const files = { TradeRepublic: "TrWebLoginFlow.qml", AmazonOrders: "AmazonWebLoginFlow.qml", Fnz: "FnzWebLoginFlow.qml", Quirion: "QuirionWebLoginFlow.qml",
+            const files = { TradeRepublic: "TrWebLoginFlow.qml", ScalableCapital: "ScalableWebLoginFlow.qml", AmazonOrders: "AmazonWebLoginFlow.qml", Fnz: "FnzWebLoginFlow.qml", Quirion: "QuirionWebLoginFlow.qml",
                             SchwaebischHall: "SchwaebischHallWebLoginFlow.qml", EquatePlus: "EquatePlusWebLoginFlow.qml", Advanzia: "AdvanziaWebLoginFlow.qml",
                             UnionInvestment: "UnionInvestmentWebLoginFlow.qml" }
             const args = { browser: sheet, connection: connection }
@@ -351,10 +355,11 @@ Item {
                         }
                         // PortalNavigationGuard: any https page in the main frame (bank SSO may
                         // redirect to other domains), never http, file, javascript, data or app schemes.
+                        // A flow may narrow it to its own hosts (`allowsMainFrame`, Scalable Capital).
                         onNavigationRequested: request => {
                             if (!request.isMainFrame || !sheet.flow || !sheet.flow.navigationGuard) return
                             const u = request.url.toString()
-                            if (u === "about:blank" || u.toLowerCase().startsWith("https:")) { sheet.blockedHost = ""; return }
+                            if (u === "about:blank" || (u.toLowerCase().startsWith("https:") && sheet.flow.allowsMainFrame(u))) { sheet.blockedHost = ""; return }
                             const p = sheet.urlParts(u)
                             sheet.blockedHost = p && p.hostname ? p.hostname : (p ? p.protocol.replace(":", "") : "?")
                             request.reject()

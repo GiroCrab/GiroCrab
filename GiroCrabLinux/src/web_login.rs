@@ -1,7 +1,7 @@
 //! Web logins (WebLoginSheet.qml): the browser profile's cookies and the core
 //! calls of the portal flows (PortalUI.swift, AmazonUI.swift, FnzUI.swift,
 //! QuirionUI.swift, SchwaebischHallUI.swift, EquatePlusUI.swift, AdvanziaWorkflow.swift,
-//! ConnectionsUI.swift › WebLoginSheet).
+//! ConnectionsUI.swift › WebLoginSheet, ScalablePostboxUI.swift › ScalableWebLoginSheet).
 //!
 //! Cookies are read from the QtWebEngine cookie store (cpp/webcookies.cpp) and
 //! go straight into the vault; they never travel through QML / JavaScript and
@@ -10,6 +10,11 @@
 //! `web.secret_cookies.<connection_id>`, flagged secret) and put back into the
 //! profile before the next login page loads – what WKWebsiteDataStore.default()
 //! does on the Mac, without a cookie file on disk.
+//!
+//! Scalable Capital's mailbox login (#4543) is the exception: its cookies are never kept
+//! in `web.secret_cookies.<id>`. They go once to the core's own encrypted session
+//! (`set_scalable_web_session`, kept until Scalable rejects it on a fetch or it is cleared) and
+//! leave the profile when the window closes, like the Mac's `WKWebsiteDataStore.nonPersistent()`.
 
 use std::sync::Arc;
 
@@ -45,6 +50,8 @@ pub fn handles(method: &str) -> bool {
             | "web_restore_cookies"
             | "web_forget_cookies"
             | "apply_web_session"
+            | "web_has_scalable_session"
+            | "apply_scalable_web_session"
             | "import_portal_capture"
             | "import_portal_capture_cards"
             | "preview_portal_capture"
@@ -194,6 +201,10 @@ pub fn call(method: &str, a: &Value, vault: fn() -> Result<Arc<Vault>, String>) 
         // After a login and when the sheet closes: the portal's cookies -> vault.
         "web_save_cookies" => {
             let domains: Vec<String> = arg(a, "domains")?;
+            // Scalable Capital keeps its session in the core only (see the module docs)
+            if is_scalable_login(&domains) {
+                return ok(false);
+            }
             // SAFETY: GUI thread (see above).
             if !unsafe { girocrab_web_attach() } {
                 return ok(false); // no browser profile: keep what is stored
@@ -210,6 +221,9 @@ pub fn call(method: &str, a: &Value, vault: fn() -> Result<Arc<Vault>, String>) 
         // Before the first page of a login loads: vault -> browser profile.
         "web_restore_cookies" => {
             let domains: Vec<String> = arg(a, "domains")?;
+            if is_scalable_login(&domains) {
+                return ok(0);
+            }
             let skip: Vec<String> = arg::<Option<_>>(a, "skip_names")?.unwrap_or_default();
             let stored = vault()?.get_setting(stored_key(id()?)).map_err(err)?;
             let stored = Zeroizing::new(stored.unwrap_or_default());
@@ -240,6 +254,20 @@ pub fn call(method: &str, a: &Value, vault: fn() -> Result<Arc<Vault>, String>) 
                 .map_err(err)?;
             ok(())
         }
+        // ScalableWebLoginSheet: a usable Scalable session is in the profile. Only yes or no
+        // leaves Rust, never a cookie.
+        "web_has_scalable_session" => ok(scalable_cookie_header(&cookies(), now()).is_some()),
+        // ScalableWebLoginSheet.handOver -> AppModel+Documents.swift › applyScalableWebSession:
+        // the Scalable cookies of the profile -> the core's web session of this login,
+        // only in the vault the login window was opened for.
+        "apply_scalable_web_session" => pinned_write(&|v| {
+            let id = id()?;
+            let header = scalable_cookie_header(&cookies(), now())
+                .ok_or_else(|| crate::i18n::tr("Keine Scalable-Sitzung im Browser-Fenster gefunden. Bitte melden Sie sich erneut an."))?;
+            v.set_scalable_web_session(id, header.to_string())
+                .map_err(err)?;
+            ok(())
+        }),
         "import_portal_capture" => ok(vault()?
             .import_portal_capture(id()?, arg(a, "json_bodies")?, arg(a, "dom_rows_json")?)
             .map_err(err)?),
@@ -553,6 +581,57 @@ fn cookie_header(cookies: &[Cookie], domains: &[String]) -> Zeroizing<String> {
         s.push_str(&c.value);
     }
     s
+}
+
+/// ScalableWebLoginSheet.isScalableCookieHost: exactly `scalable.capital` or
+/// `de.scalable.capital` (a leading or trailing dot aside), no other subdomain.
+const SCALABLE_COOKIE_HOSTS: [&str; 2] = ["scalable.capital", "de.scalable.capital"];
+
+fn is_scalable_cookie_host(domain: &str) -> bool {
+    let h = domain.to_ascii_lowercase();
+    let h = h.strip_prefix('.').unwrap_or(&h);
+    let h = h.strip_suffix('.').unwrap_or(h);
+    SCALABLE_COOKIE_HOSTS.contains(&h)
+}
+
+/// The domains of a `web_save_cookies` / `web_restore_cookies` call name Scalable Capital.
+fn is_scalable_login(domains: &[String]) -> bool {
+    domains.iter().any(|d| is_scalable_cookie_host(d))
+}
+
+/// ScalableWebLoginSheet.cookieHeader: "name=value; …" of the live cookies on the Scalable
+/// hosts. None without any, or while `auth0Session=false` says the sign-in is not done; a
+/// cookie whose name or value would break the header (CR, LF, NUL, `;`, `=` in the name) is
+/// left out.
+fn scalable_cookie_header(cookies: &[Cookie], now: i64) -> Option<Zeroizing<String>> {
+    let matching: Vec<&Cookie> = cookies
+        .iter()
+        .filter(|c| is_scalable_cookie_host(&c.domain) && alive(c, now))
+        .collect();
+    if matching
+        .iter()
+        .any(|c| c.name == "auth0Session" && c.value.trim().eq_ignore_ascii_case("false"))
+    {
+        return None;
+    }
+    let mut s = Zeroizing::new(String::new());
+    for c in matching {
+        let name = c.name.trim();
+        let value = c.value.trim();
+        if name.is_empty()
+            || name.contains(['\r', '\n', '\0', ';', '='])
+            || value.contains(['\r', '\n', '\0', ';'])
+        {
+            continue;
+        }
+        if !s.is_empty() {
+            s.push_str("; ");
+        }
+        s.push_str(name);
+        s.push('=');
+        s.push_str(value);
+    }
+    (!s.is_empty()).then_some(s)
 }
 
 /// A statement PDF the portal page downloaded: it leaves the page as base64 text.
@@ -1088,5 +1167,139 @@ mod tests {
         let h = cookie_header(&all, &["traderepublic.com".to_string()]);
         assert_eq!(h.as_str(), "tr_session=a; tr_refresh=b");
         assert!(cookie_header(&all, &["fnz.de".to_string()]).is_empty());
+    }
+
+    /// ScalableWebLoginSheet.isScalableCookieHost (#4543): the two exact hosts, no other subdomain.
+    #[test]
+    fn scalable_cookie_hosts_are_exact() {
+        for ok in [
+            "scalable.capital",
+            ".scalable.capital",
+            "de.scalable.capital",
+            ".de.scalable.capital",
+            "DE.Scalable.Capital.",
+        ] {
+            assert!(is_scalable_cookie_host(ok), "{ok}");
+        }
+        for no in [
+            "",
+            ".",
+            "tracker.scalable.capital",
+            "at.scalable.capital",
+            "x.de.scalable.capital",
+            "notscalable.capital",
+            "scalable.capital.evil.io",
+            "de.scalable.capital.evil.io",
+            "scalable.com",
+        ] {
+            assert!(!is_scalable_cookie_host(no), "{no}");
+        }
+        assert!(is_scalable_login(&[
+            "de.scalable.capital".to_string(),
+            "scalable.capital".to_string()
+        ]));
+        assert!(!is_scalable_login(&["traderepublic.com".to_string()]));
+        assert!(!is_scalable_login(&[]));
+    }
+
+    #[test]
+    fn scalable_header_holds_only_the_exact_hosts() {
+        let now = 1_800_000_000;
+        let mut expired = cookie("de.scalable.capital", "old", "x");
+        expired.expiry = Some(now - 1);
+        let all = [
+            cookie(".scalable.capital", "session", "a"),
+            cookie("de.scalable.capital", "auth0Session", "true"),
+            cookie("tracker.scalable.capital", "other", "b"),
+            cookie(".traderepublic.com", "tr_session", "c"),
+            expired,
+        ];
+        let h = scalable_cookie_header(&all, now).unwrap();
+        assert_eq!(h.as_str(), "session=a; auth0Session=true");
+    }
+
+    /// No session yet: nothing on the hosts, the sign-in is not done (`auth0Session=false`),
+    /// or nothing usable is left.
+    #[test]
+    fn scalable_header_refuses_empty_or_unfinished_sessions() {
+        let now = 1_800_000_000;
+        assert!(scalable_cookie_header(&[], now).is_none());
+        assert!(
+            scalable_cookie_header(&[cookie("tracker.scalable.capital", "s", "a")], now).is_none()
+        );
+        let unfinished = [
+            cookie(".scalable.capital", "session", "a"),
+            cookie("de.scalable.capital", "auth0Session", " FALSE "),
+        ];
+        assert!(scalable_cookie_header(&unfinished, now).is_none());
+        // a foreign host's `auth0Session=false` does not count
+        let foreign = [
+            cookie(".scalable.capital", "session", "a"),
+            cookie("id.example.com", "auth0Session", "false"),
+        ];
+        assert_eq!(
+            scalable_cookie_header(&foreign, now).unwrap().as_str(),
+            "session=a"
+        );
+        assert!(scalable_cookie_header(&[cookie(".scalable.capital", " ", "a")], now).is_none());
+    }
+
+    /// The header never carries a line break, NUL or a split pair (ScalableWebLoginSheet.cookieHeader).
+    #[test]
+    fn scalable_header_drops_cookies_that_would_break_it() {
+        let now = 1_800_000_000;
+        let all = [
+            cookie(".scalable.capital", "ok", " v1 "),
+            cookie(".scalable.capital", "cr", "a\r\nSet-Cookie: x=y"),
+            cookie(".scalable.capital", "nul", "a\0b"),
+            cookie(".scalable.capital", "semi", "a;b=c"),
+            cookie(".scalable.capital", "bad=name", "v"),
+            cookie(".scalable.capital", "bad\nname", "v"),
+            cookie("de.scalable.capital", "empty", ""),
+        ];
+        let h = scalable_cookie_header(&all, now).unwrap();
+        assert_eq!(h.as_str(), "ok=v1; empty=");
+        assert!(!h.contains(['\r', '\n', '\0']));
+        let only_bad = [cookie(".scalable.capital", "cr", "a\r\nb")];
+        assert!(scalable_cookie_header(&only_bad, now).is_none());
+    }
+
+    /// The session goes into the vault only while the login window's vault is still open (the
+    /// stale and current identities: dispatch.rs › portal_imports_require_current_vault_identity).
+    #[test]
+    fn scalable_session_handoff_needs_the_current_vault() {
+        let err = call(
+            "apply_scalable_web_session",
+            &serde_json::json!({ "connection_id": 1 }),
+            statements_vault,
+        )
+        .unwrap_err();
+        assert!(err.contains("argument `vault_identity`"), "{err}");
+    }
+
+    /// `web.secret_cookies.<id>` never holds Scalable cookies: both calls stop before the
+    /// browser profile or the vault is touched (no vault here at all).
+    #[test]
+    fn scalable_cookies_are_never_saved_or_restored() {
+        use serde_json::json;
+        fn no_vault() -> Result<Arc<Vault>, String> {
+            Err("vault touched".into())
+        }
+        for domains in [
+            json!(["de.scalable.capital"]),
+            json!(["scalable.capital"]),
+            json!(["traderepublic.com", ".Scalable.Capital"]),
+        ] {
+            let args = json!({ "connection_id": 1, "domains": domains, "skip_names": [] });
+            assert_eq!(call("web_save_cookies", &args, no_vault), Ok(json!(false)));
+            assert_eq!(call("web_restore_cookies", &args, no_vault), Ok(json!(0)));
+        }
+        // other portals still reach the vault
+        let other =
+            json!({ "connection_id": 1, "domains": ["traderepublic.com"], "skip_names": [] });
+        assert_eq!(
+            call("web_restore_cookies", &other, no_vault),
+            Err("vault touched".to_string())
+        );
     }
 }

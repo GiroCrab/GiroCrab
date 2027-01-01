@@ -408,5 +408,7 @@
   "Dieser Auftrag wurde nicht gesendet, weil der vorige, abgebrochene Auftrag vielleicht noch ausgeführt wird. Bitte zuerst dessen Status prüfen.": "This order was not sent because the previous, cancelled order may still be carried out. Please check its status first.",
   "Scalable-Postfach nicht abgerufen.": "Scalable mailbox not fetched.",
   "keine neuen Dokumente aus dem Scalable-Postfach": "no new documents from the Scalable mailbox",
-  "%1 neue Dokumente aus dem Scalable-Postfach": "%1 new documents from the Scalable mailbox"
+  "%1 neue Dokumente aus dem Scalable-Postfach": "%1 new documents from the Scalable mailbox",
+  "Scalable-Sitzung übernommen": "Scalable session taken over",
+  "Keine Scalable-Sitzung im Browser-Fenster gefunden. Bitte melden Sie sich erneut an.": "No Scalable session found in the browser window. Please sign in again."
 }

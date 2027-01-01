@@ -2719,7 +2719,10 @@ QtObject {
     function removeConnection(id) {
         // Its browser session goes too: cookies in the profile and in the vault (MARK: Web logins)
         if (webLoginConnection && webLoginConnection.id === id) webLoginConnection = null
-        if ((connections.find(c => c.id === id) || {}).connector === "TradeRepublic") clearTradeRepublicWebData(false, id)
+        const kind = (connections.find(c => c.id === id) || {}).connector
+        if (kind === "TradeRepublic") clearTradeRepublicWebData(false, id)
+        // Scalable-Postfach (#4543): its web session goes with the login
+        if (kind === "ScalableCapital") clearScalableWebSession(id)
         forgetWebCookies(id)
         run(() => core("delete_bank_connection", { connection_id: id })); reloadAll()
     }
@@ -3143,8 +3146,15 @@ QtObject {
                 if (s.warnings.length > 0) toast += " · " + qsTr("Nicht alles abgerufen, Details im Abruf-Protokoll")
             } else if (postboxConnectionID === connection.id) {
                 postboxConnectionID = null
+                const justApplied = scalableWebSessionJustAppliedID === connection.id
+                if (justApplied) scalableWebSessionJustAppliedID = null
                 documentsVersion++
-                toast = syncNotice(connection, s) + " · " + postboxNote(s, connection)
+                if (reopensScalableLogin(connection, s, justApplied)) {
+                    toast = postboxNote(s, connection)
+                    webLoginConnection = connection
+                } else {
+                    toast = syncNotice(connection, s) + " · " + postboxNote(s, connection)
+                }
             } else {
                 // scheduled syncs only speak up when something changed
                 if (quietSyncConnectionID !== connection.id || s.transactions_imported > 0 || s.new_accounts.length || s.revoked_accounts.length) {
@@ -3363,6 +3373,8 @@ QtObject {
         quietSyncConnectionID = null   // a cancelled automatic fetch must not make the next sync quiet
         statementsAccountID = null
         postboxConnectionID = null
+        scalableWebSessionJustAppliedID = null
+        scalablePostboxAfterSync = null
         syncAccountID = null
         syncGeneration++
         resetSyncBatch()
@@ -3376,6 +3388,7 @@ QtObject {
         // it would send that login's PIN for another bank's account.
         statementsAccountID = null
         postboxConnectionID = null
+        scalableWebSessionJustAppliedID = null
         syncAccountID = null
         if (syncBatchTotal <= 1) { resetSyncBatch(); return }
         if (connection) syncBatchSkipped = syncBatchSkipped.concat([connection.display_name])
@@ -3440,6 +3453,7 @@ QtObject {
         }
         statementsAccountID = null
         postboxConnectionID = null
+        scalableWebSessionJustAppliedID = null
         pollTimer.stop()
         activeSession = null; activeChallenge = null; syncingConnectionID = null
         const missingID = isMissingProductID(e)
@@ -4193,6 +4207,8 @@ QtObject {
         if (!a || !a.connector || (a.kind === "Loan" && a.connector !== "Bhw")) return false
         // switched off per connection (bank connection dialog, #954): the core would refuse it
         if (a.connection_id !== null && documentsOffConnectionIDs.indexOf(a.connection_id) >= 0) return false
+        // Scalable Capital (#4543): the documents come from its web mailbox, never in the demo
+        if (a.connector === "ScalableCapital") return !isDemo && a.connection_id !== null && a.archived_unix === null
         if (a.connector === "Advanzia")
             return !isDemo && a.kind === "CreditCard" && a.connection_id !== null && a.archived_unix === null
         return ["VolksbankKasselGoettingen", "Direkt1822", "FinTsGeneric", "Easybank", "FordMoney", "OpelDirektbank", "Ffb", "Bhw", "VolkswagenBank"].indexOf(a.connector) >= 0
@@ -4201,6 +4217,12 @@ QtObject {
         if (syncingConnectionID !== null) return
         const c = connections.find(x => x.id === a.connection_id)
         if (!c) return
+        // AppModel+Documents.swift › fetchStatements (#4543): Scalable Capital's documents come from
+        // its web mailbox, with a fresh web session directly, otherwise through the browser login
+        if (c.connector === "ScalableCapital") {
+            if (accountsByID[a.id]?.connection_id === c.id) fetchScalablePostbox(c, false)
+            return
+        }
         if (c.connector === "Advanzia") {
             if (webLoginConnection || !usesPortalLogin(c)) return
             const vault = vaultGeneration
@@ -4224,6 +4246,93 @@ QtObject {
     /// comdirect via FinTS: also fetch the Postbox through comdirect's API (#838).
     function comdirectPostbox(id) { return run(() => core("comdirect_postbox_enabled", { connection_id: id })) || false }
     function setComdirectPostbox(id, on) { run(() => core("set_comdirect_postbox", { connection_id: id, enabled: on })) }
+    /// AppModel+Documents.swift › Scalable-Postfach (#4543): ex-ante order cost information as well
+    /// (off by default), and the encrypted web session of the browser login (stored in the vault
+    /// until Scalable rejects it or it is cleared; switching the Postfach off drops it).
+    property var scalableWebSessionJustAppliedID: null
+    function scalableCostInfo(id) { return coreOrNull("scalable_cost_info_enabled", { connection_id: id }) === true }
+    function setScalableCostInfo(id, on) { run(() => core("set_scalable_cost_info", { connection_id: id, enabled: on })) }
+    function scalableWebSessionActive(id) { return coreOrNull("has_scalable_web_session", { connection_id: id }) === true }
+    function clearScalableWebSession(id) {
+        run(() => core("clear_scalable_web_session", { connection_id: id }))
+        clearScalableWebData()
+    }
+    /// ConnectionsUI.swift › „Postfach jetzt abrufen“ / „Im Browser-Fenster neu anmelden …“ and
+    /// „Kontoauszüge abrufen“ of a Scalable account: with a fresh web session the login syncs with
+    /// its Postfach right away, otherwise (or with `forceLogin`) the browser login opens. Never in the
+    /// demo, during a sync, another browser login or „Alle abrufen“; the banking policy is checked
+    /// first, and the login, its vault and its document switch must still be the same afterwards.
+    function fetchScalablePostbox(c, forceLogin) {
+        const busy = () => !isUnlocked || isDemo || syncingConnectionID !== null || webLoginConnection !== null || syncBatchTotal > 1
+        if (!c || c.connector !== "ScalableCapital" || busy()) return
+        const generation = vaultGeneration
+        withFreshBankingPolicy(() => {
+            if (generation !== vaultGeneration || busy()) return
+            const current = connections.find(x => x.id === c.id)
+            if (!current || current.connector !== "ScalableCapital" || documentsOffConnectionIDs.indexOf(current.id) >= 0) return
+            const gate = bankingGate(current)
+            if (gate) { showBankingGate(gate); return }
+            if (!comdirectPostbox(current.id)) setComdirectPostbox(current.id, true)
+            if (!forceLogin && scalableWebSessionActive(current.id)) startScalablePostbox(current, false)
+            else webLoginConnection = current
+        })
+    }
+    /// The Postfach sync of a login whose banking policy was just checked: straight to the
+    /// session, without a second policy round in which the vault could change.
+    function startScalablePostbox(c, justApplied) {
+        scalableWebSessionJustAppliedID = justApplied ? c.id : null
+        postboxConnectionID = c.id
+        requestSyncChecked(c)
+    }
+    /// AppModel+Documents.swift › applyScalableWebSession: the Postfach fetch after a hand-over,
+    /// after a fresh banking policy in the same vault. A sync that started meanwhile: queued
+    /// behind it (`scalablePostboxAfterSync`). Blocked in „Alle abrufen“: this login is skipped.
+    function runScalablePostbox(id, justApplied) {
+        const generation = vaultGeneration
+        withFreshBankingPolicy(() => {
+            if (generation !== vaultGeneration || !isUnlocked || isDemo) return
+            if (syncingConnectionID !== null) { scalablePostboxAfterSync = { id: id, generation: generation }; return }
+            const current = connections.find(x => x.id === id)
+            if (!current || current.connector !== "ScalableCapital" || documentsOffConnectionIDs.indexOf(id) >= 0) {
+                if (syncBatchTotal > 1) skipPrompt(current || null)
+                return
+            }
+            const gate = bankingGate(current)
+            if (gate) {
+                if (syncBatchTotal > 1 && !gate.all) {
+                    syncBatchSkipped = syncBatchSkipped.concat([qsTr("%1 (Sicherheitssperre)").arg(current.display_name)])
+                    syncNextInQueue()
+                } else {
+                    resetSyncBatch()
+                    showBankingGate(gate)
+                }
+                return
+            }
+            startScalablePostbox(current, justApplied)
+        })
+    }
+    /// A hand-over while a sync or „Alle abrufen“ ran: its Postfach fetch once all is idle
+    /// again ({ id, generation }; dropped by „Alle abbrechen“ and the lock).
+    property var scalablePostboxAfterSync: null
+    readonly property bool scalablePostboxCanRun: scalablePostboxAfterSync !== null && syncingConnectionID === null
+        && syncBatchTotal === 0 && !bankingPolicyChecking && webLoginConnection === null && pendingLogin === null
+        && setupRequest === null && activeChallenge === null
+    onScalablePostboxCanRunChanged: if (scalablePostboxCanRun) Qt.callLater(runQueuedScalablePostbox)
+    function runQueuedScalablePostbox() {
+        const p = scalablePostboxAfterSync
+        if (!scalablePostboxCanRun) return
+        scalablePostboxAfterSync = null
+        if (p.generation === vaultGeneration) runScalablePostbox(p.id, true)
+    }
+    /// After a Postfach sync of a Scalable login: the core dropped the session the server refused
+    /// (no documents, no session left), so the browser login opens again – not when the session
+    /// came from that window just now (no loop) or another window is open.
+    function reopensScalableLogin(connection, s, justApplied) {
+        return connection.connector === "ScalableCapital"
+            && (s.postbox_documents === null || s.postbox_documents === undefined)
+            && !justApplied && webLoginConnection === null
+            && !scalableWebSessionActive(connection.id)
+    }
     /// AppModel+Connections.swift (#954): the connection's bank delivers documents (the switch
     /// „Dokumente abrufen“ is offered only then) and whether its syncs fetch them (default on).
     function documentsFetchSupported(id) { return coreOrNull("documents_fetch_supported", { connection_id: id }) === true }
@@ -6029,6 +6138,8 @@ QtObject {
         activeSession = null; activeChallenge = null; payeeCheck = null
         pendingLogin = null; setupRequest = null; webLoginConnection = null
         syncingConnectionID = null; statementsAccountID = null; postboxConnectionID = null
+        scalableWebSessionJustAppliedID = null
+        scalablePostboxAfterSync = null
         syncAccountID = null
         quietSyncConnectionID = null
         failedSyncSecret = ""
@@ -6673,6 +6784,8 @@ QtObject {
         case "Fnz": return "https://portal.fnz.de/"
         case "AmazonOrders": return "https://www.amazon.de/gp/css/order-history"
         case "TradeRepublic": return "https://app.traderepublic.com/login"
+        // ScalableWebLoginSheet (#4543): the Postfach's sign-in, the syncs themselves need no browser
+        case "ScalableCapital": return "https://de.scalable.capital/secure-login"
         // AdvanziaBrowserSession: the portal; its sign-in runs on id.advanzia.com
         case "Advanzia": return "https://mein.advanzia.com/"
         default: return ""
@@ -6693,6 +6806,7 @@ QtObject {
         // sign-in (Keycloak) and API run on service.*; the captcha on frcapi.com is a sub-resource
         case "UnionInvestment": return ["anlegen.meindepot.union-investment.de", "service.meindepot.union-investment.de"]
         case "TradeRepublic": return ["traderepublic.com"]
+        case "ScalableCapital": return ["de.scalable.capital"]
         // sign-in host included: its cookies are this login's session (kept in the vault)
         case "Advanzia": return ["mein.advanzia.com", "id.advanzia.com"]
         default: return []
@@ -6788,15 +6902,57 @@ QtObject {
     function clearPortalSession(kind, connectionId) {
         try { core("web_clear_cookies", { domains: portalDomains(kind), name: null, connection_id: connectionId === undefined ? null : connectionId }) } catch (e) {}
     }
+    /// ScalableWebLoginSheet (#4543): the Scalable cookies leave the browser profile when its
+    /// window opens and closes (WKWebsiteDataStore.nonPersistent() on the Mac). Nothing in the
+    /// vault is touched: no `connection_id`.
+    function clearScalableWebData() {
+        try { core("web_clear_cookies", { domains: portalDomains("ScalableCapital"), name: null, connection_id: null }) } catch (e) {}
+    }
+    /// AppModel+Documents.swift › applyScalableWebSession (#4543): the browser login's Scalable
+    /// cookies -> the core's encrypted session of this login (src/web_login.rs, read there, never
+    /// in QML), only while this login's window is the one open and in the vault it was opened
+    /// for (`identity`). The window closes either way, after the cookies were read: a session the
+    /// core refuses cannot reopen it in a loop. Then the Postfach is fetched – right away, also as
+    /// the waiting login of „Alle abrufen“, or queued behind a sync that runs meanwhile.
+    function applyScalableWebSession(connection, identity) {
+        if (!connection || !webLoginConnection || webLoginConnection.id !== connection.id) return
+        const id = connection.id
+        let failure = null
+        try { core("apply_scalable_web_session", { connection_id: id, vault_identity: identity || "" }) }
+        catch (e) { failure = e.message }
+        webLoginConnection = null
+        if (failure !== null) {
+            errorTitle = qsTr("Anmeldung konnte nicht übernommen werden")
+            errorMessage = parseCoreError(failure).message
+            // the waiting login of „Alle abrufen“: skipped, the batch goes on
+            if (syncingConnectionID === null) skipPrompt(connection)
+            return
+        }
+        if (!comdirectPostbox(id)) setComdirectPostbox(id, true)
+        scalableWebSessionJustAppliedID = null
+        if (syncingConnectionID === null && !bankingPolicyChecking) runScalablePostbox(id, true)
+        else {
+            scalablePostboxAfterSync = { id: id, generation: vaultGeneration }
+            toast = qsTr("Scalable-Sitzung übernommen")
+        }
+    }
+    /// ScalableWebLoginSheet › „Abbrechen“ = model.cancelWebLogin(): in „Alle abrufen“ it skips
+    /// this login, otherwise only the window closes. Never for another login's window.
+    function cancelScalableWebLogin(connection) {
+        if (connection && webLoginConnection && webLoginConnection.id === connection.id) cancelWebLogin()
+    }
     // Web sessions across restarts (WKWebsiteDataStore.default() on the Mac): the portal's
     // cookies are kept encrypted in the vault per login and put back into the
     // off-the-record profile before the login page loads. Trade Republic's `tr_session`
-    // has its own place (the connection's session), so it is left out here.
+    // has its own place (the connection's session), so it is left out here. Scalable Capital
+    // is not kept at all (#4543): its session lives in the core until Scalable rejects it on a
+    // fetch or it is cleared (`applyScalableWebSession`), like the Mac's non-persistent store.
     function webCookieArgs(c) {
         return { connection_id: c.id, domains: portalDomains(c.connector), skip_names: c.connector === "TradeRepublic" ? ["tr_session"] : [] }
     }
-    function saveWebCookies(c) { if (c && isUnlocked) { try { core("web_save_cookies", webCookieArgs(c)) } catch (e) { console.warn("web cookies not saved:", e.message) } } }
-    function restoreWebCookies(c) { if (c && isUnlocked) { try { return core("web_restore_cookies", webCookieArgs(c)) } catch (e) { console.warn("web cookies not restored:", e.message) } } return 0 }
+    function keepsWebCookies(c) { return !!c && c.connector !== "ScalableCapital" }
+    function saveWebCookies(c) { if (keepsWebCookies(c) && isUnlocked) { try { core("web_save_cookies", webCookieArgs(c)) } catch (e) { console.warn("web cookies not saved:", e.message) } } }
+    function restoreWebCookies(c) { if (keepsWebCookies(c) && isUnlocked) { try { return core("web_restore_cookies", webCookieArgs(c)) } catch (e) { console.warn("web cookies not restored:", e.message) } } return 0 }
     function forgetWebCookies(id) { try { core("web_forget_cookies", { connection_id: id }) } catch (e) {} }
     /// Returns true when bookings were recognised (even if all were already known).
     /// `cardKeys` parallel to `bodies`, `cards` = [PortalCard]: one account per card (#243).
