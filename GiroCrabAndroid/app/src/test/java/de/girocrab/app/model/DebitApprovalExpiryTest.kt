@@ -1,0 +1,767 @@
+package de.girocrab.app.model
+
+import de.girocrab.app.security.ChallengeKind
+import de.girocrab.app.security.CollectionItem
+import de.girocrab.app.security.DebitFile
+import de.girocrab.app.security.TransferCancel
+import de.girocrab.app.security.TransferChallenge
+import de.girocrab.app.security.TransferOutcome
+import de.girocrab.app.security.TransferStep
+import de.girocrab.app.ui.screens.collectionLines
+import de.girocrab.app.ui.screens.dateFmt
+import java.time.LocalDate
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** Synthetic regression tests for the collection approval expiry and abort paths (#4080). */
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+class DebitApprovalExpiryTest {
+
+    private val today = LocalDate.now()
+    private val due = today.plusDays(5)
+    private val item = CollectionItem(mandateId = 11L, amountCents = 1_250, purpose = "Beitrag", lastCollection = false)
+    private val file = DebitFile("pain008.xml", MandateScheme.Core, "FRST", 1, 1_250, "<pain/>", listOf(11L))
+    private val unclearReason = "Der Einzug kann bei der Bank schon freigegeben sein."
+
+    @org.junit.Before
+    fun setUp() {
+        Dispatchers.setMain(Dispatchers.Unconfined)
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
+
+    @Test
+    fun expiredApprovalTreatsTheDebitAsUnclearAndDoesNotOfferTheFilesAgain() {
+        val reloadSnapshot = snapshot(unclearDue = due)
+        val vault = FakeDebitVault(
+            current = snapshot(),
+            buildResult = listOf(file),
+            startStep = { push(expiresInSeconds = 0) },
+            pollStep = { waiting(expiresInSeconds = 0) },
+            cancelOutcome = TransferCancel.Unknown(unclearReason),
+        )
+        val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+        vm.adoptOwnVault(snapshot(), vault)
+        // Simulate the core having recorded `unclear_due` when cancel() answered the expired approval.
+        vault.current = reloadSnapshot
+        submit(vm, vault)
+
+        vm.lastTransfer?.let { awaitUntil { it.isCompleted } }
+        awaitUntil { vault.reloads >= 1 }
+
+        val st = vm.state.value
+        assertTrue("the core marks the submitted mandates as unclear: ${vault.cancels}", vault.cancels == 1)
+        assertFalse("the collection sheet must not reopen", st.collectionOpen)
+        assertTrue("the built files are dropped", st.collectionFiles.isEmpty())
+        assertNull(st.collectionDue)
+        assertNull(st.collectionLines)
+        assertNull("no 'check again' cancel dialog for a debit", st.transferCancelNotice)
+        st.collectionError?.let { assertDebitNotice(it) }
+        st.transferDone?.let { assertDebitNotice(it) }
+        assertTrue("a debit-specific notice is shown", st.transferDone != null || st.collectionError != null)
+        assertTrue(st.transferDone!!.contains("Freigabe des Einzugs ist abgelaufen"))
+
+        val lines = collectionLines(st.data.mandates, "1", today)
+        assertFalse("unclear mandates are not preselected on reopen", lines.single().included)
+        assertEquals(
+            "Status unklar, bitte bei der Bank prüfen (fällig am ${dateFmt.format(due)})",
+            lines.single().holdReason,
+        )
+    }
+
+    @Test
+    fun expiredApprovalOnSecondFileSeparatesSubmittedUnclearAndUnsentFiles() {
+        val items = listOf(
+            CollectionItem(11L, 1_250, "Beitrag", false),
+            CollectionItem(12L, 2_000, "Beitrag", false),
+            CollectionItem(13L, 3_000, "Beitrag", false),
+        )
+        val files = listOf(
+            DebitFile("1.xml", MandateScheme.Core, "FRST", 1, 1_250, "<p1/>", listOf(11L)),
+            DebitFile("2.xml", MandateScheme.Core, "FRST", 1, 2_000, "<p2/>", listOf(12L)),
+            DebitFile("3.xml", MandateScheme.Core, "FRST", 1, 3_000, "<p3/>", listOf(13L)),
+        )
+        val vault = FakeDebitVault(
+            current = snapshot(mandateIds = listOf("11", "12", "13")),
+            buildResult = files,
+            startStep = { index ->
+                if (index == 0) {
+                    TransferStep.Finished(TransferOutcome(instant = false, endToEndId = "e2e-1", recordError = null))
+                } else push(expiresInSeconds = 0)
+            },
+            pollStep = { waiting(expiresInSeconds = 0) },
+            cancelOutcome = TransferCancel.Unknown(unclearReason),
+        )
+        val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+        vm.adoptOwnVault(vault.current, vault)
+        vault.current = snapshot(unclearDue = due, mandateIds = listOf("11", "12", "13"))
+        submit(vm, vault, items = items, files = files)
+
+        awaitUntil { vault.debitBegins.size >= 2 }
+        vm.lastTransfer?.let { awaitUntil { it.isCompleted } }
+        awaitUntil { vault.reloads >= 1 }
+
+        val st = vm.state.value
+        assertEquals("file 3 must never be sent", 2, vault.debitBegins.size)
+        assertEquals(listOf(12L), vault.debitBegins[1].items.map { it.mandateId })
+        assertEquals(1, vault.cancels)
+        assertFalse(st.collectionOpen)
+        assertTrue(st.collectionFiles.isEmpty())
+        val notice = st.transferDone!!
+        assertDebitNotice(notice)
+        assertTrue(notice.contains("Freigabe des Einzugs ist abgelaufen"))
+        assertTrue("first file is named as submitted: $notice", notice.contains("1 von 3 Dateien wurden bereits eingereicht"))
+        assertTrue("file 2 is named as unclear, not unsent: $notice",
+            notice.contains("Datei 2 von 3 wurde eingereicht, ihr Status ist unklar"))
+        assertTrue("file 3 is named as unsent: $notice", notice.contains("Die letzte Datei wurde nicht gesendet"))
+        assertFalse("must not lump file 2 in with unsent files: $notice",
+            notice.contains("die übrigen Dateien dieses Einzugs wurden nicht gesendet"))
+    }
+
+    @Test
+    fun unconfirmedCancelDuringSecondApprovalKeepsPartialProgress() {
+        val items = listOf(
+            CollectionItem(11L, 1_250, "Beitrag", false),
+            CollectionItem(12L, 2_000, "Beitrag", false),
+            CollectionItem(13L, 3_000, "Beitrag", false),
+        )
+        val files = listOf(
+            DebitFile("1.xml", MandateScheme.Core, "FRST", 1, 1_250, "<p1/>", listOf(11L)),
+            DebitFile("2.xml", MandateScheme.Core, "FRST", 1, 2_000, "<p2/>", listOf(12L)),
+            DebitFile("3.xml", MandateScheme.Core, "FRST", 1, 3_000, "<p3/>", listOf(13L)),
+        )
+        val vault = FakeDebitVault(
+            current = snapshot(mandateIds = listOf("11", "12", "13")),
+            buildResult = files,
+            startStep = { index ->
+                if (index == 0) {
+                    TransferStep.Finished(TransferOutcome(instant = false, endToEndId = "e2e-1", recordError = null))
+                } else push(expiresInSeconds = null)
+            },
+            cancelOutcome = TransferCancel.Unknown(unclearReason),
+        )
+        val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+        vm.adoptOwnVault(vault.current, vault)
+        vault.current = snapshot(unclearDue = due, mandateIds = listOf("11", "12", "13"))
+        submit(vm, vault, items, files)
+        awaitUntil { vault.debitBegins.size >= 2 && vm.state.value.transferChallenge != null }
+
+        vm.cancelTransfer()
+        awaitUntil { vm.state.value.transferDone?.contains("Datei 2 von 3") == true }
+
+        val notice = vm.state.value.transferDone!!
+        assertDebitNotice(notice)
+        assertTrue("progress from before closeTransfer is kept: $notice",
+            notice.contains("1 von 3 Dateien wurden bereits eingereicht"))
+        assertTrue(notice.contains("Datei 2 von 3 wurde eingereicht, ihr Status ist unklar"))
+        assertTrue(notice.contains("Die letzte Datei wurde nicht gesendet"))
+        assertEquals(2, vault.debitBegins.size)
+    }
+
+    @Test
+    fun rejectionWithUnclearDueReloadsMandatesEvenWhenNoFileWasSubmitted() {
+        lateinit var vault: FakeDebitVault
+        val bankHint = "Die Bank kann den Einzug trotzdem angenommen haben. Bitte dort prüfen, " +
+            "bevor Sie ihn erneut einreichen."
+        vault = FakeDebitVault(
+            current = snapshot(),
+            buildResult = listOf(file),
+            startStep = {
+                // The core sets `unclear_due` on this refusal (refused_debit_may_be_open).
+                vault.current = snapshot(unclearDue = due)
+                throw IllegalStateException(bankHint)
+            },
+        )
+        val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+        vm.adoptOwnVault(snapshot(), vault)
+        submit(vm, vault)
+
+        awaitUntil { vault.reloads >= 1 && vm.state.value.data.mandates.single().unclearDue == due }
+        val st = vm.state.value
+        assertTrue("the bank hint is shown: ${st.collectionError}", st.collectionError?.contains(bankHint) == true)
+        assertFalse("the form must not reopen with the same files", st.collectionOpen)
+        assertTrue(st.collectionFiles.isEmpty())
+        assertNull(st.collectionDue)
+        assertNull(st.collectionLines)
+        assertNull(st.collectionDraftDue)
+        val notice = st.transferDone!!
+        assertTrue("the refused file is counted as unclear: $notice",
+            notice.contains("Datei 1 von 1 wurde eingereicht, ihr Status ist unklar"))
+        assertFalse("the refused file is not called unsent: $notice", notice.contains("nicht gesendet"))
+        val lines = collectionLines(st.data.mandates, "1", today)
+        assertFalse("the unclear mandate is not preselected", lines.single().included)
+        assertEquals(
+            "Status unklar, bitte bei der Bank prüfen (fällig am ${dateFmt.format(due)})",
+            lines.single().holdReason,
+        )
+    }
+
+    @Test
+    fun refusalWithUnclearDueOnSecondFileCountsItAsUnclearAndSafeguardIgnoresFirstFile() {
+        val files = listOf(
+            DebitFile("1.xml", MandateScheme.Core, "FRST", 1, 1_250, "<p1/>", listOf(11L)),
+            DebitFile("2.xml", MandateScheme.Core, "FRST", 1, 2_000, "<p2/>", listOf(12L)),
+        )
+        val bankHint = "Die Bank kann den Einzug trotzdem angenommen haben. Bitte dort prüfen, " +
+            "bevor Sie ihn erneut einreichen."
+        lateinit var vault: FakeDebitVault
+        vault = FakeDebitVault(
+            current = snapshot(mandateIds = listOf("11", "12")),
+            buildResult = files,
+            startStep = { index ->
+                if (index == 0) {
+                    TransferStep.Finished(TransferOutcome(instant = false, endToEndId = "e2e-1", recordError = null))
+                } else {
+                    // Only file 1 is marked collected; the refused file's marker is missing.
+                    throw IllegalStateException(bankHint)
+                }
+            },
+        )
+        val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+        vm.adoptOwnVault(vault.current, vault)
+        vault.current = snapshot(collectedIds = setOf("11"), mandateIds = listOf("11", "12"))
+        submit(
+            vm, vault,
+            items = listOf(
+                CollectionItem(11L, 1_250, "Beitrag", false),
+                CollectionItem(12L, 2_000, "Beitrag", false),
+            ),
+            files = files,
+        )
+
+        awaitUntil { "1" in vm.state.value.collectionUncertainAccountIds }
+        val st = vm.state.value
+        assertEquals(2, vault.debitBegins.size)
+        assertFalse(st.collectionOpen)
+        assertTrue(st.collectionFiles.isEmpty())
+        assertNull(st.collectionLines)
+        val notice = st.transferDone!!
+        assertTrue("completed file is named: $notice",
+            notice.contains("1 von 2 Dateien wurden bereits eingereicht"))
+        assertTrue("refused file is unclear, not unsent: $notice",
+            notice.contains("Datei 2 von 2 wurde eingereicht, ihr Status ist unklar"))
+        assertFalse("no unsent-file line: $notice", notice.contains("nicht gesendet"))
+        assertTrue("missing marker on the refused file locks the account: ${st.collectionError}",
+            st.collectionError!!.contains("Der vorige Einzug ist beim Abgleich mit der Bank noch ungeklärt"))
+    }
+
+    @Test
+    fun failedUnclearSaveOnRejectionLocksAccountAndWarns() {
+        val bankHint = "Die Bank kann den Einzug trotzdem angenommen haben. Bitte dort prüfen, " +
+            "bevor Sie ihn erneut einreichen."
+        val vault = FakeDebitVault(
+            current = snapshot(),
+            buildResult = listOf(file),
+            startStep = { throw IllegalStateException(bankHint) },
+        )
+        val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+        vm.adoptOwnVault(snapshot(), vault)
+        submit(vm, vault)
+
+        awaitUntil { "1" in vm.state.value.collectionUncertainAccountIds }
+        val st = vm.state.value
+        assertTrue("the bank hint is shown: ${st.collectionError}", st.collectionError?.contains(bankHint) == true)
+        assertTrue("warning is surfaced: ${st.collectionError}",
+            st.collectionError!!.contains("Der vorige Einzug ist beim Abgleich mit der Bank noch ungeklärt"))
+        assertTrue("account is locked", "1" in st.collectionUncertainAccountIds)
+    }
+
+    @Test
+    fun expiredLoginApprovalCancelledByCoreSaysNothingWasSent() {
+        val vault = FakeDebitVault(
+            current = snapshot(),
+            buildResult = listOf(file),
+            startStep = { push(expiresInSeconds = 0) },
+            pollStep = { waiting(expiresInSeconds = 0) },
+            cancelOutcome = TransferCancel.Cancelled,
+            awaitsOrderApproval = false,
+        )
+        val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+        vm.adoptOwnVault(snapshot(), vault)
+        submit(vm, vault)
+
+        vm.lastTransfer?.let { awaitUntil { it.isCompleted } }
+        val st = vm.state.value
+        assertEquals("cancel() was evaluated", 1, vault.cancels)
+        assertDebitNotice(st.collectionError!!)
+        assertTrue("nothing sent is stated: ${st.collectionError}", st.collectionError!!.contains("es wurde nichts gesendet"))
+        assertFalse("no unclear warning when core cancelled: ${st.collectionError}", st.collectionError!!.contains("unklar"))
+        assertTrue("the form can be reopened", st.collectionOpen)
+        assertEquals(listOf(file), st.collectionFiles)
+        assertNull(st.transferDone)
+        assertTrue("account is not locked", st.collectionUncertainAccountIds.isEmpty())
+    }
+
+    @Test
+    fun expiredLoginApprovalCancelledOnSecondFileNamesCompletedAndUnsentWithoutUnclear() {
+        val files = listOf(
+            DebitFile("1.xml", MandateScheme.Core, "FRST", 1, 1_250, "<p1/>", listOf(11L)),
+            DebitFile("2.xml", MandateScheme.Core, "FRST", 1, 2_000, "<p2/>", listOf(12L)),
+            DebitFile("3.xml", MandateScheme.Core, "FRST", 1, 3_000, "<p3/>", listOf(13L)),
+        )
+        val vault = FakeDebitVault(
+            current = snapshot(mandateIds = listOf("11", "12", "13")),
+            buildResult = files,
+            startStep = { index ->
+                if (index == 0) {
+                    TransferStep.Finished(TransferOutcome(instant = false, endToEndId = "e2e-1", recordError = null))
+                } else push(expiresInSeconds = 0)
+            },
+            pollStep = { waiting(expiresInSeconds = 0) },
+            cancelOutcome = TransferCancel.Cancelled,
+            awaitsOrderApproval = false,
+        )
+        val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+        vm.adoptOwnVault(vault.current, vault)
+        submit(
+            vm, vault,
+            items = listOf(
+                CollectionItem(11L, 1_250, "Beitrag", false),
+                CollectionItem(12L, 2_000, "Beitrag", false),
+                CollectionItem(13L, 3_000, "Beitrag", false),
+            ),
+            files = files,
+        )
+
+        awaitUntil { vault.debitBegins.size >= 2 }
+        vm.lastTransfer?.let { awaitUntil { it.isCompleted } }
+        val st = vm.state.value
+        assertEquals("cancel() was evaluated", 1, vault.cancels)
+        assertEquals("file 3 must never be sent", 2, vault.debitBegins.size)
+        assertFalse(st.collectionOpen)
+        assertTrue(st.collectionFiles.isEmpty())
+        assertNull(st.collectionError)
+        val notice = st.transferDone!!
+        assertDebitNotice(notice)
+        assertTrue("completed file is named: $notice", notice.contains("1 von 3 Dateien wurden bereits eingereicht"))
+        assertTrue("unsent files are reported: $notice", notice.contains("Die übrigen 2 Dateien wurden nicht gesendet"))
+        assertFalse("Cancelled is not 'unclear': $notice", notice.contains("Status ist unklar"))
+        assertTrue("account is not locked", st.collectionUncertainAccountIds.isEmpty())
+    }
+
+    @Test
+    fun expiredApprovalWithoutCancelAnswerLocksAccountAndWarns() {
+        val vault = FakeDebitVault(
+            current = snapshot(),
+            buildResult = listOf(file),
+            startStep = { push(expiresInSeconds = 0) },
+            pollStep = { waiting(expiresInSeconds = 0) },
+            cancelError = IllegalStateException("cancel() timed out"),
+        )
+        val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+        vm.adoptOwnVault(snapshot(), vault)
+        submit(vm, vault)
+
+        awaitUntil { "1" in vm.state.value.collectionUncertainAccountIds }
+        val st = vm.state.value
+        assertEquals("cancel() was attempted", 1, vault.cancels)
+        assertTrue("warning is surfaced: ${st.collectionError}",
+            st.collectionError!!.contains("Der vorige Einzug ist beim Abgleich mit der Bank noch ungeklärt"))
+        assertTrue("account is locked", "1" in st.collectionUncertainAccountIds)
+        assertFalse(st.collectionOpen)
+    }
+
+    @Test
+    fun failedSaveOfUnclearMarkerLocksAccountAndWarns() {
+        val saveWarning = "GiroCrab konnte sich diesen Einzug nicht merken: " +
+            "„Einzug vorbereiten“ warnt vor diesen Mandaten nicht."
+        val vault = FakeDebitVault(
+            current = snapshot(),
+            buildResult = listOf(file),
+            startStep = { push(expiresInSeconds = null) },
+            cancelOutcome = TransferCancel.Unknown("$unclearReason $saveWarning"),
+        )
+        val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+        vm.adoptOwnVault(snapshot(), vault)
+        submit(vm, vault)
+        awaitUntil { vm.state.value.transferChallenge != null }
+
+        vm.cancelTransfer()
+        awaitUntil { "1" in vm.state.value.collectionUncertainAccountIds }
+
+        val st = vm.state.value
+        assertTrue(st.transferDone!!.contains(saveWarning))
+        assertTrue("warning is surfaced: ${st.collectionError}",
+            st.collectionError!!.contains("Der vorige Einzug ist beim Abgleich mit der Bank noch ungeklärt"))
+        assertTrue("account is locked", "1" in st.collectionUncertainAccountIds)
+    }
+
+    @Test
+    fun failedReloadAfterExpiredApprovalLocksAccountAndWarns() {
+        val vault = FakeDebitVault(
+            current = snapshot(),
+            buildResult = listOf(file),
+            startStep = { push(expiresInSeconds = 0) },
+            pollStep = { waiting(expiresInSeconds = 0) },
+            cancelOutcome = TransferCancel.Unknown(unclearReason),
+            snapshotError = IllegalStateException("Tresor konnte nicht gelesen werden"),
+        )
+        val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+        vm.adoptOwnVault(snapshot(), vault)
+        submit(vm, vault)
+
+        awaitUntil { "1" in vm.state.value.collectionUncertainAccountIds }
+        val st = vm.state.value
+        assertTrue("reload error is surfaced: ${st.error}", st.error?.contains("Lastschriften laden") == true)
+        assertTrue("warning is surfaced: ${st.collectionError}",
+            st.collectionError!!.contains("Der vorige Einzug ist beim Abgleich mit der Bank noch ungeklärt"))
+        assertTrue("account is locked", "1" in st.collectionUncertainAccountIds)
+    }
+
+    @Test
+    fun staleDebitReloadAfterVaultReplacementDoesNotLockTheReplacementVault() {
+        val enteredSnapshot = CountDownLatch(1)
+        val releaseSnapshot = CountDownLatch(1)
+        val saveWarning = "GiroCrab konnte sich diesen Einzug nicht merken: " +
+            "„Einzug vorbereiten“ warnt vor diesen Mandaten nicht."
+        val oldVault = object : FakeDebitVault(
+            current = snapshot(),
+            buildResult = listOf(file),
+            startStep = { push(expiresInSeconds = null) },
+            cancelOutcome = TransferCancel.Unknown("$unclearReason $saveWarning"),
+        ) {
+            override fun snapshot(): VaultSnapshot {
+                enteredSnapshot.countDown()
+                releaseSnapshot.await()
+                return super.snapshot()
+            }
+        }
+        val replacementSnapshot = snapshot()
+        val replacementVault = FakeDebitVault(current = replacementSnapshot)
+        val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+        vm.adoptOwnVault(oldVault.current, oldVault)
+
+        val jobCaptured = CountDownLatch(1)
+        var cancelJob: kotlinx.coroutines.Job? = null
+        val worker = Thread {
+            submit(vm, oldVault)
+            awaitUntil { vm.state.value.transferChallenge != null }
+            vm.cancelTransfer()
+            cancelJob = vm.lastTransfer
+            if (cancelJob != null) jobCaptured.countDown()
+        }
+        worker.start()
+        try {
+            assertTrue("old reload reached snapshot()", enteredSnapshot.await(3, TimeUnit.SECONDS))
+            // Capture the running cancellation job before the replacement retires the old
+            // transfer, then replace the vault while its reload is paused in snapshot().
+            assertTrue("cancel job captured", jobCaptured.await(3, TimeUnit.SECONDS))
+            vm.adoptOwnVault(replacementSnapshot, replacementVault)
+        } finally {
+            releaseSnapshot.countDown()
+        }
+        worker.join(3_000)
+        assertFalse("cancel thread finished", worker.isAlive)
+        kotlinx.coroutines.runBlocking { cancelJob?.join() }
+        assertTrue("cancellation job captured", cancelJob != null)
+
+        val st = vm.state.value
+        assertTrue("replacement snapshot intact", st.data === replacementSnapshot)
+        assertTrue("no old account lock: ${st.collectionUncertainAccountIds}",
+            st.collectionUncertainAccountIds.isEmpty())
+        assertNull("no old collection error: ${st.collectionError}", st.collectionError)
+    }
+
+    @Test
+    fun uncertainAccountLockSurvivesProcessRestart() {
+        val vault = FakeDebitVault(
+            current = snapshot(),
+            buildResult = listOf(file),
+            startStep = { push(expiresInSeconds = 0) },
+            pollStep = { waiting(expiresInSeconds = 0) },
+            cancelError = IllegalStateException("cancel() timed out"),
+        )
+        val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+        vm.adoptOwnVault(snapshot(), vault)
+        submit(vm, vault)
+        awaitUntil(10_000) { "1" in vm.state.value.collectionUncertainAccountIds }
+        awaitUntil(10_000) { vault.getSetting(AppViewModel.COLLECTION_UNCERTAIN_KEY)?.split(",")?.contains("1") == true }
+
+        val next = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+        next.adoptOwnVault(vault.current, vault)
+        awaitUntil(10_000) { "1" in next.state.value.collectionUncertainAccountIds }
+    }
+
+    @Test
+    fun earlierSaveFailureSurvivesUnconfirmedSecondFileCancel() {
+        val items = listOf(
+            CollectionItem(11L, 1_250, "Beitrag", false),
+            CollectionItem(12L, 2_000, "Beitrag", false),
+        )
+        val files = listOf(
+            DebitFile("1.xml", MandateScheme.Core, "FRST", 1, 1_250, "<p1/>", listOf(11L)),
+            DebitFile("2.xml", MandateScheme.Core, "FRST", 1, 2_000, "<p2/>", listOf(12L)),
+        )
+        val vault = FakeDebitVault(
+            current = snapshot(mandateIds = listOf("11", "12")),
+            buildResult = files,
+            startStep = { index ->
+                if (index == 0) {
+                    TransferStep.Finished(
+                        TransferOutcome(
+                            instant = false,
+                            endToEndId = "e2e-1",
+                            recordError = "connte Buchung nicht speichern",
+                        ),
+                    )
+                } else push(expiresInSeconds = 0)
+            },
+            pollStep = { waiting(expiresInSeconds = 0) },
+            cancelOutcome = TransferCancel.Unknown(unclearReason),
+        )
+        val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+        vm.adoptOwnVault(vault.current, vault)
+        submit(vm, vault, items = items, files = files)
+
+        awaitUntil(10_000) { "1" in vm.state.value.collectionUncertainAccountIds }
+        val st = vm.state.value
+        assertFalse("sheet must not reopen after an unconfirmed cancel", st.collectionOpen)
+        assertTrue("account is locked", "1" in st.collectionUncertainAccountIds)
+        assertTrue(
+            "missing marker warning is surfaced: ${st.collectionError}",
+            st.collectionError?.contains("Der vorige Einzug ist beim Abgleich mit der Bank noch ungeklärt") == true,
+        )
+    }
+
+    @Test
+    fun abortDuringApprovalTreatsTheDebitAsUnclearAndDoesNotReofferFiles() {
+        val reloadSnapshot = snapshot(unclearDue = due)
+        val vault = FakeDebitVault(
+            current = snapshot(),
+            buildResult = listOf(file),
+            startStep = { push(expiresInSeconds = null) },
+            cancelOutcome = TransferCancel.Unknown(unclearReason),
+        )
+        val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+        vm.adoptOwnVault(snapshot(), vault)
+        submit(vm, vault)
+        awaitUntil { vm.state.value.transferChallenge != null || vm.lastTransfer?.isCompleted == true }
+        assertEquals(ChallengeKind.PUSH, vm.state.value.transferChallenge?.kind)
+
+        // The core remembers the unclear collection when cancel() answers during the open approval.
+        vault.current = reloadSnapshot
+        vm.cancelTransfer()
+
+        awaitUntil { vm.state.value.data.mandates.single().unclearDue == due }
+        val st = vm.state.value
+        assertEquals(1L, vault.cancels.toLong())
+        assertFalse(st.collectionOpen)
+        assertTrue(st.collectionFiles.isEmpty())
+        assertNull(st.transferCancelNotice)
+        assertDebitNotice(st.transferDone!!)
+        assertTrue(st.transferDone!!.contains(unclearReason))
+        assertFalse("no approval dialog remains", st.transferBusy)
+
+        val lines = collectionLines(st.data.mandates, "1", today)
+        assertFalse(lines.single().included)
+        assertEquals(
+            "Status unklar, bitte bei der Bank prüfen (fällig am ${dateFmt.format(due)})",
+            lines.single().holdReason,
+        )
+    }
+
+    @Test
+    fun latePollAnswerAfterCancelledDebitDoesNotReopenTheApproval() {
+        val pollEntered = CountDownLatch(1)
+        val releasePoll = CountDownLatch(1)
+        val vault = FakeDebitVault(
+            current = snapshot(),
+            buildResult = listOf(file),
+            startStep = { push(expiresInSeconds = null) },
+            pollStep = {
+                pollEntered.countDown()
+                releasePoll.await()
+                waiting(expiresInSeconds = null)
+            },
+            cancelOutcome = TransferCancel.Unknown(unclearReason),
+        )
+        val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+        vm.adoptOwnVault(snapshot(), vault)
+        try {
+            submit(vm, vault)
+            assertTrue("poll was reached", pollEntered.await(3, TimeUnit.SECONDS))
+            val pollDriver = requireNotNull(vm.lastTransfer) { "transfer driver missing" }
+            vm.cancelTransfer()
+            awaitUntil { vm.state.value.transferDone != null }
+            assertNull("the approval closes on cancellation", vm.state.value.transferChallenge)
+            releasePoll.countDown()
+            // The retired driver must finish; waiting for it is the deterministic proof that the
+            // late poll ran before the assertions (no fixed sleep).
+            kotlinx.coroutines.runBlocking {
+                kotlinx.coroutines.withTimeout(3_000) { pollDriver.join() }
+            }
+        } finally {
+            releasePoll.countDown()
+        }
+        val st = vm.state.value
+        assertNull("late poll answer must not reopen the approval sheet", st.transferChallenge)
+        assertFalse("no approval is busy any more", st.transferBusy)
+    }
+
+    @Test
+    fun cancellationFailedBecauseTheBankAcceptedTheDebitNamesTheCollection() {
+        val vault = FakeDebitVault(
+            current = snapshot(),
+            buildResult = listOf(file),
+            startStep = { push(expiresInSeconds = null) },
+            cancelOutcome = TransferCancel.Failed("Die Bank hat den Einzug bereits angenommen."),
+        )
+        val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+        vm.adoptOwnVault(snapshot(), vault)
+        submit(vm, vault)
+        awaitUntil { vm.state.value.transferChallenge != null || vm.lastTransfer?.isCompleted == true }
+
+        // The core marks it collected only when the cancel lands — never wait on a value already set.
+        vault.current = snapshot(lastCollected = due)
+        vm.cancelTransfer()
+        awaitUntil { vault.reloads >= 1 && vm.state.value.data.mandates.single().lastCollected == due && vm.state.value.transferDone != null }
+
+        val st = vm.state.value
+        assertDebitNotice(st.transferDone!!)
+        assertTrue(st.transferDone!!.contains("Die Bank hat den Einzug bereits angenommen."))
+        assertTrue(st.transferDone!!.contains("nicht erneut einreichen"))
+        assertFalse(st.collectionOpen)
+        assertTrue(st.collectionFiles.isEmpty())
+        val lines = collectionLines(st.data.mandates, "1", today)
+        assertFalse(lines.single().included)
+        assertEquals("bereits eingereicht, fällig am ${dateFmt.format(due)}", lines.single().holdReason)
+    }
+
+    @Test
+    fun debitApprovalNoticeIsDebitSpecificForEveryOutcome() {
+        val expired = debitApprovalNotice(expired = true, outcome = null)
+        assertDebitNotice(expired)
+        assertTrue(expired.contains("Freigabe des Einzugs ist abgelaufen"))
+        assertTrue(expired.contains("unklar"))
+
+        for (outcome in listOf(
+            TransferCancel.Unknown(unclearReason),
+            TransferCancel.Pending("Die Bank zeigt den Auftrag noch offen."),
+        )) {
+            val text = debitApprovalNotice(expired = false, outcome = outcome, done = 1, total = 3)
+            assertDebitNotice(text)
+            assertTrue(text.contains("1 von 3 Dateien wurden bereits eingereicht"))
+            assertTrue(text.contains("Datei 2 von 3 wurde eingereicht, ihr Status ist unklar"))
+            assertTrue(text.contains("Die letzte Datei wurde nicht gesendet"))
+            assertFalse(text.contains("übrigen Dateien dieses Einzugs wurden nicht gesendet"))
+        }
+        // An accepted debit has a definite status: never say both "bereits angenommen" and "unklar".
+        val accepted = "Die Bank hat den Einzug bereits angenommen."
+        for (text in listOf(
+            debitApprovalNotice(expired = false, outcome = TransferCancel.Failed(accepted), done = 1, total = 3),
+            debitApprovalNotice(expired = true, outcome = TransferCancel.Failed(accepted), done = 1, total = 3),
+        )) {
+            assertDebitNotice(text)
+            assertTrue(text.contains(accepted))
+            assertTrue("accepted file is named: $text",
+                text.contains("Datei 2 von 3 wurde eingereicht und von der Bank angenommen"))
+            assertFalse("no contradictory 'Status ist unklar': $text", text.contains("unklar"))
+            assertTrue(text.contains("Die letzte Datei wurde nicht gesendet"))
+        }
+        val refusal = debitApprovalNotice(
+            expired = false,
+            outcome = null,
+            done = 1,
+            total = 2,
+            refusalMessage = "Die Bank kann den Einzug trotzdem angenommen haben.",
+        )
+        assertDebitNotice(refusal)
+        assertTrue(refusal.contains("Datei 2 von 2 wurde eingereicht, ihr Status ist unklar"))
+        assertFalse("no unsent line for the refused file: $refusal", refusal.contains("nicht gesendet"))
+        val moreUnsent = debitApprovalNotice(expired = false, outcome = null, done = 1, total = 4)
+        assertTrue(moreUnsent.contains("Die übrigen 2 Dateien wurden nicht gesendet"))
+        val partialExpired = debitApprovalNotice(expired = true, outcome = null, done = 1, total = 2)
+        assertTrue(partialExpired.contains("1 von 2 Dateien wurden bereits eingereicht"))
+        assertTrue(partialExpired.contains("Datei 2 von 2 wurde eingereicht, ihr Status ist unklar"))
+        assertFalse("no file left unsent: $partialExpired", partialExpired.contains("nicht gesendet"))
+    }
+
+    private fun assertDebitNotice(text: String) {
+        assertTrue("notice must speak of a collection: $text", text.contains("Einzug"))
+        assertFalse("notice must not mention a transfer: $text", text.contains("Überweisung"))
+        assertFalse("notice must not ask to restart: $text", text.contains("neu starten"))
+    }
+
+    private fun submit(
+        vm: AppViewModel,
+        vault: FakeDebitVault,
+        items: List<CollectionItem> = listOf(item),
+        files: List<DebitFile> = listOf(file),
+    ) {
+        awaitUntil { vm.state.value.collectionLocksLoaded }
+        vm.openCollection("1")
+        vm.buildCollectionFiles(1L, items, due.toString())
+        vm.lastCollectionBuild?.let { awaitUntil { it.isCompleted } }
+        assertEquals(files, vm.state.value.collectionFiles)
+        vm.submitCollection(b2bConfirmed = false, pin = "")
+        awaitUntil { vault.debitBegins.isNotEmpty() || vm.lastTransfer?.isCompleted == true }
+    }
+
+    private fun push(expiresInSeconds: Int?) = TransferStep.NeedsChallenge(
+        TransferChallenge(ChallengeKind.PUSH, "Freigabe", "App-Freigabe", "pushTAN", null, null, expiresInSeconds, 1),
+    )
+
+    private fun waiting(expiresInSeconds: Int?) = TransferStep.StillWaiting(
+        TransferChallenge(ChallengeKind.PUSH, "Freigabe", "App-Freigabe", "pushTAN", null, null, expiresInSeconds, 1),
+    )
+
+    private fun awaitUntil(timeoutMs: Long = 3_000, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (condition()) return
+            Thread.sleep(10)
+        }
+        throw AssertionError("condition not reached within $timeoutMs ms")
+    }
+
+    private fun snapshot(
+        lastCollected: LocalDate? = null,
+        unclearDue: LocalDate? = null,
+        mandateIds: List<String> = listOf("11"),
+        collectedIds: Set<String> = emptySet(),
+    ) = VaultSnapshot(
+        accounts = listOf(
+            Account(
+                id = "1",
+                groupId = "g",
+                bankName = "Musterbank",
+                name = "Girokonto",
+                iban = "DE89370400440532013000",
+                kind = AccountKind.Giro,
+                balanceCents = 0,
+                connector = ConnectorKind.FinTS,
+            ),
+        ),
+        mandates = mandateIds.map { id ->
+            DirectDebitMandate(
+                id = id,
+                accountId = "1",
+                debtorName = "Vattenfall",
+                debtorIban = "DE44500105175407324931",
+                reference = "M-$id",
+                signedDate = today.minusYears(1),
+                scheme = MandateScheme.Core,
+                oneOff = false,
+                defaultAmountCents = 1_250,
+                defaultPurpose = "Beitrag",
+                note = "",
+                active = true,
+                lastCollected = if (id in collectedIds) due else lastCollected,
+                nextSequence = "FRST",
+                unclearDue = unclearDue,
+            )
+        },
+    )
+}

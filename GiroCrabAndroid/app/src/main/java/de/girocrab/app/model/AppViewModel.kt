@@ -62,6 +62,7 @@ import java.time.temporal.ChronoUnit
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.girocrab_core.CoreException
 import uniffi.girocrab_core.CategoryRole as CoreCategoryRole
 import uniffi.girocrab_core.fintsBuiltinProductIdAvailable
@@ -489,6 +490,8 @@ data class AppUiState(
      * different vault; a temporary demo visit keeps the markers for the retained vault session.
      */
     val collectionUncertainAccountIds: Set<String> = emptySet(),
+    /** True only after the persisted uncertain-collection locks loaded for this vault. */
+    val collectionLocksLoaded: Boolean = false,
 ) {
     val demoActive get() = vaultState == VaultState.Demo
     val isUnlocked get() = vaultState != VaultState.Locked
@@ -1068,8 +1071,6 @@ class AppViewModel(
             ++collectionGen
             // Bankzugänge führt der Kern in einer eigenen Tabelle; sie kommen nicht mit dem Snapshot.
             if (vault != null) reloadBankConnections(vault)
-            // Die Einstellungen liegen ebenfalls im Tresor (#1430) und werden frisch gelesen.
-            if (vault != null) reloadSettings(vault)
             // Two ways a lock arrives here: it was waiting for the vault (import in the background)
             // or it is already set (`showOwnVault` hands back the cached snapshot). Both have to
             // survive — only a successful prompt clears it.
@@ -1137,6 +1138,7 @@ class AppViewModel(
                     collectionUncertainAccountIds = if (sameHandle || uncertainMarksAfterLock) {
                         it.collectionUncertainAccountIds
                     } else emptySet(),
+                    collectionLocksLoaded = false,
                 )
             }
             uncertainMarksAfterLock = false
@@ -1144,6 +1146,9 @@ class AppViewModel(
             // nicht wieder füllen (auch wenn derselbe Handle erneut adoptiert wird).
             ++selectionKpiGen
         }
+        // Read settings after the state update above so persisted uncertain-collection locks
+        // cannot be overwritten by the adoption's state reset (#4098 review).
+        if (vault != null) reloadSettings(vault)
         autoSyncStart()
         reloadFlowTotals()
         reloadSplitShownCents()
@@ -1552,6 +1557,7 @@ class AppViewModel(
                     collectionDue = null, creditorId = null, collectionError = null, collectionBusy = false,
                     debitProgress = null, batchDraft = null, collectionLines = null,
                     collectionDraftDue = null,
+                    collectionLocksLoaded = true,
                     // `collectionUncertainAccountIds` bleibt auch im Demo-Modus erhalten, damit
                     // showOwnVault() denselben Tresor nicht ohne Bestätigung wieder freigibt.
                 )
@@ -5567,6 +5573,7 @@ class AppViewModel(
         val batchBooking: Boolean,
         val b2bConfirmed: Boolean,
         val pin: String,
+        var saveFailed: Boolean = false,
     )
 
     private var debitRun: PendingDebitRun? = null
@@ -5594,6 +5601,21 @@ class AppViewModel(
      * when demo or another vault is adopted).
      */
     private var uncertainMarksAfterLock = false
+
+    /**
+     * Zählt pro Konto hoch, sobald eine neue Unsicher-Sperre entsteht. Eine Bestätigung, die vor
+     * der Sperre begonnen hat, darf die neuere Sperre nicht mehr entfernen (#4529 review).
+     */
+    private val uncertainLockGenerations = mutableMapOf<String, Int>()
+
+    private fun noteUncertainLock(accountId: String) {
+        synchronized(recipientLock) {
+            uncertainLockGenerations[accountId] = (uncertainLockGenerations[accountId] ?: 0) + 1
+        }
+    }
+
+    private fun uncertainLockGeneration(accountId: String): Int =
+        synchronized(recipientLock) { uncertainLockGenerations[accountId] ?: 0 }
 
     /** Der laufende Überweisungslauf; die Tests warten darauf wie auf [lastWrite]. */
     var lastTransfer: Job? = null
@@ -6010,12 +6032,18 @@ class AppViewModel(
                             }
                         }
                     }
-                    else -> if (outcome is TransferCancel.Unknown && _state.value.transferPayee != null) {
-                        // Only FinTS checks the name. With the approval already open in the bank's app
-                        // the order may be out, and asking again tells no more (#4464).
-                        endUnclearOrder(outcome.reason, "", ownVault)
-                    } else {
-                        _state.update {
+                    else -> when {
+                        kind == ActiveTransferKind.Debit -> {
+                            // An unconfirmed cancellation of a collection may still have been approved
+                            // at the bank: retire the run, drop the files, reload the mandates.
+                            debitApprovalUnclear(outcome, ownVault, generation)
+                        }
+                        outcome is TransferCancel.Unknown && _state.value.transferPayee != null -> {
+                            // Only FinTS checks the name. With the approval already open in the bank's app
+                            // the order may be out, and asking again tells no more (#4464).
+                            endUnclearOrder(outcome.reason, "", ownVault)
+                        }
+                        else -> _state.update {
                             it.copy(transferBusy = false, transferCancelNotice = outcome, transferChallenge = null)
                         }
                     }
@@ -6067,9 +6095,10 @@ class AppViewModel(
                         _state.update { it.copy(transferBusy = false) }
                         return
                     }
-                    step = pollUntilAnswered(run, current.challenge)
+                    step = pollUntilAnswered(run, current.challenge, generation) ?: return
                 }
-                is TransferStep.StillWaiting -> step = pollUntilAnswered(run, current.challenge)
+                is TransferStep.StillWaiting ->
+                    step = pollUntilAnswered(run, current.challenge, generation) ?: return
                 is TransferStep.NeedsPayeeConfirmation -> {
                     _state.update {
                         it.copy(transferBusy = false, transferChallenge = null, transferPayee = current.check)
@@ -6145,18 +6174,37 @@ class AppViewModel(
     }
 
     /** Waits the interval the bank asked for, then polls until the answer is not "still waiting". */
-    private suspend fun pollUntilAnswered(run: TransferRun, challenge: TransferChallenge): TransferStep {
+    private suspend fun pollUntilAnswered(
+        run: TransferRun,
+        challenge: TransferChallenge,
+        generation: Int,
+    ): TransferStep? {
         val interval = challenge.pollIntervalSeconds.coerceIn(1, 30) * 1_000L
         val expiresAt = challenge.expiresInSeconds?.let { System.currentTimeMillis() + it * 1_000L }
         while (true) {
             delay(interval)
+            // A newer run (or a retired one) owns the state now: this old answer must stay out,
+            // even when the poll was already in flight while the run was retired.
+            if (generation != transferGeneration) return null
             // Ask before looking at the clock (#2311 review): the core's last poll is where an
             // approval becomes Finished, InstantDeclined or OutcomeUnknown. Expiring before it would
             // tell the user to start again although the bank may have taken the order.
             val step = withContext(Dispatchers.IO) { run.poll() }
+            if (generation != transferGeneration) return null
             if (step !is TransferStep.StillWaiting) return step
             if (expiresAt != null && System.currentTimeMillis() > expiresAt) {
                 // Not a success and not a failure of the app: the bank stopped waiting.
+                // A submitted collection may still have been taken: let the core remember its
+                // mandates as unclear (as it does for a cancellation during an open approval),
+                // and never offer the same files again.
+                if (activeTransferKind == ActiveTransferKind.Debit) {
+                    // Evaluate the answer: expiring a login approval asks the core to cancel a
+                    // session that never submitted an order, so `Cancelled` means nothing was sent.
+                    val cancellation = withTimeoutOrNull(2_000) {
+                        runCatching { withContext(Dispatchers.IO) { run.cancel() } }.getOrNull()
+                    }
+                    throw DebitApprovalExpired(cancellation)
+                }
                 val what = if (_state.value.transferIsStanding) "den Dauerauftrag" else "die Überweisung"
                 throw IllegalStateException("Die Freigabe ist abgelaufen. Bitte $what neu starten.")
             }
@@ -6261,6 +6309,9 @@ class AppViewModel(
 
     private fun paymentMessage(e: Throwable, fallback: String): String =
         e.message?.takeIf { it.isNotBlank() } ?: fallback
+
+    private fun collectionLocksPendingMessage(): String =
+        "Die gespeicherten Einzugssperren werden noch geladen. Bitte kurz warten."
 
     private fun collectionUncertainMessage(): String =
         "Der vorige Einzug ist beim Abgleich mit der Bank noch ungeklärt. Bitte im Online-Banking " +
@@ -6426,7 +6477,11 @@ class AppViewModel(
                 it.copy(
                     collectionOpen = true, collectionAccountId = chosen.id, collectionFiles = emptyList(),
                     collectionDue = null, creditorId = null,
-                    collectionError = if (chosen.id in it.collectionUncertainAccountIds) collectionUncertainMessage() else null,
+                    collectionError = when {
+                        !it.collectionLocksLoaded -> collectionLocksPendingMessage()
+                        chosen.id in it.collectionUncertainAccountIds -> collectionUncertainMessage()
+                        else -> null
+                    },
                     collectionBusy = false, debitProgress = null, collectionLines = null, collectionDraftDue = null,
                 )
             }
@@ -6482,22 +6537,83 @@ class AppViewModel(
             _state.update { it.copy(collectionError = "Im Datenschutzmodus lässt sich der Einzug nicht freigeben.") }
             return
         }
-        val gen = synchronized(recipientLock) {
+        if (accountId !in _state.value.collectionUncertainAccountIds) return
+        val lockGeneration = synchronized(recipientLock) {
             if (accountId !in _state.value.collectionUncertainAccountIds) return
-            collectionGen++
-            builtCollection = null
-            _state.update {
-                it.copy(
-                    collectionUncertainAccountIds = it.collectionUncertainAccountIds - accountId,
-                    collectionFiles = emptyList(), collectionDue = null,
-                    collectionLines = null, collectionDraftDue = null, collectionError = null,
-                )
-            }
-            collectionGen
+            uncertainLockGenerations[accountId] ?: 0
         }
-        // The generation bump discards the creditor-ID read started by `openCollection`; restart it
-        // under the new generation so acknowledging does not leave `creditorId` null.
-        accountId.toLongOrNull()?.let { loadCreditorId(it, gen) }
+        val vault = ownVault
+        viewModelScope.launch {
+            // Persist the release first and under the write lock, so a later uncertain lock for
+            // the same account cannot be overwritten by an older, unawaited clear (#4098 review).
+            val persisted = vault != null && updatePersistedUncertain(vault, accountId, add = false)
+            if (!persisted) {
+                synchronized(recipientLock) {
+                    if (!cleared && ownVault === vault && _state.value.vaultState == VaultState.Own &&
+                        _state.value.collectionAccountId == accountId
+                    ) {
+                        _state.update {
+                            it.copy(
+                                collectionError = "Die Freigabe konnte nicht gespeichert werden. " +
+                                    "Der Einzug bleibt für dieses Konto gesperrt.",
+                            )
+                        }
+                    }
+                }
+                return@launch
+            }
+            var restartGen: Int? = null
+            synchronized(recipientLock) {
+                if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) return@launch
+                if (accountId !in _state.value.collectionUncertainAccountIds) return@launch
+                // Eine inzwischen neu entstandene Unsicher-Sperre (z. B. ein weiterer Einzug mit
+                // unklarem Ausgang) gehört nicht mehr zu dieser Bestätigung (#4529 review).
+                if (uncertainLockGeneration(accountId) != lockGeneration) return@launch
+                _state.update {
+                    it.copy(collectionUncertainAccountIds = it.collectionUncertainAccountIds - accountId)
+                }
+                // Only the sheet still showing this account owns the reset and a new creditor read;
+                // a user who switched to B keeps B's draft, files and in-flight read.
+                if (_state.value.collectionOpen && _state.value.collectionAccountId == accountId) {
+                    collectionGen++
+                    builtCollection = null
+                    _state.update {
+                        it.copy(
+                            collectionFiles = emptyList(), collectionDue = null,
+                            collectionLines = null, collectionDraftDue = null, collectionError = null,
+                        )
+                    }
+                    restartGen = collectionGen
+                }
+            }
+            restartGen?.let { gen -> accountId.toLongOrNull()?.let { loadCreditorId(it, gen) } }
+        }
+    }
+
+    /** Adds or removes one account from the persisted uncertain-collection set, serialised by writeLock. */
+    private suspend fun updatePersistedUncertain(
+        vault: OwnVault,
+        accountId: String,
+        add: Boolean,
+    ): Boolean = try {
+        writeLock.withLock {
+            if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) {
+                false
+            } else withContext(ioDispatcher) {
+                val stored = vault.getSetting(COLLECTION_UNCERTAIN_KEY).orEmpty()
+                val ids = stored.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toMutableSet()
+                if (add) ids += accountId else ids -= accountId
+                vault.setSetting(
+                    COLLECTION_UNCERTAIN_KEY,
+                    if (ids.isEmpty()) "" else ids.joinToString(","),
+                )
+                true
+            }
+        }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        false
     }
 
     fun selectCollectionAccount(accountId: String) {
@@ -6513,7 +6629,11 @@ class AppViewModel(
                 it.copy(
                     collectionAccountId = account.id, collectionFiles = emptyList(), collectionDue = null,
                     creditorId = null,
-                    collectionError = if (account.id in it.collectionUncertainAccountIds) collectionUncertainMessage() else null,
+                    collectionError = when {
+                        !it.collectionLocksLoaded -> collectionLocksPendingMessage()
+                        account.id in it.collectionUncertainAccountIds -> collectionUncertainMessage()
+                        else -> null
+                    },
                     debitProgress = null, collectionLines = null, collectionDraftDue = null,
                 )
             }
@@ -6639,6 +6759,10 @@ class AppViewModel(
             _state.update { it.copy(collectionError = "Im Datenschutzmodus lassen sich keine Lastschriftdateien erzeugen.") }
             return
         }
+        if (!_state.value.collectionLocksLoaded) {
+            _state.update { it.copy(collectionOpen = true, collectionError = collectionLocksPendingMessage()) }
+            return
+        }
         if (accountId.toString() in _state.value.collectionUncertainAccountIds) {
             _state.update {
                 it.copy(collectionOpen = true, collectionError = collectionUncertainMessage())
@@ -6731,6 +6855,10 @@ class AppViewModel(
         }
         if (_state.value.privacyMode) {
             _state.update { it.copy(collectionOpen = true, collectionError = "Im Datenschutzmodus lassen sich keine Lastschriften einreichen.") }
+            return
+        }
+        if (!_state.value.collectionLocksLoaded) {
+            _state.update { it.copy(collectionOpen = true, collectionError = collectionLocksPendingMessage()) }
             return
         }
         if (accountId.toString() in _state.value.collectionUncertainAccountIds) {
@@ -6837,6 +6965,7 @@ class AppViewModel(
         val remaining = run.remaining.drop(1)
         val done = run.total - remaining.size
         if (outcome.recordError != null) {
+            run.saveFailed = true
             _state.update {
                 it.copy(transferSentNotBooked = "Ausgeführt, aber nicht gespeichert: ${outcome.recordError}")
             }
@@ -6851,13 +6980,19 @@ class AppViewModel(
                     debitProgress = null, collectionOpen = false, collectionFiles = emptyList(),
                     collectionDue = null, collectionError = null,
                     collectionLines = null, collectionDraftDue = null,
-                    transferDone = if (outcome.recordError == null && it.transferSentNotBooked == null) {
+                    transferDone = if (!run.saveFailed && it.transferSentNotBooked == null) {
                         "Lastschriften eingereicht und unter „Geplant“ vorgemerkt"
                     } else null,
                     transferDoneKind = null,
                 )
             }
-            if (vault != null) runWrite("Lastschriften laden", vault) { }
+            if (vault != null) {
+                reloadDebitMandates(
+                    vault,
+                    run.accountId.toString(),
+                    saveWarning = run.saveFailed,
+                )
+            }
             return null
         }
         run.remaining = remaining
@@ -6922,33 +7057,214 @@ class AppViewModel(
         if (generation != transferGeneration || cleared || vault == null || ownVault !== vault ||
             _state.value.vaultState != VaultState.Own
         ) return
+        // Capture before closeTransfer(): the progress tells us which files went through.
         val progress = _state.value.debitProgress
         val done = progress?.done ?: 0
         val total = progress?.total ?: 0
+        val accountId = debitRun?.accountId?.toString() ?: _state.value.collectionAccountId
+        val message = paymentMessage(e, "Der Einzug ist fehlgeschlagen: ${e.javaClass.simpleName}")
+        // Limit the safeguard to the refused file's mandates: an earlier successful file's
+        // `lastCollected` must not mask a missing unclear marker on the refused file (#4098 review).
+        val expectedUnclear = if (message.contains("Die Bank kann den Einzug trotzdem angenommen haben")) {
+            debitRun?.let { run ->
+                run.remaining.firstOrNull()?.let { file ->
+                    runCatching { LocalDate.parse(run.due) }.getOrNull()?.let { due ->
+                        due to file.mandateIds.toSet()
+                    }
+                }
+            }
+        } else null
+        val expired = e is DebitApprovalExpired
+        val cancelOutcome = (e as? DebitApprovalExpired)?.cancelOutcome
+        // Keep an earlier file's failed record when this terminal path clears the run (#4098 review).
+        val runSaveFailed = debitRun?.saveFailed == true
+        // `Cancelled` confirms that no order was sent, for any `done` value (#4098 review).
+        val nothingSent = expired && cancelOutcome is TransferCancel.Cancelled
+        // A bank refusal that may still have been accepted is uncertain like an expired approval:
+        // never reopen the form with the same files, and count that file as submitted with unclear
+        // status instead of "not sent" (fzwo review).
+        val uncertain = !nothingSent && (expired || expectedUnclear != null)
+        val notice = when {
+            !uncertain -> null
+            expectedUnclear != null -> debitApprovalNotice(
+                expired = false,
+                outcome = cancelOutcome,
+                done = done,
+                total = total,
+                refusalMessage = message,
+            )
+            else -> debitApprovalNotice(expired = true, outcome = cancelOutcome, done = done, total = total)
+        }
         closeTransfer()
         debitRun = null
         activeTransferKind = ActiveTransferKind.Single
-        if (done > 0) builtCollection = null
+        if (done > 0 || uncertain) builtCollection = null
         _state.update {
             it.copy(
                 transferBusy = false, transferChallenge = null, transferPayee = null,
                 transferCancelNotice = null,
                 debitProgress = null,
-                collectionOpen = done == 0,
-                collectionFiles = if (done == 0) it.collectionFiles else emptyList(),
-                collectionDue = if (done == 0) it.collectionDue else null,
-                collectionError = if (done == 0) {
-                    paymentMessage(e, "Der Einzug ist fehlgeschlagen: ${e.javaClass.simpleName}")
-                } else null,
-                transferDone = if (done > 0) {
-                    "Lastschriften teilweise eingereicht ($done von $total) — die weiteren Dateien " +
-                        "wurden nicht gesendet. Grund: ${paymentMessage(e, e.javaClass.simpleName)}"
-                } else null,
+                // An expired approval or a refusal that may have been accepted must not reopen
+                // the form with the same files; clear the draft so a rebuild starts from mandates.
+                // Only a confirmed `Cancelled` means nothing was sent.
+                collectionOpen = !uncertain && done == 0,
+                collectionFiles = if (!uncertain && done == 0) it.collectionFiles else emptyList(),
+                collectionDue = if (!uncertain && done == 0) it.collectionDue else null,
+                collectionLines = if (uncertain) null else it.collectionLines,
+                collectionDraftDue = if (uncertain) null else it.collectionDraftDue,
+                collectionError = when {
+                    nothingSent && done == 0 -> "Die Freigabe des Einzugs ist abgelaufen; es wurde nichts gesendet."
+                    uncertain -> notice
+                    done == 0 -> message
+                    else -> null
+                },
+                transferDone = when {
+                    uncertain -> notice
+                    done > 0 -> {
+                        val unsent = total - done
+                        val unsentText = when {
+                            unsent == 1 -> "Die letzte Datei wurde nicht gesendet."
+                            unsent > 1 -> "Die übrigen $unsent Dateien wurden nicht gesendet."
+                            else -> ""
+                        }
+                        "$done von $total Dateien wurden bereits eingereicht. $unsentText Grund: $message"
+                    }
+                    else -> null
+                },
+                transferDoneSeq = it.transferDoneSeq + (if (uncertain) 1 else 0),
                 transferDoneKind = null,
             )
         }
-        if (done > 0) runWrite("Lastschriften laden", vault) { }
+        // Always reload: the core also sets `unclear_due` on some rejections, even when done == 0,
+        // so the mandates must not be preselected again on the next open (fzwo review #4080).
+        // If saving the marker or reloading failed, lock the account like `debitOutcomeUnknown`.
+        reloadDebitMandates(
+            vault,
+            accountId,
+            saveWarning = runSaveFailed || (expired && cancelOutcome == null) ||
+                debitMarkerSaveFailed(message, cancelOutcomeReason(cancelOutcome)),
+            expectedUnclear = expectedUnclear,
+        )
     }
+
+    /**
+     * Cancellation of a submitted collection was not confirmed by the bank (or the bank already
+     * accepted it). Retire the run, drop the files, show a debit-specific notice and reload the
+     * mandates so `unclearDue` / `lastCollected` is shown instead of re-offering the same files.
+     */
+    private suspend fun debitApprovalUnclear(
+        outcome: TransferCancel,
+        vault: OwnVault?,
+        generation: Int,
+    ) {
+        if (generation != transferGeneration || cleared || vault == null || ownVault !== vault ||
+            _state.value.vaultState != VaultState.Own
+        ) return
+        // Capture before ++transferGeneration / closeTransfer(), which retire the run and clear
+        // its progress (Kodus review: AppViewModel.kt:6532).
+        val progress = _state.value.debitProgress
+        val done = progress?.done ?: 0
+        val total = progress?.total ?: 0
+        val accountId = debitRun?.accountId?.toString() ?: _state.value.collectionAccountId
+        // Capture before closeTransfer() clears the run (#4098 review).
+        val runSaveFailed = debitRun?.saveFailed == true
+        ++transferGeneration
+        closeTransfer()
+        debitRun = null
+        activeTransferKind = ActiveTransferKind.Single
+        builtCollection = null
+        val notice = debitApprovalNotice(expired = false, outcome = outcome, done = done, total = total)
+        _state.update {
+            it.copy(
+                transferBusy = false, transferChallenge = null, transferPayee = null,
+                transferCancelNotice = null,
+                debitProgress = null,
+                collectionOpen = false,
+                collectionFiles = emptyList(),
+                collectionDue = null,
+                collectionLines = null,
+                collectionDraftDue = null,
+                collectionError = notice,
+                transferDone = notice,
+                transferDoneSeq = it.transferDoneSeq + 1,
+                transferDoneKind = null,
+            )
+        }
+        reloadDebitMandates(
+            vault,
+            accountId,
+            saveWarning = runSaveFailed || debitMarkerSaveFailed(cancelOutcomeReason(outcome)),
+        )
+    }
+
+    /**
+     * Reloads the mandates after an uncertain debit. If the core could not save its `unclear_due`
+     * marker or the reload failed, the visible list may still preselect the mandates: lock the
+     * account like [debitOutcomeUnknown] and add its warning until the user confirms checking.
+     */
+    private suspend fun reloadDebitMandates(
+        vault: OwnVault,
+        accountId: String?,
+        saveWarning: Boolean = false,
+        expectedUnclear: Pair<LocalDate, Set<Long>>? = null,
+    ) {
+        val outcome = runWrite("Lastschriften laden", vault) { }
+        val reloadFailed = outcome == WriteOutcome.Failed || outcome == WriteOutcome.WrittenStaleSnapshot
+        if (accountId == null) return
+        // A stale reload from a replaced vault must neither read the new vault's snapshot
+        // nor write the old account lock into the new vault's state (#4098 review). Holding
+        // `recipientLock` across the ownership check and `_state.update` keeps an adoption
+        // from intervening in between. Sheet invalidation (collectionGen) must not drop the
+        // account safeguard: reopening the sheet while the reload runs still locks the account.
+        var locked = false
+        synchronized(recipientLock) {
+            if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) return
+            val markerLost = expectedUnclear != null && ownSnapshot?.let {
+                debitUnclearMarkerMissing(it, expectedUnclear.first, expectedUnclear.second)
+            } == true
+            if (saveWarning || reloadFailed || markerLost) {
+                locked = true
+                if (accountId !in _state.value.collectionUncertainAccountIds) noteUncertainLock(accountId)
+                _state.update {
+                    it.copy(
+                        collectionUncertainAccountIds = it.collectionUncertainAccountIds + accountId,
+                        // Keep the account lock independent of the sheet, but only warn the
+                        // sheet that is actually showing this account (#4098 review).
+                        collectionError = if (it.collectionAccountId == accountId) {
+                            listOfNotNull(it.collectionError, collectionUncertainMessage()).joinToString(" ")
+                        } else it.collectionError,
+                    )
+                }
+            }
+        }
+        // Survive a process restart: the in-memory lock alone is gone if Android kills the app
+        // before the core could store `unclear_due` (hacktron GCI-FD-8 on #4098).
+        if (locked) updatePersistedUncertain(vault, accountId, add = true)
+    }
+
+    /** On a refusal that may have been executed the core only logs a failed `unclear_due` save. */
+    private fun debitUnclearMarkerMissing(
+        snapshot: VaultSnapshot,
+        due: LocalDate,
+        mandateIds: Set<Long>,
+    ): Boolean {
+        if (due < LocalDate.now() || mandateIds.isEmpty()) return false
+        val affected = snapshot.mandates.filter { it.id.toLongOrNull() in mandateIds }
+        return affected.isNotEmpty() && affected.none {
+            it.unclearDue == due || (it.lastCollected != null && it.lastCollected!! >= due)
+        }
+    }
+
+    private fun cancelOutcomeReason(outcome: TransferCancel?): String? = when (outcome) {
+        is TransferCancel.Pending -> outcome.reason
+        is TransferCancel.Unknown -> outcome.reason
+        is TransferCancel.Failed -> outcome.reason
+        else -> null
+    }
+
+    /** The core appends this warning when `record_unclear_debit` failed (#4080 review point 4). */
+    private fun debitMarkerSaveFailed(vararg reasons: String?): Boolean =
+        reasons.any { it?.contains("konnte sich diesen Einzug nicht merken") == true }
 
     /** Confirmed cancellation of the file in flight. Files already accepted stay recorded. */
     private suspend fun abortDebitRun(vault: OwnVault?, generation: Int) {
@@ -6963,6 +7279,9 @@ class AppViewModel(
         val progress = _state.value.debitProgress
         val done = progress?.done ?: 0
         val total = progress?.total ?: 0
+        val accountId = debitRun?.accountId?.toString() ?: _state.value.collectionAccountId
+        // Capture before closeTransfer() clears the run (#4098 review).
+        val runSaveFailed = debitRun?.saveFailed == true
         closeTransfer()
         debitRun = null
         activeTransferKind = ActiveTransferKind.Single
@@ -6984,7 +7303,7 @@ class AppViewModel(
                 transferDoneKind = null,
             )
         }
-        if (done > 0) runWrite("Lastschriften laden", vault) { }
+        if (done > 0) reloadDebitMandates(vault, accountId, saveWarning = runSaveFailed)
     }
 
     private suspend fun debitOutcomeUnknown(reason: String, endToEndId: String, vault: OwnVault?) {
@@ -6992,8 +7311,10 @@ class AppViewModel(
         closeTransfer()
         debitRun = null
         activeTransferKind = ActiveTransferKind.Single
-        _state.update {
-            val progress = it.debitProgress
+        synchronized(recipientLock) {
+            if (accountId != null) noteUncertainLock(accountId)
+            _state.update {
+                val progress = it.debitProgress
             val done = progress?.done ?: 0
             val total = progress?.total ?: 0
             val partial = done > 0
@@ -7020,8 +7341,12 @@ class AppViewModel(
                         "Online-Banking prüfen und die Einzüge nicht erneut einreichen, bevor das geklärt ist. $reason"
                 },
             )
+            }
         }
-        if (vault != null) runWrite("Lastschriften laden", vault) { }
+        if (vault != null) {
+            if (accountId != null) updatePersistedUncertain(vault, accountId, add = true)
+            runWrite("Lastschriften laden", vault) { }
+        }
     }
 
     /** Marks the built files' mandates as collected after an external submission (`mark_files_collected`). */
@@ -9464,21 +9789,59 @@ class AppViewModel(
      * Das Ergebnis gilt nur, solange derselbe Tresor offen ist (dieselbe Bindung wie [runWrite]).
      */
     private fun reloadSettings(vault: OwnVault) {
-        settingsLoad = viewModelScope.launch(Dispatchers.IO) {
-            val rows = try {
-                vault.listSettings().map(VaultSnapshotMapper::setting) to vault.fintsProductIdMode()
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (ownVault === vault) {
-                    _state.update { it.copy(error = errorText("Einstellungen lesen", e)) }
+        settingsLoad = viewModelScope.launch {
+            var attempts = 0
+            while (true) {
+                var done = false
+                try {
+                    writeLock.withLock {
+                        if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) {
+                            done = true
+                            return@withLock
+                        }
+                        val rows = withContext(ioDispatcher) {
+                            Triple(
+                                vault.listSettings().map(VaultSnapshotMapper::setting),
+                                vault.fintsProductIdMode(),
+                                vault.getSetting(COLLECTION_UNCERTAIN_KEY).orEmpty(),
+                            )
+                        }
+                        if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) {
+                            done = true
+                            return@withLock
+                        }
+                        val persistedLocks = rows.third.split(',')
+                            .map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+                        val newLocks = persistedLocks - _state.value.collectionUncertainAccountIds
+                        synchronized(recipientLock) {
+                            newLocks.forEach { noteUncertainLock(it) }
+                            _state.update {
+                                it.copy(
+                                    settings = rows.first,
+                                    useOwnFintsId = rows.second == FINTS_MODE_OWN,
+                                    collectionUncertainAccountIds = it.collectionUncertainAccountIds + persistedLocks,
+                                    collectionLocksLoaded = true,
+                                )
+                            }
+                        }
+                        done = true
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (ownVault === vault) {
+                        _state.update {
+                            it.copy(
+                                error = errorText("Einstellungen lesen", e),
+                                collectionLocksLoaded = false,
+                            )
+                        }
+                    }
                 }
-                return@launch
-            }
-            if (ownVault === vault) {
-                _state.update {
-                    it.copy(settings = rows.first, useOwnFintsId = rows.second == FINTS_MODE_OWN)
-                }
+                if (done) return@launch
+                attempts++
+                if (attempts >= 3) return@launch
+                delay(1000L * attempts)
             }
         }
     }
@@ -9635,6 +9998,7 @@ class AppViewModel(
 
         /** Kern-Schlüssel des Online-Logo-Anbieters; `off` schaltet auch den Sitzungs-Cache ab. */
         private const val MERCHANT_ONLINE_LOGOS_KEY = "merchants.online_logos"
+        const val COLLECTION_UNCERTAIN_KEY = "collection.uncertain"
 
         /** `fints_product_id_mode`, wenn die eigene Registrierung gewählt ist. */
         private const val FINTS_MODE_OWN = "own"
@@ -10009,4 +10373,63 @@ private fun findTreeChild(
         }
     }
     return null
+}
+
+/**
+ * The bank stopped waiting for the approval of an already submitted direct debit (#4080). The
+ * order may still have been accepted, so `failDebitRun` must not tell the user to restart a
+ * transfer or offer the same files again.
+ */
+private class DebitApprovalExpired(
+    val cancelOutcome: TransferCancel?,
+) : IllegalStateException("Die Freigabe des Einzugs ist abgelaufen.")
+
+/**
+ * Notice for an expired or unconfirmed approval of a submitted direct debit (#4080). Separates
+ * confirmed files, the submitted file whose status is unclear, and files never sent: expiry of
+ * file 2's approval does not mean "the remaining files were not sent".
+ */
+internal fun debitApprovalNotice(
+    expired: Boolean,
+    outcome: TransferCancel?,
+    done: Int = 0,
+    total: Int = 0,
+    refusalMessage: String? = null,
+): String {
+    val head = when {
+        // The bank already accepted the order: do not also call its status unclear (#4098 review).
+        outcome is TransferCancel.Failed -> buildString {
+            if (expired) append("Die Freigabe des Einzugs ist abgelaufen. ")
+            append("Der Einzug konnte nicht abgebrochen werden. Bitte nicht erneut einreichen.")
+        }
+        expired -> "Die Freigabe des Einzugs ist abgelaufen. Ob die Bank den Einzug angenommen hat, ist unklar."
+        refusalMessage != null -> refusalMessage
+        outcome is TransferCancel.Pending ->
+            "Die Bank hat den Abbruch angenommen, zeigt den Auftrag aber noch offen."
+        else -> "Der Einzug kann bei der Bank schon freigegeben sein."
+    }
+    val reason = when (outcome) {
+        is TransferCancel.Pending -> outcome.reason
+        is TransferCancel.Unknown -> outcome.reason
+        is TransferCancel.Failed -> outcome.reason
+        else -> null
+    }?.trim()?.takeIf { it.isNotEmpty() && it !in head }
+    val breakdown = buildList {
+        if (total > 0 && done > 0) add("$done von $total Dateien wurden bereits eingereicht.")
+        if (total > done) {
+            add(if (outcome is TransferCancel.Failed) {
+                "Datei ${done + 1} von $total wurde eingereicht und von der Bank angenommen."
+            } else {
+                "Datei ${done + 1} von $total wurde eingereicht, ihr Status ist unklar."
+            })
+            val unsent = total - done - 1
+            when {
+                unsent == 1 -> add("Die letzte Datei wurde nicht gesendet.")
+                unsent > 1 -> add("Die übrigen $unsent Dateien wurden nicht gesendet.")
+            }
+        }
+    }
+    val tail = if (outcome is TransferCancel.Failed || refusalMessage != null) null
+    else "Bitte im Online-Banking prüfen und den Einzug nicht erneut einreichen."
+    return (listOfNotNull(head, reason) + breakdown + listOfNotNull(tail)).joinToString(" ")
 }

@@ -71,6 +71,11 @@ data class CollectionLineDraft(
     val amountText: String,
     val purpose: String,
     val lastCollection: Boolean,
+    /**
+     * Why "Einzug vorbereiten" does not tick this line by itself: a collection already submitted
+     * and due today or later, or an unclear outcome (`unclearDue`). The user can still tick it.
+     */
+    val holdReason: String? = null,
     /** Cached parse result: `parseCents` uses BigDecimal and must not rerun on every recomposition. */
     val cents: Long? = parseCents(amountText),
 ) {
@@ -97,20 +102,52 @@ data class CollectionLineDraft(
 }
 
 /** The collectable mandates of [accountId] as editable sheet lines (default amount and purpose). */
-fun collectionLines(mandates: List<DirectDebitMandate>, accountId: String): List<CollectionLineDraft> =
+fun collectionLines(
+    mandates: List<DirectDebitMandate>,
+    accountId: String,
+    today: LocalDate = LocalDate.now(),
+): List<CollectionLineDraft> =
     mandates.filter { it.collectableFrom(accountId) }.mapNotNull { m ->
         val mandateId = m.id.toLongOrNull() ?: return@mapNotNull null
+        val holdReason = when {
+            m.unclearDue != null ->
+                "Status unklar, bitte bei der Bank prüfen (fällig am ${dateFmt.format(m.unclearDue)})"
+            m.lastCollected != null && !m.lastCollected.isBefore(today) ->
+                "bereits eingereicht, fällig am ${dateFmt.format(m.lastCollected)}"
+            else -> null
+        }
         CollectionLineDraft(
             mandateId = mandateId,
             debtorName = m.debtorName,
             reference = m.reference,
             nextSequence = m.nextSequence,
-            included = true,
+            included = holdReason == null,
             amountText = m.defaultAmountCents.takeIf { it > 0 }?.let { collectionCents(it) }.orEmpty(),
             purpose = m.defaultPurpose,
             lastCollection = false,
+            holdReason = holdReason,
         )
     }
+
+/**
+ * Merges stored sheet edits over the freshly loaded [sourceLines] by mandate id. A line that
+ * newly gains a hold reason is unticked (while keeping its other edits); a deliberate re-check
+ * made after the hold appeared already carries that reason and stays selected (#4098 review).
+ */
+internal fun mergeStoredCollectionLines(
+    stored: List<CollectionLineDraft>?,
+    sourceLines: List<CollectionLineDraft>,
+    uncertain: Boolean = false,
+): List<CollectionLineDraft> {
+    if (uncertain || stored.isNullOrEmpty()) return if (uncertain) emptyList() else sourceLines
+    val byId = stored.associateBy { it.mandateId }
+    if (sourceLines.none { it.mandateId in byId }) return sourceLines
+    return sourceLines.map { source ->
+        val line = byId[source.mandateId] ?: return@map source
+        val newlyHeld = line.holdReason == null && source.holdReason != null
+        line.copy(holdReason = source.holdReason, included = line.included && !newlyHeld)
+    }
+}
 
 /** The included, valid lines as the core's `CollectionItem`s. */
 fun collectionItems(lines: List<CollectionLineDraft>): List<CollectionItem> =
@@ -138,8 +175,8 @@ fun CollectionSheet(
 ) {
     val accounts = remember(state.data.accounts) { debitAccounts(state.data.accounts) }
     val account = accounts.firstOrNull { it.id == state.collectionAccountId }
-    val sourceLines = remember(state.collectionAccountId, state.data.mandates, account?.id) {
-        account?.let { collectionLines(state.data.mandates, it.id) } ?: emptyList()
+    val sourceLines = remember(state.collectionAccountId, state.data.mandates, account?.id, today) {
+        account?.let { collectionLines(state.data.mandates, it.id, today) } ?: emptyList()
     }
     // An unknown bank outcome must not fall back to these default lines: they would come back
     // selected with valid default amounts and could resend mandates the bank may have accepted.
@@ -151,17 +188,7 @@ fun CollectionSheet(
     // Merge stored edits over the current account's mandates by id: an account switch or a newly
     // collectable mandate must not show an empty or stale subset; when none of the stored lines
     // belongs to this account, start fresh from sourceLines.
-    val editedLines = if (uncertain) {
-        emptyList()
-    } else {
-        val stored = state.collectionLines
-        if (stored.isNullOrEmpty()) sourceLines
-        else {
-            val byId = stored.associateBy { it.mandateId }
-            if (sourceLines.none { it.mandateId in byId }) sourceLines
-            else sourceLines.map { byId[it.mandateId] ?: it }
-        }
-    }
+    val editedLines = mergeStoredCollectionLines(state.collectionLines, sourceLines, uncertain)
     val due = state.collectionDraftDue
         ?: state.collectionDue?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
         ?: today.plusDays(5)
@@ -374,6 +401,15 @@ fun CollectionSheet(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
+                                    if (!masked) {
+                                        line.holdReason?.let {
+                                            Text(
+                                                it,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.error,
+                                            )
+                                        }
+                                    }
                                 }
                             }
                             Row(
