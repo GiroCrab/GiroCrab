@@ -592,6 +592,9 @@ fn main() {
         ),
         || vault.local_api_request(&one),
     );
+    time("local_api search without a hit, not all shared", || {
+        vault.local_api_request(r#"{"method":"transactions","params":{"search":"nichtvorhanden"}}"#)
+    });
     time("local_api summary (one year)", || {
         vault.local_api_request(
             r#"{"method":"summary","params":{"date_from":"2025-01-01","date_to":"2025-12-31"}}"#,

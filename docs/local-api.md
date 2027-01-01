@@ -134,9 +134,11 @@ Die Kreditrahmenwerte werden unabhängig von der Anzeigeoption geliefert. `balan
 der verfügbare Rahmen wird für diese Ausgabe nicht aus Limit und Saldo berechnet.
 
 Daten im Format `YYYY-MM-DD`, Beträge in Cent (`amount_cents`, negativ = Ausgang). Buchungs-IDs bleiben
-für die Lebensdauer einer Buchung gleich. Die Suche steht nur zur Verfügung, wenn Empfänger,
-Verwendungszweck, Kontonummern und Notizen geteilt sind, weil sie auch diese Felder durchsucht (Notizen
-auch die der Teile einer Splitbuchung).
+für die Lebensdauer einer Buchung gleich. Die Suche (`search`) findet nur, was das Programm
+auch lesen darf: Felder, die nicht geteilt sind, und unkenntlich gemachte Nummern durchsucht sie nicht. Alle
+Suchwörter müssen vorkommen, in einem oder mehreren Texten der Buchung (auch in Kategorie, Name, IBAN
+und Nummer des Kontos und den Notizen ihrer Teile) oder als Betrag. Sind alle vier Felder geteilt, sucht eine reine Ziffernfolge ab sechs Stellen
+oder eine ganze IBAN nur in IBANs und Kontonummern; sonst sind höchstens 50 verschiedene Wörter möglich.
 
 Jede Buchung nennt `category_source`: `none`, `rule` (von einer Regel gesetzt, die sie wieder ändern
 kann) oder `manual` (vom Nutzer gesetzt), dazu ihre `tags` als Namen.
@@ -216,8 +218,7 @@ nur Tags), `field` (`any` = Empfänger, Verwendungszweck und Buchungstext, `coun
   nur die geteilten, `match_count` zählt nur Buchungen geteilter Konten. Ist kein Konto geteilt, ist
   die Liste leer.
 - Ein Muster kann einen Namen oder eine IBAN enthalten: `pattern` ist `null`, wenn das Feld der Regel
-  nicht geteilt ist (`any` braucht Empfänger und Verwendungszweck, ein Suchausdruck wie die Suche alle vier
-  Felder), und wird sonst wie Buchungstexte unkenntlich gemacht. `name` ist oft der Name eines Empfängers
+  nicht geteilt ist (`any` braucht Empfänger und Verwendungszweck, ein Suchausdruck alle vier Felder), und wird sonst wie Buchungstexte unkenntlich gemacht. `name` ist oft der Name eines Empfängers
   und wird nur mit Empfänger und Verwendungszweck geteilt, sonst `null`.
 
 - Umbuchungsregeln (`counter_booking`) berücksichtigen alle eigenen Konten, auch nicht geteilte. An

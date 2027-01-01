@@ -13,7 +13,9 @@ Das Zuklappen wartet das Doppelklick-Intervall ab; ein Doppelklick (außer auf m
 ## Grundprinzip
 
 Die Liste liest sich wie eine Tabelle: Jeder Tag beginnt mit einem grauen Band, die Zeilen darunter wechseln zwischen fast
-weiß und hellgrau, und zwischen den Tagen gibt es keinen Abstand. Links stehen Signet und Buchungstext, rechts der Betrag.
+weiß und hellgrau, und zwischen den Tagen gibt es keinen Abstand. Auf dem Mac trennt nur der Wechsel der Zeilenfarbe die
+Buchungen eines Tages, ohne Linie (`DayCardRow.showsLine`). Linien bleiben mit „Kontrast erhöhen“
+sowie auf iPhone und iPad, wo sie üblich sind. Die unsichtbare Linie behält ihren Platz, die Zeilenhöhe hängt also nicht davon ab. Links stehen Signet und Buchungstext, rechts der Betrag.
 
 ## Kopfbereich (macOS)
 
@@ -110,7 +112,7 @@ In Kompakt scrollen ↑ und ↓ nur so weit, bis die Auswahl sichtbar ist. Ist d
 | Fall | Hintergrund |
 | --- | --- |
 | Gerade Zeile | `Theme.row` (weiß / dunkles Blau) |
-| Ungerade Zeile | `Theme.rowAlternate` (hellgrau / etwas helleres Blau); gezählt wird über die ganze Liste |
+| Ungerade Zeile | `Theme.rowAlternate` (hellgrau / etwas helleres Blau), dieselbe Farbe wie in den Tabellen von Depot und Vermögen; gezählt wird über die ganze Liste, in „Neue Umsätze“ je Konto |
 | Vorgemerkt (noch nicht gebucht) | Zeilenfarbe wie bei gebuchten Zeilen, darüber ein Schleier in derselben Farbe, siehe „Vorgemerkte Zeilen“. |
 | Ausgewählt | Mac: deckende Fläche und 4 pt breite Markierung links wie in der Seitenleiste (`ListSelectionFill`). iOS: `Theme.selection` darüber. |
 
@@ -131,7 +133,7 @@ drei Dichten gleich:
 - Alle Texte und Symbole stehen in der Textfarbe, auch Kategorie, Konto, Tags, Neu-Punkt, gezeichnete Logos und Gutschriften
   (das Plus bleibt). Etiketten und Logokacheln haben denselben neutralen Grauton. Bildlogos erscheinen in Graustufen.
 - Darüber liegt ein Schleier in der Zeilenfarbe. Seine Deckkraft wird berechnet: so stark, wie es 4,5:1 für Text auf einem
-  Etikett zulässt (mit „Kontrast erhöhen“ 7:1). Auf dem Mac sind das 37,5 % in Hell und 46,5 % in Dunkel.
+  Etikett zulässt (mit „Kontrast erhöhen“ 7:1). Auf dem Mac sind das 37 % in Hell und 45,5 % in Dunkel.
 - Unter dem Betrag steht „Vorgemerkt“ mit einer Uhr in der Warnfarbe (`PendingLabel`). Der Schleier spart diese Stelle aus.
   Fehlt der Platz, entfällt die Uhr; das Wort wird nie gekürzt. Auf iPhone und iPad zeigt eine zu lange Kategorie dann
   nur ihr Symbol.

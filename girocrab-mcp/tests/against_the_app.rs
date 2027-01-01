@@ -269,7 +269,7 @@ fn the_adapter_speaks_the_cores_protocol() {
             "date_from" => json!("2026-01-01"),
             "date_to" => json!("2026-06-30"),
             "direction" => json!("all"),
-            "search" => Value::Null, // needs every field shared; checked below
+            "search" => json!("Probe"),
             "cursor" => Value::Null,
             "name" => json!("Probe"),
             "pattern" => json!("Probe"),
@@ -299,13 +299,6 @@ fn the_adapter_speaks_the_cores_protocol() {
         let r = call(&mut mcp, name, Value::Object(args));
         assert_eq!(r["isError"], false, "{name}: {}", text(&r));
     }
-    let r = call(&mut mcp, "list_transactions", json!({ "search": "x" }));
-    assert!(
-        text(&r).starts_with("not_shared"),
-        "search is known: {}",
-        text(&r)
-    );
-
     // The refusals the adapter words for the user carry the core's codes.
     let mut wrong_key = adapter_at(&app.socket, Ok("gcapi_wrong".into()));
     assert!(text(&call(&mut wrong_key, "get_info", json!({}))).contains("did not accept"));
