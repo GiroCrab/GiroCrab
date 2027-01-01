@@ -580,7 +580,7 @@ final class BookingDensityTests: XCTestCase {
 
     /// Depot and wealth tables: the same rule, and the line takes no room.
     func testTableRowsGetALineOnlyWithIncreasedContrast() throws {
-        func strangeColours(_ contrast: ColorSchemeContrast) throws -> (count: Int, height: CGFloat) {
+        func lines(_ contrast: ColorSchemeContrast) throws -> (count: Int, height: CGFloat) {
             let view = NSHostingView(rootView: VStack(spacing: 0) {
                 ForEach(0..<3, id: \.self) { Color.clear.frame(height: 20).modifier(TableRowGround(index: $0)) }
             }
@@ -593,18 +593,18 @@ final class BookingDensityTests: XCTestCase {
             let grounds = try [Theme.surfaces(.tinted).row, Theme.surfaces(.tinted).rowAlternate].map {
                 try XCTUnwrap(NSColor(Color(hex: $0.light)).usingColorSpace(.sRGB))
             }
-            var count = 0
+            var count = 0, inLine = false
             for y in 0..<rep.pixelsHigh {
                 let color = try XCTUnwrap(rep.colorAt(x: rep.pixelsWide / 2, y: y)?.usingColorSpace(.sRGB))
-                if !grounds.contains(where: { abs($0.redComponent - color.redComponent) < 0.008 && abs($0.blueComponent - color.blueComponent) < 0.008 }) {
-                    count += 1
-                }
+                let isGround = grounds.contains { abs($0.redComponent - color.redComponent) < 0.008 && abs($0.blueComponent - color.blueComponent) < 0.008 }
+                if !isGround && !inLine { count += 1 }
+                inLine = !isGround
             }
             return (count, view.frame.height)
         }
-        let standard = try strangeColours(.standard), increased = try strangeColours(.increased)
+        let standard = try lines(.standard), increased = try lines(.increased)
         XCTAssertEqual(standard.count, 0)
-        XCTAssertGreaterThan(increased.count, 0)
+        XCTAssertEqual(increased.count, 2, "between three rows, none above the first")
         XCTAssertEqual(standard.height, increased.height)
     }
 

@@ -217,7 +217,7 @@ struct TableRowGround: ViewModifier {
         content
             .background(index % 2 == 1 ? Theme.rowAlternate : Theme.row,
                         in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            .overlay(alignment: .top) { if index > 0 && contrast == .increased { Divider() } }
+            .overlay(alignment: .top) { if index > 0 && contrast == .increased { Divider().allowsHitTesting(false) } }
     }
 }
 
