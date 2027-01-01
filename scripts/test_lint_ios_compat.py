@@ -48,6 +48,17 @@ class LintIosCompatTest(unittest.TestCase):
             ("XCTAssertFalse(model.offersHeaderItem())", 1, "offersHeaderItem"),
             ("#if os(iOS)\nmodel.offersHeaderItem()\n#endif", 2, "offersHeaderItem"),
             ("#if os(macOS)\n#else\nmodel.offersHeaderItem()\n#endif", 3, "offersHeaderItem"),
+            # a directive in a comment or text opens no branch, and the code after it counts
+            ("/*\n#if os(macOS)\n*/\nmodel.offersHeaderItem()", 4, "offersHeaderItem"),
+            ("/* a /* b */\n#if os(macOS)\n*/ model.offersHeaderItem()", 3, "offersHeaderItem"),
+            ('let s = """\n#if os(macOS)\n"""\nmodel.offersHeaderItem()', 4, "offersHeaderItem"),
+            ('let s = #"""\n"""\n#if os(macOS)\n"""#\nmodel.offersHeaderItem()', 5, "offersHeaderItem"),
+            ('let s = """\n\\"""\n#if os(macOS)\n"""\nmodel.offersHeaderItem()', 5, "offersHeaderItem"),
+            # these open no comment
+            ('let s = "image/*"\nmodel.offersHeaderItem()', 2, "offersHeaderItem"),
+            ('let s = "\\(a ? "image/*" : "")"\nmodel.offersHeaderItem()', 2, "offersHeaderItem"),
+            ('let s = #"a" /*"#\nmodel.offersHeaderItem()', 2, "offersHeaderItem"),
+            ("// /*\nmodel.offersHeaderItem()", 2, "offersHeaderItem"),
         ):
             with self.subTest(test=test):
                 result = self.lint(test)
@@ -59,6 +70,10 @@ class LintIosCompatTest(unittest.TestCase):
             "#if os(macOS)\nmodel.offersHeaderItem()\n#endif",
             "#if !os(macOS)\n#else\nmodel.offersHeaderItem()\n#endif",
             "// offersHeaderItem\nlet text = \"offersHeaderItem\"",
+            "/* a\noffersHeaderItem /* b */\noffersHeaderItem */",
+            'let s = """\noffersHeaderItem "offersHeaderItem"\n"""',
+            'let s = #"""\n"""\noffersHeaderItem\n"""#',
+            "#if os(macOS)\n/*\n#endif\n*/\nmodel.offersHeaderItem()\n#endif",
             "booking.isPending",  # the core has it too
             "func offersHeaderItem() {}\noffersHeaderItem()",
             "_ = local; _ = hidden; _ = phoneOnly",

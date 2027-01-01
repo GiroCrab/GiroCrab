@@ -50,14 +50,36 @@ from pathlib import Path
 
 DIRECTIVE = re.compile(r"\s*#(if|elseif|else|endif)\b([^/]*)")
 DECLARED = re.compile(r"\b(?:func|var|let|class|struct|enum|protocol|typealias|actor)\s+(\w+)|^\s*(?:indirect\s+)?case\s+(\w+)")
-NOT_CODE = re.compile(r'"(?:\\.|[^"\\])*"|//.*')
+# Comments and strings as whole tokens; a block comment only up to its start, it may be nested. Strings
+# go with their interpolations, so a name used only in there is not seen. Regex literals are not known.
+NOT_CODE = re.compile(
+    r'//[^\n]*|/\*'
+    r'|(?P<raw>#+)""".*?"""(?P=raw)|"""(?:\\.|.)*?"""'
+    r'|(?P<hashes>#+)"[^\n]*?"(?P=hashes)'
+    r'|"(?:\\\((?:"(?:\\.|[^"\\\n])*"|\([^()\n]*\)|[^()"\n])*\)|\\.|[^"\\\n])*"', re.DOTALL)
+COMMENT_MARK = re.compile(r"/\*|\*/")
 PRIVATE = re.compile(r"\b(?:file)?private\b(?!\()")
+
+
+def code_only(source):
+    """The source with spaces for comments and strings, every line and column in its place."""
+    parts, pos = [], 0
+    while match := NOT_CODE.search(source, pos):
+        end = match.end()
+        depth = int(match[0] == "/*")
+        while depth:
+            mark = COMMENT_MARK.search(source, end)
+            end = mark.end() if mark else len(source)
+            depth = depth + (1 if mark[0] == "/*" else -1) if mark else 0
+        parts += source[pos:match.start()], re.sub(r"[^\n]", " ", source[match.start():end])
+        pos = end
+    return "".join(parts) + source[pos:]
 
 
 def lines(path):
     """(number, code, whether only the Mac compiles it); branches count as in the check above."""
     branches = []
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    for number, line in enumerate(code_only(path.read_text(encoding="utf-8")).split("\n"), 1):
         if match := DIRECTIVE.match(line):
             kind, condition = match[1], re.sub(r"\s", "", match[2])
             if kind == "if":
@@ -67,7 +89,7 @@ def lines(path):
                 branches.append((ios or condition in ("os(macOS)", "!os(iOS)"),
                                  kind != "else" and (ios or condition in ("os(iOS)", "!os(macOS)"))))
             continue
-        yield number, NOT_CODE.sub('""', line), any(mac for mac, _ in branches)
+        yield number, line, any(mac for mac, _ in branches)
 
 
 def camel(name):
