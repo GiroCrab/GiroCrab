@@ -2159,7 +2159,8 @@ impl StatementFiles {
                         continue;
                     }
                     let small = std::fs::metadata(&f).is_ok_and(|m| m.len() <= MAX_PDF_BYTES);
-                    if let (true, Ok(bytes)) = (small, std::fs::read(&f)) {
+                    // the size first: a file the import would refuse is not read
+                    if let Some(Ok(bytes)) = small.then(|| std::fs::read(&f)) {
                         map.entry(sha256_hex(&bytes)).or_insert(f);
                     }
                 }
