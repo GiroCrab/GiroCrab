@@ -63,10 +63,29 @@ struct BookingGrouping: Equatable {
     private struct Spot: Hashable {
         let inside: GroupingDimension?
         let hasSubcategories: Bool
+
+        static let all: [Spot] = [nil, .category, .counterparty, .account].flatMap { (inside: GroupingDimension?) in
+            [Spot(inside: inside, hasSubcategories: true), Spot(inside: inside, hasSubcategories: false)]
+        }
+        var storageKey: String { (inside?.rawValue ?? "top") + (hasSubcategories ? ".subcategories" : "") }
     }
 
     private(set) var place = Place()
     private var chosen: [Spot: GroupingDimension] = [:]
+
+    init() {}
+
+    /// Unknown places and dimensions are left out.
+    init(storedChoices: [String: Any]) {
+        for spot in Spot.all {
+            chosen[spot] = (storedChoices[spot.storageKey] as? String).flatMap(GroupingDimension.init)
+        }
+    }
+
+    /// The choices for the settings: kinds of places and dimensions only, no names or ids.
+    var storedChoices: [String: String] {
+        Dictionary(uniqueKeysWithValues: chosen.map { ($0.key.storageKey, $0.value.rawValue) })
+    }
 
     var path: [Step] { place.path }
     var isShown: Bool { place.isShown }
