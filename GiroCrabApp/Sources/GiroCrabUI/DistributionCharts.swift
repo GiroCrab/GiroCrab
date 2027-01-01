@@ -401,7 +401,7 @@ struct DistributionMonthsComparison: View {
         }
         .foregroundStyle(on ? Theme.text : Theme.tertiary)
         .padding(.horizontal, 9).padding(.vertical, Self.chipPadding)
-        .background(Capsule().fill(Theme.rowAlternate).opacity(on ? 1 : 0))
+        .background(Capsule().fill(Theme.cardPlate).opacity(on ? 1 : 0))
         .overlay(Capsule().strokeBorder(Theme.tertiary.opacity(on ? 0 : 0.5), lineWidth: 1))
         .contentShape(Capsule())
     }
@@ -638,7 +638,7 @@ struct DistributionMonthTable: View {
                     // the whole head can be tapped, not only its text
                     .frame(minHeight: Self.headerHeight * textScale)
                     .contentShape(Rectangle()).onTapGesture { ascending.toggle() },
-                           minHeight: Self.headerHeight, ground: Theme.rowAlternate)
+                           minHeight: Self.headerHeight, ground: Theme.cardPlate)
                 ForEach(DistributionChart.months, id: \.self) { header(Text(DateText.monthName($0))) }
                 header(Text("Gesamt")).overlay(alignment: .leading) { line.frame(width: 1) }
                 header(Text("Ø Monat"))
@@ -648,7 +648,7 @@ struct DistributionMonthTable: View {
                 Group {
                     yearColumn(Group { if let year = row.year { Text(verbatim: String(year)) } else { Text("Alle") } }
                         .appFont(.caption, weight: row.year == nil ? .semibold : .medium, monospacedDigit: true).fixedSize(),
-                               minHeight: Self.cellHeight, ground: row.year == nil ? Theme.rowAlternate : nil, topLine: true)
+                               minHeight: Self.cellHeight, ground: row.year == nil ? Theme.cardPlate : nil, topLine: true)
                     ForEach(0..<12, id: \.self) { m in
                         if let year = row.year {
                             month(DistributionData.monthKey(year, m + 1), row.months[m], others: row.monthOthers[m], share: Double(row.months[m] ?? 0) / Double(most), whole: whole)
@@ -686,7 +686,7 @@ struct DistributionMonthTable: View {
 
     private func header(_ title: Text) -> some View {
         sized(title.appFont(.caption2, weight: .medium).foregroundStyle(Theme.secondary).fixedSize(), minHeight: Self.headerHeight)
-            .background(Theme.rowAlternate)
+            .background(Theme.cardPlate)
             .accessibilityHidden(true)
     }
 
@@ -699,7 +699,7 @@ struct DistributionMonthTable: View {
     private func sum(_ cents: Int64?, _ row: DistributionMonthRow, strong: Bool, whole: Bool) -> some View {
         sized(amount(cents, strong: strong, whole: whole).foregroundStyle(cents == nil ? Theme.tertiary : strong ? Theme.text : Theme.secondary),
               minHeight: Self.cellHeight)
-            .background { if row.year == nil { Rectangle().fill(Theme.rowAlternate) } }
+            .background { if row.year == nil { Rectangle().fill(Theme.cardPlate) } }
             .overlay(alignment: .top) { line.frame(height: 1) }
     }
 

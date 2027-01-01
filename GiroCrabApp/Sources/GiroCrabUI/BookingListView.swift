@@ -778,10 +778,11 @@ struct DayCardRow: View {
     let isLast: Bool
     /// Balance after this booking (#577); nil = none shown.
     var balance: RunningBalance?
-    /// Every second row of the list gets the darker of the two row tints.
-    var striped = false
+    /// Every second row of the list gets the darker of the two row tints. No default: on the Mac nothing else parts the rows.
+    let striped: Bool
     var hasDatedDayHeader = false
     var hasRunningBalanceColumn = false
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var compactDetailsCollapsed = false
     @Environment(\.inspectorReplacesRowDetails) private var inspectorReplacesDetails
     #if os(macOS)
@@ -876,6 +877,8 @@ struct DayCardRow: View {
             if !isLast || density == .compact {
                 Divider()
                     .padding(.leading, density == .compact ? ViewLayout.streamRowInset : 0)
+                    // only invisible: rows keep their height, whatever the contrast setting
+                    .opacity(Self.showsLine(contrast: contrast) ? 1 : 0)
             }
         }
         .modifier(DayCardSegment())
@@ -901,6 +904,15 @@ struct DayCardRow: View {
             #endif
             compactDetailsCollapsed = false
         }
+    }
+
+    /// The Mac's row tints part the rows without a line. „Kontrast erhöhen“ brings it back, the tints are faint.
+    static func showsLine(contrast: ColorSchemeContrast) -> Bool {
+        #if os(macOS)
+        contrast == .increased
+        #else
+        true
+        #endif
     }
 
     private func selectRow(toggle: Bool = false, extend: Bool = false, togglesDetails: Bool = true) {
