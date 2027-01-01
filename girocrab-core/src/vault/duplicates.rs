@@ -21,6 +21,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::Vault;
 use crate::booking_category::{Assignment, Stamp, Stored, write_category};
+use crate::booking_edits::{EditStamp, write_checked, write_note};
 use crate::dates::next_version_stamp;
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::tr;
@@ -275,7 +276,9 @@ fn merge(conn: &Connection, bank_id: i64, imported_id: i64, keep_bank: bool) -> 
         ext: String,
         category: Stored,
         note: String,
+        note_ms: i64,
         checked: i64,
+        checked_ms: i64,
         tags_ms: i64,
     }
     impl Side {
@@ -291,15 +294,17 @@ fn merge(conn: &Connection, bank_id: i64, imported_id: i64, keep_bank: bool) -> 
     let read = |id: i64| -> CoreResult<Side> {
         let category = Stored::read(conn, id)?;
         Ok(conn.query_row(
-            "SELECT external_id, note, checked, tags_ms FROM transactions WHERE id = ?1",
+            "SELECT external_id, note, note_ms, checked, checked_ms, tags_ms FROM transactions WHERE id = ?1",
             [id],
             |r| {
                 Ok(Side {
                     ext: r.get(0)?,
                     category,
                     note: r.get(1)?,
-                    checked: r.get(2)?,
-                    tags_ms: r.get(3)?,
+                    note_ms: r.get(2)?,
+                    checked: r.get(3)?,
+                    checked_ms: r.get(4)?,
+                    tags_ms: r.get(5)?,
                 })
             },
         )?)
@@ -394,21 +399,33 @@ fn merge(conn: &Connection, bank_id: i64, imported_id: i64, keep_bank: bool) -> 
         cat_from.category.assignment,
         Stamp::Exactly(category_ms),
     )?;
+    let checked = mm.checked != 0 || bank.checked != 0;
+    let (note_ms, checked_ms) = (
+        bank.note_ms.max(mm.note_ms),
+        bank.checked_ms.max(mm.checked_ms),
+    );
+    let note_ms = if note.is_empty() && note_ms == 0 {
+        0
+    } else {
+        next_version_stamp(note_ms)
+    };
+    let checked_ms = if !checked && checked_ms == 0 {
+        0
+    } else {
+        next_version_stamp(checked_ms)
+    };
+    write_note(&tx, imported_id, &note, EditStamp::Exactly(note_ms))?;
+    write_checked(&tx, imported_id, checked, EditStamp::Exactly(checked_ms))?;
     tx.execute(
         "UPDATE transactions
-            SET note = ?2, checked = MAX(checked, ?3),
-                (note_ms, checked_ms, text_ms, tags_ms) =
-                    (SELECT CASE WHEN ?2 = '' AND MAX(b.note_ms, transactions.note_ms) = 0 THEN 0
-                                 ELSE next_version_stamp(MAX(b.note_ms, transactions.note_ms)) END,
-                            CASE WHEN MAX(transactions.checked, ?3, b.checked_ms, transactions.checked_ms) = 0 THEN 0
-                                 ELSE next_version_stamp(MAX(b.checked_ms, transactions.checked_ms)) END,
-                            next_version_stamp(MAX(b.text_ms, transactions.text_ms)),
-                            CASE WHEN ?4 THEN 0 ELSE next_version_stamp(MAX(b.tags_ms, transactions.tags_ms,
+            SET (text_ms, tags_ms) =
+                    (SELECT next_version_stamp(MAX(b.text_ms, transactions.text_ms)),
+                            CASE WHEN ?2 THEN 0 ELSE next_version_stamp(MAX(b.tags_ms, transactions.tags_ms,
                                 COALESCE((SELECT MAX(h.tags_ms) FROM hidden_part_tags h
-                                           WHERE h.transaction_id IN (?1, ?5)), 0))) END
-                       FROM transactions b WHERE b.id = ?5)
+                                           WHERE h.transaction_id IN (?1, ?3)), 0))) END
+                       FROM transactions b WHERE b.id = ?3)
           WHERE id = ?1",
-        params![imported_id, note, bank.checked, rule_tags, bank_id],
+        params![imported_id, rule_tags, bank_id],
     )?;
     // the removed copy keeps the imported row's old id as a tombstone, so
     // another device still holding that row drops it on merge

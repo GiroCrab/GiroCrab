@@ -249,6 +249,9 @@ impl BankConnector for AsksName {
     fn approval_open_in_app(&self) -> bool {
         self.app
     }
+    fn transfer_result(&self) -> TransferResult {
+        TransferResult::Executed { instant: false }
+    }
 }
 
 fn session(v: &Arc<Vault>, bank: AsksName) -> TransferSession {

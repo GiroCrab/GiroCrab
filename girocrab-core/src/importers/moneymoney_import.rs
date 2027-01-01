@@ -21,6 +21,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use super::moneymoney_db::{MoneyMoneyDbBookingIssue, MoneyMoneyDbIssueKind, row_issue};
 use super::portal_import::{parse_date, split_csv};
 use crate::booking_category::{Assignment, Stamp, write_category};
+use crate::booking_edits::{EditStamp, write_checked, write_note};
 use crate::dates::now_ms;
 use crate::error::{CoreError, CoreResult};
 use crate::fnv::fnv1a64;
@@ -2337,10 +2338,7 @@ pub(crate) fn merge_rows(
                 changed = true;
             }
             if !note.is_empty() && e.note.trim().is_empty() {
-                conn.execute(
-                    "UPDATE transactions SET note = ?1, note_ms = next_version_stamp(note_ms) WHERE id = ?2",
-                    params![note, e.id],
-                )?;
+                write_note(conn, e.id, note, EditStamp::Edit)?;
                 st.for_rules.insert(e.id);
                 st.notes += notes;
                 changed = true;
@@ -2404,7 +2402,7 @@ pub(crate) fn merge_rows(
         remember_source(conn, st.account_id, r, id)?;
         if let Some(ids) = fold {
             // checked only when every part was, as on the bank's booking
-            conn.execute("UPDATE transactions SET checked = 0 WHERE id = ?1", [id])?;
+            write_checked(conn, id, false, EditStamp::Keep)?;
             // the parts were counted already and go now
             fold_old_parts(conn, id, r, ids)?;
             st.new += 1;

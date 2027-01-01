@@ -45,6 +45,23 @@ final class LastFetchTextTests: XCTestCase {
         XCTAssertNil(model.lastFetchText(for: offline, absolute: true))
     }
 
+    func testDepotCountsItsOwnFetchAndHasNoneWithoutAConnection() throws {
+        var depot = try XCTUnwrap(model.allAccounts.first { $0.kind == .brokerage && $0.connectionId != nil })
+        let own = Int64(Date().timeIntervalSince1970) + 60
+        depot.lastFetchUnix = own
+        XCTAssertEqual(model.lastFetchText(for: depot, absolute: true)?.text,
+                       Date(timeIntervalSince1970: TimeInterval(own)).formatted(date: .numeric, time: .shortened))
+        depot.connectionId = nil
+        depot.lastFetchUnix = nil
+        XCTAssertNil(model.lastFetchText(for: depot, absolute: true), "entered by hand")
+    }
+
+    func testStatusInTheSidebarCountsASingleFetch() {
+        model.connections = model.connections.map { var c = $0; c.lastSyncUnix = nil; return c }
+        XCTAssertTrue(model.allAccounts.contains { $0.lastFetchUnix != nil })
+        XCTAssertNotEqual(model.lastSyncText, String(localized: "Noch nie aktualisiert"))
+    }
+
     func testOtherAccountsKeepTheLoginsTimeWithoutNote() throws {
         let other = try online { $0.lastFetchUnix == nil }
         let fetch = try XCTUnwrap(model.lastFetchText(for: other))

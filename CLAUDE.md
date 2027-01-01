@@ -15,7 +15,8 @@ Lists only what a file name does not tell: entry points, responsibilities spread
   `trade_republic.rs`, `enable_banking.rs` (`needs_lean_request` 90d cap for Revolut/Spuerkeess/N26), `paypal.rs`
 - `girocrab-core/src/importers/` – one-off file/web-capture importers; `moneymoney_import.rs` also reads CAMT/MT940 exports,
   `portal_import.rs` is Amex/Amazon Visa (web, CSV, PDF)
-- `girocrab-core/src/booking_category.rs` – the only place that writes the category of a stored booking (`write_category` with an `Assignment` and a `Stamp`, `clear_categories`); `scripts/lint-category-writes.sh` (CI)
+- `girocrab-core/src/booking_category.rs` – the only place that writes the category of a stored booking (`write_category` with an `Assignment` and a `Stamp`, `clear_categories`); `scripts/lint-sql-owners.sh` + `scripts/sql-owners.tsv` (CI)
+- `girocrab-core/src/booking_edits.rs` – the only place that writes `note`, `note_ms`, `checked`, and `checked_ms` of a stored booking (`write_note`, `write_checked`, `take_note_if_untouched`, `take_checked_if_untouched`); enforced by `scripts/lint-sql-owners.sh` + `scripts/sql-owners.tsv` (CI)
 - `girocrab-core/src/merchants.rs` – merchant matching (`MerchantRules`: the bundled table with the user's changes, per vault);
   `merchants/custom.rs` – the user's merchant settings (#1373): master switch, switched-off bundled merchants, own merchants, iCloud merge
 - `girocrab-core/src/institutions.rs` – website domain of the institution behind a connection or account (for logos; docs: `docs/LOGOS_UI.md`): connector, BIC code, local Sparkasse/Volksbank → group brand

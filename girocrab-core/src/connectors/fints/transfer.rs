@@ -972,7 +972,7 @@ impl FinTsConnector {
     /// Starts a new order: nothing of the previous one, its name check included, carries over.
     pub(super) fn begin_order(&mut self) {
         self.transferring = true;
-        self.result = TransferResult::default();
+        self.result = TransferResult::unconfirmed();
         self.order_submitted = false;
         self.new_order_id = None;
         self.order = None;
