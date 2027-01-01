@@ -3375,6 +3375,7 @@ QtObject {
         postboxConnectionID = null
         scalableWebSessionJustAppliedID = null
         scalablePostboxAfterSync = null
+        scalableHandoffEpoch++
         syncAccountID = null
         syncGeneration++
         resetSyncBatch()
@@ -4285,13 +4286,19 @@ QtObject {
         requestSyncChecked(c)
     }
     /// AppModel+Documents.swift › applyScalableWebSession: the Postfach fetch after a hand-over,
-    /// after a fresh banking policy in the same vault. A sync that started meanwhile: queued
-    /// behind it (`scalablePostboxAfterSync`). Blocked in „Alle abrufen“: this login is skipped.
-    function runScalablePostbox(id, justApplied) {
+    /// after a fresh banking policy in the same vault. `inBatch`: the window was the waiting
+    /// login of „Alle abrufen“. A sync, batch or prompt that started meanwhile: queued behind it
+    /// (`scalablePostboxAfterSync`). „Alle abbrechen“ or the lock meanwhile: dropped. Blocked in
+    /// its own „Alle abrufen“: this login is skipped.
+    function runScalablePostbox(id, justApplied, inBatch) {
         const generation = vaultGeneration
+        const epoch = scalableHandoffEpoch
         withFreshBankingPolicy(() => {
-            if (generation !== vaultGeneration || !isUnlocked || isDemo) return
-            if (syncingConnectionID !== null) { scalablePostboxAfterSync = { id: id, generation: generation }; return }
+            if (generation !== vaultGeneration || epoch !== scalableHandoffEpoch || !isUnlocked || isDemo) return
+            const busy = syncingConnectionID !== null
+                || (!inBatch && (syncBatchTotal > 0 || webLoginConnection !== null || pendingLogin !== null
+                                 || setupRequest !== null || activeChallenge !== null))
+            if (busy) { scalablePostboxAfterSync = { id: id, generation: generation }; return }
             const current = connections.find(x => x.id === id)
             if (!current || current.connector !== "ScalableCapital" || documentsOffConnectionIDs.indexOf(id) >= 0) {
                 if (syncBatchTotal > 1) skipPrompt(current || null)
@@ -4314,6 +4321,9 @@ QtObject {
     /// A hand-over while a sync or „Alle abrufen“ ran: its Postfach fetch once all is idle
     /// again ({ id, generation }; dropped by „Alle abbrechen“ and the lock).
     property var scalablePostboxAfterSync: null
+    /// Raised by „Alle abbrechen“ and the lock: a hand-over whose policy check was still running
+    /// then does not start its fetch (not `syncGeneration`, which every sync start raises).
+    property int scalableHandoffEpoch: 0
     readonly property bool scalablePostboxCanRun: scalablePostboxAfterSync !== null && syncingConnectionID === null
         && syncBatchTotal === 0 && !bankingPolicyChecking && webLoginConnection === null && pendingLogin === null
         && setupRequest === null && activeChallenge === null
@@ -4322,7 +4332,7 @@ QtObject {
         const p = scalablePostboxAfterSync
         if (!scalablePostboxCanRun) return
         scalablePostboxAfterSync = null
-        if (p.generation === vaultGeneration) runScalablePostbox(p.id, true)
+        if (p.generation === vaultGeneration) runScalablePostbox(p.id, true, false)
     }
     /// After a Postfach sync of a Scalable login: the core dropped the session the server refused
     /// (no documents, no session left), so the browser login opens again – not when the session
@@ -6140,6 +6150,7 @@ QtObject {
         syncingConnectionID = null; statementsAccountID = null; postboxConnectionID = null
         scalableWebSessionJustAppliedID = null
         scalablePostboxAfterSync = null
+        scalableHandoffEpoch++
         syncAccountID = null
         quietSyncConnectionID = null
         failedSyncSecret = ""
@@ -6930,7 +6941,9 @@ QtObject {
         }
         if (!comdirectPostbox(id)) setComdirectPostbox(id, true)
         scalableWebSessionJustAppliedID = null
-        if (syncingConnectionID === null && !bankingPolicyChecking) runScalablePostbox(id, true)
+        // the waiting login of „Alle abrufen“ (not still in its queue): the batch goes on with it
+        const inBatch = syncBatchTotal > 1 && syncingConnectionID === null && !syncQueue.some(c => c.id === id)
+        if (inBatch || (syncingConnectionID === null && !bankingPolicyChecking)) runScalablePostbox(id, true, inBatch)
         else {
             scalablePostboxAfterSync = { id: id, generation: vaultGeneration }
             toast = qsTr("Scalable-Sitzung übernommen")

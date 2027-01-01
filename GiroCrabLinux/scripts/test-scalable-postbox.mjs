@@ -118,7 +118,9 @@ test("the flow never sees a cookie: it only asks whether a session is there", ()
     assert.match(flow, /defaultTitle: qsTr\("Sitzung übernehmen"\)/);
     // the profile is emptied of Scalable cookies before the sign-in loads
     const started = blockAfter(flow, "Component.onCompleted: {");
-    assert.ok(started.indexOf("clearScalableWebData") < started.indexOf("storeCleared.start()"));
+    const cleared = started.indexOf("clearScalableWebData"), loads = started.indexOf("storeCleared.start()");
+    assert.ok(cleared >= 0 && loads >= 0, "both steps are there");
+    assert.ok(cleared < loads);
 });
 
 test("privacy mode covers the page and says why (ScalableWebLoginSheet.hidden)", () => {
@@ -227,6 +229,7 @@ function modelRun(overrides = {}) {
         calls: [], errorTitle: "", errorMessage: "", toast: "", gate: null, postboxOn: false, session: false,
         policyCallbacks: [], bankingPolicyChecking: false, pendingLogin: null, setupRequest: null, activeChallenge: null,
         postboxConnectionID: null, scalableWebSessionJustAppliedID: null, scalablePostboxAfterSync: null, syncBatchSkipped: [],
+        syncQueue: [], scalableHandoffEpoch: 0,
         qsTr: s => s,
         requestSyncChecked(c) { ctx.calls.push(["requestSyncChecked", c.id, ctx.postboxConnectionID, ctx.scalableWebSessionJustAppliedID]) },
         cancelWebLogin() { ctx.calls.push(["cancelWebLogin", ctx.webLoginConnection && ctx.webLoginConnection.id]); ctx.webLoginConnection = null },
@@ -434,6 +437,32 @@ test("a hand-over during a sync is queued behind it (AppModel+Documents.swift �
     assert.match(extract(model, "cancelSync"), /scalablePostboxAfterSync = null/);
     assert.match(extract(model, "endBankDialogsForLock"), /scalablePostboxAfterSync = null/);
     assert.match(model, /onScalablePostboxCanRunChanged: if \(scalablePostboxCanRun\) Qt\.callLater\(runQueuedScalablePostbox\)/);
+});
+
+test("„Alle abbrechen“ or the lock while the hand-over's policy check runs: no Postfach fetch", () => {
+    for (const cancel of ["cancelSync", "endBankDialogsForLock"]) {
+        assert.match(extract(model, cancel), /scalableHandoffEpoch\+\+/, cancel);
+        const m = modelRun();
+        m.connections = [scalable];
+        m.webLoginConnection = scalable;
+        m.applyScalableWebSession(scalable, "token-1");
+        m.scalableHandoffEpoch++;   // what the cancel does
+        m.flushPolicy();
+        assert.equal(m.calls.some(c => c[0] === "requestSyncChecked"), false, cancel);
+        assert.equal(m.scalablePostboxAfterSync, null, cancel);
+    }
+    // a batch (or its prompt) that started meanwhile and still runs: queued behind it, not started inside it
+    for (const meanwhile of [m => { m.syncBatchTotal = 3 }, m => { m.pendingLogin = { id: 8 } },
+                             m => { m.activeChallenge = {} }, m => { m.webLoginConnection = { id: 8 } }]) {
+        const m = modelRun();
+        m.connections = [scalable];
+        m.webLoginConnection = scalable;
+        m.applyScalableWebSession(scalable, "token-1");
+        meanwhile(m);
+        m.flushPolicy();
+        assert.equal(m.calls.some(c => c[0] === "requestSyncChecked"), false);
+        eq(m.scalablePostboxAfterSync, { id: 5, generation: 1 });
+    }
 });
 
 test("as the waiting login of „Alle abrufen“ the hand-over fetches at once, a block or failure skips it", () => {
