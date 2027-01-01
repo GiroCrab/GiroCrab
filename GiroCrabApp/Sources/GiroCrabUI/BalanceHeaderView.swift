@@ -100,7 +100,7 @@ struct CardAvailability: Equatable {
 
 struct StreamHeaderCard: View {
     /// The band, the notes and diagram below it, the filter row and the figures (`BookingBand.swift`).
-    enum Part { case band, diagram, filters, figureRow }
+    enum Part { case band, notes, diagram, filters, figureRow }
     var part: Part
     @Environment(AppModel.self) var model
     @Environment(\.textScale) private var textScale
@@ -263,13 +263,21 @@ struct StreamHeaderCard: View {
     var body: some View {
         switch part {
         case .band: band
+        case .notes:
+            details
+            loanProgress
+            savingsInterest
         case .diagram:
+            #if os(macOS)
+            diagram
+            #else
             VStack(alignment: .leading, spacing: ViewLayout.sectionSpacing) {
                 details
                 diagram
                 loanProgress
                 savingsInterest
             }
+            #endif
         case .filters:
             filterRow.flatSection(vertical: 8)
                 .background(Theme.accent.opacity(0.1))
@@ -812,7 +820,7 @@ struct StreamHeaderCard: View {
         let visible = visibleRows
         let offered: [BookingHeaderLayout.Item] = [
             model.showsTagFilter ? .tags : nil,
-            model.showsAccountFilter && model.accountFilterCandidates.count > 1 ? .accounts : nil,
+            model.offersAccountMenu ? .accounts : nil,
             .amount,
             model.scope == .all ? .uncategorized : nil,
         ].compactMap { $0 }.filter { !visible.contains(.item($0)) && model.offersHeaderItem($0) }
@@ -874,7 +882,7 @@ struct StreamHeaderCard: View {
                     #endif
             }
         case .accounts:
-            if model.showsAccountFilter && model.accountFilterCandidates.count > 1 { categoryAccountMenu }
+            if model.offersAccountMenu { categoryAccountMenu }
         case .amount:
             amountFilterPill
                 #if os(macOS)

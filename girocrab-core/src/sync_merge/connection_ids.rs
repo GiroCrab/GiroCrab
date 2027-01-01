@@ -17,6 +17,7 @@ struct Identity {
     scope: String,
     current: String,
     has_login: bool,
+    label_only: bool,
     login_ms: i64,
     live: bool,
     origins: BTreeSet<String>,
@@ -44,6 +45,7 @@ fn read(conn: &Connection, schema: &str) -> CoreResult<Vec<Identity>> {
             id: row.get(0)?,
             key,
             has_login: current != scope,
+            label_only: connector == "dab",
             current,
             scope,
             login_ms: row.get(5)?,
@@ -89,6 +91,8 @@ pub(super) struct Match {
     pub local_id: Option<i64>,
     pub key: String,
     pub origins: String,
+    /// The peer folded the local row with an access this device does not know.
+    pub folded_elsewhere: bool,
     pub partial_peer_deletion: bool,
     pub partial_local_deletion: bool,
 }
@@ -165,8 +169,19 @@ fn fold_shared_origins(
         matches.dedup_by_key(|r| r.id);
         if matches.len() > 1 {
             let keep = matches[0];
+            // The peer renames the kept row: the secrets of the duplicate that has this login
+            // count. Without one, nothing tells which of several logins it was.
+            let renames = remote.current != keep.current
+                && (remote.login_ms, &remote.current) > (keep.login_ms, &keep.current);
+            let mut others = matches[1..].iter();
+            let owner = others.find(|r| renames && r.live && r.current == remote.current);
+            if renames && matches.iter().any(|r| r.current != keep.current) {
+                let owner = owner.map(|r| r.id);
+                crate::vault::connections::forget_former_login(conn, keep.id, owner)?;
+            }
+            let current = owner.map_or(&keep.current, |r| &r.current);
             for duplicate in &matches[1..] {
-                if !duplicate.live || duplicate.current != keep.current {
+                if !duplicate.live || duplicate.current != *current {
                     crate::vault::Vault::purge_connection_secrets(conn, duplicate.id)?;
                 }
                 crate::vault::connections::fold_duplicate_connection(conn, keep.id, duplicate.id)?;
@@ -179,9 +194,14 @@ fn fold_shared_origins(
 
 /// A remote login edit may only become a duplicate after its timestamp wins.
 /// Translate every incoming account reference to the surviving local connection.
-pub(super) fn fold_merged_logins(conn: &Connection, map: &mut HashMap<i64, i64>) -> CoreResult<()> {
+/// `renamed`: the local rows that got another login in this merge.
+pub(super) fn fold_merged_logins(
+    conn: &Connection,
+    map: &mut HashMap<i64, i64>,
+    renamed: &HashSet<i64>,
+) -> CoreResult<()> {
     let mut rows = read(conn, "main")?;
-    rows.retain(|r| r.live && r.has_login);
+    rows.retain(|r| r.live && r.has_login && !r.label_only);
     rows.sort_by(|a, b| {
         (Reverse(a.login_ms), &a.key, a.id).cmp(&(Reverse(b.login_ms), &b.key, b.id))
     });
@@ -198,6 +218,13 @@ pub(super) fn fold_merged_logins(conn: &Connection, map: &mut HashMap<i64, i64>)
         let keep = group[0];
         if keep.login_ms == 0 || !group.iter().any(|row| touched.contains(&row.id)) {
             continue;
+        }
+        let owner = group.iter().find(|r| !renamed.contains(&r.id));
+        let owner = owner.unwrap_or(&keep).id;
+        for row in group {
+            if row.id != owner && renamed.contains(&row.id) {
+                crate::vault::connections::forget_former_login(conn, row.id, Some(owner))?;
+            }
         }
         for duplicate in &group[1..] {
             crate::vault::connections::fold_duplicate_connection(conn, keep.id, duplicate.id)?;
@@ -252,7 +279,9 @@ pub(super) fn plan(conn: &Connection) -> CoreResult<HashMap<i64, Match>> {
         by_login.entry(&row.current).or_default().push(j);
     }
     for (row, pair) in peer.iter().zip(&mut pairs) {
-        if pair.is_some() {
+        // DAB's display label and legacy label-derived key cannot prove
+        // bank identity. Only the shared creation origins above can match it.
+        if pair.is_some() || row.label_only {
             continue;
         }
         let Some(candidates) = by_login.get(&row.current) else {
@@ -261,6 +290,7 @@ pub(super) fn plan(conn: &Connection) -> CoreResult<HashMap<i64, Match>> {
         if let Some(&j) = candidates.iter().find(|&&j| {
             let other = &local[j];
             !claimed.contains(&j)
+                && !other.label_only
                 && other.scope == row.scope
                 && ((row.has_login && row.live && other.live) || row.key == other.key)
         }) {
@@ -349,6 +379,7 @@ pub(super) fn plan(conn: &Connection) -> CoreResult<HashMap<i64, Match>> {
                     local_id: g.local.map(|l| l.id),
                     key: g.key.clone(),
                     origins: origins.clone(),
+                    folded_elsewhere: g.local.is_some_and(|l| !p.origins.is_subset(&l.origins)),
                     partial_peer_deletion: !p.live
                         && g.local.is_some_and(|l| {
                             l.live
@@ -378,6 +409,7 @@ mod tests {
             scope: "fints:12345678".into(),
             current: current.into(),
             has_login: true,
+            label_only: false,
             login_ms,
             live,
             origins: origins.iter().map(|s| s.to_string()).collect(),

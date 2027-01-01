@@ -202,6 +202,11 @@ fn reset_app() -> R {
             vault.display()
         )))?;
     }
+    // in the vault's folder, whose files could just be deleted; a log that stays behind must
+    // not stop the reset half-way
+    if let Some(e) = crate::app_log::clear() {
+        eprintln!("{e}");
+    }
     remove_settings_file()?;
     crate::vault_key::destroy()?;
     APP_RESET.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -217,8 +222,18 @@ fn unlock_own(a: &Value) -> R {
     let path = vault_path();
     let allow_create: bool =
         arg::<Option<bool>>(a, "allow_create")?.unwrap_or(false) && file_size(&path) <= 0;
-    let u = crate::vault_key::unlock(allow_create)?;
-    let v = Vault::open(path.display().to_string(), u.key.to_vec()).map_err(|e| e.to_string())?;
+    // opened before the vault: from here on the core logs what it notices about it (ADR 0007)
+    crate::app_log::shared();
+    let u = crate::vault_key::unlock_key(allow_create).map_err(|e| {
+        if let Some(cause) = e.cause {
+            crate::app_log::record_unlock_failure(cause);
+        }
+        e.message
+    })?;
+    let v = Vault::open(path.display().to_string(), u.key.to_vec()).map_err(|e| {
+        crate::app_log::record_unlock_failure(crate::app_log::cause_of(&e));
+        e.to_string()
+    })?;
     v.seed_starter_categories().map_err(|e| e.to_string())?;
     let accounts = v.account_count().map_err(|e| e.to_string())?;
     let connections = v.list_bank_connections().map_err(|e| e.to_string())?.len();
@@ -348,6 +363,77 @@ fn reset_trade_republic_history(v: &Vault, a: &Value) -> R {
     }
     v.reset_trade_republic_history(arg(a, "connection_id")?)
         .map_err(|e| e.to_string())?;
+    ok(())
+}
+
+/// The login another one was merged into, by what the merge compares. A key file login (RAH-10) of the
+/// same bank and name looks the same here but never merges with a PIN/TAN one: with several matches
+/// nothing says which one it was, so none is taken.
+fn merged_into<'a>(
+    connections: &'a [girocrab_core::BankConnection],
+    connector: girocrab_core::ConnectorKind,
+    bank_code: &str,
+    login: &str,
+) -> Result<&'a girocrab_core::BankConnection, String> {
+    let login = login.trim().to_lowercase();
+    // an older login can lack the bank code its connector supplies
+    let of_connector = girocrab_core::connectors::descriptor(connector).bank_code;
+    let bank = |code: &str| {
+        if code.is_empty() {
+            of_connector.clone()
+        } else {
+            code.to_string()
+        }
+    };
+    let mut same = connections.iter().filter(|c| {
+        c.connector == connector
+            && bank(&c.bank_code) == bank(bank_code)
+            && c.login_name.to_lowercase() == login
+    });
+    match (same.next(), same.next()) {
+        (Some(c), None) => Ok(c),
+        (None, _) => Err(crate::i18n::tr("Der Bankzugang ist nicht mehr vorhanden.")),
+        _ => Err(crate::i18n::tr(
+            "Die Kunden-ID ließ sich keinem Bankzugang eindeutig zuordnen. Bitte tragen Sie sie im passenden Bankzugang erneut ein.",
+        )),
+    }
+}
+
+/// Before a login is changed or deleted, also with its last account: a customer ID that goes with it must
+/// still be blacked out in log lines from before. A changed login can take another one along (the merge
+/// keeps the older of the two), so all of them are remembered.
+fn remember_customer_ids() {
+    let Ok(v) = vault() else { return };
+    for c in v.list_bank_connections().unwrap_or_default() {
+        if let Ok(Some(customer)) = v.get_setting(crate::bug_report::customer_id_key(c.id)) {
+            crate::bug_report::remember_customer_id(customer);
+        }
+    }
+}
+
+/// Kunden-ID of a FinTS login (#3859), for banks that issue one besides the user ID; empty = the login
+/// name is sent. `login` as just saved: changing it can merge this connection into an older one, which
+/// then gets the ID.
+fn set_fints_customer_id(v: &Vault, a: &Value) -> R {
+    let (id, login): (i64, String) = (arg(a, "connection_id")?, arg(a, "login")?);
+    let (connector, bank_code): (girocrab_core::ConnectorKind, String) =
+        (arg(a, "connector")?, arg(a, "bank_code")?);
+    let customer: String = arg(a, "customer_id")?;
+    let connections = v.list_bank_connections().map_err(|e| e.to_string())?;
+    let target = match connections.iter().find(|c| c.id == id) {
+        Some(c) => c,
+        None => merged_into(&connections, connector, &bank_code, &login)?,
+    };
+    let key = crate::bug_report::customer_id_key(target.id);
+    let former = v
+        .get_setting(key.clone())
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
+    if former != customer.trim() {
+        v.set_setting(key, customer.trim().to_string())
+            .map_err(|e| e.to_string())?;
+        crate::bug_report::remember_customer_id(former);
+    }
     ok(())
 }
 
@@ -710,6 +796,12 @@ fn vault() -> Result<Arc<Vault>, String> {
 }
 
 fn call(method: &str, a: &Value) -> R {
+    if matches!(
+        method,
+        "update_bank_connection" | "delete_bank_connection" | "delete_account"
+    ) {
+        remember_customer_ids();
+    }
     match method {
         "refund_vault_identity" => ok(pin_refund_target(&vault()?)),
         "core_version" => ok(girocrab_core::core_version()),
@@ -835,13 +927,18 @@ fn call(method: &str, a: &Value) -> R {
             let v = VAULT.lock().unwrap().clone();
             ok(crate::bug_report::prepare(
                 v.as_deref(),
-                arg(a, "include_log")?,
+                &crate::bug_report::Logs {
+                    fetches: arg(a, "include_log")?,
+                    app: arg(a, "include_app_log")?,
+                    vault_open: arg(a, "vault_open")?,
+                },
                 arg(a, "demo")?,
             ))
         }
         "bug_report_issue_url" => ok(crate::bug_report::issue_url(
             &arg(a, "info")?,
             &arg::<Vec<String>>(a, "log")?,
+            &arg::<Vec<String>>(a, "app_log")?,
             arg(a, "with_screenshot")?,
         )),
         "bug_report_temp_dir" => ok(crate::bug_report::temp_dir()?.display().to_string()),
@@ -1025,6 +1122,7 @@ fn call(method: &str, a: &Value) -> R {
         "import_postbox_file" => import_postbox_file(a),
         // Trade Republic: the next syncs read the history again
         "reset_trade_republic_history" => reset_trade_republic_history(&*vault()?, a),
+        "set_fints_customer_id" => set_fints_customer_id(&*vault()?, a),
         // Konten › „Mögliche Duplikate …“ (#1497, #2576)
         "merge_possible_duplicate" => merge_possible_duplicate(&*vault()?, a),
         "dismiss_possible_duplicate" => dismiss_possible_duplicate(&*vault()?, a),
@@ -1202,11 +1300,19 @@ fn call(method: &str, a: &Value) -> R {
             {
                 *refund_target = None;
             }
-            let replaced = restored.map_err(|e| e.to_string())?;
-            if replaced {
-                remove_quicklook_files();
+            let replaced = restored.map_err(|e| {
+                crate::app_log::record_restore_failure(&e);
+                e.to_string()
+            })?;
+            if !replaced {
+                return ok(false);
             }
-            ok(replaced)
+            remove_quicklook_files();
+            // the log told about the replaced vault; `true`, or why it is still there
+            match crate::app_log::clear() {
+                None => ok(true),
+                Some(warning) => ok(warning),
+            }
         }
         "suggested_backup_password" => ok(suggested_backup_password()?),
         // --- import / export ---
@@ -3979,6 +4085,78 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// ADR 0007 (#2171): a failed unlock and restore are in the app log, a wrong backup
+    /// password is not; the demo report never reads it; restore and reset delete it.
+    #[test]
+    fn app_log_records_and_is_deleted_with_the_vault() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("girocrab-applog-{}", std::process::id()));
+        let (data, config) = (dir.join("data"), dir.join("config"));
+        std::fs::create_dir_all(config.join("GiroCrab")).unwrap();
+        let saved: Vec<_> = ["XDG_DATA_HOME", "XDG_CONFIG_HOME", "GIROCRAB_NO_KEYCHAIN"]
+            .iter()
+            .map(|k| (*k, std::env::var_os(k)))
+            .collect();
+        set_env("XDG_DATA_HOME", Some(&data));
+        set_env("XDG_CONFIG_HOME", Some(&config));
+        set_env("GIROCRAB_NO_KEYCHAIN", Some("1"));
+        let fails = |method: &str, args: Value| {
+            let r: Value = serde_json::from_str(&call_json(method, &args.to_string())).unwrap();
+            assert!(r.get("err").is_some(), "{method}: {r}");
+        };
+        let logged = || crate::app_log::shared().entries().len();
+
+        // a vault of another key
+        drop(Vault::open(vault_path().display().to_string(), vec![7; 32]).unwrap());
+        fails("unlock_own", json!({ "allow_create": true }));
+        assert_eq!(logged(), 1);
+        fails("unlock_own", json!({ "allow_create": true }));
+        assert_eq!(
+            (logged(), crate::app_log::shared().entries()[0].count),
+            (1, 2)
+        );
+        let real = crate::app_log::shared().entries()[0].message.clone();
+        let report = |demo: bool| {
+            call_ok(
+                "bug_report_prepare",
+                json!({ "include_log": false, "include_app_log": true, "vault_open": false, "demo": demo }),
+            )["text"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        set_active_vault(None);
+        assert!(report(false).contains(&real));
+        assert!(!report(true).contains(&real), "demo report");
+
+        call_ok("reset_app", json!({}));
+        assert_eq!(logged(), 0);
+        call_ok("unlock_own", json!({ "allow_create": true }));
+        let file = dir.join("sicherung.girocrab-backup").display().to_string();
+        call_ok(
+            "write_backup",
+            json!({ "dest_path": file, "password": "geheim123" }),
+        );
+        fails(
+            "restore_confirmed_backup",
+            json!({ "backup_path": file, "password": "falsch123", "expected_state": "" }),
+        );
+        assert_eq!(logged(), 0, "a wrong password is no failure");
+        crate::app_log::record_unlock_failure(girocrab_core::app_log::AppLogCause::Unknown);
+        assert_eq!(logged(), 1);
+        let state = call_ok("restore_preview", json!({}))["state"].clone();
+        let replaced = call_ok(
+            "restore_confirmed_backup",
+            json!({ "backup_path": file, "password": "geheim123", "expected_state": state }),
+        );
+        assert_eq!((replaced, logged()), (json!(true), 0));
+        call_ok("lock", json!({}));
+        let _ = std::fs::remove_dir_all(dir);
+        for (k, v) in saved {
+            set_env(k, v);
+        }
+    }
+
     /// Issue #4371: „App zurücksetzen“ in a demo run – whether started by CLI flag (`--demo-seed`,
     /// `--demo-sync`, `--screenshot`, `--demo-sheet`, `--demo-settings`) or by `GIROCRAB_DEMO_SEED`
     /// – must never touch the user's real vault, keyring entry or `GiroCrab.conf`.
@@ -4027,6 +4205,7 @@ mod tests {
             .collect();
         let conf = settings_file();
         let conf_lock = std::path::PathBuf::from(format!("{}.lock", conf.display()));
+        let app_log = data.join("GiroCrab/app_log.json");
 
         let modes: &[(&[&str], Option<&str>)] = &[
             (&["--demo-seed"], None),
@@ -4047,6 +4226,7 @@ mod tests {
             }
             std::fs::write(&conf, "[General]\nhasRealData=true\n").unwrap();
             std::fs::write(&conf_lock, "lock").unwrap();
+            std::fs::write(&app_log, "real-log").unwrap();
 
             assert!(crate::vault_key::demo_seed_requested(), "{args:?}");
             assert!(crate::vault_key::keychain_bypassed(), "{args:?}");
@@ -4073,6 +4253,25 @@ mod tests {
                 "export_key uses throw-away key for {args:?}"
             );
             crate::vault_key::store(&[0x11; 32]).unwrap();
+
+            // restoring over the throw-away vault keeps the log too
+            let backup = dir.join("demo.girocrab-backup").display().to_string();
+            let _ = std::fs::remove_file(&backup);
+            call_ok(
+                "write_backup",
+                json!({ "dest_path": backup, "password": "geheim123" }),
+            );
+            let state = call_ok("restore_preview", json!({}))["state"].clone();
+            let replaced = call_ok(
+                "restore_confirmed_backup",
+                json!({ "backup_path": backup, "password": "geheim123", "expected_state": state }),
+            );
+            assert_eq!(replaced, json!(true), "{args:?}");
+            assert_eq!(
+                std::fs::read_to_string(&app_log).ok().as_deref(),
+                Some("real-log"),
+                "app log preserved by restore for {args:?}"
+            );
             let dev_journal = std::path::PathBuf::from(format!("{}-journal", dev_vault.display()));
             std::fs::write(&dev_journal, "dev-journal").unwrap();
             assert!(dev_vault.exists());
@@ -4080,6 +4279,12 @@ mod tests {
             call_ok("reset_app", json!({}));
             // Also mirror `main`'s post-engine cleanup after `app_was_reset()`.
             remove_settings_file().unwrap();
+
+            assert_eq!(
+                std::fs::read_to_string(&app_log).ok().as_deref(),
+                Some("real-log"),
+                "app log preserved for {args:?}"
+            );
 
             assert!(
                 !dev_vault.exists() && !dev_journal.exists(),
@@ -6574,12 +6779,18 @@ mod tests {
         )
         .unwrap();
         assert!(!terms.is_empty());
-        let prepared = crate::bug_report::prepare(Some(&v), true, true);
+        let logs = crate::bug_report::Logs {
+            fetches: true,
+            app: true,
+            vault_open: true,
+        };
+        let prepared = crate::bug_report::prepare(Some(&v), &logs, true);
         assert_eq!(prepared["log_unavailable"], json!(false));
         assert!(prepared["text"].as_str().unwrap().starts_with("GiroCrab "));
         let url = call_ok(
             "bug_report_issue_url",
             json!({ "info": prepared["info"], "log": ["2026-11-14 10:00 · FinTS · manual · error · +1"],
+                    "app_log": prepared["app_log"],
                     "with_screenshot": true }),
         );
         let url = url.as_str().unwrap();
@@ -7259,6 +7470,164 @@ mod tests {
         // confirmed before another vault came to the front: refused there
         call_ok("open_demo", json!({}));
         assert!(reset(&tr)["err"].is_string(), "a stale reset is refused");
+    }
+
+    /// Kunden-ID of a FinTS login (#3859): stored per login, blacked out in the bug report also after
+    /// it was replaced; a login merged into an older one gives the ID to that one.
+    #[test]
+    fn fints_customer_id() {
+        let path = std::env::temp_dir().join(format!(
+            "girocrab-customer-id-{}.girocrab",
+            std::process::id()
+        ));
+        let v = Vault::open(path.display().to_string(), vec![9; 32]).unwrap();
+        let add = |login: &str| {
+            v.add_fints_connection(
+                "33020000".into(),
+                "https://fints.example.com/fints".into(),
+                "Testbank".into(),
+                login.into(),
+                String::new(),
+            )
+            .unwrap()
+        };
+        let (older, newer) = (add("teilnehmer1"), add("teilnehmer2"));
+        let set = |id: i64, login: &str, customer: &str| {
+            super::set_fints_customer_id(
+                &v,
+                &json!({ "connection_id": id, "login": login, "connector": "FinTsGeneric",
+                         "bank_code": "33020000", "customer_id": customer }),
+            )
+        };
+        let stored = |id: i64| {
+            v.get_setting(crate::bug_report::customer_id_key(id))
+                .unwrap()
+                .unwrap_or_default()
+        };
+        let terms = || crate::bug_report::known_terms(&v, &[], &[]).unwrap();
+        set(newer, "teilnehmer2", " KUNDE-ALT-1 ").unwrap();
+        assert_eq!(stored(newer), "KUNDE-ALT-1");
+        assert!(terms().contains(&"KUNDE-ALT-1".to_string()));
+        set(newer, "teilnehmer2", "KUNDE-NEU-2").unwrap();
+        for id in ["KUNDE-ALT-1", "KUNDE-NEU-2"] {
+            assert!(terms().contains(&id.to_string()), "{id}");
+        }
+        // the login that is gone after a merge: found by its new name
+        v.delete_bank_connection(newer).unwrap();
+        set(newer, "Teilnehmer1", "KUNDE-3").unwrap();
+        assert_eq!(stored(older), "KUNDE-3");
+        assert_eq!(stored(newer), "");
+        assert!(set(newer, "niemand", "KUNDE-4").is_err());
+        // a key file login of the same bank and name: never guessed which of the two it was
+        let two = v.list_bank_connections().unwrap();
+        let same = |c: &[girocrab_core::BankConnection]| {
+            super::merged_into(c, two[0].connector, "33020000", " Teilnehmer1 ").map(|c| c.id)
+        };
+        assert_eq!(same(&two), Ok(older));
+        let mut key_file = two[0].clone();
+        key_file.id = 0;
+        let both = [vec![key_file], two.clone()].concat();
+        // an older login without the bank code of its connector (vault/connections.rs)
+        let kind = girocrab_core::ConnectorKind::VolksbankKasselGoettingen;
+        let mut old = two[0].clone();
+        (old.connector, old.bank_code) = (kind, String::new());
+        let old = [old];
+        let code = girocrab_core::connectors::descriptor(kind).bank_code;
+        assert!(!code.is_empty());
+        assert!(super::merged_into(&old, kind, &code, "teilnehmer1").is_ok());
+        assert!(super::merged_into(&old, kind, "33020000", "teilnehmer1").is_err());
+        assert!(same(&both).is_err());
+        set(older, "teilnehmer1", "").unwrap();
+        assert_eq!(stored(older), "");
+        drop(v);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// The customer ID of a login that is deleted, alone or with its last account, or renamed is still
+    /// blacked out in the bug report.
+    #[test]
+    fn customer_id_of_a_deleted_login_stays_known() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let accounts = call_ok("list_accounts", json!({}));
+        let accounts = accounts.as_array().unwrap();
+        let of = |c: &Value| {
+            accounts
+                .iter()
+                .filter(|a| a["connection_id"] == *c)
+                .collect::<Vec<_>>()
+        };
+        let connections = call_ok("list_bank_connections", json!({}));
+        let connections = connections.as_array().unwrap();
+        let v = super::vault().unwrap();
+        let known = |id: &str| {
+            crate::bug_report::known_terms(&v, &[], &[])
+                .unwrap()
+                .contains(&id.to_string())
+        };
+        let give = |c: &Value, id: &str| {
+            let key = crate::bug_report::customer_id_key(c["id"].as_i64().unwrap());
+            v.set_setting(key, id.into()).unwrap();
+        };
+        let with_accounts: Vec<&Value> = connections
+            .iter()
+            .filter(|c| !of(&c["id"]).is_empty())
+            .collect();
+        let (gone, emptied) = (with_accounts[0], with_accounts[1]);
+
+        give(gone, "KUNDE-WEG-1");
+        call_ok(
+            "delete_bank_connection",
+            json!({ "connection_id": gone["id"] }),
+        );
+        assert!(known("KUNDE-WEG-1"), "deleted login");
+
+        // the older login takes the name of the newer one: the newer goes, with its customer ID
+        let add = |login: &str| {
+            let id = v
+                .add_fints_connection(
+                    "33020000".into(),
+                    "https://fints.example.com/fints".into(),
+                    "Testbank".into(),
+                    login.into(),
+                    String::new(),
+                )
+                .unwrap();
+            json!({ "id": id })
+        };
+        let (older, newer) = (add("teilnehmer1"), add("teilnehmer2"));
+        give(&older, "KUNDE-BLEIBT");
+        give(&newer, "KUNDE-WEG-2");
+        call_ok(
+            "update_bank_connection",
+            json!({ "connection_id": older["id"], "display_name": "Testbank", "login_name": "teilnehmer2" }),
+        );
+        let left = call_ok("list_bank_connections", json!({}));
+        assert!(
+            left.as_array()
+                .unwrap()
+                .iter()
+                .all(|c| c["id"] != newer["id"])
+        );
+        assert!(known("KUNDE-WEG-2"), "login merged into the edited one");
+
+        give(emptied, "KUNDE-WEG-3");
+        for a in of(&emptied["id"]) {
+            call_ok(
+                "set_account_archived",
+                json!({ "account_id": a["id"], "archived": true }),
+            );
+            call_ok("delete_account", json!({ "account_id": a["id"] }));
+        }
+        let left = call_ok("list_bank_connections", json!({}));
+        assert!(
+            left.as_array()
+                .unwrap()
+                .iter()
+                .all(|c| c["id"] != emptied["id"]),
+            "the last account takes its login along"
+        );
+        assert!(known("KUNDE-WEG-3"), "login gone with its last account");
     }
 
     /// Konten › „Mögliche Duplikate …“ (#1497, #2576): a booking entered twice is offered as a

@@ -244,26 +244,32 @@ final class FinishedSyncWindowTests: XCTestCase {
         model.cancelPendingLogin()
     }
 
-    /// "Jetzt abrufen" of several logins in the settings, without the window: the last one clicked
-    /// follows the scheduled fetch. None is left waiting, which would block all further scheduled fetches.
-    func testOnlyTheLastLoginAskedForOutsideARunFollowsTheScheduledFetch() async throws {
+    /// Several logins asked for without the window: all follow the scheduled fetch, one browser window after the
+    /// other. None is left waiting, which would block all further scheduled fetches.
+    func testLoginsAskedForOutsideARunFollowTheScheduledFetch() async throws {
         let portals = try addPortalLogins()
         _ = startScheduledFetch()
         for portal in portals { model.requestFullSync(portal) }
         XCTAssertNil(model.webLoginConnection)
 
         end(.error)
-        XCTAssertEqual(model.webLoginConnection?.id, portals.last?.id)
-        model.webLoginConnection = nil
+        for portal in portals {
+            XCTAssertEqual(model.webLoginConnection?.id, portal.id)
+            model.loginPromptDismissed()  // the sheet of another prompt: this window is still open
+            XCTAssertEqual(model.webLoginConnection?.id, portal.id)
+            model.webLoginConnection = nil
+            model.loginPromptDismissed()
+        }
+        XCTAssertNil(model.webLoginConnection)
         XCTAssertTrue(model.syncQueue.isEmpty)
         model.autoSyncTick(now: now)
         XCTAssertEqual(model.quietSyncConnectionID, scheduled.id)
         try await waitUntil("scheduled fetch over") { model.syncingConnectionID == nil }
     }
 
-    /// "Jetzt abrufen" in the settings next to the window: a retry there takes its place, and a run
-    /// waiting to go on does not take it in. Its browser window would leave the retry waiting for good.
-    func testARetryDoesNotWaitBehindALoginAskedForOutsideTheRun() async throws {
+    /// A login asked for next to the window waits for the scheduled fetch. A retry takes it into the run, whose window
+    /// shows it: its browser window goes on with the run then.
+    func testARetryTakesALoginAskedForOutsideTheRunAlong() async throws {
         let portal = try addPortalLogins()[0]
         model.syncRun = finishedRun()
         let session = startScheduledFetch()
@@ -272,18 +278,35 @@ final class FinishedSyncWindowTests: XCTestCase {
         model.retryInSyncRun(failed.id)
         model.requestFullSync(portal)
         model.retryInSyncRun(skipped.id)
-        XCTAssertEqual(model.syncQueue.map(\.id), [failed.id, skipped.id])
+        XCTAssertEqual(model.syncRun?.status(of: portal.id), .waiting)
+        XCTAssertEqual(model.syncQueue.map(\.id), [portal.id, failed.id, skipped.id])
         // a login of the run whose turn it was goes back to the front, and only once
         model.requestSync(model.syncQueue.removeFirst())
-        model.requestSync(failed)
+        model.requestSync(portal)
         // one already fetched (its request waited for the policy check since before the retry) stays out
         model.startSync(scheduled, secret: "")
-        XCTAssertEqual(model.syncQueue.map(\.id), [failed.id, skipped.id])
+        XCTAssertEqual(model.syncQueue.map(\.id), [portal.id, failed.id, skipped.id])
 
         end(.error)
+        XCTAssertEqual(model.webLoginConnection?.id, portal.id)
+        model.webLoginConnection = nil  // closed without a fetch
         try await waitUntil("retry") { model.activeSession != nil && model.activeSession !== session }
-        XCTAssertNil(model.webLoginConnection)
+        XCTAssertEqual(model.syncRun?.status(of: portal.id), .skipped(reason: AppModel.browserClosed))
         XCTAssertEqual(model.syncRun?.status(of: failed.id), .running)
+    }
+
+    /// The scheduled fetch gave up because of an approval, and its dialog still closes: a click on the same login is
+    /// not taken for a double click.
+    func testAClickOnTheLoginThatGaveUpFetchesItAfterwards() async throws {
+        let session = startScheduledFetch()
+        session.bankIsSlow = true
+        end(.approvalDemanded)
+        model.requestFullSync(scheduled)
+        XCTAssertEqual(model.syncQueue.map(\.id), [scheduled.id])
+        session.bankIsSlow = false
+        try await waitUntil("the fetch of the click") { model.activeSession != nil && model.activeSession !== session }
+        XCTAssertEqual(model.syncingConnectionID, scheduled.id)
+        XCTAssertNil(model.quietSyncConnectionID)
     }
 
     /// The bank wants an approval, so the scheduled fetch gives up; until its dialog is closed nothing

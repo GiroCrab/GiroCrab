@@ -267,7 +267,7 @@ struct FnzWebSheet: View {
                 let summary = try await pin.run { try $0.importFnzSnapshot(connectionId: connectionId, snapshotJson: snapshot) }
                 // "Alle abrufen": committed now, whatever fails later; the sync window counts
                 // this login as fetched once the browser window closes
-                model.webLoginImportedInSyncRun(connectionId, imported: Int(summary.transactionsImported))
+                model.webLoginImportedInSyncRun(connection, summary)
                 let totalsOnly = snapshot.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["totalsOnly"] as? Int ?? 0
                 var downloaded = 0
                 var failed = 0

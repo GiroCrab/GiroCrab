@@ -15,6 +15,7 @@ Lists only what a file name does not tell: entry points, responsibilities spread
   `trade_republic.rs`, `enable_banking.rs` (`needs_lean_request` 90d cap for Revolut/Spuerkeess/N26), `paypal.rs`
 - `girocrab-core/src/importers/` – one-off file/web-capture importers; `moneymoney_import.rs` also reads CAMT/MT940 exports,
   `portal_import.rs` is Amex/Amazon Visa (web, CSV, PDF)
+- `girocrab-core/src/booking_category.rs` – the only place that writes the category of a stored booking (`write_category` with an `Assignment` and a `Stamp`, `clear_categories`); `scripts/lint-category-writes.sh` (CI)
 - `girocrab-core/src/merchants.rs` – merchant matching (`MerchantRules`: the bundled table with the user's changes, per vault);
   `merchants/custom.rs` – the user's merchant settings (#1373): master switch, switched-off bundled merchants, own merchants, iCloud merge
 - `girocrab-core/src/institutions.rs` – website domain of the institution behind a connection or account (for logos; docs: `docs/LOGOS_UI.md`): connector, BIC code, local Sparkasse/Volksbank → group brand
@@ -92,6 +93,7 @@ Internal code identifiers (module, function, test and file names) are exempt; `s
 ## Tests
 - **Swift and UI tests** (main screens, screenshot inventory, iOS/iPadOS navigation and simulator, `swift test`, demo vault,
   `UserDefaults` tests): [`.claude/rules/swift-ui.md`](.claude/rules/swift-ui.md) › Tests. Read it before changing `GiroCrabApp/`.
+- Swift package tests are also built for iOS (only in the daily iOS check): what GiroCrabUI declares only for the Mac needs `#if os(macOS)` in a test too (`scripts/lint-ios-compat.sh`).
 - **Fix-Proof** (CI job `fix-proof`, `tools/fix_proof.py`, `docs/fix-proof.md`): a `fix:` PR that changes Rust production
   code of the root workspace needs a Rust test that FAILS on the base without the fix and passes with it (Swift and port
   fixes are not checked yet). Before pushing: `python3 -I tools/fix_proof.py check --base upstream/main`.

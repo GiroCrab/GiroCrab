@@ -47,39 +47,36 @@ Wähle die Kategorie und prüfe **Rolle in Auswertungen**.
   Fehlt sie im ganzen Zweig, gilt „Standard (Konsum)“. Verschiebst du etwa
   „Vermietung“ von „Einnahmen“ nach „Wohnen“, kann die geerbte Rolle von
   Einkommen zu Konsum wechseln.
-- **Beim Update eines älteren Tresors.** GiroCrab übernimmt die bisherige
-  Einordnung der eingebauten Kategorien und berücksichtigt dabei frühere
-  Verschiebungen. „Umbuchungen“ erhält auch als Unterkategorie die Rolle Neutral.
-- **Beim Import.** Übernommene Umbuchungskategorien erhalten die Rolle Neutral.
-  Beim Datenbankimport gilt das auch für Kategorien, die in der Quelle von
-  Diagrammen ausgeschlossen waren.
+- **Beim Import vergeben.** Hast du für eine Kategorie nichts gewählt, kann ein
+  Import ihr eine Rolle geben, siehe unten.
 
-Beim Update und bei neu importierten Kategorien prüft GiroCrab außerdem, ob
-eine Kategorie mit dem Standard Konsum bisher mehr eingenommen als ausgegeben
-hat. Dann kann sie automatisch **Einkommen** erhalten. Der Überschuss muss in
-jeder verwendeten Währung vorliegen. Das muss auch für jede Unterkategorie
-gelten, die die Rolle erbt und eigene Buchungen hat. Unterkategorien mit
-eigener Rolle bleiben außen vor.
-Eine selbst gewählte Rolle wird dabei nicht überschrieben.
+| Rolle beim Import | Für welche Kategorien? |
+| --- | --- |
+| Neutral | Umbuchungen. Beim Datenbankimport auch Kategorien, die in der Quelle von Diagrammen ausgeschlossen sind. |
+| Investment | Neue Kategorien, in denen alle Buchungen Geldanlagen sind, etwa „Geldanlage“ mit lauter Sparplänen. Außerdem „Wertpapierverkäufe“ sowie „Wertpapieranlage“ und „ETF-Sparpläne“ unter „Sparen & Anlegen“ oder „Sparen & Investieren“. |
+| Einkommen | Neue Kategorien, in denen mehr Geld ankommt als abgeht, und zwar in jeder Währung und auch in jeder Unterkategorie, die die Rolle erbt und Buchungen hat. |
+
+Erbt eine Kategorie eine Rolle, die du gewählt hast, bekommt sie weder Investment noch
+Einkommen. Alle anderen Kategorien erben ihre Rolle oder zählen als Konsum. Das gilt auch, wenn
+eine Kategorie neben Sparplänen andere Buchungen enthält, zum Beispiel Gebühren.
 
 ## Wie entscheidet GiroCrab?
 
-Prüfe zuerst diese Fälle in der angegebenen Reihenfolge. Der erste Treffer zählt.
+Prüfe diese Fälle in der angegebenen Reihenfolge. Der erste Treffer zählt.
 
 1. **Mit einem Darlehen verknüpft?** Die Buchung zählt zum Darlehen. Ist dieses
    in der Ansicht ausgeblendet, erscheint die Zahlung dort als Umbuchung.
-2. **Rolle Neutral?** Die Buchung zählt als Umbuchung.
-3. **Geldanlage erkannt?** Zum Beispiel können die Rolle Investment, ein
-   erkannter ETF oder „Wertpapierkauf“ im Buchungstext den Ausschlag geben.
-
-Für die übrigen Buchungen gilt dieser Entscheidungsweg.
+2. **Kategorie vergeben?** Ihre Rolle entscheidet, siehe Tabelle oben. Es ist egal, ob
+   du die Kategorie gewählt hast oder ob sie aus einer Regel oder einem Import stammt.
+   Buchungstext, Händler, Kontoart und eigene IBANs ändern daran nichts.
+3. **Keine Kategorie?** Dann sucht GiroCrab nach Hinweisen in der Buchung.
 
 ```mermaid
 flowchart TD
-    A{"Kategorie vergeben?"} -->|Ja| B("Darlehen erkannt?")
-    B -->|Ja| C["Darlehen"]
-    B -->|Nein| D["Rolle der Kategorie<br/>siehe Tabelle"]
-    A -->|Nein| E("Eigene Gegenkonto-IBAN<br/>oder passendes Buchungspaar?")
+    A{"Kategorie vergeben?"} -->|Ja| D["Rolle der Kategorie<br/>siehe Tabelle"]
+    A -->|Nein| L("Geldanlage erkannt?")
+    L -->|Ja| M["Investment"]
+    L -->|Nein| E("Eigene Gegenkonto-IBAN<br/>oder passendes Buchungspaar?")
     E -->|Ja| F["Umbuchung"]
     E -->|Nein| G("Darlehen erkannt?")
     G -->|Ja| J["Darlehen"]
@@ -88,11 +85,12 @@ flowchart TD
     H -->|Nein| I["Eingang = Einnahme<br/>Abgang = Ausgabe"]
 ```
 
-**Mit Kategorie** lösen weder die eigene Gegenkonto-IBAN noch das Wort
-„Umbuchung“ eine automatische Umbuchung aus. GiroCrab erkennt Darlehen an
-der Rolle Darlehen, an einem Darlehenskonto oder an Wörtern wie „Kreditrate“.
-Ohne selbst gewählte Rolle können auch spezielle Kategorien
-wie „Wertpapierverkäufe“ auf eine Geldanlage hinweisen.
+**Ohne Kategorie** erkennt GiroCrab eine Geldanlage zum Beispiel an einem ETF als
+Händler oder an „Sparplan“ und „Wertpapierkauf“ im Text, ein Darlehen an einem
+Darlehenskonto oder an Wörtern wie „Kreditrate“.
+
+**Beispiel.** Im Verwendungszweck deines Einkaufs steht „Sparplan“. Ohne Kategorie zählt
+er als Investment. Ordnest du ihn „Lebensmittel“ mit der Rolle Konsum zu, zählt er als Konsum.
 
 ## Woran erkenne ich eine Umbuchung?
 
@@ -144,6 +142,8 @@ kann als Texthinweis eine Umbuchung auslösen.
 | Beobachtung | Was du prüfen oder ändern kannst |
 | --- | --- |
 | Eine einzelne Buchung zählt falsch. | Prüfe zuerst ihre Kategorie. Eine Änderung der Rolle betrifft auch frühere Buchungen der Kategorie und alle Unterkategorien, die die Rolle erben. |
+| Ein Sparplan zählt als Konsum. | Gib seiner Kategorie die Rolle Investment. |
+| Eine Kreditauszahlung oder der Eingang einer Rate auf dem Darlehenskonto senkt die Ausgaben, ohne mit dem Darlehen verknüpft zu sein. | Ordne den Eingang einer Kategorie mit der Rolle Neutral zu. In einer Konsumkategorie zählt jeder Eingang als Erstattung. |
 | Eine Erstattung erhöht die Einnahmen. | Gib ihr dieselbe Konsumkategorie wie dem Einkauf. |
 | Ein eigener Übertrag zählt als Ausgabe. | Prüfe beide IBANs und entferne eine unpassende Kategorie für die automatische Erkennung. Alternativ wähle für beide Seiten eine Kategorie mit der Rolle Neutral. |
 | Eine echte Zahlung zählt als Umbuchung. | Lies den Grund in den Buchungsdetails. Bei einem irreführenden Text wähle eine passende Kategorie mit der Rolle Konsum oder Einkommen. |

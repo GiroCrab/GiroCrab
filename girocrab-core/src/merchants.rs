@@ -1838,6 +1838,26 @@ pub(crate) fn classify_with_reason(
     )
 }
 
+/// Whether a booking reads as an investment by its text and bundled merchant alone, as one
+/// without a category does.
+pub(crate) fn reads_as_investment(
+    amount_cents: i64,
+    counterparty: &str,
+    purpose: &str,
+    booking_text: &str,
+) -> bool {
+    let merchant = MerchantRules::builtin().bundled(counterparty, purpose);
+    classify_by_kind(
+        amount_cents,
+        counterparty,
+        purpose,
+        booking_text,
+        merchant.kind,
+        None,
+        AccountKind::Checking,
+    ) == FlowKind::Investment
+}
+
 /// Facts shared by all parts of a booking, independent of amounts and categories.
 #[derive(Clone, Copy)]
 pub(crate) struct TextSignals {
@@ -1926,6 +1946,9 @@ pub(crate) fn text_signals(counterparty: &str, purpose: &str, booking_text: &str
 }
 
 impl TextSignals {
+    /// The role of the category decides alone (ADR 0003, #3667): money into a `Consumption`
+    /// category is a refund, money out of an `Income` or `Salary` category lowers the income.
+    /// Merchant, text, account kind and the direction only count without a category.
     pub(crate) fn decide(
         self,
         amount_cents: i64,
@@ -1934,43 +1957,26 @@ impl TextSignals {
         account_kind: AccountKind,
     ) -> (FlowKind, Option<TransferReason>) {
         use crate::models::CategoryRole;
-        if category_role == Some(CategoryRole::Investment)
-            || matches!(merchant_kind, K::Etf | K::Crypto | K::Stock)
-            || self.investment
-            || (self.saveback_roundup_execution && amount_cents < 0)
-        {
-            return (FlowKind::Investment, None);
-        }
-        if category_role == Some(CategoryRole::Loan)
-            || account_kind == AccountKind::Loan
-            || self.loan
-        {
-            return (FlowKind::Loan, None);
-        }
-        if category_role == Some(CategoryRole::Neutral) {
-            return (FlowKind::Transfer, Some(TransferReason::NeutralCategory));
-        }
-        if self.transfer.is_some() {
-            return (FlowKind::Transfer, self.transfer);
-        }
-        (flow_by_role(category_role, amount_cents), None)
-    }
-}
-
-/// Income or consumption for a booking no other signal claimed (ADR 0003, #931): money into
-/// a `Consumption` category is a refund (consumption with a positive amount), money out of an
-/// `Income` or `Salary` category is income with a negative amount. Without a category, or
-/// with any other role, the direction of the money decides.
-pub(crate) fn flow_by_role(
-    category_role: Option<crate::models::CategoryRole>,
-    amount_cents: i64,
-) -> FlowKind {
-    use crate::models::CategoryRole;
-    match category_role {
-        Some(CategoryRole::Income | CategoryRole::Salary) => FlowKind::Income,
-        Some(CategoryRole::Consumption) => FlowKind::Consumption,
-        _ if amount_cents > 0 => FlowKind::Income,
-        _ => FlowKind::Consumption,
+        let flow = match category_role {
+            Some(CategoryRole::Investment) => FlowKind::Investment,
+            Some(CategoryRole::Loan) => FlowKind::Loan,
+            Some(CategoryRole::Neutral) => {
+                return (FlowKind::Transfer, Some(TransferReason::NeutralCategory));
+            }
+            Some(CategoryRole::Income | CategoryRole::Salary) => FlowKind::Income,
+            Some(CategoryRole::Consumption) => FlowKind::Consumption,
+            None if matches!(merchant_kind, K::Etf | K::Crypto | K::Stock)
+                || self.investment
+                || (self.saveback_roundup_execution && amount_cents < 0) =>
+            {
+                FlowKind::Investment
+            }
+            None if account_kind == AccountKind::Loan || self.loan => FlowKind::Loan,
+            None if self.transfer.is_some() => return (FlowKind::Transfer, self.transfer),
+            None if amount_cents > 0 => FlowKind::Income,
+            None => FlowKind::Consumption,
+        };
+        (flow, None)
     }
 }
 

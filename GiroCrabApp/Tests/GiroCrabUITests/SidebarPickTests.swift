@@ -87,7 +87,7 @@ final class SidebarPickTests: XCTestCase {
         XCTAssertEqual(model.page?.netOtherCurrencies.map(\.cents), [-12_00])
         let header = try DrawnContent(StreamHeaderCard(part: .band).environment(model).frame(width: 900))
         XCTAssertTrue(header.contains(Money.format(euros, currency: "EUR")), header.text)
-        let below = try DrawnContent(StreamHeaderCard(part: .diagram).environment(model).frame(width: 900))
+        let below = try DrawnContent(StreamHeaderCard(part: .notes).environment(model).frame(width: 900))
         XCTAssertTrue(below.contains(Money.format(-12_00, currency: "USD")), below.text)
     }
 
@@ -149,7 +149,7 @@ final class SidebarPickTests: XCTestCase {
         model.reloadAll()
         model.sidebarSelection = picked([ids[0], invest])
         let dollars = Money.format(-12_00, currency: "USD")
-        let details = { try DrawnContent(StreamHeaderCard(part: .diagram).environment(model).frame(width: 900)) }
+        let details = { try DrawnContent(StreamHeaderCard(part: .notes).environment(model).frame(width: 900)) }
         XCTAssertTrue(try details().contains(dollars))
         model.scope = .investments
         XCTAssertTrue(model.showsInvestmentDashboard)
@@ -198,7 +198,9 @@ final class SidebarPickTests: XCTestCase {
         model.directionFilter = .expense
         model.sidebarSelection = picked(ids)
         XCTAssertEqual(model.directionFilter, .expense)
+        #if os(macOS)
         XCTAssertFalse(model.offersHeaderItem(.categorySums), "no pin for several")
+        #endif
         let pinned = model.pinnedCategoryKeys
         model.toggleCategoryPin()
         XCTAssertEqual(model.pinnedCategoryKeys, pinned)

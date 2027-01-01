@@ -3,7 +3,7 @@
 //! recipients of the transfer form.
 //!
 //! An entry belongs to one [`DataStamp`]. Every write goes through the vault's one connection
-//! and moves its `total_changes()`. A restore (`restore_backup`) replaces the pages with the
+//! and moves its `total_changes()`. A restore (`restore_confirmed_backup`) replaces the pages with the
 //! SQLite backup API, which moves no count, so it bumps the vault's data generation instead.
 
 use std::sync::atomic::Ordering;
