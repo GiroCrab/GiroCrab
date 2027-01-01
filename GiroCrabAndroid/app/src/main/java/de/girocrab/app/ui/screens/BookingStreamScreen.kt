@@ -115,7 +115,6 @@ import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.util.Locale
 import kotlin.math.abs
-import kotlin.math.roundToLong
 
 enum class TimeRange(val label: String, val days: Long? = null) {
     All("Alle"),
@@ -795,19 +794,13 @@ private fun HeaderPill(label: String, icon: androidx.compose.ui.graphics.vector.
 private fun maskIban(iban: String, masked: Boolean): String =
     if (masked) "•••• •••• ${iban.takeLast(4)}" else iban.chunked(4).joinToString(" ")
 
-private fun parseFilterAmountCents(text: String): Long? {
-    val raw = text.trim()
-    if (raw.isEmpty()) return null
-    val normalized = when {
-        raw.contains(',') -> raw.replace(".", "").replace(',', '.')
-        raw.count { it == '.' } == 1 && raw.substringAfterLast('.').length == 3 &&
-            raw.substringBeforeLast('.').isNotEmpty() -> raw.replace(".", "")
-        else -> raw
-    }
-    val value = normalized.toDoubleOrNull() ?: return null
-    if (!value.isFinite() || value < 0.0) return null
-    return (value * 100.0).roundToLong()
-}
+/**
+ * Filter amount field: same separator rules as the core (`parse_cents`) via [parseBalanceCents],
+ * which reads grouped amounts like "1.234.567,00" and English "1,234.56" correctly. The filter
+ * itself is non-negative, so negative parsed values are rejected here.
+ */
+internal fun parseFilterAmountCents(text: String): Long? =
+    parseBalanceCents(text)?.takeIf { it >= 0 }
 
 private fun parseFilterDate(text: String): LocalDate? =
     runCatching { LocalDate.parse(text.trim()) }.getOrNull()
