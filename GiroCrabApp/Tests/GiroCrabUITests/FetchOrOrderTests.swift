@@ -1770,6 +1770,40 @@ final class FetchOrOrderTests: XCTestCase {
         try await checkFetches(ids + [extra.id], inRun: true, "all, left out")
     }
 
+    /// Statements stand between the login and the run: the run cannot begin, and the first click stays the first.
+    func testALoginBeforeStatementsAndAllAccountsIsFetchedFirst() async throws {
+        let c = model.syncAllConnections()
+        let others = c.map(\.id).filter { $0 != c[1].id }
+        try await whilePolicyIsHeld([click(c[1]), clickStatements(of: c[0]), clickAll])
+        try await checkFetches([c[1].id, nil] + others, inRun: false, "login, statements, all")
+    }
+
+    /// An order form opened during the check refuses the run, not the login clicked before it. Its fetch keeps the order back.
+    func testALoginOutlivesARunRefusedByAnOrderForm() async throws {
+        let c = model.syncAllConnections()
+        try await whilePolicyIsHeld([click(c[1]), clickAll], then: { model.showTransferSheet = true })
+        XCTAssertTrue(model.syncRun == nil && model.toastIsNotice, "the run is refused, and says so")
+        try await waitUntil("the login") { fetches.count == fetchesBefore + 1 }
+        fillTransfer()
+        model.startTransfer()
+        try await settle()
+        XCTAssertTrue(orders.isEmpty && model.orderRefused)
+        try await checkFetches([c[1].id], inRun: false, "login, all, form")
+        XCTAssertTrue(orders.isEmpty, "not sent later")
+    }
+
+    /// Interrupted during the check, a login and the run that brings it come back with each login once.
+    func testALoginAndARunStoppedBeforeTheyBeganFetchEachLoginOnce() async throws {
+        let c = model.syncAllConnections()
+        try holdPolicy()
+        model.requestFullSync(c[1])
+        model.requestSyncAll()
+        try await refuseAndPause()
+        try await releasePolicy()
+        closeForm()
+        try await checkFetches(c.map(\.id), inRun: true, "login, all, interrupted")
+    }
+
     /// "Konten abrufen" of a group and "Alle abrufen": the run that began takes the logins it misses in at its end.
     func testAGroupAndAllAccountsClickedTogetherAreOneRun() async throws {
         let ids = model.syncAllConnections().map(\.id)

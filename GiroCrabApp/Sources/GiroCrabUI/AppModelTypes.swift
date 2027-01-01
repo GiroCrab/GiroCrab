@@ -1452,6 +1452,8 @@ struct RequestedFetch {
     let vaultRevision: Int
     /// Only what does not go through `AppModel.syncQueue`: a run that has not begun, Advanzia's own flow.
     var start: (@MainActor () -> Void)?
+    /// What a run that has not begun fetches, each login whole.
+    var logins: (@MainActor () -> [BankConnection])?
 
     /// Not one of another account of the login.
     func asksForSame(as other: RequestedFetch) -> Bool { login == other.login && targets == other.targets }
@@ -1477,9 +1479,12 @@ struct StoppedFetch {
     }
 
     /// Not one asked for in another vault.
-    mutating func add(_ fetch: RequestedFetch) {
+    @MainActor mutating func add(_ fetch: RequestedFetch) {
         guard fetch.vaultRevision == vaultRevision, !starts.contains(where: fetch.asksForSame) else { return }
         if let login = fetch.login, fetch.targets == SyncTargets(), run?.isOpen(login) == true { return }
+        if let logins = fetch.logins?() {  // each login once: it comes back after all that was asked for before it
+            starts.removeAll { s in s.targets == SyncTargets() && logins.contains { $0.id == s.login } }
+        }
         starts.append(fetch)
     }
 
