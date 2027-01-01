@@ -13,6 +13,7 @@ import java.time.LocalDate
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import org.junit.After
@@ -79,6 +80,126 @@ class DebitApprovalExpiryTest {
             "Status unklar, bitte bei der Bank prüfen (fällig am ${dateFmt.format(due)})",
             lines.single().holdReason,
         )
+    }
+
+    @Test
+    fun refusalWithEarlierUnclearDueDoesNotLockWhenLaterDateIsLatest() {
+        val later = due.plusDays(2)
+        val bankHint = "Die Bank kann den Einzug trotzdem angenommen haben. Bitte dort prüfen, " +
+            "bevor Sie ihn erneut einreichen."
+        lateinit var vault: FakeDebitVault
+        vault = FakeDebitVault(
+            current = snapshot(),
+            buildResult = listOf(file),
+            startStep = {
+                vault.current = snapshot(unclearDue = later, unclearDues = listOf(due, later))
+                throw IllegalStateException(bankHint)
+            },
+        )
+        val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+        vm.adoptOwnVault(snapshot(), vault)
+        submit(vm, vault)
+        vm.lastTransfer?.let { awaitUntil { it.isCompleted } }
+
+        val st = vm.state.value
+        assertFalse(
+            "the saved earlier marker satisfies the check: ${st.collectionError}",
+            "1" in st.collectionUncertainAccountIds,
+        )
+        assertFalse(
+            "no fallback lock warning: ${st.collectionError}",
+            st.collectionError?.contains("Der vorige Einzug ist beim Abgleich mit der Bank noch ungeklärt") == true,
+        )
+    }
+
+    @Test
+    fun refusalWithMissingEarlierUnclearDueLocksAccountEvenWhenLaterDateExists() {
+        val later = due.plusDays(2)
+        val bankHint = "Die Bank kann den Einzug trotzdem angenommen haben. Bitte dort prüfen, " +
+            "bevor Sie ihn erneut einreichen."
+        lateinit var vault: FakeDebitVault
+        vault = FakeDebitVault(
+            current = snapshot(),
+            buildResult = listOf(file),
+            startStep = {
+                vault.current = snapshot(unclearDue = later, unclearDues = listOf(later))
+                throw IllegalStateException(bankHint)
+            },
+        )
+        val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+        vm.adoptOwnVault(snapshot(), vault)
+        submit(vm, vault)
+        awaitUntil { "1" in vm.state.value.collectionUncertainAccountIds }
+
+        val st = vm.state.value
+        assertTrue("account is locked: ${st.collectionError}", "1" in st.collectionUncertainAccountIds)
+        assertTrue(
+            "fallback lock warning is visible: ${st.collectionError}",
+            st.collectionError?.contains("Der vorige Einzug ist beim Abgleich mit der Bank noch ungeklärt") == true,
+        )
+    }
+
+    @Test
+    fun noSecondCollectionStartsWhileTerminalResultIsReconciling() {
+        val accounts = listOf("1", "2")
+        val first = snapshot(
+            accountIds = accounts,
+            mandateIds = listOf("21"),
+            mandateAccountId = "2",
+        )
+        val twoItems = listOf(CollectionItem(21L, 1_250, "Beitrag", false))
+        val twoFile = DebitFile(
+            "pain008-21.xml", MandateScheme.Core, "FRST", 1, 1_250, "<pain/>", listOf(21L),
+        )
+        val vault = FakeDebitVault(
+            current = first,
+            buildResult = listOf(twoFile),
+            startStep = { push(expiresInSeconds = 0) },
+            pollStep = { waiting(expiresInSeconds = 0) },
+            cancelOutcome = TransferCancel.Unknown(unclearReason),
+        )
+        vault.settings[AppViewModel.COLLECTION_UNCERTAIN_KEY] = "1"
+        val vm = AppViewModel(ioDispatcher = Dispatchers.IO)
+        vm.adoptOwnVault(first, vault)
+        awaitUntil { vm.state.value.collectionLocksLoaded }
+        vm.openCollection("1")
+
+        val settingEntered = CountDownLatch(1)
+        val releaseSetting = CountDownLatch(1)
+        vault.onSetSetting = { key, value ->
+            if (key == AppViewModel.COLLECTION_UNCERTAIN_KEY && value.isEmpty()) {
+                settingEntered.countDown()
+                releaseSetting.await(5, TimeUnit.SECONDS)
+            }
+        }
+        vm.acknowledgeCollectionUnknown()
+        assertTrue("acknowledgement holds the write lock", settingEntered.await(2, TimeUnit.SECONDS))
+
+        vault.current = snapshot(
+            accountIds = accounts,
+            unclearDue = due,
+            mandateIds = listOf("21"),
+            mandateAccountId = "2",
+        )
+        submit(vm, vault, items = twoItems, files = listOf(twoFile), accountId = "2")
+        awaitUntil(5_000) { "2" in vm.state.value.collectionReconcilingAccountIds }
+        assertEquals(1, vault.debitBegins.size)
+
+        val buildsBefore = vault.buildCalls.size
+        vm.openCollection("2")
+        vm.buildCollectionFiles(2L, twoItems, due.toString())
+        runBlocking { vm.lastCollectionBuild?.join() }
+        assertEquals("no build while reconciliation is queued", buildsBefore, vault.buildCalls.size)
+        vm.submitCollection(b2bConfirmed = false, pin = "")
+        assertEquals("no second run while reconciliation is queued", 1, vault.debitBegins.size)
+        assertTrue(
+            "reconciling message is visible: ${vm.state.value.collectionError}",
+            vm.state.value.collectionError?.contains("abgeglichen") == true,
+        )
+
+        releaseSetting.countDown()
+        awaitUntil(5_000) { "2" !in vm.state.value.collectionReconcilingAccountIds }
+        assertEquals(1, vault.debitBegins.size)
     }
 
     @Test
@@ -699,10 +820,11 @@ class DebitApprovalExpiryTest {
         vault: FakeDebitVault,
         items: List<CollectionItem> = listOf(item),
         files: List<DebitFile> = listOf(file),
+        accountId: String = "1",
     ) {
         awaitUntil { vm.state.value.collectionLocksLoaded }
-        vm.openCollection("1")
-        vm.buildCollectionFiles(1L, items, due.toString())
+        vm.openCollection(accountId)
+        vm.buildCollectionFiles(accountId.toLong(), items, due.toString())
         vm.lastCollectionBuild?.let { awaitUntil { it.isCompleted } }
         assertEquals(files, vm.state.value.collectionFiles)
         vm.submitCollection(b2bConfirmed = false, pin = "")
@@ -729,25 +851,28 @@ class DebitApprovalExpiryTest {
     private fun snapshot(
         lastCollected: LocalDate? = null,
         unclearDue: LocalDate? = null,
+        unclearDues: List<LocalDate> = if (unclearDue != null) listOf(unclearDue) else emptyList(),
         mandateIds: List<String> = listOf("11"),
         collectedIds: Set<String> = emptySet(),
+        accountIds: List<String> = listOf("1"),
+        mandateAccountId: String = "1",
     ) = VaultSnapshot(
-        accounts = listOf(
+        accounts = accountIds.map { id ->
             Account(
-                id = "1",
+                id = id,
                 groupId = "g",
                 bankName = "Musterbank",
-                name = "Girokonto",
+                name = "Girokonto $id",
                 iban = "DE89370400440532013000",
                 kind = AccountKind.Giro,
                 balanceCents = 0,
                 connector = ConnectorKind.FinTS,
-            ),
-        ),
+            )
+        },
         mandates = mandateIds.map { id ->
             DirectDebitMandate(
                 id = id,
-                accountId = "1",
+                accountId = mandateAccountId,
                 debtorName = "Vattenfall",
                 debtorIban = "DE44500105175407324931",
                 reference = "M-$id",
@@ -761,6 +886,7 @@ class DebitApprovalExpiryTest {
                 lastCollected = if (id in collectedIds) due else lastCollected,
                 nextSequence = "FRST",
                 unclearDue = unclearDue,
+                unclearDues = unclearDues,
             )
         },
     )

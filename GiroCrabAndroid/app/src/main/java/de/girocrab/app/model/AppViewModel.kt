@@ -490,6 +490,8 @@ data class AppUiState(
      * different vault; a temporary demo visit keeps the markers for the retained vault session.
      */
     val collectionUncertainAccountIds: Set<String> = emptySet(),
+    /** Accounts whose terminal debit result is still being reconciled with the vault. */
+    val collectionReconcilingAccountIds: Set<String> = emptySet(),
     /** True only after the persisted uncertain-collection locks loaded for this vault. */
     val collectionLocksLoaded: Boolean = false,
 ) {
@@ -1138,6 +1140,7 @@ class AppViewModel(
                     collectionUncertainAccountIds = if (sameHandle || uncertainMarksAfterLock) {
                         it.collectionUncertainAccountIds
                     } else emptySet(),
+                    collectionReconcilingAccountIds = emptySet(),
                     collectionLocksLoaded = false,
                 )
             }
@@ -6317,6 +6320,29 @@ class AppViewModel(
         "Der vorige Einzug ist beim Abgleich mit der Bank noch ungeklärt. Bitte im Online-Banking " +
             "prüfen und erst danach neu vorbereiten."
 
+    private fun collectionReconcilingMessage(): String =
+        "Der letzte Einzug wird noch mit dem Tresor abgeglichen. Bitte gleich erneut versuchen."
+
+    /** Blocks new builds/submissions until the just-finished run has published its result. */
+    private fun beginCollectionReconciliation(accountId: String?) {
+        if (accountId == null) return
+        synchronized(recipientLock) {
+            _state.update {
+                it.copy(collectionReconcilingAccountIds = it.collectionReconcilingAccountIds + accountId)
+            }
+        }
+    }
+
+    private fun endCollectionReconciliation(vault: OwnVault, accountId: String?) {
+        if (accountId == null) return
+        synchronized(recipientLock) {
+            if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) return
+            _state.update {
+                it.copy(collectionReconcilingAccountIds = it.collectionReconcilingAccountIds - accountId)
+            }
+        }
+    }
+
     /**
      * Keeps the batch sheet's draft in ViewModel memory only. It is deliberately never written to
      * saved state, so payment data cannot outlive the process in the plaintext bundle.
@@ -6479,6 +6505,7 @@ class AppViewModel(
                     collectionDue = null, creditorId = null,
                     collectionError = when {
                         !it.collectionLocksLoaded -> collectionLocksPendingMessage()
+                        chosen.id in it.collectionReconcilingAccountIds -> collectionReconcilingMessage()
                         chosen.id in it.collectionUncertainAccountIds -> collectionUncertainMessage()
                         else -> null
                     },
@@ -6763,6 +6790,12 @@ class AppViewModel(
             _state.update { it.copy(collectionOpen = true, collectionError = collectionLocksPendingMessage()) }
             return
         }
+        if (accountId.toString() in _state.value.collectionReconcilingAccountIds) {
+            _state.update {
+                it.copy(collectionOpen = true, collectionError = collectionReconcilingMessage())
+            }
+            return
+        }
         if (accountId.toString() in _state.value.collectionUncertainAccountIds) {
             _state.update {
                 it.copy(collectionOpen = true, collectionError = collectionUncertainMessage())
@@ -6859,6 +6892,12 @@ class AppViewModel(
         }
         if (!_state.value.collectionLocksLoaded) {
             _state.update { it.copy(collectionOpen = true, collectionError = collectionLocksPendingMessage()) }
+            return
+        }
+        if (accountId.toString() in _state.value.collectionReconcilingAccountIds) {
+            _state.update {
+                it.copy(collectionOpen = true, collectionError = collectionReconcilingMessage())
+            }
             return
         }
         if (accountId.toString() in _state.value.collectionUncertainAccountIds) {
@@ -6971,6 +7010,8 @@ class AppViewModel(
             }
         }
         if (remaining.isEmpty()) {
+            val accountId = run.accountId.toString()
+            if (vault != null) beginCollectionReconciliation(accountId)
             debitRun = null
             activeTransferKind = ActiveTransferKind.Single
             _state.update {
@@ -6989,7 +7030,7 @@ class AppViewModel(
             if (vault != null) {
                 reloadDebitMandates(
                     vault,
-                    run.accountId.toString(),
+                    accountId,
                     saveWarning = run.saveFailed,
                 )
             }
@@ -7095,6 +7136,7 @@ class AppViewModel(
             )
             else -> debitApprovalNotice(expired = true, outcome = cancelOutcome, done = done, total = total)
         }
+        if (vault != null && accountId != null) beginCollectionReconciliation(accountId)
         closeTransfer()
         debitRun = null
         activeTransferKind = ActiveTransferKind.Single
@@ -7168,6 +7210,7 @@ class AppViewModel(
         val accountId = debitRun?.accountId?.toString() ?: _state.value.collectionAccountId
         // Capture before closeTransfer() clears the run (#4098 review).
         val runSaveFailed = debitRun?.saveFailed == true
+        if (accountId != null) beginCollectionReconciliation(accountId)
         ++transferGeneration
         closeTransfer()
         debitRun = null
@@ -7203,6 +7246,19 @@ class AppViewModel(
      * account like [debitOutcomeUnknown] and add its warning until the user confirms checking.
      */
     private suspend fun reloadDebitMandates(
+        vault: OwnVault,
+        accountId: String?,
+        saveWarning: Boolean = false,
+        expectedUnclear: Pair<LocalDate, Set<Long>>? = null,
+    ) {
+        try {
+            reloadDebitMandatesInner(vault, accountId, saveWarning, expectedUnclear)
+        } finally {
+            endCollectionReconciliation(vault, accountId)
+        }
+    }
+
+    private suspend fun reloadDebitMandatesInner(
         vault: OwnVault,
         accountId: String?,
         saveWarning: Boolean = false,
@@ -7251,7 +7307,8 @@ class AppViewModel(
         if (due < LocalDate.now() || mandateIds.isEmpty()) return false
         val affected = snapshot.mandates.filter { it.id.toLongOrNull() in mandateIds }
         return affected.isNotEmpty() && affected.none {
-            it.unclearDue == due || (it.lastCollected != null && it.lastCollected!! >= due)
+            it.unclearDue == due || due in it.unclearDues ||
+                (it.lastCollected != null && it.lastCollected!! >= due)
         }
     }
 
@@ -7282,6 +7339,7 @@ class AppViewModel(
         val accountId = debitRun?.accountId?.toString() ?: _state.value.collectionAccountId
         // Capture before closeTransfer() clears the run (#4098 review).
         val runSaveFailed = debitRun?.saveFailed == true
+        if (done > 0 && accountId != null) beginCollectionReconciliation(accountId)
         closeTransfer()
         debitRun = null
         activeTransferKind = ActiveTransferKind.Single

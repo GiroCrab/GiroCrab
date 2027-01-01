@@ -41,6 +41,7 @@ internal open class FakeDebitVault(
     var cancelError: Exception? = null,
     var awaitsOrderApproval: Boolean = true,
     var snapshotError: Exception? = null,
+    var onSetSetting: ((String, String) -> Unit)? = null
 ) : OwnVault {
 
     val debitBegins = mutableListOf<DirectDebitRequest>()
@@ -145,6 +146,7 @@ internal open class FakeDebitVault(
     override fun getSetting(key: String): String? = settings[key]
 
     override fun setSetting(key: String, value: String) {
+        onSetSetting?.invoke(key, value)
         if (value.isEmpty()) settings.remove(key) else settings[key] = value
     }
     override fun fintsProductIdMode(): String = ""

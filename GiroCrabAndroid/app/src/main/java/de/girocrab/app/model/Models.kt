@@ -796,6 +796,8 @@ data class DirectDebitMandate(
      * settled or past. Maps the core's `Mandate.unclear_due` (#4041 / #4055).
      */
     val unclearDue: LocalDate? = null,
+    /** Every open unclear due date reported by the core, earliest first. */
+    val unclearDues: List<LocalDate> = emptyList(),
 )
 
 /** 4.7: result of refreshing crypto prices (`Vault::refresh_crypto_prices`). */

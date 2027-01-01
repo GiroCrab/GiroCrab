@@ -13,7 +13,7 @@
 //! deletion or removal wins over an edit: a mandate that comes back could be collected again. Unclear collections: see `unclear`.
 
 use rusqlite::{Connection, OptionalExtension, params};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::error::CoreResult;
 use crate::schema::has_table;
@@ -128,6 +128,61 @@ fn later(a: Option<String>, b: Option<String>) -> Option<String> {
         (Some(a), Some(b)) => Some(a.max(b)),
         (a, b) => a.or(b),
     }
+}
+
+/// Vault merge: carries the account-level fallback lock (`collection.uncertain`) written when
+/// the core could not store a mandate's `unclear_due` marker. The app stores local account row
+/// IDs there, so the other side's IDs go through `acc_map`; copying them unchanged could lock
+/// an unrelated account on this device. Locks are unioned, never silently cleared by a merge.
+pub(crate) fn merge_collection_uncertain(
+    conn: &Connection,
+    acc_map: &HashMap<i64, i64>,
+) -> CoreResult<()> {
+    let read = |schema: &str| -> CoreResult<HashSet<i64>> {
+        let value: Option<String> = conn
+            .query_row(
+                &format!("SELECT value FROM {schema}.settings WHERE key = 'collection.uncertain'"),
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(value
+            .unwrap_or_default()
+            .split(',')
+            .filter_map(|id| id.trim().parse::<i64>().ok())
+            .filter(|id| *id > 0)
+            .collect())
+    };
+    let mut ids = read("main")?;
+    let before = ids.len();
+    for theirs in read("other")? {
+        if let Some(&local) = acc_map.get(&theirs) {
+            ids.insert(local);
+        }
+    }
+    if ids.len() == before && before == 0 {
+        return Ok(());
+    }
+    if ids.is_empty() {
+        conn.execute(
+            "DELETE FROM main.settings WHERE key = 'collection.uncertain'",
+            [],
+        )?;
+    } else {
+        let mut ids: Vec<i64> = ids.into_iter().collect();
+        ids.sort_unstable();
+        let value = ids
+            .into_iter()
+            .map(|id| id.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        conn.execute(
+            "INSERT INTO main.settings(key, value) VALUES ('collection.uncertain', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [value],
+        )?;
+    }
+    Ok(())
 }
 
 /// Vault merge: takes over mandates, deletion marks and creditor IDs of the
