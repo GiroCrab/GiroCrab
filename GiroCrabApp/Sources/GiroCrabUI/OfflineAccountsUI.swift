@@ -309,6 +309,9 @@ struct ManualBookingSheet: View {
                     Picker("Konto", selection: $accountId) {
                         ForEach(model.offlineAccounts, id: \.id) { a in Text(a.name).tag(a.id) }
                     }
+                    // At most as wide as the fields: otherwise a menu takes the width of its longest
+                    // entry and pushes the whole form over the edges of the sheet (#4359).
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .sensitive()
                 }
                 DatePicker("Datum", selection: $date, displayedComponents: .date)
@@ -328,6 +331,7 @@ struct ManualBookingSheet: View {
                     Text("Ohne Kategorie").tag(Int64?.none)
                     ForEach(model.categories, id: \.id) { c in Text(c.path).tag(Int64?.some(c.id)) }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading) // as for the account (#4359)
                 .sensitive(.labels)
                 // a split booking's parts carry the categories (#1662)
                 .disabled((request.booking?.splitCount ?? 0) > 0)
