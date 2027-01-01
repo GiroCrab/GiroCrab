@@ -95,8 +95,13 @@ Weg: Einstellungen, „Speichern & abrufen“, Seitenleiste, neuer Bankzugang, �
 - Klicks, während GiroCrab noch die Sicherheitssperre prüft, gelten in ihrer Reihenfolge. „Alle abrufen“ nimmt
   Zugänge mit, die kurz davor oder danach einzeln angeklickt wurden. Kommt etwas davor, das der Lauf nicht
   mitbringt (Kontoauszüge, Postbox, ein einzelnes Konto, ein ausgenommener Zugang), beginnt kein Lauf: Seine Zugänge
-  folgen einzeln, ohne Abruf-Fenster. Kontoauszüge und Postbox, die erst nach „Alle abrufen“ angeklickt wurden,
+  folgen einzeln, ohne Abruf-Fenster und ohne „Alle abbrechen“: „Abbrechen“ beendet nur den Abruf, der gerade läuft,
+  und der nächste folgt. Kontoauszüge und Postbox, die erst nach „Alle abrufen“ angeklickt wurden,
   entfallen, wenn der Lauf ihren Zugang enthält.
+  Advanzia ist davon ausgenommen: Seine Kontoauszüge beginnen neben den anderen Abrufen, auch neben einem Lauf. Ein Klick
+  auf den Advanzia-Zugang beginnt neben dem Lauf, wartet aber auf einen einzelnen Abruf. Er ersetzt den
+  Klick auf die Kontoauszüge dieses Zugangs und bringt sie für die letzten 24 Monate mit. Es gibt nur einen
+  Advanzia-Abruf zugleich: Von Klicks für zwei Advanzia-Zugänge bleibt einer.
 - Außerhalb eines Laufs können mehrere warten. Sie folgen in der Reihenfolge der Klicks, auch
   Umsätze und Kontoauszüge desselben Zugangs. Derselbe Knopf zweimal zählt einmal. Die PIN im
   offenen Fenster gilt nur für den Abruf, der nach ihr gefragt hat.

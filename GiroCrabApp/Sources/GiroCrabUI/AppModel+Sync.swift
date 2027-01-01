@@ -67,6 +67,12 @@ extension AppModel {
                       let status = syncRun?.status(of: connection.id), status == .waiting || status == .running
                 else { return }
             }
+            // A run that began meanwhile would only leave it out: Advanzia has a window and a login of its own.
+            if syncRunActive, !inRun, connection.connector == .advanzia, !isDemo, !Self.isMagicDemoLogin(connection.loginName),
+               bankingGate(for: connection) == nil {
+                startAdvanzia(connection, by: .app, refreshAccountID: targets.advanziaAccountID)
+                return
+            }
             if waitsForBankDialog(connection, targets) { return }
             if let gate = bankingGate(for: connection) {
                 if syncingConnectionID == nil { clearSyncTargets() }  // else those of the running sync

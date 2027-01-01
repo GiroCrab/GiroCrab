@@ -242,7 +242,10 @@ extension AppModel {
             withFreshBankingPolicy { [self] in
                 guard isCurrent(pin) else { return }
                 if let gate = bankingGate(for: connection) { showError(gate.title, gate.detail) }
-                else if advanziaWorkflow == nil && syncingConnectionID == nil {
+                // beside a fetch that began meanwhile: it has a window and a login of its own. A click on the whole login
+                // that still waits brings the statements as well.
+                else if advanziaWorkflow == nil,
+                        !fetchesStarting.contains(where: { $0.fetch.login == connection.id && $0.fetch.targets == SyncTargets() }) {
                     startAdvanzia(connection, by: .user, statementAccount: account.id, months: months)
                 }
             }
