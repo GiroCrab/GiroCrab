@@ -58,6 +58,7 @@ class AppViewModelBatchDebitTest {
             ),
         )
         vm.adoptOwnVault(snapshot(), vault)
+        awaitCondition { vm.state.value.collectionLocksLoaded }
         val draft = BatchTransferDraft(
             accountId = "1",
             rows = listOf(
@@ -104,6 +105,7 @@ class AppViewModelBatchDebitTest {
             batchError = IllegalStateException("Zahlung 2: Die Empfänger-IBAN ist ungültig."),
         )
         vm.adoptOwnVault(snapshot(), vault)
+        awaitCondition { vm.state.value.collectionLocksLoaded }
 
         vm.startBatchTransfer(draft(), "1234")
         await(vm)
@@ -121,6 +123,7 @@ class AppViewModelBatchDebitTest {
         val vm = AppViewModel()
         val vault = PaymentVault(current = snapshot())
         vm.adoptOwnVault(snapshot(), vault)
+        awaitCondition { vm.state.value.collectionLocksLoaded }
 
         vm.startBatchTransfer(
             draft(rows = listOf(BatchRowDraft(name = "Anna", iban = "DE00370400440532013000", amountText = "12,50"))),
@@ -151,6 +154,7 @@ class AppViewModelBatchDebitTest {
         val vm = AppViewModel()
         val vault = PaymentVault(current = snapshot())
         vm.adoptOwnVault(snapshot(), vault)
+        awaitCondition { vm.state.value.collectionLocksLoaded }
         vm.togglePrivacy()
 
         vm.startBatchTransfer(draft(), "1234")
@@ -170,6 +174,7 @@ class AppViewModelBatchDebitTest {
             batchSteps = listOf(TransferStep.Finished(TransferOutcome(false, "GC1", null))),
         )
         vm.adoptOwnVault(snapshot(), vault)
+        awaitCondition { vm.state.value.collectionLocksLoaded }
 
         vm.startBatchTransfer(draft(), "1234")
         awaitCondition { vault.batchBegins.isNotEmpty() }
@@ -200,6 +205,7 @@ class AppViewModelBatchDebitTest {
             batchSteps = listOf(TransferStep.Finished(TransferOutcome(false, "GC1", null))),
         )
         vm.adoptOwnVault(snapshot(), vault)
+        awaitCondition { vm.state.value.collectionLocksLoaded }
 
         vm.startBatchTransfer(draft(), "1234")
         awaitCondition { vault.batchBegins.isNotEmpty() }
@@ -235,6 +241,7 @@ class AppViewModelBatchDebitTest {
             creditorIdValue = "DE98ZZZ09999999999",
         )
         vm.adoptOwnVault(snapshot(), vault)
+        awaitCondition { vm.state.value.collectionLocksLoaded }
 
         vm.openCollection("1")
         awaitCondition { vm.state.value.creditorId != null }
@@ -296,6 +303,7 @@ class AppViewModelBatchDebitTest {
             creditorIdValue = "DE98ZZZ09999999999",
         )
         vm.adoptOwnVault(snapshot(), vault)
+        awaitCondition { vm.state.value.collectionLocksLoaded }
         vm.openCollection("1")
         awaitCondition { vm.state.value.creditorId != null }
 
@@ -346,6 +354,7 @@ class AppViewModelBatchDebitTest {
             creditorIdValue = "DE98ZZZ09999999999",
         )
         vm.adoptOwnVault(snapshot(), vault)
+        awaitCondition { vm.state.value.collectionLocksLoaded }
         vm.openCollection("1")
         awaitCondition { vm.state.value.creditorId != null }
         vm.buildCollectionFiles(1L, listOf(CollectionItem(11L, 1250L, "Beitrag", false)), "2026-12-28")
@@ -374,6 +383,7 @@ class AppViewModelBatchDebitTest {
             creditorIdValue = "DE98ZZZ09999999999",
         )
         vm.adoptOwnVault(snapshot(), vault)
+        awaitCondition { vm.state.value.collectionLocksLoaded }
         vm.openCollection("1")
         awaitCondition { vm.state.value.creditorId != null }
         vm.buildCollectionFiles(1L, listOf(CollectionItem(11L, 1250L, "Beitrag", false)), "2026-12-28")
@@ -412,6 +422,7 @@ class AppViewModelBatchDebitTest {
             batchSteps = listOf(TransferStep.OutcomeUnknown("keine Antwort nach der Freigabe", "GC8")),
         )
         vm.adoptOwnVault(snapshot(), vault)
+        awaitCondition { vm.state.value.collectionLocksLoaded }
 
         vm.startBatchTransfer(draft(), "1234")
         await(vm)
@@ -432,6 +443,7 @@ class AppViewModelBatchDebitTest {
             ),
         )
         vm.adoptOwnVault(snapshot(), vault)
+        awaitCondition { vm.state.value.collectionLocksLoaded }
         vm.startBatchTransfer(draft(), "1234")
         await(vm)
 
@@ -451,6 +463,7 @@ class AppViewModelBatchDebitTest {
             creditorIdValue = "DE98ZZZ09999999999",
         )
         vm.adoptOwnVault(snapshot(), vault)
+        awaitCondition { vm.state.value.collectionLocksLoaded }
         vm.openCollection("1")
         awaitCondition { vm.state.value.creditorId != null }
         vm.buildCollectionFiles(1L, listOf(CollectionItem(11L, 1250L, "Beitrag", false)), "2026-12-28")
@@ -477,6 +490,7 @@ class AppViewModelBatchDebitTest {
             creditorIdValue = "DE98ZZZ09999999999",
         )
         vm.adoptOwnVault(snapshot(), vault)
+        awaitCondition { vm.state.value.collectionLocksLoaded }
         vm.openCollection("1")
         awaitCondition { vm.state.value.creditorId != null }
         vm.buildCollectionFiles(1L, listOf(CollectionItem(11L, 1250L, "Beitrag", true)), "2026-12-28")
@@ -501,6 +515,7 @@ class AppViewModelBatchDebitTest {
             creditorIdValue = "DE98ZZZ09999999999",
         )
         vm.adoptOwnVault(snapshot(), vault)
+        awaitCondition { vm.state.value.collectionLocksLoaded }
         vm.openCollection("1")
         awaitCondition { vm.state.value.creditorId != null }
         vm.buildCollectionFiles(1L, listOf(CollectionItem(11L, 1250L, "Beitrag", false)), "2026-12-28")
@@ -532,6 +547,7 @@ class AppViewModelBatchDebitTest {
             creditorIdValue = "DE98ZZZ09999999999",
         )
         vm.adoptOwnVault(snapshot(), vault)
+        awaitCondition { vm.state.value.collectionLocksLoaded }
         vm.openCollection("1")
         awaitCondition { vm.state.value.creditorId != null }
 
@@ -562,6 +578,7 @@ class AppViewModelBatchDebitTest {
             creditorIdValue = "DE98ZZZ09999999999",
         )
         vm.adoptOwnVault(snapshot(), vault)
+        awaitCondition { vm.state.value.collectionLocksLoaded }
         vm.openCollection("1")
         awaitCondition { vm.state.value.creditorId != null }
         vm.buildCollectionFiles(1L, listOf(CollectionItem(11L, 1250L, "Beitrag", false)), "2026-12-28")

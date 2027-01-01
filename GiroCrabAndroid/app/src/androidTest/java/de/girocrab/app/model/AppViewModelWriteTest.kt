@@ -3286,6 +3286,9 @@ class AppViewModelWriteTest {
             Account(id = "2", groupId = "g", bankName = "Bank", name = "Spar", iban = null, kind = AccountKind.Giro, balanceCents = 0),
         )
         vm.adoptOwnVault(VaultSnapshot(accounts = accounts), vault)
+        // Der Einstellungs-Ladevorgang hält den Schreib-Halter und wartet auf den manuellen
+        // Dispatcher; erst dieser Auftrag gibt den Halter für die Bankabfrage frei.
+        dispatcher.runUntilIdle()
         // Das Lesen der Bankzugänge läuft auf Dispatchers.IO und hält den Schreib-Halter; erst
         // danach stellt der Ladevorgang, der darauf wartet, seinen Auftrag ein.
         runBlocking { vm.banksLoad?.join() }
