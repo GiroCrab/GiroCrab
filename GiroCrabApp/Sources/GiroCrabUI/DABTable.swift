@@ -35,7 +35,8 @@ enum DABTable {
           if (tables.length !== 1) return {error:"D02"};
           // A hidden row left by an AJAX update is not part of the visible depot.
           const rows = Array.from(tables[0].rows).filter(r => visible(r) && r.cells?.length !== 0);
-          const text = node => (node?.textContent || "").replace(/[\u200B-\u200D\uFEFF]/g,"").replace(/−/g,"-").replace(/\s+/g," ").trim();
+          const clean = value => (value || "").replace(/[\u200B-\u200D\uFEFF]/g,"").replace(/−/g,"-").replace(/\s+/g," ").trim();
+          const text = node => clean(node?.textContent);
           // Values are told apart by their position. A complete list keeps hidden places empty;
           // otherwise hidden leftovers are dropped only if exactly the expected values remain.
           const values = (node, selector, count) => {
@@ -68,9 +69,12 @@ enum DABTable {
             const [stock,buy,quote,value] = row.cells;
             const titles = values(stock,".bestand_cols .link_pfeil",1), links = values(stock,".bestand_cols a",1);
             const ids = values(stock,".bestand_cols .bez",2), dates = values(buy,".inakt",3), buys = values(buy,".betrag",2);
-            const currencies = values(quote,".inakt",1), strong = values(quote,".betrag strong",1);
-            const prices = strong?.[0] ? strong : values(quote,".betrag",1), sums = values(value,".betrag",3);
-            if ([ids,dates,buys,currencies,prices,sums].includes(null)) return {error:"D06",line};
+            const currencies = values(quote,".inakt",1), sums = values(value,".betrag",3);
+            // The rendered text of a visible parent excludes hidden quote descendants.
+            const quoteValues = selector => Array.from(quote.querySelectorAll(selector)).filter(visible)
+              .map(el => clean(el.innerText)).filter(Boolean);
+            const strong = quoteValues(".betrag strong"), prices = strong.length ? strong : quoteValues(".betrag");
+            if ([ids,dates,buys,currencies,sums].includes(null) || prices.length > 1) return {error:"D06",line};
             const name = titles?.[0] || links?.[0];
             const [wkn,units] = ids;
             const holding = (units || "").match(/^(.+?) (Stück|EUR)$/);

@@ -178,7 +178,7 @@ final class DABTableTests: XCTestCase {
         let depot = JSContext()!
         depot.evaluateScript("""
         const location = {origin:"https://b2b.dab-bank.de", pathname:"/Tradingcenter/Depot/Depotuebersicht/index.xhtml"};
-        const node = textContent => ({textContent,getClientRects:()=>[1],hidden:false});
+        const node = textContent => ({textContent,innerText:textContent,getClientRects:()=>[1],hidden:false});
         const make = v => typeof v === "object" ? v : node(v);
         const ghost = t => ({...node(t),hidden:true});
         const cell = map => ({querySelectorAll:s=>(map[s]||[]).map(make),querySelector:s=>make((map[s]||[])[0])});
@@ -307,6 +307,30 @@ final class DABTableTests: XCTestCase {
         rows[1].cells[2]=cell({".inakt":["EUR"],".betrag strong":[ghost("99,00")],".betrag":[ghost("14,00")]});
         """)
         XCTAssertEqual(error(), "D09")
+
+        // A visible wrapper may contain hidden text that is absent from innerText.
+        depot.evaluateScript("""
+        const hiddenWrapper = {...node("99,00"),innerText:""};
+        rows[1].cells[2]=cell({".inakt":["EUR"],".betrag strong":[ghost("99,00")],".betrag":[hiddenWrapper,"14,00"]});
+        """)
+        XCTAssertEqual(snapshot(), nominalPositions)
+        depot.evaluateScript("""
+        rows[1].cells[2]=cell({".inakt":["EUR"],".betrag strong":[ghost("99,00")],".betrag":[hiddenWrapper]});
+        """)
+        XCTAssertEqual(error(), "D09")
+        depot.evaluateScript("""
+        rows[1].cells[2]=cell({".inakt":["EUR"],".betrag strong":[ghost("99,00")],
+          ".betrag":[{...node("99,0014,00"),innerText:"14,00"}]});
+        """)
+        XCTAssertEqual(snapshot(), nominalPositions)
+        depot.evaluateScript("""
+        rows[1].cells[2]=cell({".inakt":["EUR"],".betrag":["99,00","14,00"]});
+        """)
+        XCTAssertEqual(error(), "D06")
+        depot.evaluateScript("""
+        rows[1].cells[2]=cell({".inakt":["EUR"],".betrag strong":["99,00","14,00"]});
+        """)
+        XCTAssertEqual(error(), "D06")
         depot.evaluateScript("nominalTest('1.000 EUR','Anleihe')")
         for change in ["nominalTest('10 EUR','Aktie')","nominalTest('10 USD','Anleihe')","nominalTest('10.00 EUR','Anleihe')"] {
             depot.evaluateScript(change)
