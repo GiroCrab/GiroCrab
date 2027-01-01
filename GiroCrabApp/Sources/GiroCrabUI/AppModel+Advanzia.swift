@@ -15,7 +15,7 @@ extension AppModel {
             return
         }
         if refusesFetch(connection) { return }
-        if origin == .user { stoppedFetch = nil }
+        if origin == .user { dropStoppedFetch() }
         if let running = advanziaWorkflow {
             if running.connection.id == connection.id && password == nil {
                 running.showPrompt = true

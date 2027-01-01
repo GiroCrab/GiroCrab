@@ -1293,7 +1293,7 @@ public final class AppModel {
     var waitingOrderStart: (id: UUID, action: @MainActor () -> Void)?
     /// Fetches waiting for the banking policy (`startFetch`).
     var fetchesStarting: [(id: UUID, fetch: RequestedFetch)] = []
-    /// Dropped by a fetch the user asks for or cancels, and with the vault.
+    /// Dropped by a fetch the user asks for or cancels (`dropStoppedFetch`), and with the vault.
     var stoppedFetch: StoppedFetch?
     /// The click in the form on screen was refused because of a fetch (`orderRefusal`).
     var orderRefused = false
@@ -1301,9 +1301,11 @@ public final class AppModel {
     var fetchesEnding = 0
     /// A fetch and an order share one bank dialog (`activeChallenge`, `pollTask`), so only one of them runs.
     /// `startOrder` asks the first, `refusesFetch` the second: every start goes through one of the two.
-    /// Advanzia has a dialog of its own; it counts all the same.
+    /// Advanzia has a dialog of its own; it counts all the same. After „Abruf unterbrechen“ so does one cancelled
+    /// before that still closes.
     var fetchUsesBankDialog: Bool {
         syncingConnectionID != nil || !fetchesStarting.isEmpty || syncRunActive || advanziaWorkflow?.usesBank == true
+            || (stoppedFetch != nil && fetchesEnding > 0)
     }
     var orderUsesBankDialog: Bool { activeTransfer != nil || waitingOrderStart != nil || orderEnding }
     var syncQueue: [BankConnection] = []

@@ -100,7 +100,7 @@ extension AppModel {
                             _ action: @escaping @MainActor () -> Void) {
         let refused = { [self] in refusesFetch(connection) || (connection == nil && refusesRunBehindOrderForm()) }
         if refused() { return }
-        if origin == .user { stoppedFetch = nil }
+        if origin == .user { dropStoppedFetch() }
         let id = UUID()
         var fetch = RequestedFetch(login: connection?.id, targets: targets, vaultRevision: vaultRevision)
         if connection == nil { fetch.start = { [weak self] in self?.startFetch(nil, by: .app, if: stillWanted, action) } }
@@ -1344,7 +1344,7 @@ extension AppModel {
                 : String(localized: "Überweisung abgebrochen – es wurde nichts gesendet, solange die TAN nicht bestätigt wurde."))
             return
         }
-        stoppedFetch = nil
+        dropStoppedFetch()
         let s = promptedFetch
         let givenUp = syncToGiveUp
         let message = String(localized: "Vom Benutzer abgebrochen")
@@ -1389,7 +1389,14 @@ extension AppModel {
 
     /// Not while a session is only being built, or still closes after the first press.
     var canPauseFetch: Bool {
-        fetchUsesBankDialog && !orderUsesBankDialog && (syncingConnectionID == nil || activeSession != nil)
+        guard !orderUsesBankDialog else { return false }
+        return syncingConnectionID != nil ? activeSession != nil
+            : !fetchesStarting.isEmpty || syncRunActive || advanziaWorkflow?.usesBank == true
+    }
+
+    /// Nothing is repeated any more. While one cancelled before still closes, an empty one stays to keep the order back.
+    func dropStoppedFetch() {
+        if let stopped = stoppedFetch { stoppedFetch = fetchesEnding > 0 ? StoppedFetch(vaultRevision: stopped.vaultRevision) : nil }
     }
 
     /// „Abruf unterbrechen“ in an order's form: ends what keeps the order from being approved and asks for it again
@@ -1441,7 +1448,7 @@ extension AppModel {
     private func fetchPaused() {
         guard let stopped = stoppedFetch else { return }  // dropped meanwhile
         if let id = stopped.quiet { AppDefaults.store.removeObject(forKey: AutoSync.attemptKey(id)) }  // due again
-        if stopped.isEmpty { stoppedFetch = nil }
+        if stopped.isEmpty { dropStoppedFetch() }
     }
 
     /// No order is on screen, on its way or has an outcome nobody has read: a prompt of the fetch would cover it.
