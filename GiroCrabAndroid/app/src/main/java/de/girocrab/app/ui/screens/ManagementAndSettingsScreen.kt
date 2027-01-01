@@ -570,7 +570,7 @@ fun RuleEditorDialog(
                 HorizontalDivider()
                 when {
                     !hasCore -> Text(
-                        "Vorschau und Anwenden brauchen den eigenen Tresor — der Demo-Tresor hat keinen Kern.",
+                        "Vorschau und Anwenden sind nur mit dem eigenen Tresor möglich, nicht im Demo-Modus.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1541,7 +1541,7 @@ fun SettingsScreen(
             2 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             SettingsSection("Bankzugänge") {
                 Text(
-                    "Zugänge und Konten führt der Kern; GiroCrab speichert keine Bank-PIN. Konten und Buchungen kommen mit dem Abruf.",
+                    "GiroCrab verwaltet Zugänge und Konten. Eine Bank-PIN wird nur auf deinen Wunsch verschlüsselt im Tresor gespeichert. Konten und Buchungen erscheinen nach dem Abruf.",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 if (state.bankConnections.isEmpty()) {
@@ -1837,13 +1837,13 @@ fun SettingsScreen(
                     }
                 }
                 if (backupBusy) Text("Sicherung läuft …", style = MaterialTheme.typography.bodySmall)
-                Text("Hinweis: Beim Wiederherstellen auf einem neuen Gerät werden Geräteeinstellungen (Privatsphäre, FinTS-ID, Sync-Ordner) nicht übernommen und müssen neu gesetzt werden.", style = MaterialTheme.typography.bodySmall)
+                Text("Hinweis: Beim Wiederherstellen auf einem neuen Gerät werden Geräteeinstellungen (Privatsphäre, FinTS-ID, Ordner für den Geräteabgleich) nicht übernommen und müssen neu gesetzt werden.", style = MaterialTheme.typography.bodySmall)
                 if (state.demoActive) Text("Im Demo-Modus nicht verfügbar.", style = MaterialTheme.typography.bodySmall)
             }
             SettingsSection("Tresor zusammenführen") {
                 Text(
                     "Fehlende Konten, Buchungen, Regeln und Kategorien aus einer anderen Tresordatei " +
-                        "übernehmen (z. B. dem Sync-Ordner eines zweiten Geräts). Löschungen aus der " +
+                        "übernehmen (z. B. dem Ordner für den Geräteabgleich eines zweiten Geräts). Löschungen aus der " +
                         "anderen Datei werden ebenfalls übernommen und können auch hier vorhandene " +
                         "Einträge entfernen; vorhandene Buchungen behalten den neueren Stand.",
                     style = MaterialTheme.typography.bodySmall,
@@ -1875,7 +1875,7 @@ fun SettingsScreen(
             5 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 SettingsSection("Tresore") {
                     Text(
-                        "Benannte Tresore liegen im App-Ordner und werden über den Kern verwaltet. Der geöffnete Tresor bleibt unverändert; „Exportieren“ kopiert eine .girocrab-Datei an einen selbst gewählten Ort.",
+                        "Benannte Tresore werden von GiroCrab im App-Ordner verwaltet. Der geöffnete Tresor bleibt unverändert; „Exportieren“ kopiert eine .girocrab-Datei an einen selbst gewählten Ort.",
                         style = MaterialTheme.typography.bodySmall,
                     )
                     Button(
@@ -1945,7 +1945,7 @@ fun SettingsScreen(
                             singleLine = true,
                             enabled = !vaultActionLocked,
                             supportingText = {
-                                Text("Der Kern prüft den Namen und lehnt leere, zu lange oder doppelte Namen ab.")
+                                Text("GiroCrab prüft den Namen und lehnt leere, zu lange oder doppelte Namen ab.")
                             },
                         )
                         vaultManagement.createError?.let { message ->
@@ -2111,7 +2111,7 @@ fun SettingsScreen(
                             Text("Gespeicherte PIN entfernen")
                         }
                         Text(
-                            "Ändert sich der Anmeldename, verwirft der Kern die gespeicherte Sitzung. " +
+                            "Ändert sich der Anmeldename, verwirft GiroCrab die gespeicherte Anmeldung. " +
                                 "Die PIN liegt nur verschlüsselt im Tresor und wird nie angezeigt.",
                             style = MaterialTheme.typography.bodySmall,
                         )
@@ -2195,7 +2195,7 @@ private fun SettingEditDialog(
                                 setting.isSecret && setting.hasValue ->
                                     "Ein Wert ist hinterlegt, angezeigt wird er nicht — zum Ändern neu eingeben."
                                 setting.isSecret -> "Noch kein Wert hinterlegt."
-                                else -> "Gespeicherter Wert oder Standard des Kerns."
+                                else -> "Gespeicherter Wert oder Standardwert."
                             },
                         )
                     },

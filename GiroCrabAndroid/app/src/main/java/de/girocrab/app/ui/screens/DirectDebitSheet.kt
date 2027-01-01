@@ -547,7 +547,7 @@ fun CollectionSheet(
                                 ) { Text("Speichern") }
                             }
                             Text(
-                                "${file.scheme.label} · ${file.sequence} · ${file.count} Lastschriften · " +
+                                "${file.scheme.uiLabel} · ${file.sequence} · ${file.count} Lastschriften · " +
                                     formatMoney(file.totalCents, masked = masked),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -571,7 +571,7 @@ fun CollectionSheet(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Text(
-                                    "Die B2B-Mandate sind bei den Banken der Zahlungspflichtigen hinterlegt",
+                                    "Die Firmenlastschrift-Mandate sind bei den Banken der Zahlungspflichtigen hinterlegt",
                                     style = MaterialTheme.typography.bodySmall,
                                     modifier = Modifier.weight(1f),
                                 )

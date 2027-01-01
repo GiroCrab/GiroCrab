@@ -111,7 +111,7 @@ fun SyncLogSheet(state: AppUiState, vm: AppViewModel, onDismiss: () -> Unit) {
         ) {
             Text("Abrufprotokoll", style = MaterialTheme.typography.titleLarge)
             Text(
-                "Meldungen sind beim Speichern vom Kern bereinigt — genau wie im Desktop-Protokoll.",
+                "Meldungen werden beim Speichern bereinigt — wie im Protokoll der Desktop-App.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
