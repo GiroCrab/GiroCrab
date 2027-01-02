@@ -1191,6 +1191,139 @@ fn merge_reconciles_unknown_balance_on_matched_accounts() {
     }
 }
 
+/// One card of both devices; each booking is one fetch without a balance from the bank, so the
+/// amount is the open sum of the bookings.
+fn unread_card_fetch(v: &Vault, external_id: &str, cents: i64) {
+    let mut account = remote_account("card");
+    account.kind = crate::models::AccountKind::CreditCard;
+    let today = crate::dates::today_iso();
+    let transactions = (cents != 0)
+        .then(|| crate::connectors::RemoteTransaction {
+            booking_date: today.clone(),
+            amount_cents: cents,
+            ..remote_tx("card", external_id)
+        })
+        .into_iter()
+        .collect();
+    let c = n(v, "SELECT id FROM bank_connections");
+    crate::connectors::store_fetch(
+        v,
+        ConnectorKind::Comdirect,
+        c,
+        crate::connectors::FetchResult {
+            accounts: vec![account],
+            balances_unknown: vec!["card".into()],
+            transactions,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+}
+
+const CARD_STATE: &str = "SELECT balance_cents || '|' || currency || '|' || card_balance_derived
+        || '|' || balance_unknown FROM accounts WHERE external_ref = 'card'";
+
+#[test]
+fn a_merged_open_card_amount_keeps_following_its_bookings() {
+    // `known`: the card is on both devices before the merge, else the merge brings it
+    for known in [true, false] {
+        for derived_first in [true, false] {
+            let dir = temp_dir(&format!("derived-card-{known}-{derived_first}"));
+            let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+            for v in [&a, &b] {
+                v.add_bank_connection(ConnectorKind::Comdirect, String::new(), "login".into())
+                    .unwrap();
+            }
+            unread_card_fetch(&a, "t1", -2_015);
+            if known {
+                unread_card_fetch(&b, "", 0);
+                assert_eq!(text(&b, CARD_STATE), "0|EUR|0|1");
+            }
+            if derived_first {
+                merge(&a, &b);
+            }
+            merge(&b, &a);
+            merge(&a, &b);
+            for v in [&a, &b] {
+                assert_eq!(text(v, CARD_STATE), "-2015|EUR|1|0");
+            }
+            // the next purchase without a balance moves the amount on the other device too
+            unread_card_fetch(&b, "t2", -500);
+            assert_eq!(text(&b, CARD_STATE), "-2515|EUR|1|0");
+        }
+    }
+}
+
+#[test]
+fn a_card_zero_derived_from_its_bookings_replaces_the_unknown_state() {
+    for derived_first in [true, false] {
+        let dir = temp_dir(&format!("derived-card-zero-{derived_first}"));
+        let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+        for v in [&a, &b] {
+            v.add_bank_connection(ConnectorKind::Comdirect, String::new(), "login".into())
+                .unwrap();
+            unread_card_fetch(v, "", 0);
+        }
+        // as the fetch leaves it once every open booking is gone (#2155)
+        a.db()
+            .unwrap()
+            .execute(
+                "UPDATE accounts SET balance_date = '2026-11-10', card_balance_derived = 1,
+                        balance_unknown = 0",
+                [],
+            )
+            .unwrap();
+        if derived_first {
+            merge(&a, &b);
+        }
+        merge(&b, &a);
+        merge(&a, &b);
+        for v in [&a, &b] {
+            assert_eq!(text(v, CARD_STATE), "0|EUR|1|0");
+        }
+    }
+}
+
+#[test]
+fn a_merged_balance_brings_its_currency() {
+    for cents in [4_200, 0] {
+        let dir = temp_dir(&format!("unknown-merge-currency-{cents}"));
+        let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+        for (v, currency, known) in [(&a, "USD", true), (&b, "EUR", false)] {
+            v.add_bank_connection(ConnectorKind::Comdirect, String::new(), "login".into())
+                .unwrap();
+            let mut account = remote_account("shared");
+            account.currency = currency.into();
+            account.balance_cents = if known { cents } else { 0 };
+            let refs = vec!["shared".to_string()];
+            let c = n(v, "SELECT id FROM bank_connections");
+            crate::connectors::store_fetch(
+                v,
+                ConnectorKind::Comdirect,
+                c,
+                crate::connectors::FetchResult {
+                    accounts: vec![account],
+                    balances_reported: if known { refs.clone() } else { vec![] },
+                    balances_unknown: if known { vec![] } else { refs },
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+        merge(&b, &a);
+        merge(&a, &b);
+        for v in [&a, &b] {
+            assert_eq!(
+                text(
+                    v,
+                    "SELECT balance_cents || currency || balance_unknown FROM accounts"
+                ),
+                format!("{cents}USD0")
+            );
+        }
+    }
+}
+
 /// Builds without `accounts.balance_unknown` stored an unread balance as a dated 0, and the
 /// migration of such a device's vault cannot tell it from a real one.
 #[test]
