@@ -10,7 +10,7 @@ Alle drei Ansichten zeigen *Bestände* (Positionen mit Menge, Kurs, Marktwert), 
 Sie bestehen aus denselben Bausteinen in derselben Reihenfolge, damit sich Depot, Sachwerte-Konto und Vermögen
 gleich anfühlen:
 
-1. **Kopf** (`AssetHeaderCard` in `AssetAccountFrame.swift`; in `Vermögen` die Summenkarte, ebenfalls vollbreit mit dem Gesamtwert rechts, auf dem iPhone untereinander): Name, Bank/Status, Wert (groß) und – rechts unter dem
+1. **Kopf** (`AssetHeaderCard` in `AssetAccountFrame.swift`; in `Vermögen` die Summenkarte, ebenfalls vollbreit mit dem Gesamtwert rechts, auf dem iPhone untereinander): Name, Bank und Zahl der Positionen, Wert (groß) und – rechts unter dem
    Gesamtwert – der Wertverlauf (`DepotValueChart`, #578/#761): die Depotwerte, die die Bank bei jedem Abruf gemeldet
    hat, und die Historie eines Datenbank-Imports (`depot_values`, siehe `docs/DEPOT_DATENMODELL.md`). Vor dem ersten
    Wert ist nichts gezeichnet, bekannte Werte gelten bis zum nächsten weiter; es wird nichts aus Buchungen geschätzt.
@@ -34,7 +34,7 @@ gleich anfühlen:
    von „Sparpläne & Investitionen“; `Vault.depot_savings_plans`). Es zählen nur Ausführungen in der Währung des Depots, es wird
    nichts umgerechnet; das Raster zeigt die Beträge in dieser Währung.
    Der Reiter hat einen eigenen Kopf (`DepotPlansChart` in `DepotPlansHeader.swift`) statt Wertverlauf und Kennzahlen:
-   Name, Bank/Status und Depotwert wie sonst, darunter „… eingezahlt“ im Zeitraum, eine gedämpfte Zeile mit monatlicher
+   Name, Bank und Depotwert wie sonst, darunter „… eingezahlt“ im Zeitraum, eine gedämpfte Zeile mit monatlicher
    Sparrate · Ø je Monat im Zeitraum (eingezahlt ÷ Monate des Zeitraums) · Kalendermonaten mit mindestens einer
    Ausführung („12 von 12 Monaten“) · ausgesetzten Ausführungen (Monate zwischen zwei Ausführungen eines Plans, je
    Plan gezählt) · aktiven Plänen (`DepotPlanFigures`), die Zeitraum-Chips und die eingezahlten Beträge je Monat,
@@ -97,7 +97,7 @@ anhand der verfügbaren Breite zwischen breitem und kompaktem Layout – nicht a
 
 **Kopf (macOS):** Name, Wert und eine Zusatzzeile stehen auf dem Kopfband (`docs/KOPFBAND_UI.md`). Untertitel, Hinweise, Wertverlauf,
 Zeitraum, Kennzahlen und Zusammensetzung liegen darunter auf dem neutralen Seitengrund. Ohne Wertverlauf wandert die Zeitraumwahl in die Fußzeile des Kopfs. Der Farbstil (Schiefer oder Graphit, jeweils Akzent oder Dezent) unter Einstellungen › Darstellung färbt das Band. Darunter folgt der graue Fenstergrund (`Theme.systemBackground`) mit der Tabelle. Tabellenzeilen (Positionen, verkaufte Positionen, Aktivitäten, Depotliste in `Vermögen › Wertpapiere`)
-wechseln zwischen `Theme.row` und `Theme.rowAlternate`; Spaltenkopf und Summenzeile liegen im Tagesband
+wechseln zwischen `Theme.row` und `Theme.rowAlternate`, mit „Kontrast erhöhen“ trennt sie auch eine Linie (`TableRowGround`); Spaltenkopf und Summenzeile liegen im Tagesband
 (`Theme.dayBand`). iPhone/iPad: kein Kopfband, die Zeilenfarben gelten.
 
 ## Rechenlogik (rein, getestet)
@@ -205,7 +205,7 @@ Sortierbare Spaltenköpfe tragen ein blasses ⇅, die aktive Spalte den Pfeil ih
 
 Die kompakte Variante ist eine **eigene Darstellung**, keine verkleinerte Desktop-Tabelle:
 
-- **Kopf**: Name über die volle Zeile (bis zu zwei Zeilen), Wert darunter linksbündig, Statuszeilen umbrechen.
+- **Kopf**: Name über die volle Zeile (bis zu zwei Zeilen), Wert darunter linksbündig, Unterzeilen umbrechen.
 - **Kennzahlen**: zwei Spalten; bei sehr großer Schrift eine Spalte. Titel dürfen auf zwei Zeilen umbrechen.
 - **Zusammensetzung**: Gruppierung als Menü („Nach Position ⌄“), Darstellung als Icon-Umschalter
   (Kreis/Balken/Kacheln); Legende unter dem Diagramm.

@@ -23,7 +23,9 @@
 //! instead of landing on a likely one (#4112). The user can move a document to
 //! another account.
 
+use regex::Regex;
 use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -631,6 +633,24 @@ pub(crate) fn assign_account<'a>(
     }
 }
 
+/// Numbers split by one space behind their label, as in „Depotnr.: 1234567 00“, without leading
+/// zeros. Without the label, two groups of digits are no number: the blocks of a printed IBAN or
+/// the parts of a reference number must not name an account.
+pub(crate) fn split_numbers(text: &str) -> Vec<String> {
+    static LABELLED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)(?:depot|konto)(?:nummer|[- ]?nr\.?)?\s*:?\s*(\d+) (\d+)\b")
+            .expect("valid regex")
+    });
+    LABELLED
+        .captures_iter(text)
+        .map(|c| {
+            format!("{}{}", &c[1], &c[2])
+                .trim_start_matches('0')
+                .to_string()
+        })
+        .collect()
+}
+
 /// The accounts `text` names by IBAN or account number; `true` = named by IBAN.
 pub(crate) fn named_accounts<'a>(
     text: &str,
@@ -641,11 +661,13 @@ pub(crate) fn named_accounts<'a>(
         .filter(|c| !c.is_whitespace())
         .collect::<String>()
         .to_uppercase();
-    let numbers: Vec<&str> = text
+    let mut numbers: Vec<String> = text
         .split(|c: char| !c.is_ascii_digit())
         .map(|n| n.trim_start_matches('0'))
         .filter(|n| !n.is_empty())
+        .map(str::to_string)
         .collect();
+    numbers.extend(split_numbers(text));
     let by_iban = |a: &RemoteAccount| {
         let iban: String = a.iban.chars().filter(|c| !c.is_whitespace()).collect();
         iban.len() >= 15 && compact.contains(&iban.to_uppercase())
@@ -657,7 +679,7 @@ pub(crate) fn named_accounts<'a>(
             .filter(char::is_ascii_digit)
             .collect();
         let digits = digits.trim_start_matches('0');
-        digits.len() >= 6 && numbers.contains(&digits)
+        digits.len() >= 6 && numbers.iter().any(|n| n == digits)
     };
     accounts
         .iter()
@@ -753,6 +775,26 @@ mod tests {
         }
         // a Jahressteuerbescheinigung is not about the depot alone
         assert_eq!(assign("Jahressteuerbescheinigung 2025", ""), None);
+    }
+
+    #[test]
+    fn a_depot_number_split_by_a_space_is_one_number() {
+        // „Depotnr.: 1234567 00“ names the depot 123456700 (#4112)
+        let text = "Depotnr.: 1234567 00 Verwahrart Girosammel";
+        assert_eq!(
+            assign("Wertpapierabrechnung Kauf", text).as_deref(),
+            Some("123456700")
+        );
+        // two groups that together are no account of the login: none
+        assert_eq!(
+            assign("Wertpapierabrechnung Kauf", "Depotnr.: 1234567 99"),
+            None
+        );
+        // more than one space between them: two numbers, not one
+        assert_eq!(
+            assign("Wertpapierabrechnung Kauf", "Depotnr.: 1234567  00"),
+            None
+        );
     }
 
     #[test]
@@ -1622,6 +1664,27 @@ mod tests {
             assign_documents(&mut again, accounts);
             assert_eq!(again[0].account_ref, "");
         }
+    }
+
+    #[test]
+    fn the_blocks_of_a_clearing_iban_are_no_depot_number() {
+        let depot = acc("depot", "", "011550100", AccountKind::Brokerage);
+        let refs = [&depot];
+        let text = "Verrechnungskonto IBAN DE43 2004 1155 0100 9876 00";
+        assert!(assign_account("Wertpapierabrechnung Kauf", text, &refs).is_none());
+        // a split depot number beside the IBAN still counts
+        let named = format!("{text} Depotnr.: 0115501 00");
+        assert!(assign_account("Wertpapierabrechnung Kauf", &named, &refs).is_some());
+    }
+
+    #[test]
+    fn only_a_labelled_pair_of_digit_groups_is_one_number() {
+        let depot = acc("depot", "", "123456789", AccountKind::Brokerage);
+        let refs = [&depot];
+        let named = |text: &str| !named_accounts(text, &refs).is_empty();
+        assert!(named("IBAN AT61 1904 3002 3457 3201 Depot-Nr. 1234567 89"));
+        assert!(named("Depotnummer: 1234567 89"));
+        assert!(!named("Depotnr.: 9999999 00 Auftragsnummer 1234567 89"));
     }
 
     #[test]

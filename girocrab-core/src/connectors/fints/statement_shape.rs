@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 
 use super::{camt, mt940};
+use crate::connectors::RemoteTransaction;
 
 /// `value` if it is one of the known codes, else a fixed word.
 fn known(value: Option<&str>, codes: &[&'static str]) -> &'static str {
@@ -37,6 +38,81 @@ fn counted(rows: impl Iterator<Item = String>) -> String {
         .trim_end()
         .to_string()
 }
+
+/// One local booking day and up to eight absolute EUR amounts in cents (#1834).
+/// An invalid filter must never select more bookings or reach the log.
+fn probe_keys(spec: &str) -> Option<(&str, Vec<u64>)> {
+    let (day, values) = spec.split_once(':')?;
+    if crate::dates::iso(crate::dates::parse_iso(day)?) != day {
+        return None;
+    }
+    let mut keys = Vec::new();
+    for value in values.split(',') {
+        if keys.len() == 8 || !value.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let cents = value.parse::<u64>().ok()?;
+        if cents == 0 || cents > i64::MAX as u64 || keys.contains(&cents) {
+            return None;
+        }
+        keys.push(cents);
+    }
+    Some((day, keys))
+}
+
+/// Scope the extra diagnostics to an explicit single-account refresh. Never
+/// log the selector, the account label, free text or the raw reference.
+pub(super) fn parse_hikaz(
+    text: &str,
+    label: &str,
+    currency: &str,
+    only_account: Option<&str>,
+    read_probe: impl FnOnce() -> Option<String>,
+) -> (Vec<RemoteTransaction>, mt940::Mt940Statement) {
+    if !crate::depot_debug::enabled()
+        || label.is_empty()
+        || only_account != Some(label)
+        || currency != "EUR"
+    {
+        return mt940::parse(text, label, currency);
+    }
+    let Some(spec) = read_probe() else {
+        return mt940::parse(text, label, currency);
+    };
+    let Some((day, keys)) = probe_keys(&spec) else {
+        crate::depot_debug::log("fints HIKAZ probe=invalid");
+        return mt940::parse(text, label, currency);
+    };
+    let mut hits = vec![Vec::new(); keys.len()];
+    let parsed = mt940::parse_with_booking(text, label, currency, |tx, mark, details| {
+        if tx.booking_date != day || tx.currency != "EUR" {
+            return;
+        }
+        if let Some(i) = keys
+            .iter()
+            .position(|&k| k == tx.amount_cents.unsigned_abs())
+        {
+            let sign = if tx.amount_cents < 0 {
+                "negative"
+            } else {
+                "positive"
+            };
+            hits[i].push(format!(
+                "{mark} ref={} details={} sign={sign}",
+                reference(Some(&tx.booking_text)),
+                yes_no(details)
+            ));
+        }
+    });
+    for (i, rows) in hits.into_iter().enumerate() {
+        let line = format!("fints HIKAZ probe={} {}", i + 1, counted(rows.into_iter()));
+        crate::depot_debug::log(&crate::report_sanitizer::sanitize_report_text(line, vec![]));
+    }
+    parsed
+}
+
+#[cfg(test)]
+mod probe_tests;
 
 /// Bookings (`:61:`) of an MT940 text by debit/credit mark, reference and `:86:` details.
 pub(super) fn mt940(text: &str) -> String {

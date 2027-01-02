@@ -30,6 +30,9 @@ impl BankConnector for Accepting {
         assert_eq!(job.payments.len(), 3);
         Ok(Phase::Ready)
     }
+    fn transfer_result(&self) -> TransferResult {
+        TransferResult::Executed { instant: false }
+    }
 }
 
 fn payment(n: u32, cents: i64) -> BatchPayment {

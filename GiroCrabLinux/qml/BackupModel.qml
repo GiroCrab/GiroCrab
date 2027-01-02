@@ -112,6 +112,7 @@ QtObject {
                 // syncNow() (iCloud merge); Linux has no folder sync yet, so nothing follows.
                 if (AppModel.hasOwnVault) AppModel.useVault(false)
                 const text = qsTr("Tresor aus der Sicherung wiederhergestellt")
+                // also why the old app log is still there: the restore stands all the same (ADR 0007)
                 AppModel.toast = outcome.notice ? (text + "\n" + outcome.notice) : text
                 if (done) done(true, "")
             }, err => {

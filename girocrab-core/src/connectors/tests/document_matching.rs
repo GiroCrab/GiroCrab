@@ -491,9 +491,11 @@ fn cd_document(
     account_ref: &str,
     title: &str,
     doc_type: &str,
-    bytes: Vec<u8>,
+    mut bytes: Vec<u8>,
     date: &str,
 ) -> crate::documents::RemoteDocument {
+    // own bytes per document: same content would be one document (#4111)
+    bytes.extend_from_slice(format!("\n%{source}\n").as_bytes());
     crate::documents::RemoteDocument {
         account_ref: account_ref.into(),
         booking_external_id: None,

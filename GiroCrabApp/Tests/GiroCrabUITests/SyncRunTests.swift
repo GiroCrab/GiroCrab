@@ -152,3 +152,8 @@ final class SyncRunTests: XCTestCase {
         XCTAssertFalse(SyncRunSheet.counts(r).contains("Fehler"))
     }
 }
+
+extension SyncRun {
+    /// For tests in which no vault is swapped.
+    init(logins: [(id: Int64, name: String)]) { self.init(logins: logins, vaultRevision: 0) }
+}

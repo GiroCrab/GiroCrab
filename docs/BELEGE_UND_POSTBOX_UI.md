@@ -43,6 +43,9 @@ Darunter „Nur ungelesene“ und „Nur ohne zugeordneten Umsatz“ als Ankreuz
 HIG › Toggles), dann „Beleg hinzufügen …“, der Export und das Menü „Aktionen“ (…) mit „Alle als gelesen markieren“ und
 „Alle Dokumente anzeigen“ (setzt alle Filter zurück).
 
+**Trennung am Mac:** Jede zweite Zeile ist getönt, ohne Linie; mit „Kontrast erhöhen“ kommen Linien dazu (`listRowGround`).
+Eine gewählte Zeile hat keine Tönung, damit macOS seine Auswahl zeichnet. iPhone und iPad behalten die Linien der Systemliste.
+
 **Zeile:** Titel, „Herkunft · Konto“ und als dritte Zeile der zugeordnete Umsatz. „Ohne zugeordneten Umsatz“ (orange)
 steht an eigenen Belegen, die auf ihren Umsatz warten; Bankdokumente haben meist keinen und zeigen ihn nur, solange
 „Nur ohne zugeordneten Umsatz“ an ist (grau). Auf der blauen Auswahl (Liste mit Fokus im aktiven Fenster) zeichnet die

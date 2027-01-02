@@ -7,6 +7,9 @@ extension AppModel {
         return title
     }
 
+    /// What privacy mode and a bug report hide the title as, unless it names an account.
+    var titlePrivacy: ReportRedaction { if case .tag = shownSelection { .tagNames } else { .labels } }
+
     /// What the band says for the shown selection; nil while there is no figure to show.
     var bookingBandFigure: BandFigure? { bookingBandFigure(showUsedCredit: []) }
 

@@ -10,10 +10,12 @@ enum SidebarPart: String, CaseIterable, Identifiable {
     case payments
     case documents
     case categories
+    case tags
 
     static let hiddenKey = "sidebar.hiddenParts"
     /// The tree below „Kategorien“ folded away; the heading stays.
     static let categoriesCollapsedKey = "sidebar.categoriesCollapsed"
+    static let tagsCollapsedKey = "sidebar.tagsCollapsed"
     var id: String { rawValue }
 
     static func loadHidden(_ defaults: UserDefaults = AppDefaults.store) -> Set<SidebarPart> {
@@ -24,6 +26,15 @@ enum SidebarPart: String, CaseIterable, Identifiable {
         defaults.set(parts.map(\.rawValue).sorted(), forKey: hiddenKey)
     }
 
+    /// The parts of this platform's sidebar. Tags are on the Mac only: „Tags verwalten“ is there, too.
+    static var offered: [SidebarPart] {
+        #if os(macOS)
+        allCases
+        #else
+        allCases.filter { $0 != .tags }
+        #endif
+    }
+
     var title: LocalizedStringKey {
         switch self {
         case .newBookings: "Neue Umsätze"
@@ -32,12 +43,13 @@ enum SidebarPart: String, CaseIterable, Identifiable {
         case .payments: "Zahlungen"
         case .documents: "Dokumente"
         case .categories: "Kategorien"
+        case .tags: "Tags"
         }
     }
 }
 
 extension AppModel {
-    func showsInSidebar(_ part: SidebarPart) -> Bool { !hiddenSidebarParts.contains(part) }
+    func showsInSidebar(_ part: SidebarPart) -> Bool { SidebarPart.offered.contains(part) && !hiddenSidebarParts.contains(part) }
 
     /// Changes only the sidebar: the selection and the filters stay, also when their row is hidden.
     func setShownInSidebar(_ part: SidebarPart, _ shown: Bool) {
@@ -55,12 +67,12 @@ extension AppModel {
     }
 }
 
-/// The check marks, the same on Mac, iPhone and iPad.
+/// The check marks, on iPhone and iPad all but the tags.
 struct SidebarPartToggles: View {
     let model: AppModel
 
     var body: some View {
-        ForEach(SidebarPart.allCases) { part in
+        ForEach(SidebarPart.offered) { part in
             Toggle(part.title, isOn: model.sidebarPartBinding(part))
         }
     }
@@ -75,7 +87,7 @@ extension SidebarPart {
         case .wealth: [.wealth]
         case .payments: [.planned, .directDebits, .subscriptions]
         case .documents: [.documents]
-        case .accountTools, .categories: []
+        case .accountTools, .categories, .tags: []
         }
     }
 }
@@ -101,7 +113,7 @@ struct HiddenPagesMenu: View {
     @Environment(\.sidebarPicked) private var sidebarPicked
 
     var body: some View {
-        let pages = SidebarPart.allCases.filter { !model.showsInSidebar($0) }.flatMap(\.pages)
+        let pages = SidebarPart.offered.filter { !model.showsInSidebar($0) }.flatMap(\.pages)
         if !pages.isEmpty {
             Menu {
                 ForEach(pages, id: \.self) { page in

@@ -26,10 +26,14 @@ public final class AppModel {
             if vault !== newValue { visaPortalWriteGate.close() }
         }
         didSet {
-            if vault !== oldValue { visaPortalWriteGate = VisaPortalWriteGate() }
+            if vault !== oldValue {
+                visaPortalWriteGate = VisaPortalWriteGate()
+                (tagSums, tagSumsLoaded) = ([:], nil) // the other vault's tags can have the same ids
+            }
             vaultRevision &+= 1
             cancelOrderStart()  // a click that waits for the policy check was made for the vault before (also a restore)
             dropWaitingSync()   // so was one that waits for a sync
+            stoppedFetch = nil
             selectionKpiTask?.cancel()
             selectionKpiTask = nil
             selectionShares = [:]
@@ -162,7 +166,11 @@ public final class AppModel {
     @ObservationIgnored var otherCurrenciesTask: Task<Void, Never>?
     /// Live tags in list order with their booking counts (#228).
     var tags: [GiroCrabCore.Tag] = []
-    var categoryTree: [CategoryNode] = []
+    /// Counts the writes of tags (`reloadTags`): their number of bookings can stay the same.
+    var tagsRevision = 0
+    var categoryTree: [CategoryNode] = [] {
+        didSet { if oldValue.isEmpty != categoryTree.isEmpty { settleGrouping() } }
+    }
     var bookings: [Booking] = [] {
         didSet {
             advanziaHoldRevision &+= 1
@@ -808,6 +816,16 @@ public final class AppModel {
     var categoriesCollapsed: Bool = AppDefaults.store.bool(forKey: SidebarPart.categoriesCollapsedKey) {
         didSet { AppDefaults.store.set(categoriesCollapsed, forKey: SidebarPart.categoriesCollapsedKey) }
     }
+    var tagsCollapsed = AppModel.loadTagsCollapsed() {
+        didSet { AppDefaults.store.set(tagsCollapsed, forKey: SidebarPart.tagsCollapsedKey) }
+    }
+    /// Folded away until the user opens them.
+    static func loadTagsCollapsed() -> Bool { AppDefaults.store.object(forKey: SidebarPart.tagsCollapsedKey) as? Bool ?? true }
+    /// Sum per tag for the sidebar, as `loadTagSums` last read them.
+    var tagSums: [Int64: TagTotal] = [:]
+    /// The currency they were read in: the filters can be ahead of them.
+    var tagSumsCurrency = "EUR"
+    @ObservationIgnored var tagSumsLoaded: TagSumsRequest?
     /// Parts of the sidebar switched off (`SidebarPart`).
     var hiddenSidebarParts: Set<SidebarPart> = SidebarPart.loadHidden() {
         didSet {
@@ -1288,16 +1306,23 @@ public final class AppModel {
     /// Bumped by every toggle of `netRefundsInStats`: only the newest write publishes its result.
     var netRefundsWriteGeneration = 0
     var transferBusy = false
-    @ObservationIgnored var waitingOrderStart: (id: UUID, action: @MainActor () -> Void)?
+    /// Observed: a stopped fetch waits for its end (`mayRepeatFetch`).
+    var waitingOrderStart: (id: UUID, action: @MainActor () -> Void)?
     /// Fetches waiting for the banking policy (`startFetch`).
-    @ObservationIgnored var fetchesStarting = 0
-    /// Cancelled ones outside a run that may still store what the bank sent (`cancelSync`).
-    @ObservationIgnored var fetchesEnding = 0
+    var fetchesStarting: [(id: UUID, fetch: RequestedFetch)] = []
+    /// Dropped by a fetch the user asks for or cancels (`dropStoppedFetch`), and with the vault.
+    var stoppedFetch: StoppedFetch?
+    /// The click in the form on screen was refused because of a fetch (`orderRefusal`).
+    var orderRefused = false
+    /// Cancelled ones outside a run that may still store what the bank sent (`cancelSync`). Observed: see `waitingOrderStart`.
+    var fetchesEnding = 0
     /// A fetch and an order share one bank dialog (`activeChallenge`, `pollTask`), so only one of them runs.
     /// `startOrder` asks the first, `refusesFetch` the second: every start goes through one of the two.
-    /// Advanzia has a dialog of its own; it counts all the same.
+    /// Advanzia has a dialog of its own; it counts all the same. After „Abruf unterbrechen“ so does one cancelled
+    /// before that still closes.
     var fetchUsesBankDialog: Bool {
-        syncingConnectionID != nil || fetchesStarting > 0 || syncRunActive || advanziaWorkflow?.usesBank == true
+        syncingConnectionID != nil || !fetchesStarting.isEmpty || syncRunActive || advanziaWorkflow?.usesBank == true
+            || (stoppedFetch != nil && fetchesEnding > 0)
     }
     var orderUsesBankDialog: Bool { activeTransfer != nil || waitingOrderStart != nil || orderEnding }
     var syncQueue: [BankConnection] = []
@@ -1332,6 +1357,9 @@ public final class AppModel {
     @ObservationIgnored var screenLockObservers: [NSObjectProtocol] = []
     /// The running sync was started by the schedule: no login prompts, no error dialogs.
     var quietSyncConnectionID: Int64?
+    /// Set while a scheduled run goes on with the next due login: the seconds its clock is ahead of the real one
+    /// (0 outside of tests).
+    @ObservationIgnored var scheduledRunClock: TimeInterval?
     /// What the last scheduled fetch did, for the menu bar popover (GitHub #546).
     var autoSyncStatus = AutoSyncStatus()
     private(set) var scheduledBankSyncPaused = false
@@ -1531,7 +1559,10 @@ public final class AppModel {
                 // an exact group name selects the group (e.g. the order
                 // overview `--select Bestellungen`); otherwise the account whose
                 // name contains the text, else a group containing it
-                if let g = userGroups.first(where: { $0.name.lowercased() == q && !$0.isUngrouped }) {
+                if q.hasPrefix("tag:"), let tag = tags.first(where: { $0.name.lowercased() == q.dropFirst(4) }) {
+                    tagsCollapsed = false
+                    sidebarSelection = .tag(tag.id)
+                } else if let g = userGroups.first(where: { $0.name.lowercased() == q && !$0.isUngrouped }) {
                     sidebarSelection = .userGroup(g.uuid)
                 } else if let a = allAccounts.first(where: { $0.name.lowercased().contains(q) }) {
                     sidebarSelection = .account(a.id)
@@ -1740,7 +1771,7 @@ public final class AppModel {
         case "error":
             if let c = connections.first {
                 showError(String(localized: "Abruf von „\(c.displayName)“ fehlgeschlagen"),
-                          String(localized: "Die Bank hat nicht geantwortet (Zeitüberschreitung).")) { [weak self] in self?.requestSync(c) }
+                          String(localized: "Die Bank hat nicht geantwortet (Zeitüberschreitung).")) { [weak self] in self?.requestSync(c, by: .app) }
             }
         case "payee-match", "payee-close", "payee-nomatch":
             guard let connection = connections.first else { break }

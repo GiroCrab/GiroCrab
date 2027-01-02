@@ -297,7 +297,7 @@ final class AdvanziaBackgroundTests: XCTestCase {
     }
     // MARK: never beside an order
 
-    private let notSent = String(localized: "Der Advanzia-Abruf ist noch nicht fertig. Dieser Auftrag wurde nicht gesendet. Bitte das Formular schließen, den Abruf beenden oder abbrechen und den Auftrag dann erneut freigeben.")
+    private let notSent = String(localized: "Der Auftrag wurde nicht gesendet, weil der Advanzia-Abruf noch nicht fertig ist. Unterbrechen Sie ihn, und geben Sie den Auftrag dann noch einmal frei. Der Abruf beginnt danach von vorn, mit einer neuen Anmeldung bei Advanzia.")
     /// No key: no download, an order starts at once. Held: it waits until `fetcher` is released.
     private func usePolicy(_ fetcher: HeldFetcher? = nil, key: Curve25519.Signing.PrivateKey? = nil) {
         model.bankingPolicy = BankingPolicy(publicKeys: key.map { [$0.publicKey.rawRepresentation.base64EncodedString()] } ?? [],
@@ -317,16 +317,14 @@ final class AdvanziaBackgroundTests: XCTestCase {
         ]
         model.transferDraft.name = "Erika Beispiel"
         for (form, click) in forms {
-            model.transferError = nil; model.mandateError = nil
             model[keyPath: form] = true
             click()
-            let error = form == \.showCollectionSheet ? model.mandateError : model.transferError
-            XCTAssertEqual(error, notSent, "\(what), \(form)", line: line)
+            XCTAssertEqual(model.orderRefusal, notSent, "\(what), \(form)", line: line)
             XCTAssertTrue(model[keyPath: form] && model.transferDraft.name == "Erika Beispiel" && !model.transferBusy
                           && !model.orderUsesBankDialog, "\(what), \(form)", line: line)
             model[keyPath: form] = false
+            XCTAssertNil(model.orderRefusal, "\(what), \(form)", line: line)
         }
-        model.transferError = nil; model.mandateError = nil
     }
 
     func testNoOrderGoesOutDuringAnAdvanziaFetch() async throws {
@@ -378,6 +376,31 @@ final class AdvanziaBackgroundTests: XCTestCase {
         job.cancel()
         XCTAssertTrue(orderGoesOut())
     }
+    /// „Abruf unterbrechen“: the order can go out at once, the fetch begins anew after the form.
+    func testAStoppedAdvanziaFetchBeginsAnew() async throws {
+        usePolicy()
+        var login = try XCTUnwrap(flow).connection
+        login.loginName = "fiktiv"  // „demo“ never gets a workflow
+        let driver = fake!
+        flow = AdvanziaWorkflow(connection: login, model: model, pin: pin,
+            keychain: FakeAdvanziaKeychain().client, makeSession: { _, _, _ in driver })
+        model.advanziaWorkflow = flow
+        let job = try await started()
+        model.showTransferSheet = true
+        XCTAssertFalse(orderGoesOut())
+        XCTAssertTrue(model.canPauseFetch)
+        model.pauseFetch()
+        XCTAssertTrue(fake.stopped && !job.active && model.advanziaWorkflow == nil && model.orderRefusal == nil)
+        XCTAssertTrue(orderGoesOut())
+        try await Task.sleep(for: .milliseconds(900))
+        XCTAssertNil(model.advanziaWorkflow, "behind the form")
+        model.showAddBank = true  // created, but no login at the real bank
+        model.demoActive = false
+        model.connections.append(login)
+        model.showTransferSheet = false
+        for _ in 0..<1000 where model.advanziaWorkflow == nil { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(model.advanziaWorkflow?.connection.id, job.connection.id)
+    }
     func testAnOrderGoesOutAfterACancelledAdvanziaFetch() async throws {
         usePolicy()
         let job = try await started()
@@ -400,7 +423,7 @@ final class AdvanziaBackgroundTests: XCTestCase {
         held.release()
         for _ in 0..<1000 where model.waitingOrderStart != nil { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertFalse(sent)
-        XCTAssertEqual(model.transferError, notSent)
+        XCTAssertEqual(model.orderRefusal, notSent)
         XCTAssertFalse(model.transferBusy)
         XCTAssertTrue(job.showPrompt, "its code can still be entered")
     }

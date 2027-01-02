@@ -158,6 +158,7 @@ enum CommerzbankCardsScripts {
         throw new Error(prefix + 'Die Umsatzliste konnte nicht vollständig abgerufen werden.');
       };
       // `shortened`: the portal failed on a longer range, so older bookings may be missing.
+      // `days`: the range the list covers; the core compares it with the last fetch.
       const history = async (cap, cardId, now) => {
         let empty = null, failure = null;
         for (const days of ranges) {
@@ -167,10 +168,10 @@ enum CommerzbankCardsScripts {
             failure = error;
             continue;
           }
-          if (rows && rows.length) return {rows: rows, shortened: !!failure};
-          if (rows) empty = rows;
+          if (rows && rows.length) return {rows: rows, shortened: !!failure, days: days};
+          if (rows && !empty) empty = {rows: rows, days: days};
         }
-        if (empty) return {rows: empty, shortened: !!failure};
+        if (empty) return {rows: empty.rows, shortened: !!failure, days: empty.days};
         throw failure || new Error(prefix + 'Die Umsatzliste konnte nicht vollständig abgerufen werden.');
       };
       // The cards are kept in euros; the core refuses a booking charged in another currency.
@@ -196,7 +197,7 @@ enum CommerzbankCardsScripts {
           if (!Array.isArray(listed) || !listed.length) throw new Error(prefix + 'Keine Karte erkannt.');
           const current = status?.cardContext?.cardInfo?.card?.id;
           const cards = [];
-          let switched = false, failure = null;
+          let switched = false, failure = null, now;
           try {
             for (const c of listed) {
               if (!Number.isInteger(c?.id)) throw new Error(prefix + 'Keine Karte erkannt.');
@@ -223,12 +224,13 @@ enum CommerzbankCardsScripts {
             const active = cards.filter(c => c.status === 'ACTIVE');
             // a card that was not read may be the active one: do not take a blocked one instead
             if (!active.length && failure) throw failure;
-            const now = new Date();
+            now = new Date();
             let fetched = 0;
             for (const c of (active.length ? active : cards)) {
               try {
                 const h = await history(cap, c.index, now);
                 c.transactions = h.rows;
+                c.days = h.days;
                 if (h.shortened) c.shortened = true;
                 fetched++;
               } catch (error) {
@@ -246,7 +248,8 @@ enum CommerzbankCardsScripts {
           }
           if (stopped) throw new Error(prefix + 'Abruf abgebrochen.');
           if (cap.lost) throw Object.assign(new Error(relogin), {status: 401});   // also while restoring the card
-          return JSON.stringify({version: 1, fetchedOn: day(new Date()), cards: cards});
+          // the day the ranges were counted from, also when the fetch ends after midnight
+          return JSON.stringify({version: 1, fetchedOn: day(now), cards: cards});
         }
       };
     })();

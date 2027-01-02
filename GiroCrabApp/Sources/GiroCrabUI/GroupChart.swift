@@ -126,7 +126,7 @@ struct GroupingPath: View {
     var body: some View {
         let steps = model.grouping.path
         HStack(spacing: 5) {
-            crumb(model.bookingBandTitle, isAccount ? .personal : .labels, depth: 0)
+            crumb(model.bookingBandTitle, isAccount ? .personal : model.titlePrivacy, depth: 0)
             ForEach(steps.indices, id: \.self) { i in
                 Image(systemName: "chevron.compact.right").font(.system(size: 11)).foregroundStyle(Theme.tertiary).accessibilityHidden(true)
                 if i == steps.count - 1 {

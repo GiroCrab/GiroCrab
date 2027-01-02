@@ -182,6 +182,7 @@ struct DistributionsView: View {
 
     private func dataKey(using model: AppModel) -> String {
         let syncs = depots.map { d in model.connections.first { $0.id == d.connectionId }?.lastSyncUnix ?? 0 }
+            + depots.map { $0.lastFetchUnix ?? 0 }
         return "\(accountIds)|\(DateText.iso(today))|\(stamp)|\(syncs)|\(model.vaultRevision)"
     }
 
@@ -733,7 +734,7 @@ struct DistributionsView: View {
         }
         .padding(.vertical, 8).padding(.horizontal, 10)
         .frame(minHeight: 44)
-        .background(Theme.rowAlternate, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .background(Theme.cardPlate, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .contentShape(Rectangle())
         .contextMenu { paymentMenu(t) }
     }

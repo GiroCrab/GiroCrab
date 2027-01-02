@@ -626,7 +626,7 @@ pub const DEMO_ACCOUNTS: &[DemoAccountSpec] = &[
         name: "Einzeltitel-Depot",
         kind: AccountKind::Brokerage,
         iban: "",
-        account_number: "",
+        account_number: "7104455001",
         opening_cents: 16_350_00,
         bank_name: "Musterbank",
         principal_cents: None,

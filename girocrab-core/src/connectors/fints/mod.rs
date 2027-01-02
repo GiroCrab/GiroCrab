@@ -332,10 +332,6 @@ struct FinTsState {
     /// months does not ask beyond the 90 days banks serve without a TAN at every sync.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     listed: HashMap<String, ListedPeriod>,
-    /// The login's sole Girokonto (if unambiguous), learned from `HIUPD`/account list
-    /// so `postfach_only` fetches assign general mailbox notices to it (#2633).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    default_postfach_account: Option<String>,
     /// Persisted account identities (external_ref, IBAN, account number) from the
     /// last FinTS account list, reused by `postfach_only` fetches (#2633).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -645,7 +641,7 @@ impl FinTsConnector {
             dialog_hktan_version: None,
             stored: FinTsState::default(),
             order_submitted: false,
-            result: TransferResult::default(),
+            result: TransferResult::unconfirmed(),
             new_order_id: None,
             old_order_id: String::new(),
             order: None,
@@ -679,7 +675,6 @@ impl FinTsConnector {
         host: &str,
         login_accounts: &[super::sparkasse_postfach::LoginAccount],
         wanted_refs: &[&str],
-        default_account: Option<&str>,
     ) -> CoreResult<super::sparkasse_postfach::PostfachFetchResult> {
         // Close the FinTS dialog before running HTTP calls or waiting for a pushTAN.
         let sec = self.sec();
@@ -699,7 +694,6 @@ impl FinTsConnector {
             portal.as_ref(),
             login_accounts,
             wanted_refs,
-            default_account,
             &mut self.st.postfach,
         )
         .await;
@@ -737,26 +731,6 @@ fn to_login_accounts(
             )
         })
         .collect()
-}
-
-/// The login's sole Girokonto (mirroring `comdirect_postbox::default_account`),
-/// or its sole account if there is no Girokonto. Several checking accounts stay
-/// `None` so general mailbox notices are never filed on an arbitrary account.
-fn default_postfach_account(accounts: &[(SepaAccount, Option<UpdAccount>)]) -> Option<String> {
-    let mut checking = accounts
-        .iter()
-        .filter(|(_, u)| {
-            u.as_ref()
-                .map(|u| kind_from_code(u.kind_code))
-                .unwrap_or(AccountKind::Checking)
-                == AccountKind::Checking
-        })
-        .map(|(a, _)| account_label(a));
-    match (checking.next(), checking.next()) {
-        (Some(only), None) => Some(only),
-        (None, _) if accounts.len() == 1 => accounts.first().map(|(a, _)| account_label(a)),
-        _ => None,
-    }
 }
 
 /// FinTS bank errors on Sparkassen indicating that PDF statements (`HKEKA`/`HKEKP`)
@@ -963,15 +937,8 @@ impl BankConnector for FinTsConnector {
                     num,
                 )]
             };
-            let default_acc = self.st.default_postfach_account.clone();
             let spk = self
-                .run_sparkasse_postfach(
-                    ctx,
-                    host,
-                    &login_accounts,
-                    &[wanted.as_str()],
-                    default_acc.as_deref(),
-                )
+                .run_sparkasse_postfach(ctx, host, &login_accounts, &[wanted.as_str()])
                 .await?;
             return Ok(FetchResult {
                 documents: spk.documents,
@@ -991,7 +958,6 @@ impl BankConnector for FinTsConnector {
             splits,
         } = self.account_list(ctx).await;
         if self.sparkasse_postfach_host().is_some() && !accounts.is_empty() {
-            self.st.default_postfach_account = default_postfach_account(&accounts);
             self.st.postfach_accounts = to_login_accounts(&accounts);
         }
         // A rejected HKSPA only matters when the UPD lists no account either: flatex
@@ -1056,15 +1022,8 @@ impl BankConnector for FinTsConnector {
             if let Some(host) = spk_host {
                 self.note_fints_statements_denied(wanted);
                 let login_accounts = to_login_accounts(&accounts);
-                let default_acc = self.st.default_postfach_account.clone();
                 let spk = self
-                    .run_sparkasse_postfach(
-                        ctx,
-                        host,
-                        &login_accounts,
-                        &[wanted.as_str()],
-                        default_acc.as_deref(),
-                    )
+                    .run_sparkasse_postfach(ctx, host, &login_accounts, &[wanted.as_str()])
                     .await?;
                 result.documents = spk.documents;
                 result.documents_incomplete = spk.incomplete;
@@ -1677,15 +1636,8 @@ impl BankConnector for FinTsConnector {
             if has_trust {
                 let login_accounts = to_login_accounts(&accounts);
                 let wanted: Vec<&str> = postfach_due.iter().map(String::as_str).collect();
-                let default_acc = self.st.default_postfach_account.clone();
                 match self
-                    .run_sparkasse_postfach(
-                        ctx,
-                        host,
-                        &login_accounts,
-                        &wanted,
-                        default_acc.as_deref(),
-                    )
+                    .run_sparkasse_postfach(ctx, host, &login_accounts, &wanted)
                     .await
                 {
                     Ok(spk) => {

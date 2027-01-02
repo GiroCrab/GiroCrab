@@ -202,6 +202,11 @@ fn reset_app() -> R {
             vault.display()
         )))?;
     }
+    // in the vault's folder, whose files could just be deleted; a log that stays behind must
+    // not stop the reset half-way
+    if let Some(e) = crate::app_log::clear() {
+        eprintln!("{e}");
+    }
     remove_settings_file()?;
     crate::vault_key::destroy()?;
     APP_RESET.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -217,8 +222,18 @@ fn unlock_own(a: &Value) -> R {
     let path = vault_path();
     let allow_create: bool =
         arg::<Option<bool>>(a, "allow_create")?.unwrap_or(false) && file_size(&path) <= 0;
-    let u = crate::vault_key::unlock(allow_create)?;
-    let v = Vault::open(path.display().to_string(), u.key.to_vec()).map_err(|e| e.to_string())?;
+    // opened before the vault: from here on the core logs what it notices about it (ADR 0007)
+    crate::app_log::shared();
+    let u = crate::vault_key::unlock_key(allow_create).map_err(|e| {
+        if let Some(cause) = e.cause {
+            crate::app_log::record_unlock_failure(cause);
+        }
+        e.message
+    })?;
+    let v = Vault::open(path.display().to_string(), u.key.to_vec()).map_err(|e| {
+        crate::app_log::record_unlock_failure(crate::app_log::cause_of(&e));
+        e.to_string()
+    })?;
     v.seed_starter_categories().map_err(|e| e.to_string())?;
     let accounts = v.account_count().map_err(|e| e.to_string())?;
     let connections = v.list_bank_connections().map_err(|e| e.to_string())?.len();
@@ -912,13 +927,18 @@ fn call(method: &str, a: &Value) -> R {
             let v = VAULT.lock().unwrap().clone();
             ok(crate::bug_report::prepare(
                 v.as_deref(),
-                arg(a, "include_log")?,
+                &crate::bug_report::Logs {
+                    fetches: arg(a, "include_log")?,
+                    app: arg(a, "include_app_log")?,
+                    vault_open: arg(a, "vault_open")?,
+                },
                 arg(a, "demo")?,
             ))
         }
         "bug_report_issue_url" => ok(crate::bug_report::issue_url(
             &arg(a, "info")?,
             &arg::<Vec<String>>(a, "log")?,
+            &arg::<Vec<String>>(a, "app_log")?,
             arg(a, "with_screenshot")?,
         )),
         "bug_report_temp_dir" => ok(crate::bug_report::temp_dir()?.display().to_string()),
@@ -1265,7 +1285,11 @@ fn call(method: &str, a: &Value) -> R {
                     local_path(arg(a, "backup_path")?),
                     arg(a, "password")?,
                 )
-                .map_err(|e| e.to_string())?;
+                // read before every restore: what fails here ends the restore
+                .map_err(|e| {
+                    crate::app_log::record_restore_failure(&e);
+                    e.to_string()
+                })?;
             ok(prompt)
         }
         // what it would replace, then the restore of what the user confirmed (#4049); false: it changed
@@ -1294,15 +1318,30 @@ fn call(method: &str, a: &Value) -> R {
             {
                 *refund_target = None;
             }
-            let outcome = restored.map_err(|e| e.to_string())?;
-            if outcome.replaced {
-                remove_quicklook_files();
+            let mut outcome = restored.map_err(|e| {
+                crate::app_log::record_restore_failure(&e);
+                e.to_string()
+            })?;
+            let with_notice = method != "restore_confirmed_backup";
+            if !outcome.replaced {
+                return if with_notice { ok(outcome) } else { ok(false) };
             }
-            if method == "restore_confirmed_backup" {
-                ok(outcome.replaced)
-            } else {
-                ok(outcome)
+            remove_quicklook_files();
+            // the log told about the replaced vault; the answer also says why it is still there
+            let warning = crate::app_log::clear();
+            if !with_notice {
+                return match warning {
+                    None => ok(true),
+                    Some(warning) => ok(warning),
+                };
             }
+            if let Some(warning) = warning {
+                if !outcome.notice.is_empty() {
+                    outcome.notice.push('\n');
+                }
+                outcome.notice.push_str(&warning);
+            }
+            ok(outcome)
         }
         "suggested_backup_password" => ok(suggested_backup_password()?),
         // --- import / export ---
@@ -4075,6 +4114,78 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// ADR 0007 (#2171): a failed unlock and restore are in the app log, a wrong backup
+    /// password is not; the demo report never reads it; restore and reset delete it.
+    #[test]
+    fn app_log_records_and_is_deleted_with_the_vault() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("girocrab-applog-{}", std::process::id()));
+        let (data, config) = (dir.join("data"), dir.join("config"));
+        std::fs::create_dir_all(config.join("GiroCrab")).unwrap();
+        let saved: Vec<_> = ["XDG_DATA_HOME", "XDG_CONFIG_HOME", "GIROCRAB_NO_KEYCHAIN"]
+            .iter()
+            .map(|k| (*k, std::env::var_os(k)))
+            .collect();
+        set_env("XDG_DATA_HOME", Some(&data));
+        set_env("XDG_CONFIG_HOME", Some(&config));
+        set_env("GIROCRAB_NO_KEYCHAIN", Some("1"));
+        let fails = |method: &str, args: Value| {
+            let r: Value = serde_json::from_str(&call_json(method, &args.to_string())).unwrap();
+            assert!(r.get("err").is_some(), "{method}: {r}");
+        };
+        let logged = || crate::app_log::shared().entries().len();
+
+        // a vault of another key
+        drop(Vault::open(vault_path().display().to_string(), vec![7; 32]).unwrap());
+        fails("unlock_own", json!({ "allow_create": true }));
+        assert_eq!(logged(), 1);
+        fails("unlock_own", json!({ "allow_create": true }));
+        assert_eq!(
+            (logged(), crate::app_log::shared().entries()[0].count),
+            (1, 2)
+        );
+        let real = crate::app_log::shared().entries()[0].message.clone();
+        let report = |demo: bool| {
+            call_ok(
+                "bug_report_prepare",
+                json!({ "include_log": false, "include_app_log": true, "vault_open": false, "demo": demo }),
+            )["text"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        set_active_vault(None);
+        assert!(report(false).contains(&real));
+        assert!(!report(true).contains(&real), "demo report");
+
+        call_ok("reset_app", json!({}));
+        assert_eq!(logged(), 0);
+        call_ok("unlock_own", json!({ "allow_create": true }));
+        let file = dir.join("sicherung.girocrab-backup").display().to_string();
+        call_ok(
+            "write_backup",
+            json!({ "dest_path": file, "password": "geheim123" }),
+        );
+        fails(
+            "restore_confirmed_backup",
+            json!({ "backup_path": file, "password": "falsch123", "expected_state": "" }),
+        );
+        assert_eq!(logged(), 0, "a wrong password is no failure");
+        crate::app_log::record_unlock_failure(girocrab_core::app_log::AppLogCause::Unknown);
+        assert_eq!(logged(), 1);
+        let state = call_ok("restore_preview", json!({}))["state"].clone();
+        let replaced = call_ok(
+            "restore_confirmed_backup",
+            json!({ "backup_path": file, "password": "geheim123", "expected_state": state }),
+        );
+        assert_eq!((replaced, logged()), (json!(true), 0));
+        call_ok("lock", json!({}));
+        let _ = std::fs::remove_dir_all(dir);
+        for (k, v) in saved {
+            set_env(k, v);
+        }
+    }
+
     /// Issue #4371: „App zurücksetzen“ in a demo run – whether started by CLI flag (`--demo-seed`,
     /// `--demo-sync`, `--screenshot`, `--demo-sheet`, `--demo-settings`) or by `GIROCRAB_DEMO_SEED`
     /// – must never touch the user's real vault, keyring entry or `GiroCrab.conf`.
@@ -4123,6 +4234,7 @@ mod tests {
             .collect();
         let conf = settings_file();
         let conf_lock = std::path::PathBuf::from(format!("{}.lock", conf.display()));
+        let app_log = data.join("GiroCrab/app_log.json");
 
         let modes: &[(&[&str], Option<&str>)] = &[
             (&["--demo-seed"], None),
@@ -4143,6 +4255,7 @@ mod tests {
             }
             std::fs::write(&conf, "[General]\nhasRealData=true\n").unwrap();
             std::fs::write(&conf_lock, "lock").unwrap();
+            std::fs::write(&app_log, "real-log").unwrap();
 
             assert!(crate::vault_key::demo_seed_requested(), "{args:?}");
             assert!(crate::vault_key::keychain_bypassed(), "{args:?}");
@@ -4169,6 +4282,25 @@ mod tests {
                 "export_key uses throw-away key for {args:?}"
             );
             crate::vault_key::store(&[0x11; 32]).unwrap();
+
+            // restoring over the throw-away vault keeps the log too
+            let backup = dir.join("demo.girocrab-backup").display().to_string();
+            let _ = std::fs::remove_file(&backup);
+            call_ok(
+                "write_backup",
+                json!({ "dest_path": backup, "password": "geheim123" }),
+            );
+            let state = call_ok("restore_preview", json!({}))["state"].clone();
+            let replaced = call_ok(
+                "restore_confirmed_backup",
+                json!({ "backup_path": backup, "password": "geheim123", "expected_state": state }),
+            );
+            assert_eq!(replaced, json!(true), "{args:?}");
+            assert_eq!(
+                std::fs::read_to_string(&app_log).ok().as_deref(),
+                Some("real-log"),
+                "app log preserved by restore for {args:?}"
+            );
             let dev_journal = std::path::PathBuf::from(format!("{}-journal", dev_vault.display()));
             std::fs::write(&dev_journal, "dev-journal").unwrap();
             assert!(dev_vault.exists());
@@ -4176,6 +4308,12 @@ mod tests {
             call_ok("reset_app", json!({}));
             // Also mirror `main`'s post-engine cleanup after `app_was_reset()`.
             remove_settings_file().unwrap();
+
+            assert_eq!(
+                std::fs::read_to_string(&app_log).ok().as_deref(),
+                Some("real-log"),
+                "app log preserved for {args:?}"
+            );
 
             assert!(
                 !dev_vault.exists() && !dev_journal.exists(),
@@ -6670,12 +6808,18 @@ mod tests {
         )
         .unwrap();
         assert!(!terms.is_empty());
-        let prepared = crate::bug_report::prepare(Some(&v), true, true);
+        let logs = crate::bug_report::Logs {
+            fetches: true,
+            app: true,
+            vault_open: true,
+        };
+        let prepared = crate::bug_report::prepare(Some(&v), &logs, true);
         assert_eq!(prepared["log_unavailable"], json!(false));
         assert!(prepared["text"].as_str().unwrap().starts_with("GiroCrab "));
         let url = call_ok(
             "bug_report_issue_url",
             json!({ "info": prepared["info"], "log": ["2026-11-14 10:00 · FinTS · manual · error · +1"],
+                    "app_log": prepared["app_log"],
                     "with_screenshot": true }),
         );
         let url = url.as_str().unwrap();

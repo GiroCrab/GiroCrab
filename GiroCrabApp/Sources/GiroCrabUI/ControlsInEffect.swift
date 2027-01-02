@@ -17,6 +17,12 @@ extension AppModel {
         }
     }
 
+    /// The controls of the filter row that this page offers, with no line before the first one.
+    func offeredHeaderRows(_ rows: [BookingHeaderLayout.Row]) -> [BookingHeaderLayout.Row] {
+        let offered = rows.filter { if case .item(let item) = $0 { offersHeaderItem(item) } else { true } }
+        return Array(offered.drop { if case .separator = $0 { true } else { false } })
+    }
+
     /// What the filter menu shows on its button: only filters that work on the open page, the direction only when
     /// no control of its own names it.
     func filterMenuLabel(directionShown: Bool) -> (title: String, symbol: String, active: Bool) {

@@ -35,7 +35,7 @@ fn doc(account_ref: &str, id: &str) -> RemoteDocument {
         doc_type: "postbox".into(),
         mime_type: "application/pdf".into(),
         file_name: format!("{id}.pdf"),
-        bytes: b"%PDF-1.4 test".to_vec(),
+        bytes: format!("%PDF-1.4 test {id}").into_bytes(),
         source_url: format!("comdirect:postbox:{id}"),
         date: "2026-11-10".into(),
         delivered: String::new(),
