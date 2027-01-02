@@ -6742,7 +6742,10 @@ class AppViewModel(
         }
     }
 
-    /** Adds or removes one account from the persisted uncertain-collection set, serialised by writeLock. */
+    /**
+     * Adds or removes one account from the persisted uncertain-collection set, serialised by writeLock.
+     * A new lock is also stored behind the demo: the app may end before the return to the own vault.
+     */
     private suspend fun updatePersistedUncertain(
         vault: OwnVault,
         accountId: String,
@@ -6750,7 +6753,7 @@ class AppViewModel(
         expectedGeneration: Int? = null,
     ): Boolean = try {
         writeLock.withLock {
-            if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) {
+            if (!isCurrent(vault) || (!add && _state.value.vaultState != VaultState.Own)) {
                 false
             } else if (expectedGeneration != null && uncertainLockGeneration(accountId) != expectedGeneration) {
                 // A newer uncertainty lock for this account arrived before this acknowledgement
