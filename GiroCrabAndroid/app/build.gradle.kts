@@ -140,6 +140,7 @@ dependencies {
     implementation("org.rustls:rustls-platform-verifier:${rustlsPlatformVerifierVersion.get()}")
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
 
     // Instrumented tests: Keystore round-trips need a real device/emulator.
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
