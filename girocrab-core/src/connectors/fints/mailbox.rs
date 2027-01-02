@@ -191,7 +191,7 @@ pub(super) fn error_code(e: &CoreError) -> &str {
 
 /// The bank refused this one order and the dialog goes on. The first code is often the
 /// general 9050, so all of them count: 9800 ends the dialog, 99xx is about PIN and TAN.
-fn refused_only(e: &CoreError) -> bool {
+pub(super) fn refused_only(e: &CoreError) -> bool {
     match e {
         CoreError::Bank { code, message } => {
             code.starts_with('9')
@@ -204,7 +204,87 @@ fn refused_only(e: &CoreError) -> bool {
     }
 }
 
-/// Lets a deleted mailbox document be fetched again.
+/// The `source_url` to store an HKEKA document under. The one the connector gives names only
+/// account and period, which a statement, a closing of accounts and a notice of the same day
+/// share (Sparda-Bank, #2378): another document already stored there gets its content added.
+/// The same document comes back with the one it is stored under, so it is not stored twice. The
+/// same content is the same document; so is one of the same length and title (number and year),
+/// as a bank may create the PDF anew with each fetch. Length alone is not: two statements of one
+/// period can have it.
+/// The stored documents of an HKEKA period `?1`: its source itself or one with `:` and more, and
+/// further names of stored copies (`document_sources`, #4111), each with whether it is the same
+/// document as content `?2`, length `?3` and title `?4` ([`statement_source`]); a further name by
+/// its content only. Ranges on the source indexes: `source_url != ''` for the partial one.
+pub(crate) const STATEMENT_CANDIDATES_SQL: &str = "
+    SELECT source_url, content_sha256 IS ?2 OR (length(pdf_bytes) = ?3 AND title IS ?4)
+      FROM booking_documents
+     WHERE source_url != '' AND source_url >= ?1 AND source_url < ?1 || ';'
+       AND (source_url = ?1 OR substr(source_url, length(?1) + 1, 1) = ':')
+    UNION ALL
+    SELECT s.source_url, d.content_sha256 IS ?2
+      FROM document_sources s JOIN booking_documents d ON d.id = s.document_id
+     WHERE s.source_url >= ?1 AND s.source_url < ?1 || ';'
+       AND (s.source_url = ?1 OR substr(s.source_url, length(?1) + 1, 1) = ':')";
+
+pub(crate) fn statement_source(
+    db: &rusqlite::Connection,
+    source: &str,
+    title: &str,
+    bytes: &[u8],
+) -> CoreResult<String> {
+    if !source.starts_with(super::statements::HKEKA_PREFIX) || bytes.is_empty() {
+        return Ok(source.into());
+    }
+    let hash = crate::documents::sync::content_sha256(bytes);
+    let stored: Vec<(String, bool)> = db
+        .prepare_cached(STATEMENT_CANDIDATES_SQL)?
+        .query_map(
+            rusqlite::params![source, hash, bytes.len() as i64, title],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?
+        .collect::<Result<_, _>>()?;
+    if let Some((same, _)) = stored.iter().find(|(_, same)| *same) {
+        return Ok(same.clone());
+    }
+    let taken = stored.iter().any(|(s, _)| s == source);
+    Ok(if taken {
+        format!("{source}:{}", &hash[..16])
+    } else {
+        source.into()
+    })
+}
+
+/// Whether the vault has `doc`: under its source or a further one of its period, the same
+/// document as [`statement_source`] counts it, or as a further name of a stored copy (#4111).
+pub(super) fn statement_stored(
+    db: &rusqlite::Connection,
+    doc: &super::StatementDoc,
+) -> CoreResult<bool> {
+    let candidates = db
+        .prepare_cached(STATEMENT_CANDIDATES_SQL)?
+        .query_map(
+            rusqlite::params![doc.source, doc.sha256, doc.len as i64, doc.title],
+            |r| r.get::<_, bool>(1),
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(candidates.contains(&true))
+}
+
+/// Whether `stored` is `source` itself or a further document of its period
+/// ([`statement_source`]).
+fn of_source(stored: &str, source: &str) -> bool {
+    stored
+        .strip_prefix(source)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
+}
+
+/// Whether a login remembers having fetched this document: from the mailbox, or a statement
+/// fetched by its number (HKEKA).
+pub(crate) fn remembered(source: &str) -> bool {
+    source.starts_with(SOURCE_PREFIX) || source.starts_with(super::statements::HKEKA_PREFIX)
+}
+
+/// Lets deleted documents ([`remembered`]) be fetched again.
 pub(crate) fn forget(db: &rusqlite::Connection, sources: &[String]) -> CoreResult<()> {
     let logins: Vec<(i64, crate::secret::SecretJson)> = db
         .prepare(
@@ -217,9 +297,36 @@ pub(crate) fn forget(db: &rusqlite::Connection, sources: &[String]) -> CoreResul
         let Ok(mut st) = state.decode::<FinTsState>() else {
             continue;
         };
-        let before = st.mailbox_known.len();
-        st.mailbox_known.retain(|k| !sources.contains(k));
-        if st.mailbox_known.len() != before {
+        let mut changed = false;
+        st.mailbox_known.retain(|k| {
+            let keep = !sources.contains(k);
+            changed |= !keep;
+            keep
+        });
+        // a statement of a deleted document's period is forgotten only when its own document is
+        // gone: another one of the period may stay stored
+        for statements in st.statement_sources.values_mut() {
+            let mut gone = Vec::new();
+            for (key, of) in statements.iter() {
+                let touched = of
+                    .iter()
+                    .any(|s| sources.iter().any(|d| of_source(d, &s.source)));
+                let mut stored = true;
+                if touched {
+                    for doc in of {
+                        stored &= statement_stored(db, doc)?;
+                    }
+                }
+                if !stored {
+                    gone.push(key.clone());
+                }
+            }
+            for key in gone {
+                statements.remove(&key);
+                changed = true;
+            }
+        }
+        if changed {
             let state = crate::secret::SecretJson::encode(&st)?;
             crate::vault::connections::store_state(db, id, &state)?;
         }

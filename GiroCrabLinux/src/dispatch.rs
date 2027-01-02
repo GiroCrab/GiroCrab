@@ -1278,19 +1278,37 @@ fn call(method: &str, a: &Value) -> R {
                 .map_err(|e| e.to_string())?;
             ok(())
         }
+        "legacy_rah10_confirmation_message" => {
+            let own = own_vault()?;
+            let prompt = own
+                .legacy_rah10_confirmation_message(
+                    local_path(arg(a, "backup_path")?),
+                    arg(a, "password")?,
+                )
+                // read before every restore: what fails here ends the restore
+                .map_err(|e| {
+                    crate::app_log::record_restore_failure(&e);
+                    e.to_string()
+                })?;
+            ok(prompt)
+        }
         // what it would replace, then the restore of what the user confirmed (#4049); false: it changed
         "restore_preview" => ok(own_vault()?.restore_preview().map_err(|e| e.to_string())?),
-        "restore_confirmed_backup" => {
+        "restore_confirmed_backup" | "restore_confirmed_backup_with_legacy_rah10_confirmation" => {
             let mut refund_target = REFUND_TARGET.lock().unwrap();
             let Some(own) = OWN.lock().unwrap().clone() else {
                 return Err(crate::i18n::tr(
                     "Bitte zuerst Ihren eigenen Tresor öffnen, dann die Sicherung wiederherstellen.",
                 ));
             };
-            let restored = own.restore_confirmed_backup(
+            let confirm_legacy = method
+                == "restore_confirmed_backup_with_legacy_rah10_confirmation"
+                && arg::<bool>(a, "confirm_legacy_rah10")?;
+            let restored = own.restore_confirmed_backup_with_legacy_rah10_confirmation(
                 local_path(arg(a, "backup_path")?),
                 arg(a, "password")?,
                 arg(a, "expected_state")?,
+                confirm_legacy,
             );
             // also after a failure: the restore may have replaced data before it failed
             if refund_target
@@ -1300,19 +1318,30 @@ fn call(method: &str, a: &Value) -> R {
             {
                 *refund_target = None;
             }
-            let replaced = restored.map_err(|e| {
+            let mut outcome = restored.map_err(|e| {
                 crate::app_log::record_restore_failure(&e);
                 e.to_string()
             })?;
-            if !replaced {
-                return ok(false);
+            let with_notice = method != "restore_confirmed_backup";
+            if !outcome.replaced {
+                return if with_notice { ok(outcome) } else { ok(false) };
             }
             remove_quicklook_files();
-            // the log told about the replaced vault; `true`, or why it is still there
-            match crate::app_log::clear() {
-                None => ok(true),
-                Some(warning) => ok(warning),
+            // the log told about the replaced vault; the answer also says why it is still there
+            let warning = crate::app_log::clear();
+            if !with_notice {
+                return match warning {
+                    None => ok(true),
+                    Some(warning) => ok(warning),
+                };
             }
+            if let Some(warning) = warning {
+                if !outcome.notice.is_empty() {
+                    outcome.notice.push('\n');
+                }
+                outcome.notice.push_str(&warning);
+            }
+            ok(outcome)
         }
         "suggested_backup_password" => ok(suggested_backup_password()?),
         // --- import / export ---

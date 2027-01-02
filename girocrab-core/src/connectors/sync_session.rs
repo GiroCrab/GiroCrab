@@ -350,6 +350,7 @@ impl SyncSession {
                                     &mut state,
                                 )
                                 .is_ok()
+                                && fints::keep_statements_in_vault(&db, &mut state).is_ok()
                             {
                                 // not into a login deleted meanwhile: deleting it dropped its
                                 // bank session, adding it again revives the row

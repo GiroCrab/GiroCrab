@@ -70,10 +70,43 @@ extension AppModel {
         return nil
     }
 
-    /// Replaces the own vault's contents with the backup at `url` (a picked,
-    /// possibly security-scoped file) and shows it. `confirmed`: what the user was shown;
-    /// the core replaces nothing else (#4049).
-    func restoreBackup(from url: URL, password: String, confirmed: RestorePreview) async -> RestoreOutcome {
+    /// Localized question for adopting device-bound RAH-10 keys from a legacy
+    /// backup (GCI-FD-2), or an empty string when there is nothing to ask.
+    /// Nil (with a toast) when the backup cannot be read.
+    func legacyRah10Prompt(from url: URL, password: String) async -> String? {
+        guard let v = ownVault else {
+            toast = String(localized: "Bitte zuerst Ihren eigenen Tresor öffnen, dann die Sicherung wiederherstellen.")
+            return nil
+        }
+        let copy = FileManager.default.temporaryDirectory.appendingPathComponent("GiroCrab-Wiederherstellung-\(UUID().uuidString)")
+        do {
+            return try await trackBackupWork {
+                try await Self.offMain { () throws -> String in
+                    defer { try? FileManager.default.removeItem(at: copy) }
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    return try AppLog.recordingRestoreFailure {
+                        try FileManager.default.copyItem(at: url, to: copy)
+                        return try v.legacyRah10ConfirmationMessage(backupPath: copy.path, password: password)
+                    }
+                }
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: copy)
+            toast = describe(error)
+            return nil
+        }
+    }
+
+    /// Replaces the own vault's contents with the backup at `url` after the
+    /// replace preview was confirmed and, when requested, the legacy RAH-10
+    /// question was answered. Both protections are passed to the core together:
+    /// a changed vault state replaces nothing (#4049), and legacy keys are only
+    /// adopted after explicit confirmation (GCI-FD-2).
+    func restoreBackup(
+        from url: URL, password: String, confirmed: RestorePreview,
+        confirmLegacyRah10: Bool = false
+    ) async -> RestoreOutcome {
         guard let v = ownVault else {
             toast = String(localized: "Bitte zuerst Ihren eigenen Tresor öffnen, dann die Sicherung wiederherstellen.")
             return .failed
@@ -81,45 +114,72 @@ extension AppModel {
         guard !waitsForOpenForm() else { return .failed }
         let copy = FileManager.default.temporaryDirectory.appendingPathComponent("GiroCrab-Wiederherstellung-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: copy) }
-        let replaced: Bool, logProblem: String?
+        let outcome: (replaced: Bool, logProblem: String?, notice: String)
         do {
-            (replaced, logProblem) = try await trackBackupWork {
-                try await Self.offMain { () throws -> (Bool, String?) in
+            outcome = try await trackBackupWork {
+                try await Self.offMain { () throws -> (replaced: Bool, logProblem: String?, notice: String) in
+                    var notice = ""
                     let scoped = url.startAccessingSecurityScopedResource()
                     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                     let replaced = try AppLog.recordingRestoreFailure { () throws -> Bool in
                         try FileManager.default.copyItem(at: url, to: copy)
                         return try UsedCreditDisplay.withVaultReplacement(defaults: AppDefaults.store) {
-                            try v.restoreConfirmedBackup(backupPath: copy.path, password: password,
-                                                         expectedState: confirmed.state)
+                            let result = try v.restoreConfirmedBackupWithLegacyRah10Confirmation(
+                                backupPath: copy.path, password: password,
+                                expectedState: confirmed.state, confirmLegacyRah10: confirmLegacyRah10)
+                            notice = result.notice
+                            return result.replaced
                         }
                     }
-                    return (replaced, replaced ? AppLog.clearShared() : nil)
+                    return (replaced: replaced, logProblem: replaced ? AppLog.clearShared() : nil, notice: notice)
                 }
             }
         } catch {
             toast = describe(error)
             return .failed
         }
+        let (replaced, logProblem, notice) = outcome
         guard replaced else { return await restorePreview().map { .changed($0) } ?? .failed }
         dropForms()
         // Discard any changes made while the restore was in progress.
         AppDefaults.store.removeObject(forKey: ViewLayout.usedCreditAccountsKey)
         AppDefaults.store.removeObject(forKey: ViewLayout.legacyAmazonVisaUsedCreditKey)
         // locked meanwhile: the next unlock shows the restored state
-        guard ownVault === v else { return .restored }
+        guard ownVault === v else {
+            if !notice.isEmpty {
+                pendingRestoreNotices[v.filePath()] = notice
+                showPendingRestoreNotice()  // it may be open again already
+            }
+            return .restored
+        }
         // also from the demo an empty vault shows on a new device
         useVault(v, demo: false)
         // The restored state wins in the merge (#1090) and goes to the other
         // devices with the next sync; say so instead of syncing silently, but
         // only once that sync has started (it waits for one still running).
         let withLogProblem = { (text: String) in [text, logProblem].compactMap { $0 }.joined(separator: "\n") }
-        showToast(withLogProblem(String(localized: "Tresor aus der Sicherung wiederhergestellt")))
+        let withNotice = { (text: String) in notice.isEmpty ? text : "\(text)\n\(notice)" }
+        showToast(withLogProblem(withNotice(String(localized: "Tresor aus der Sicherung wiederhergestellt"))))
         Task {
             await syncRestoredVault { [weak self] in
-                self?.showToast(withLogProblem(String(localized: "Tresor aus der Sicherung wiederhergestellt. Der Stand wird mit Ihren anderen Geräten abgeglichen; das Ergebnis sehen Sie unter Einstellungen › Sicherheit › Abgleich zwischen Geräten.")))
+                guard let self else { return }
+                // the demo may be shown by now: a notice waits for its own vault
+                guard vaultState == .open, !demoActive, vault === v else {
+                    if !notice.isEmpty { pendingRestoreNotices[v.filePath()] = notice }
+                    return
+                }
+                let text = String(localized: "Tresor aus der Sicherung wiederhergestellt. Der Stand wird mit Ihren anderen Geräten abgeglichen; das Ergebnis sehen Sie unter Einstellungen › Sicherheit › Abgleich zwischen Geräten.")
+                showToast(withLogProblem(withNotice(text)))
             }
         }
         return .restored
+    }
+
+    /// Shows what a restore had to say while its vault was locked, once that vault is shown again.
+    /// Over another vault or the demo it keeps waiting.
+    func showPendingRestoreNotice() {
+        guard vaultState == .open, !demoActive, let file = vault?.filePath(),
+              let notice = pendingRestoreNotices.removeValue(forKey: file) else { return }
+        showToast(notice)
     }
 }

@@ -168,7 +168,11 @@ class MainActivity : FragmentActivity() {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T =
                 AppViewModel(
-                    hasLocalVault = VaultUnlocker.hasLocalVault(applicationContext.filesDir),
+                    hasLocalVault = run {
+                        // before anything looks for a vault: an import may have been cut off
+                        VaultImporter.settleInterrupted(applicationContext.filesDir)
+                        VaultUnlocker.hasLocalVault(applicationContext.filesDir)
+                    },
                     initialLanguage = storedLanguage(applicationContext),
                     announcementCenter = AnnouncementCenter(applicationContext),
                     vaultInstanceId = { OfflineAccountVaultIdentity.current(applicationContext) },
@@ -251,11 +255,38 @@ class MainActivity : FragmentActivity() {
                         onDismiss = vm::cancelBackupRestore,
                     )
                 }
+                backup.legacyRah10Prompt?.let { prompt ->
+                    androidx.compose.material3.AlertDialog(
+                        onDismissRequest = vm::cancelLegacyRah10Restore,
+                        title = { Text("Gerätegebundene RAH-10-Schlüssel übernehmen?") },
+                        text = { Text(prompt) },
+                        confirmButton = {
+                            TextButton(onClick = { vm.confirmLegacyRah10Restore(true) }) {
+                                Text("Schlüssel übernehmen")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { vm.confirmLegacyRah10Restore(false) }) {
+                                Text("Ohne Schlüssel wiederherstellen")
+                            }
+                        },
+                    )
+                }
                 backup.restoreQuestion?.let { question ->
                     RestoreQuestionDialog(
                         question = question,
                         onConfirm = { vm.confirmRestore() },
                         onDismiss = vm::cancelBackupRestore,
+                    )
+                }
+                backup.notice?.let { message ->
+                    androidx.compose.material3.AlertDialog(
+                        onDismissRequest = vm::clearBackupNotice,
+                        title = { Text("Sicherung") },
+                        text = { Text(message) },
+                        confirmButton = {
+                            androidx.compose.material3.TextButton(onClick = vm::clearBackupNotice) { Text("OK") }
+                        },
                     )
                 }
                 backup.problem?.let { message ->
@@ -666,6 +697,10 @@ fun GiroCrabRoot(
     // Der pending key liegt im ViewModel (#1472): Activity-Rekreation darf den Dialog nicht
     // verlieren, aber ein Bundle darf den Schlüssel nie enthalten.
 
+    // GCI-FD-2: explicit confirmation before adopting device-bound RAH-10 keys on import.
+    var legacyRah10Prompt by remember { mutableStateOf<String?>(null) }
+    var legacyRah10Decision by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
+
     // Import path from #1428 (2.6): Android never creates a vault, so this is the only way in.
     val importer = remember(context) {
         (context as? FragmentActivity)?.let { activity ->
@@ -677,6 +712,10 @@ fun GiroCrabRoot(
                 // Executed before storeWrapped: no window in which a committed replacement vault
                 // still shares the previous vault's draft identity after a process death.
                 onBeforeCommit = { OfflineAccountVaultIdentity.rotateOnReplacement(context.applicationContext) },
+                confirmLegacyRah10 = { prompt, decide ->
+                    legacyRah10Prompt = prompt
+                    legacyRah10Decision = decide
+                },
             )
         }
     }
@@ -1514,9 +1553,10 @@ fun GiroCrabRoot(
                             offerEnrollment = (result as? ImportResult.BiometricsMissing)?.canEnroll == true
                             try {
                                 unlockMessage = if (result is ImportResult.Imported) {
-                                    adoptOwnSnapshot(
+                                    val failure = adoptOwnSnapshot(
                                         vm, result.vault, "Sicherung eingespielt, Inhalt aber nicht lesbar",
                                     )
+                                    failure ?: result.notice.ifEmpty { null }
                                 } else {
                                     describeImport(result)
                                 }
@@ -1536,6 +1576,31 @@ fun GiroCrabRoot(
                 onDismiss = {
                     pendingBackup?.delete()
                     pendingBackup = null
+                },
+            )
+        }
+        legacyRah10Prompt?.let { prompt ->
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = {
+                    legacyRah10Decision?.invoke(false)
+                    legacyRah10Prompt = null
+                    legacyRah10Decision = null
+                },
+                title = { Text("Gerätegebundene RAH-10-Schlüssel übernehmen?") },
+                text = { Text(prompt) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        legacyRah10Decision?.invoke(true)
+                        legacyRah10Prompt = null
+                        legacyRah10Decision = null
+                    }) { Text("Schlüssel übernehmen") }
+                },
+                dismissButton = {
+                    TextButton(onClick = {
+                        legacyRah10Decision?.invoke(false)
+                        legacyRah10Prompt = null
+                        legacyRah10Decision = null
+                    }) { Text("Ohne Schlüssel wiederherstellen") }
                 },
             )
         }
@@ -1819,7 +1884,8 @@ private fun describeImport(result: ImportResult): String = when (result) {
         } finally {
             result.vault.close()
         }
-        "Sicherung eingespielt: $count Konten."
+        val base = "Sicherung eingespielt: $count Konten."
+        if (result.notice.isEmpty()) base else "$base\n${result.notice}"
     }
     ImportResult.RefusedByUser -> "Import abgebrochen — es wurde nichts geschrieben."
     ImportResult.Unavailable -> "Import ist auf diesem Gerät nicht verfügbar."

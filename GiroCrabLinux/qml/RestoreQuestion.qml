@@ -17,7 +17,7 @@ ConfirmDialog {
     function restore(path, password, done) {
         const started = locks
         BackupModel.restorePreview((preview, error) => {
-            if (preview) proceed({ path: path, password: password, preview: preview, done: done, locks: started }, false)
+            if (preview) proceed({ path: path, password: password, preview: preview, done: done, locks: started, confirmLegacyRah10: null }, false)
             else done(false, error)
         })
     }
@@ -30,7 +30,7 @@ ConfirmDialog {
         open()
     }
     function replace(request) {
-        BackupModel.restoreBackup(request.path, request.password, request.preview.state, (ok, error, changed) => {
+        BackupModel.restoreBackup(request.path, request.password, request.preview.state, request.confirmLegacyRah10, (ok, error, changed) => {
             if (!changed) { request.done(ok, error); return }
             BackupModel.restorePreview((preview, error) => {
                 if (preview) proceed(Object.assign({}, request, { preview: preview }), true)

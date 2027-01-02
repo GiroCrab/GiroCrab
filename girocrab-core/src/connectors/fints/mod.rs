@@ -222,6 +222,49 @@ pub(crate) fn keep_listed_of_stored(
     Ok(())
 }
 
+/// A document of a statement fetched by number. The vault may keep it under `source` with the
+/// hash of its content added ([`mailbox::statement_source`]), so the content tells it apart from
+/// another document of the same period.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct StatementDoc {
+    source: String,
+    sha256: String,
+    len: u64,
+    title: String,
+}
+
+/// `state` is being stored: a statement fetched by number stays remembered only while all of its
+/// documents are in the vault. One deleted while the fetch ran was forgotten in the stored state
+/// only, and the fetch's copy must not bring it back (#3020). Also for the state of a failed fetch.
+pub(crate) fn keep_statements_in_vault(
+    db: &rusqlite::Connection,
+    state: &mut SecretJson,
+) -> CoreResult<()> {
+    let Ok(mut st) = state.decode::<FinTsState>() else {
+        return Ok(()); // another connector's state
+    };
+    let mut changed = false;
+    for known in st.statement_sources.values_mut() {
+        let before = known.len();
+        let mut kept = std::collections::BTreeMap::new();
+        for (key, docs) in std::mem::take(known) {
+            let mut stored = true;
+            for doc in &docs {
+                stored &= mailbox::statement_stored(db, doc)?;
+            }
+            if stored {
+                kept.insert(key, docs);
+            }
+        }
+        changed |= kept.len() != before;
+        *known = kept;
+    }
+    if changed {
+        *state = SecretJson::encode(&st)?;
+    }
+    Ok(())
+}
+
 /// Persisted between syncs (in bank_connections.state_json).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct FinTsState {
@@ -270,6 +313,18 @@ struct FinTsState {
     /// them. Saved in the same transaction as the PDFs (`store_fetch`).
     #[serde(default)]
     pending_receipts: Vec<String>,
+    /// HIEKAS: a single statement can be requested by its number (and year).
+    #[serde(default)]
+    eka_by_number: bool,
+    /// Account label -> statements (`year/number`) already fetched with their documents, so the explicit fetch asks the bank for each one only once. Saved
+    /// together with the PDFs; deleting one of them forgets the statement (#3020).
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    statement_sources: HashMap<String, std::collections::BTreeMap<String, Vec<StatementDoc>>>,
+    /// Account label -> statements (`year/number`) the bank refused when asked for by number: the
+    /// next fetch asks for them after the ones not tried yet, the longest not asked for first, so
+    /// three that are always refused do not keep the older ones out.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    statements_refused: HashMap<String, Vec<String>>,
     /// The bank accepted the TAN medium only as `SO:<name>` (BestSign security
     /// object); the user enters the plain device name.
     #[serde(default)]
@@ -1004,6 +1059,21 @@ impl BankConnector for FinTsConnector {
                 match self.statements_pdf(ctx, acc, wanted).await {
                     Ok(d) => {
                         result.documents = d;
+                        // Statements another program already collected are no longer "new":
+                        // the plain request leaves them out, the bank's overview (HKKAU)
+                        // still names them (#2378).
+                        let overview = self.st.eka_by_number
+                            && tx == "HKEKA"
+                            && self.bank_supports("HKKAU")
+                            // its PDFs would be dropped, so nothing may be remembered as fetched
+                            && !ctx.skipped_accounts.contains(wanted)
+                            && upd.as_ref().is_none_or(|u| u.allows("HKKAU"));
+                        if overview {
+                            let older = self.statements_by_number(ctx, acc, wanted).await;
+                            result.documents.extend(older.documents);
+                            result.hints.extend(older.hint);
+                            result.warnings.extend(older.warning);
+                        }
                         result.state = Some(SecretJson::encode(&self.st)?);
                         return Ok(result);
                     }
@@ -1723,6 +1793,8 @@ impl BankConnector for FinTsConnector {
             pf.documents.clone_from(&stored.documents);
             pf.sources.clone_from(&stored.sources);
         }
+        kept.statement_sources
+            .clone_from(&self.stored.statement_sources);
         SecretJson::encode(&kept).ok()
     }
 
@@ -1882,6 +1954,8 @@ mod sca_seen_tests {
         c.st = c.stored.clone();
         // a PDF page read before the error: its receipt code went into the state
         c.st.pending_receipts.push("bb".into());
+        c.st.statement_sources
+            .insert("a".into(), [("2026/10".to_string(), vec![])].into());
         assert!(c.learn_sca("HKCAZ", &reply(&["0030"])));
         let kept: FinTsState = c
             .state_after_failed_fetch()
@@ -1890,6 +1964,7 @@ mod sca_seen_tests {
             .unwrap();
         assert!(kept.sca_seen.contains("HKCAZ"));
         assert_eq!(kept.pending_receipts, vec!["aa".to_string()]);
+        assert!(kept.statement_sources.is_empty());
     }
 
     #[test]

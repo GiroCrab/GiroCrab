@@ -668,7 +668,11 @@ object OfflineAccountDraftScope {
 data class BackupUiState(
     val busy: Boolean = false,
     val problem: String? = null,
+    /** Localized notice from the core when legacy RAH-10 keys were not adopted (GCI-FD-2). */
+    val notice: String? = null,
     val restoreFileName: String? = null,
+    /** Non-empty when adopting legacy RAH-10 keys requires explicit confirmation (GCI-FD-2). */
+    val legacyRah10Prompt: String? = null,
     /** Asked before a restore replaces the user's data (#4049); [AppViewModel.confirmRestore] answers. */
     val restoreQuestion: RestoreQuestion? = null,
 )
@@ -803,6 +807,8 @@ class AppViewModel(
     private val collectionExportTokenSeq = java.util.concurrent.atomic.AtomicInteger(0)
     private var awaitingRestoreDocument = false
     private var pendingRestoreFile: File? = null
+    /** Staged backup and password waiting for an explicit RAH-10 decision (GCI-FD-2). */
+    private var pendingLegacyRah10Restore: Pair<File, String>? = null
 
     /** A restore that waits for the answer to [BackupUiState.restoreQuestion]. */
     private var pendingRestore: PendingRestore? = null
@@ -810,7 +816,12 @@ class AppViewModel(
     /** Counts background locks: one during the check drops the question, also once unlocked again. */
     private var backgroundLockCount = 0
 
-    private class PendingRestore(val file: File, val password: String, val state: String?)
+    private class PendingRestore(
+        val file: File,
+        val password: String,
+        val state: String?,
+        val confirmLegacyRah10: Boolean? = null,
+    )
 
     /** Zwischenkopie der ausgewählten Tresordatei; der Kern migriert sie beim Öffnen in place. */
     private var pendingMergeFile: File? = null
@@ -1759,6 +1770,22 @@ class AppViewModel(
             ++templateGeneration
             ++collectionExportGeneration
             pendingCollectionExport = null
+            // A staged prompt or picked backup belongs to the vault being closed: after unlocking
+            // another vault it must never be confirmed into that fresh session (GCI-FD-2).
+            pendingLegacyRah10Restore?.first?.delete()
+            pendingLegacyRah10Restore = null
+            pendingRestore?.file?.delete()
+            pendingRestore = null
+            pendingRestoreFile?.delete()
+            pendingRestoreFile = null
+            _backup.update {
+                it.copy(
+                    busy = false,
+                    legacyRah10Prompt = null,
+                    restoreQuestion = null,
+                    restoreFileName = null,
+                )
+            }
             closeOwnVault()
             ownSnapshot = null
             cancelOfflineAccountCreation()
@@ -2437,6 +2464,12 @@ class AppViewModel(
         finishBackup()
     }
 
+    /**
+     * Checks the staged backup for adoptable legacy RAH-10 keys (GCI-FD-2). If the core
+     * returns a prompt, the restore waits for [confirmLegacyRah10Restore]; otherwise it
+     * proceeds with default-deny. Existing tests and callers without a confirmation UI
+     * therefore never adopt keys silently.
+     */
     @MainThread
     fun restoreBackup(password: String): Job? {
         val staged = pendingRestoreFile ?: return null
@@ -2454,39 +2487,101 @@ class AppViewModel(
         return runRestore(request)
     }
 
+    /**
+     * Resolves the pending restore after the user's explicit RAH-10 decision (GCI-FD-2).
+     * The staged backup stays until the restore either replaces the vault or asks the
+     * restore question; cancelling drops it and leaves the vault untouched.
+     */
+    @MainThread
+    fun confirmLegacyRah10Restore(confirm: Boolean): Job? {
+        val pending = pendingLegacyRah10Restore ?: return null
+        pendingLegacyRah10Restore = null
+        _backup.update { it.copy(legacyRah10Prompt = null) }
+        return runRestore(
+            PendingRestore(pending.first, pending.second, state = null, confirmLegacyRah10 = confirm),
+        )
+    }
+
+    /** Dismissed without a choice: the vault is left untouched. */
+    @MainThread
+    fun cancelLegacyRah10Restore() {
+        val pending = pendingLegacyRah10Restore ?: return
+        pendingLegacyRah10Restore = null
+        pending.first.delete()
+        _backup.update { it.copy(legacyRah10Prompt = null) }
+        finishBackup()
+    }
+
     private fun runRestore(request: PendingRestore): Job = runBackup("Sicherung ließ sich nicht einspielen") {
         val vault = ownVault
         val locksBefore = backgroundLockCount
         try {
             if (vault == null) return@runBackup "Kein Tresor geöffnet — Wiederherstellen nicht möglich."
             var question: RestoreQuestion? = null
+            var prompt: String? = null
+            var notice: String? = null
             try {
-                question = writeLock.withLock {
+                writeLock.withLock {
                     withContext(ioDispatcher) {
-                        restoreOrAsk(request.state, vault::restorePreview) { state ->
-                            vault.restoreConfirmedBackup(request.file.path, request.password, state)
+                        // The core never adopts device-bound RAH-10 keys without an explicit
+                        // answer (GCI-FD-2): ask before the first preview/restore attempt.
+                        val legacyPrompt = if (request.confirmLegacyRah10 == null) {
+                            vault.legacyRah10ConfirmationMessage(request.file.path, request.password)
+                        } else {
+                            ""
+                        }
+                        if (legacyPrompt.isNotEmpty()) {
+                            prompt = legacyPrompt
+                        } else {
+                            val confirmLegacyRah10 = request.confirmLegacyRah10 ?: false
+                            question = restoreOrAsk(request.state, vault::restorePreview) { state ->
+                                val outcome = vault.restoreConfirmedBackupWithLegacyRah10Confirmation(
+                                    request.file.path,
+                                    request.password,
+                                    state,
+                                    confirmLegacyRah10,
+                                )
+                                notice = outcome.notice
+                                outcome.replaced
+                            }
                         }
                     }
                 }
             } finally {
                 // Der Kern kann die Datenbank bereits verändert haben, wenn er einen Fehler
                 // meldet (#2706). Den betroffenen Tresor schließen und beim Entsperren neu lesen.
-                if (question == null && ownVault === vault) lock()
+                if (question == null && prompt == null && ownVault === vault) lock()
             }
             // Locked meanwhile, also in the background: the restore has to be started again.
-            if (question != null && ownVault === vault && !_state.value.backgroundLocked &&
-                backgroundLockCount == locksBefore
+            if ((question != null || prompt != null) && ownVault === vault &&
+                !_state.value.backgroundLocked && backgroundLockCount == locksBefore
             ) {
-                pendingRestore = PendingRestore(request.file, request.password, question.preview.state)
-                _backup.update { it.copy(restoreQuestion = question) }
+                if (prompt != null) {
+                    pendingLegacyRah10Restore = request.file to request.password
+                    _backup.update { it.copy(legacyRah10Prompt = prompt) }
+                } else {
+                    pendingRestore = PendingRestore(
+                        request.file,
+                        request.password,
+                        question!!.preview.state,
+                        request.confirmLegacyRah10,
+                    )
+                    _backup.update { it.copy(restoreQuestion = question) }
+                }
+            }
+            if (!notice.isNullOrEmpty()) {
+                if (_backup.value.notice != null) clearBackupNotice()
+                // Shown as a dialog by MainActivity: keys were skipped, re-setup may be needed.
+                _backup.update { it.copy(notice = notice) }
             }
             null
         } finally {
-            if (pendingRestore == null) request.file.delete()
+            if (pendingRestore == null && pendingLegacyRah10Restore == null) request.file.delete()
         }
     }
 
     fun clearBackupProblem() = _backup.update { it.copy(problem = null) }
+    fun clearBackupNotice() = _backup.update { it.copy(notice = null) }
 
     // ---- Weiteren Tresor zusammenführen (Block 4.8, iOS SyncFolder.merge) ----
 
@@ -3060,6 +3155,11 @@ class AppViewModel(
     }
 
     private fun runBackup(failure: String, work: suspend () -> String?): Job = viewModelScope.launch {
+        performBackup(failure, work)
+    }
+
+    /** Runs backup work in the caller's coroutine so joining the caller's Job sees the result. */
+    private suspend fun performBackup(failure: String, work: suspend () -> String?): String? {
         var problem: String? = null
         try {
             problem = work()
@@ -3069,8 +3169,9 @@ class AppViewModel(
             problem = "$failure (${e.javaClass.simpleName}: ${e.message})."
         } finally {
             // An open question keeps the restore going, no other backup may start meanwhile.
-            if (pendingRestore == null) finishBackup(problem)
+            if (pendingRestore == null && pendingLegacyRah10Restore == null) finishBackup(problem)
         }
+        return problem
     }
 
     private fun restoreDisplayName(app: Context, uri: Uri): String {
@@ -3159,6 +3260,8 @@ class AppViewModel(
         pendingCollectionExport = null
         pendingRestoreFile?.delete()
         pendingRestoreFile = null
+        pendingLegacyRah10Restore?.first?.delete()
+        pendingLegacyRah10Restore = null
         pendingRestore?.file?.delete()
         pendingRestore = null
         pendingMergeFile?.delete()
