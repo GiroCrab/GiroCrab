@@ -1448,11 +1448,11 @@ struct SectionHeader: View {
                 let isUnknown = unknownCurrencies.contains(balance.currency)
                 let shown = isUnknown ? "—" : Money.format(displayCents(balance.cents), currency: balance.currency)
                 Text(shown)
+                    .accessibilityLabel(Text(verbatim: isUnknown ? String(localized: "Saldo unbekannt") : shown))
                     .sensitive(.amounts)
                     .appFont(.footnote, weight: .semibold, monospacedDigit: true)
                     .fixedSize()
                     .foregroundStyle(selected ? AnyShapeStyle(SidebarInk.primary) : sumColor(balance.cents))
-                    .accessibilityLabel(Text(verbatim: isUnknown ? String(localized: "Saldo unbekannt") : shown))
             }
         }
     }

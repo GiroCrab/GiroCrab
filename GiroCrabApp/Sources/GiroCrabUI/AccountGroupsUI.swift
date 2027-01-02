@@ -239,12 +239,12 @@ struct UserGroupHeader: View {
                 let isUnknown = unknown.contains(total.currency)
                 let shown = isUnknown ? "—" : Money.format(groupSumCents(total.cents), currency: total.currency)
                 Text(shown)
+                    .accessibilityLabel(Text(verbatim: isUnknown ? String(localized: "Saldo unbekannt") : shown))
                     .sensitive(.amounts)
                     .appFont(.footnote, weight: .semibold, monospacedDigit: true)
                     .fixedSize()
                     .foregroundStyle(selected ? AnyShapeStyle(SidebarInk.primary) : groupSumColor(total.cents))
                     .opacity(group.inTotal || selection != nil ? 1 : 0.6)
-                    .accessibilityLabel(Text(verbatim: isUnknown ? String(localized: "Saldo unbekannt") : shown))
             }
         }
     }

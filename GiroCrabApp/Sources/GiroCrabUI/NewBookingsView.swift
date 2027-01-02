@@ -128,12 +128,12 @@ private struct NewBookingsCardHeader: View {
                             Text(a.balanceUnknown ? "—" : Money.format(a.balanceCents, currency: a.currency))
                                 .appFont(.headline, monospacedDigit: true)
                                 .fixedSize() // keep the balance and currency together (#343)
-                                .sensitive(.amounts)
-                                .foregroundStyle(a.balanceUnknown ? Theme.secondary
-                                                 : (a.balanceCents < 0 ? Theme.negative : Theme.text))
                                 .accessibilityLabel(Text(verbatim: a.balanceUnknown
                                     ? String(localized: "Saldo unbekannt")
                                     : Money.format(a.balanceCents, currency: a.currency)))
+                                .sensitive(.amounts)
+                                .foregroundStyle(a.balanceUnknown ? Theme.secondary
+                                                 : (a.balanceCents < 0 ? Theme.negative : Theme.text))
                         }
                         if section.pendingCents != 0 {
                             Text("Vorgemerkt: \(Money.format(section.pendingCents, currency: section.account?.currency ?? "EUR"))")

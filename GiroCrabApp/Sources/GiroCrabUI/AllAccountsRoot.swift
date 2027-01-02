@@ -131,11 +131,11 @@ struct AllAccountsRow: View {
     private func totalAmount(_ total: (currency: String, cents: Int64), unknown: Bool = false) -> some View {
         let shown = unknown ? "—" : Money.format(total.cents, currency: total.currency)
         return Text(shown)
+            .accessibilityLabel(Text(verbatim: unknown ? String(localized: "Saldo unbekannt") : shown))
             .sensitive(.amounts)
             .appFont(.footnote, weight: .semibold, monospacedDigit: true)
             .foregroundStyle(Self.totalColor(cents: total.cents, selection: selection))
             .lineLimit(1)
             .fixedSize()
-            .accessibilityLabel(Text(verbatim: unknown ? String(localized: "Saldo unbekannt") : shown))
     }
 }
