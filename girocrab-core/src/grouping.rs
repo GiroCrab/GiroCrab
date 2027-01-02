@@ -7,7 +7,7 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::aggregation::Tally;
+use crate::aggregation::{DateSpan, SideSums};
 use crate::error::CoreError;
 use crate::merchants::MerchantRules;
 use crate::models::{BookingFilter, CategorySelection, FlowSide};
@@ -209,24 +209,37 @@ impl Vault {
         let base = filter
             .category_id
             .filter(|_| filter.category_ids.is_empty());
-        let sums = self.aggregate_bookings(&db, &filter, side, |e| lookup.key(by, base, e))?;
+        // the filter has the dates
+        let sums = self
+            .aggregate_bookings(&db, &filter, &[DateSpan::default()], |e| {
+                lookup.key(by, base, e)
+            })?
+            .remove(0);
+        let (neutral_count, other_currency_count) =
+            (sums.neutral_count(), sums.other_currency_count());
+        let total_cents = sums.total.side(side).sum_cents;
+        let of_side: Vec<(Key, SideSums)> = sums
+            .groups
+            .into_iter()
+            .map(|(key, sums)| (key, sums.side(side)))
+            .filter(|(_, sums)| sums.booking_count > 0)
+            .collect();
 
         let parties = if by == BookingGroupBy::Counterparty {
-            let newest: Vec<i64> = sums.groups.values().map(Tally::newest_booking).collect();
+            let newest: Vec<i64> = of_side.iter().map(|(_, s)| s.newest_booking).collect();
             counterparty_names(&db, &*self.merchant_rules(&db)?, &newest)?
         } else {
             HashMap::new()
         };
-        let mut groups: Vec<BookingGroup> = sums
-            .groups
+        let mut groups: Vec<BookingGroup> = of_side
             .into_iter()
-            .map(|(key, tally)| {
-                let (key, name) = lookup.named(key, tally.newest_booking(), &parties);
+            .map(|(key, sums)| {
+                let (key, name) = lookup.named(key, sums.newest_booking, &parties);
                 BookingGroup {
                     key,
                     name,
-                    booking_count: tally.booking_count(),
-                    sum_cents: tally.sum_cents(),
+                    booking_count: sums.booking_count,
+                    sum_cents: sums.sum_cents,
                 }
             })
             .collect();
@@ -236,10 +249,10 @@ impl Vault {
             (Reverse(g.sum_cents), g.name.clone(), key)
         });
         Ok(BookingGroups {
-            total_cents: groups.iter().map(|g| g.sum_cents).sum(),
+            total_cents,
             groups,
-            neutral_count: sums.neutral_count,
-            other_currency_count: sums.other_currency_count,
+            neutral_count,
+            other_currency_count,
         })
     }
 }

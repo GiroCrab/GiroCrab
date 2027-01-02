@@ -868,3 +868,27 @@ fn equal_sums_stand_by_name_and_the_newest_booking_names_a_counterparty() {
     book(&v, first, "2026-01-02", -1_00, "Imbiss Stube", None);
     assert_eq!(names(), ["Imbiss Stube", "Kiosk"]);
 }
+
+/// Spending and investing at one recipient are one group, named by the newest of both; what it
+/// paid in is the other side.
+#[test]
+fn a_recipient_of_spending_and_investments_is_one_group() {
+    let (_dir, v) = open("grouping-newest");
+    let giro = insert_account(&v, "Giro", AccountKind::Checking, "EUR", 0, "", None);
+    let food = category(&v, "Essen", None, Some(CategoryRole::Consumption));
+    let funds = category(&v, "Anlegen", None, Some(CategoryRole::Investment));
+    let pay = category(&v, "Lohn", None, Some(CategoryRole::Income));
+    book(&v, giro, "2026-01-01", -2_00, "Imbiss Stube", Some(food));
+    book(&v, giro, "2026-01-02", -30_00, "Imbiss-Stube", Some(funds));
+    book(&v, giro, "2026-01-03", 5_00, "IMBISS STUBE", Some(pay));
+    book(&v, giro, "2026-01-04", 7_00, "Arbeit AG", Some(pay));
+    let all = BookingFilter::default;
+    let g = v.group_bookings(all(), BY[0], SIDES[0]).unwrap();
+    assert_eq!(rows(&g), [("Imbiss-Stube", 2, 32_00)]);
+    let g = v.group_bookings(all(), BY[0], SIDES[1]).unwrap();
+    let income: Vec<_> = rows(&g).iter().map(|r| (r.1, r.2)).collect();
+    assert_eq!(income, [(1, 7_00), (1, 5_00)]);
+    book(&v, giro, "2026-01-05", -1_00, "Imbiss Stube", Some(food));
+    let g = v.group_bookings(all(), BY[0], SIDES[0]).unwrap();
+    assert_eq!(rows(&g), [("Imbiss Stube", 3, 33_00)]);
+}
