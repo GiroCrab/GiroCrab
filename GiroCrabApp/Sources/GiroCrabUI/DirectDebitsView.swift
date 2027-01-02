@@ -47,8 +47,11 @@ struct DirectDebitsView: View {
                 GeometryReader { page in
                     ScrollView {
                         VStack(alignment: .leading, spacing: 12) {
-                            overview
+                            AmpleHeight { overview }
                             emptyMandates.frame(maxWidth: .infinity, maxHeight: .infinity)
+                                #if os(iOS)
+                                .padding(.bottom, 18) // clear of the tab bar at the end
+                                #endif
                         }
                         .frame(minHeight: page.size.height)
                     }
@@ -108,6 +111,20 @@ struct DirectDebitsView: View {
                              value: Text("\(active)"),
                              caption: Text("aktive Mandate"),
                              extra: inactive > 0 ? Text("\(inactive) inaktiv") : nil)
+    }
+
+    /// A scroll view asks for the ideal height; a menu `Picker` on the iPhone then takes one line for an account name
+    /// that it draws on two, over the button below. Offered enough height, it takes both.
+    private struct AmpleHeight: Layout {
+        private func proposal(_ width: CGFloat?) -> ProposedViewSize { ProposedViewSize(width: width, height: 10_000) }
+
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            subviews.first?.sizeThatFits(self.proposal(proposal.width)) ?? .zero
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            subviews.first?.place(at: bounds.origin, proposal: self.proposal(bounds.width))
+        }
     }
 
     private var overview: some View {
