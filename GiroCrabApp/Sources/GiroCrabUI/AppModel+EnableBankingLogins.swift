@@ -53,19 +53,23 @@ extension AppModel {
                                           apps: [String: EnableBankingApp], vault: Vault) async {
         guard let logins = try? vault.listEnableBankingLogins() else { return }
         // marked as shared only once the store has them (see `markUploadedEnableBankingLogins`)
-        var uploads: [(login: EnableBankingLoginApp, app: String, key: EnableBankingApp?)] = []
+        var uploads: [(login: EnableBankingLoginApp, entry: EnableBankingLoginEntry, key: EnableBankingApp?)] = []
         var assigned: [(bank: String, applicationID: String)] = []
         var conflicts: [String] = []
         // every login agrees with the store afterwards: only then may anything be removed from it
         var complete = true
         for login in logins {
             let entry = stored[login.syncKey]
-            // A peer may already have re-created this login. The vault merge
-            // will bring its new creation stamp. Do not write the old one back.
-            if let created = entry?.createdMs, created > login.createdMs {
+            // Independent setups can have different creation times. Only a
+            // witnessed deletion shows that this device's login is obsolete.
+            if let deleted = entry?.previousDeletedMs, login.createdMs <= deleted {
                 complete = false
                 continue
             }
+            func shared(_ app: String) -> EnableBankingLoginEntry {
+                .sharing(app, createdMs: login.createdMs, previousDeletedMs: login.previousDeletedMs, replacing: entry)
+            }
+            let refreshStamp = shared(login.applicationId).attribute != entry?.attribute
             let forced: Bool
             if case .force(let id) = mode { forced = id == login.connectionId } else { forced = false }
             var adopting = false
@@ -73,7 +77,8 @@ extension AppModel {
             var raw = EnableBankingLoginSync.reconcile(here: login.applicationId, synced: login.syncedApplicationId,
                                                        store: entry?.applicationID)
             // Do not silently adopt a former login's application into its replacement.
-            if let created = entry?.createdMs, created < login.createdMs, case .adopt = raw { raw = .conflict }
+            if let deleted = login.previousDeletedMs, let entry,
+               entry.belongsToDeletedLogin(deletedMs: deleted), case .adopt = raw { raw = .conflict }
             // remembered so that saving the kept application again resolves it; also when
             // forced: it stays until its upload succeeded (`markUploadedEnableBankingLogins`),
             // so a failed upload can be retried by saving again
@@ -90,7 +95,7 @@ extension AppModel {
             }
             // A re-created login can use the same application. Refresh its
             // generation even when reconciliation would leave the value alone.
-            if let entry, entry.applicationID == login.applicationId, entry.createdMs != login.createdMs {
+            if entry?.applicationID == login.applicationId, refreshStamp {
                 action = .upload(login.applicationId)
             }
             let bank = connections.first { $0.id == login.connectionId }?.displayName ?? ""
@@ -111,11 +116,11 @@ extension AppModel {
                     guard full.isComplete else { complete = false; continue }
                     key = full
                 }
-                uploads.append((login, app, key))
+                uploads.append((login, shared(app), key))
             case .adopt(let app):
                 guard adoptEnableBankingLogin(login.connectionId, app, apps: apps, vault: vault) else { complete = false; continue }
                 markEnableBankingLogin(login.connectionId, app, vault: vault)
-                if entry?.createdMs != login.createdMs { uploads.append((login, app, nil)) }
+                if refreshStamp { uploads.append((login, shared(app), nil)) }
                 assigned.append((bank, app))
             }
         }
@@ -141,11 +146,11 @@ extension AppModel {
                     let written = try gate.run {
                         // the key first: a device that sees the assignment must find its key
                         if let key = upload.key { try store.saveApp(key) }
-                        try store.saveLogin(syncKey: upload.login.syncKey, applicationID: upload.app,
-                                            createdMs: upload.login.createdMs, replacing: stored[upload.login.syncKey])
+                        try store.saveLogin(syncKey: upload.login.syncKey, entry: upload.entry,
+                                            replacing: stored[upload.login.syncKey])
                     }
                     guard written else { break }
-                    saved.append((upload.login.connectionId, upload.app))
+                    saved.append((upload.login.connectionId, upload.entry.applicationID))
                 } catch {
                     // no iCloud Keychain here: the login keeps its application anyway. Not
                     // marked as shared, so the next sync uploads it again instead of taking

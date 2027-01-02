@@ -35,7 +35,7 @@ const DEVICE_SETTINGS_WHERE: &str = "key LIKE 'fints.url.%' OR key LIKE 'fints.t
      OR key LIKE 'fints.customer_id.%' \
      OR key LIKE 'pin.%' OR key = 'sync.psd2_auto_hours' OR key = 'local_api.scope' \
      OR key IN ('web.portal_store.removed', 'web.portal_store.removed_orders') \
-     OR key GLOB 'enablebanking.removal.*' \
+     OR key GLOB 'enablebanking.removal.*' OR key GLOB 'enablebanking.last_deletion.*' \
      OR key IN ('enablebanking.forgotten_logins', 'enablebanking.unused_apps')";
 
 #[cfg(test)]
@@ -45,6 +45,8 @@ fn restoring_a_backup_never_imports_another_devices_login_removals() {
     let open = |name| Vault::open(dir.join(name).display().to_string(), vec![7; 32]).unwrap();
     let (a, b) = (open("a.db"), open("b.db"));
     let key = format!("enablebanking.removal.{}", "a".repeat(64));
+    let stamp = format!("enablebanking.last_deletion.{}", "a".repeat(64));
+    a.set_setting(stamp.clone(), "10".into()).unwrap();
     a.set_setting(key.clone(), r#"[10,["old"]]"#.into())
         .unwrap();
     let legacy = "enablebanking.forgotten_logins".to_string();
@@ -57,6 +59,7 @@ fn restoring_a_backup_never_imports_another_devices_login_removals() {
     a.write_backup(path.clone(), "password-123".into()).unwrap();
     b.restore_backup(path, "password-123".into()).unwrap();
     assert_eq!(b.get_setting(key).unwrap(), None);
+    assert_eq!(b.get_setting(stamp).unwrap(), None);
     assert_eq!(b.get_setting(legacy).unwrap(), None);
     assert_eq!(
         b.get_setting(dates).unwrap().as_deref(),

@@ -108,7 +108,7 @@ final class EnableBankingLoginSyncTests: XCTestCase {
             var reads = 0
             func loadApp(id: String) -> EnableBankingApp? { nil }
             func saveApp(_ app: EnableBankingApp) throws {}
-            func saveLogin(syncKey: String, applicationID: String, createdMs: Int64, replacing: EnableBankingLoginEntry?) throws {}
+            func saveLogin(syncKey: String, entry: EnableBankingLoginEntry, replacing: EnableBankingLoginEntry?) throws {}
             func loadLogins() -> [String: EnableBankingLoginEntry]? {
                 reads += 1
                 if reads == 2 { logins["login-of-another-device"] = .init(applicationID: "app-a") }
@@ -135,6 +135,11 @@ final class EnableBankingLoginSyncTests: XCTestCase {
         XCTAssertEqual(read(nil), legacy)
         XCTAssertEqual(read(Data()), legacy)
         XCTAssertEqual(read(Data("1000".utf8))?.createdMs, 1000)
+        let revived = EnableBankingLoginEntry(applicationID: "app-a", createdMs: 1000, previousDeletedMs: 999, modified: written)
+        XCTAssertEqual(read(revived.attribute), revived)
+        XCTAssertNil(read(Data("1000:1000".utf8)))
+        XCTAssertNil(read(Data("1000:bad".utf8)))
+        XCTAssertNil(read(Data("1000:999:998".utf8)))
         XCTAssertNil(read(Data("-1".utf8)))
         XCTAssertNil(read(Data("invalid".utf8)))
         XCTAssertNil(read("1000"))
@@ -163,7 +168,7 @@ final class EnableBankingLoginSyncTests: XCTestCase {
             func loadApp(id: String) -> EnableBankingApp? { nil }
             func saveApp(_ app: EnableBankingApp) throws {}
             func loadLogins() -> [String: EnableBankingLoginEntry]? { loads += 1; return [:] }
-            func saveLogin(syncKey: String, applicationID: String, createdMs: Int64, replacing: EnableBankingLoginEntry?) throws { saved.append([syncKey: applicationID]) }
+            func saveLogin(syncKey: String, entry: EnableBankingLoginEntry, replacing: EnableBankingLoginEntry?) throws { saved.append([syncKey: entry.applicationID]) }
         }
         let wasOn = VaultKeyManager.shared.syncViaICloudKeychain
         VaultKeyManager.shared.syncViaICloudKeychain = true

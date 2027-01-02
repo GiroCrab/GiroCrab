@@ -12,7 +12,21 @@ import Security
 struct EnableBankingLoginEntry: Equatable, Sendable {
     let applicationID: String
     var createdMs: Int64?
+    var previousDeletedMs: Int64?
     var modified: Date?
+
+    /// Two devices may create the same login independently. A later creation
+    /// alone does not supersede the other device. Preserve both high marks.
+    static func sharing(_ applicationID: String, createdMs: Int64, previousDeletedMs: Int64?, replacing old: Self?) -> Self {
+        Self(applicationID: applicationID, createdMs: max(old?.createdMs ?? createdMs, createdMs),
+             previousDeletedMs: [old?.previousDeletedMs, previousDeletedMs].compactMap { $0 }.max())
+    }
+
+    var attribute: Data? {
+        guard let createdMs else { return nil }
+        let suffix = previousDeletedMs.map { ":\($0)" } ?? ""
+        return Data("\(createdMs)\(suffix)".utf8)
+    }
 
     static func fromKeychain(applicationID: String, modified: Date, attribute: Any?) -> Self? {
         var entry = Self(applicationID: applicationID, modified: modified)
@@ -21,8 +35,15 @@ struct EnableBankingLoginEntry: Equatable, Sendable {
         guard let attribute else { return entry }
         guard let stamp = attribute as? Data else { return nil }
         guard !stamp.isEmpty else { return entry }
-        guard let ms = Int64(String(decoding: stamp, as: UTF8.self)), ms >= 0 else { return nil }
+        let parts = String(decoding: stamp, as: UTF8.self).split(separator: ":", omittingEmptySubsequences: false)
+        guard let first = parts.first, let ms = Int64(first), ms >= 0 else { return nil }
         entry.createdMs = ms
+        if parts.count == 2 {
+            guard let deleted = Int64(parts[1]), deleted >= 0, deleted < ms else { return nil }
+            entry.previousDeletedMs = deleted
+        }
+        // The conditional update/delete must match the exact bytes read.
+        guard entry.attribute == stamp else { return nil }
         return entry
     }
 
@@ -45,7 +66,7 @@ protocol EnableBankingLoginStore {
     /// `nil` when the store could not be read (not the same as no entries).
     func loadLogins() -> [String: EnableBankingLoginEntry]?
     /// One login's assignment only: never touches what other logins (or devices) wrote.
-    func saveLogin(syncKey: String, applicationID: String, createdMs: Int64, replacing: EnableBankingLoginEntry?) throws
+    func saveLogin(syncKey: String, entry: EnableBankingLoginEntry, replacing: EnableBankingLoginEntry?) throws
     /// The assignment of a login that was deleted here.
     func deleteLogin(syncKey: String, matching: EnableBankingLoginEntry) throws
     /// The stored applications (ID → last written); `nil` when the store could not be read.
@@ -131,17 +152,18 @@ struct KeychainEnableBankingLoginStore: EnableBankingLoginStore {
     /// old one. Match the observation on both update and delete.
     private func matchingLogin(_ key: String, _ entry: EnableBankingLoginEntry) throws -> [String: Any] {
         var q = query(Self.loginPrefix + key)
-        if let created = entry.createdMs { q[kSecAttrGeneric as String] = Data(String(created).utf8) }
+        if let stamp = entry.attribute { q[kSecAttrGeneric as String] = stamp }
         guard let modified = entry.modified else { throw CocoaError(.fileReadUnknown) }
         q[kSecAttrModificationDate as String] = modified
         return q
     }
 
-    func saveLogin(syncKey: String, applicationID: String, createdMs: Int64, replacing: EnableBankingLoginEntry?) throws {
+    func saveLogin(syncKey: String, entry: EnableBankingLoginEntry, replacing: EnableBankingLoginEntry?) throws {
         // Keep the value readable by older versions and write the stamp in the same operation.
+        guard let stamp = entry.attribute else { throw CocoaError(.fileWriteUnknown) }
         let attributes: [String: Any] = [
-            kSecValueData as String: Data(applicationID.trimmingCharacters(in: .whitespacesAndNewlines).utf8),
-            kSecAttrGeneric as String: Data(String(createdMs).utf8),
+            kSecValueData as String: Data(entry.applicationID.trimmingCharacters(in: .whitespacesAndNewlines).utf8),
+            kSecAttrGeneric as String: stamp,
             kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlocked,
         ]
         let status: OSStatus

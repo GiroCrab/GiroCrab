@@ -25,10 +25,12 @@ final class EnableBankingLoginCleanupTests: XCTestCase {
             onLoadLogins?()
             return readable ? logins : nil
         }
-        func saveLogin(syncKey: String, applicationID: String, createdMs: Int64, replacing: EnableBankingLoginEntry? = nil) throws {
+        func saveLogin(syncKey: String, entry: EnableBankingLoginEntry, replacing: EnableBankingLoginEntry? = nil) throws {
             beforeSave?(syncKey)
             guard writable, logins[syncKey] == replacing else { throw CocoaError(.fileWriteUnknown) }
-            logins[syncKey] = .init(applicationID: applicationID, createdMs: createdMs, modified: Date())
+            var saved = entry
+            saved.modified = Date()
+            logins[syncKey] = saved
         }
         func deleteLogin(syncKey: String, matching: EnableBankingLoginEntry) throws {
             guard deletable, matching.modified != nil, logins[syncKey] == matching else { throw CocoaError(.fileWriteUnknown) }
@@ -146,7 +148,7 @@ final class EnableBankingLoginCleanupTests: XCTestCase {
         let created = try XCTUnwrap(store.logins.removeValue(forKey: gone)?.createdMs)
         let upload = Task {
             try? await Task.sleep(for: .milliseconds(200))
-            XCTAssertNoThrow(try self.store.saveLogin(syncKey: gone, applicationID: "app-a", createdMs: created))
+            XCTAssertNoThrow(try self.store.saveLogin(syncKey: gone, entry: .init(applicationID: "app-a", createdMs: created)))
         }
         model.enableBankingLoginTask = upload
         model.removeConnection(first)
@@ -250,7 +252,7 @@ final class EnableBankingLoginCleanupTests: XCTestCase {
                         let id = try self.addLogin("eins", app: "app-c")
                         let login = try XCTUnwrap(self.vault.listEnableBankingLogins().first { $0.connectionId == id })
                         XCTAssertEqual(login.syncKey, gone)
-                        try self.store.saveLogin(syncKey: gone, applicationID: "app-c", createdMs: login.createdMs)
+                        try self.store.saveLogin(syncKey: gone, entry: .init(applicationID: "app-c", createdMs: login.createdMs))
                         self.model.removeConnection(id)
                     } catch { XCTFail("could not recreate the login") }
                 }
@@ -297,7 +299,7 @@ final class EnableBankingLoginCleanupTests: XCTestCase {
             // B shares its own choice before A deletes the login. A has not adopted it.
             _ = try b.setConnectionEnableBankingApp(connectionId: first, applicationId: appOnB, privateKeyPem: Self.pem)
             try store.saveApp(EnableBankingApp(applicationID: appOnB, pem: Self.pem))
-            try store.saveLogin(syncKey: key, applicationID: appOnB, createdMs: created, replacing: store.logins[key])
+            try store.saveLogin(syncKey: key, entry: .init(applicationID: appOnB, createdMs: created), replacing: store.logins[key])
             try b.markEnableBankingLoginSynced(connectionId: first, applicationId: appOnB)
         }
         if let lastAccount { model.deleteAccount(lastAccount, archiveFirst: true) }
@@ -369,16 +371,47 @@ final class EnableBankingLoginCleanupTests: XCTestCase {
         XCTAssertEqual(store.logins.values.map(\.applicationID).sorted(), ["app-a", "app-b"])
     }
 
+    /// Only keychain sharing, no vault merge. Both devices can adopt changes
+    /// and the older login can still explicitly choose an application.
+    func testIndependentLoginsShareBothWaysDespiteDifferentCreationTimes() async throws {
+        try await open()
+        let a = try XCTUnwrap(vault)
+        let key = try syncKey(first)
+        let original = try XCTUnwrap(store.logins[key]?.createdMs)
+        vault = try AppModel.openSeededDemoVault(at: dir.appendingPathComponent("independent.girocrab"),
+                                                 key: Data(repeating: 8, count: 32))
+        let second = try vault.addBankConnection(connector: .enableBanking, displayName: "eins", loginName: "eins")
+        XCTAssertEqual(try syncKey(second), key)
+        try await open()
+        let adopted = try XCTUnwrap(vault.listEnableBankingLogins().first { $0.connectionId == second })
+        XCTAssertGreaterThan(adopted.createdMs, original)
+        XCTAssertEqual(adopted.applicationId, "app-a")
+        XCTAssertFalse(model.enableBankingLoginHasConflict(second))
+        model.setConnectionEnableBankingApp(second, applicationID: "app-c", pem: Self.pem)
+        await model.enableBankingLoginTask?.value
+        XCTAssertEqual(store.logins[key]?.applicationID, "app-c")
+
+        vault = a
+        try await open()
+        XCTAssertEqual(try vault.listEnableBankingLogins().first { $0.connectionId == first }?.applicationId, "app-c")
+        model.setConnectionEnableBankingApp(first, applicationID: "app-d", pem: Self.pem)
+        await model.enableBankingLoginTask?.value
+        XCTAssertEqual(store.logins[key]?.applicationID, "app-d")
+        XCTAssertEqual(store.logins[key]?.createdMs, adopted.createdMs)
+        XCTAssertNil(store.logins[key]?.previousDeletedMs)
+    }
+
     func testOldDeletionOnBLeavesTheLoginRecreatedOnAWithTheSameApplication() async throws {
         try await open()
         let pair = try await deleteOnA()
-        try store.saveLogin(syncKey: pair.key, applicationID: "app-a", createdMs: pair.created)
+        try store.saveLogin(syncKey: pair.key, entry: .init(applicationID: "app-a", createdMs: pair.created))
         let newID = try addLogin("eins", app: "app-a")
         XCTAssertEqual(try syncKey(newID), pair.key)
         try await open()
         let renewed = try XCTUnwrap(store.logins[pair.key])
         XCTAssertEqual(renewed.applicationID, "app-a")
         XCTAssertGreaterThan(try XCTUnwrap(renewed.createdMs), pair.created)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(renewed.previousDeletedMs), pair.created)
         vault = pair.b
         try await open()
         XCTAssertEqual(store.logins[pair.key], renewed, "the older vault must not write its creation stamp back")
@@ -389,7 +422,7 @@ final class EnableBankingLoginCleanupTests: XCTestCase {
     func testRecreatedLoginDoesNotAdoptTheFormerApplication() async throws {
         try await open()
         let pair = try await deleteOnA()
-        try store.saveLogin(syncKey: pair.key, applicationID: "app-a", createdMs: pair.created)
+        try store.saveLogin(syncKey: pair.key, entry: .init(applicationID: "app-a", createdMs: pair.created))
         let newID = try vault.addBankConnection(connector: .enableBanking, displayName: "eins", loginName: "eins")
         try await open()
         let login = try XCTUnwrap(vault.listEnableBankingLogins().first { $0.connectionId == newID })

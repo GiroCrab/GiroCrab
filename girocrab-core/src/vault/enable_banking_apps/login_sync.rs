@@ -51,6 +51,8 @@ pub struct EnableBankingLoginApp {
     pub connection_id: i64,
     /// A re-added login can have the same sync key, but starts after the deletion.
     pub created_ms: i64,
+    /// Only a witnessed deletion distinguishes a re-add from independent setup on two devices.
+    pub previous_deleted_ms: Option<i64>,
     /// Same for this login on every device (hex SHA-256 of its merge key).
     pub sync_key: String,
     /// The login's own application; empty = it uses the default one.
@@ -71,6 +73,7 @@ pub struct EnableBankingLoginRemoval {
 }
 
 const REMOVAL: &str = "enablebanking.removal.";
+const LAST_DELETION: &str = "enablebanking.last_deletion.";
 
 impl Vault {
     fn enable_banking_logins(
@@ -106,10 +109,16 @@ impl Vault {
                 )
                 .optional()?
                 .unwrap_or_default();
+            let sync_key = sync_key(db, id)?;
+            let previous_deleted_ms =
+                Self::setting_inner(db, &format!("{LAST_DELETION}{sync_key}"))?
+                    .and_then(|s| s.parse::<i64>().ok())
+                    .filter(|&stamp| stamp >= 0 && stamp < created_ms);
             out.push(EnableBankingLoginApp {
                 connection_id: id,
                 created_ms,
-                sync_key: sync_key(db, id)?,
+                previous_deleted_ms,
+                sync_key,
                 application_id,
                 synced_application_id: synced,
             });
@@ -144,6 +153,13 @@ impl Vault {
                 let mut apps = vec![login.application_id];
                 apps.extend(login.synced_application_id);
                 apps.dedup();
+                // Acknowledging the removal clears the queue. Keep the deletion
+                // time separately: reviving the row clears its deleted_ms too.
+                Self::set_setting_inner(
+                    db,
+                    &format!("{LAST_DELETION}{}", login.sync_key),
+                    &stamp.to_string(),
+                )?;
                 Self::set_setting_inner(
                     db,
                     &format!("{REMOVAL}{}", login.sync_key),

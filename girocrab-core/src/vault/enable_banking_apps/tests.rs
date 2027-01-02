@@ -327,6 +327,36 @@ fn shared_login(v: &Vault) -> i64 {
 }
 
 #[test]
+fn independent_creations_have_no_deletion_boundary_until_a_real_readd() {
+    let (_da, a) = vault("eb-independent-a");
+    let (_db, b) = vault("eb-independent-b");
+    let id = shared_login(&a);
+    shared_login(&b);
+    a.db()
+        .unwrap()
+        .execute(
+            "UPDATE bank_connections SET created_ms = 1 WHERE id = ?1",
+            [id],
+        )
+        .unwrap();
+    let login = |v: &Vault| v.list_enable_banking_logins().unwrap().remove(0);
+    assert_eq!(login(&a).sync_key, login(&b).sync_key);
+    assert!(login(&a).created_ms < login(&b).created_ms);
+    assert_eq!(login(&a).previous_deleted_ms, None);
+    assert_eq!(login(&b).previous_deleted_ms, None);
+    a.set_enable_banking_login_cleanup(true);
+    a.delete_bank_connection(id).unwrap();
+    let pending = a.enable_banking_login_removals().unwrap();
+    let deleted = pending[0].deleted_ms;
+    a.acknowledge_enable_banking_login_removals(pending)
+        .unwrap();
+    shared_login(&a);
+    assert_eq!(login(&a).previous_deleted_ms, Some(deleted));
+    assert!(login(&a).created_ms > deleted);
+    assert_eq!(login(&b).previous_deleted_ms, None);
+}
+
+#[test]
 fn deleting_the_last_account_queues_each_devices_own_assignment() {
     let (_da, a) = vault("eb-remove-a");
     let (_db, b) = vault("eb-remove-b");
@@ -379,7 +409,11 @@ fn deleting_the_last_account_queues_each_devices_own_assignment() {
     shared_login(&b);
     a.merge_peer_snapshot(b.file_path()).unwrap();
     assert!(a.enable_banking_login_removals().unwrap().is_empty());
-    assert!(a.list_enable_banking_logins().unwrap()[0].created_ms > local[0].deleted_ms);
+    for vault in [&a, &b] {
+        let revived = vault.list_enable_banking_logins().unwrap().remove(0);
+        assert!(revived.created_ms > local[0].deleted_ms);
+        assert_eq!(revived.previous_deleted_ms, Some(local[0].deleted_ms));
+    }
 }
 
 #[test]

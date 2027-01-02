@@ -86,7 +86,7 @@ final class EnableBankingKeySyncTests: XCTestCase {
             func loadApp(id: String) -> EnableBankingApp? { used = true; return nil }
             func saveApp(_ app: EnableBankingApp) throws { used = true }
             func loadLogins() -> [String: EnableBankingLoginEntry]? { used = true; return [:] }
-            func saveLogin(syncKey: String, applicationID: String, createdMs: Int64, replacing: EnableBankingLoginEntry?) throws { used = true }
+            func saveLogin(syncKey: String, entry: EnableBankingLoginEntry, replacing: EnableBankingLoginEntry?) throws { used = true }
             func deleteLogin(syncKey: String, matching: EnableBankingLoginEntry) throws { used = true }
         }
         let options = LaunchOptions(arguments: ["--fresh-vault"], environment: [:])
