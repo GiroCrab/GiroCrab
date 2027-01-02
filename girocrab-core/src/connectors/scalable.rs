@@ -1633,6 +1633,31 @@ fn take_wealth(
     go_on
 }
 
+/// The balance of a fixed-term account. An unreadable one leaves the account out and marks the
+/// products partial, so the Postfach keeps its window open for that account's documents.
+fn fixed_term_balance(acc: &Value, out: &mut FetchResult) -> Option<i64> {
+    let balance = json_number_to_cents(&acc["totalAmount"]).ok();
+    out.partial_products |= balance.is_none();
+    balance
+}
+
+/// The balance of one Tagesgeld account from its `OvernightSummary`. A failed summary or an
+/// unreadable balance leaves the account out of this fetch and marks the products partial, so the
+/// Postfach keeps its window open instead of skipping the account's documents (#4543).
+fn overnight_balance(summary: CoreResult<Value>, out: &mut FetchResult) -> Option<i64> {
+    let balance = match summary {
+        Ok(s) => json_number_to_cents(&s["account"]["savingsAccount"]["totalAmount"]).ok(),
+        Err(e) => {
+            log(&format!("OvernightSummary failed: {e}"));
+            None
+        }
+    };
+    if balance.is_none() {
+        out.partial_products = true;
+    }
+    balance
+}
+
 /// One step of the Wealth listing. `remaining` is how many wanted portfolios
 /// follow this one: an early stop marks the depots incomplete only when
 /// portfolios remain unlisted, never when the failed one was the last.
@@ -2661,22 +2686,14 @@ impl ScalableConnector {
                 log(&format!("overnight: skipping state {state}"));
                 continue;
             }
-            let summary = match self
+            let summary = self
                 .graphql(
                     "OvernightSummary",
                     Q_OVERNIGHT_SUMMARY,
                     json!({"accountId": account_id, "savingsAccountId": id}),
                 )
-                .await
-            {
-                Ok(s) => s,
-                Err(e) => {
-                    log(&format!("OvernightSummary failed: {e}"));
-                    continue;
-                }
-            };
-            let sa = &summary["account"]["savingsAccount"];
-            let Ok(balance) = json_number_to_cents(&sa["totalAmount"]) else {
+                .await;
+            let Some(balance) = overnight_balance(summary, out) else {
                 continue;
             };
             let name = str_of(&acc["personalizations"]["name"]);
@@ -2775,7 +2792,7 @@ impl ScalableConnector {
             {
                 continue;
             }
-            let Ok(balance) = json_number_to_cents(&acc["totalAmount"]) else {
+            let Some(balance) = fixed_term_balance(&acc, out) else {
                 continue;
             };
             let name = str_of(&acc["personalizations"]["name"]);
@@ -2966,9 +2983,11 @@ impl BankConnector for ScalableConnector {
         // Tagesgeld und Festgeld vor den Broker-Detail-Pässen abrufen, damit ein
         // 429-Ratenlimit bei transactionDetails sie nicht still mitreißt.
         if let Err(e) = self.fetch_overnight(since, &account_id, &mut out).await {
+            out.partial_products = true;
             log(&format!("overnight fetch failed: {e}"));
         }
         if let Err(e) = self.fetch_fixed_term(&account_id, &mut out).await {
+            out.partial_products = true;
             log(&format!("fixed-term fetch failed: {e}"));
         }
         // Erst Basisdaten aller Broker-Portfolios abrufen; Detail-Anreicherung folgt
@@ -2990,6 +3009,7 @@ impl BankConnector for ScalableConnector {
         // Wealth erst nach den Broker-Basisdaten: Ein Ratenlimit bricht dort den ganzen Abruf
         // ab, bei Wealth und den Details nicht.
         if self.fetch_wealth(ctx, &account_id, &mut out).await.is_err() {
+            out.partial_products = true;
             // without the error text, see `loggable_error`
             log("wealth fetch incomplete");
             out.warnings.push(
@@ -3399,6 +3419,43 @@ mod tests {
                 .await;
             assert_eq!(result.is_err(), requested, "{only:?} {cancelled}");
             assert_eq!(out.depots_incomplete, requested, "{only:?} {cancelled}");
+        }
+    }
+
+    /// A Tagesgeld account whose summary fails or has no readable balance is left out and marks
+    /// the fetch partial: the Postfach must not move its window past that account's documents.
+    #[test]
+    fn failed_overnight_summary_marks_the_products_partial() {
+        let ok = json!({"account": {"savingsAccount": {"totalAmount": 12.34}}});
+        let mut out = FetchResult::default();
+        assert_eq!(overnight_balance(Ok(ok), &mut out), Some(1234));
+        assert!(!out.partial_products);
+        for summary in [
+            Err(rate_limit_error()),
+            Err(CoreError::Network {
+                message: "timeout".into(),
+            }),
+            Ok(json!({"account": {"savingsAccount": {}}})),
+            Ok(json!({"account": {"savingsAccount": {"totalAmount": "n/a"}}})),
+        ] {
+            let mut out = FetchResult::default();
+            assert_eq!(overnight_balance(summary, &mut out), None);
+            assert!(out.partial_products);
+        }
+    }
+
+    #[test]
+    fn an_unreadable_fixed_term_balance_marks_the_products_partial() {
+        let mut out = FetchResult::default();
+        assert_eq!(
+            fixed_term_balance(&json!({"totalAmount": 1000.5}), &mut out),
+            Some(100_050)
+        );
+        assert!(!out.partial_products);
+        for acc in [json!({}), json!({"totalAmount": "n/a"})] {
+            let mut out = FetchResult::default();
+            assert_eq!(fixed_term_balance(&acc, &mut out), None);
+            assert!(out.partial_products);
         }
     }
 

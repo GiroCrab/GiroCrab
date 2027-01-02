@@ -83,6 +83,11 @@ const CONNECTORS: &[Contract] = &[
         connector: "bunq",
         prefix: "bunq:statement:",
     },
+    Contract {
+        kind: ConnectorKind::ScalableCapital,
+        connector: crate::connectors::scalable_postbox::SCALABLE_KEY,
+        prefix: crate::connectors::scalable_postbox::SOURCE_PREFIX,
+    },
 ];
 
 const GIRO: &str = "contract:giro";

@@ -89,7 +89,7 @@ extension AppModel {
             }
             if syncingConnectionID == nil {  // a running sync still needs its own for its result
                 // a run fetches every login whole; startSync drops one that is not of exactly this login
-                syncTargets = syncRunActive ? SyncTargets() : targets
+                syncTargets = syncRunActive ? runTargets(targets, for: connection) : targets
             }
             requestSyncChecked(connection, advanziaAccountID: targets.advanziaAccountID)
         }
@@ -864,6 +864,14 @@ extension AppModel {
                 ? String(localized: "keine neuen Dokumente aus dem Online-Archiv")
                 : String(localized: "\(n) neue Dokumente aus dem Online-Archiv")
         }
+        if c.connector == .scalableCapital {
+            guard let n = s.postboxDocuments else {
+                return ([String(localized: "Scalable-Postfach nicht abgerufen.")] + s.warnings).joined(separator: " ")
+            }
+            return n == 0
+                ? String(localized: "keine neuen Dokumente aus dem Scalable-Postfach")
+                : String(localized: "\(n) neue Dokumente aus dem Scalable-Postfach")
+        }
         guard let n = s.postboxDocuments else {
             if c.connector != .finTsGeneric {
                 return ([String(localized: "Kontoauszüge von C24 nicht abgerufen.")] + s.warnings).joined(separator: " ")
@@ -899,13 +907,21 @@ extension AppModel {
         }
         // run over: the window stays with its summary until "Fertig"
         if let run = syncRun, run.isFinished {
+            forcedPostboxInRun = []
             AccessibilityNotification.Announcement(Self.syncRunSummary(run)).post()
         }
+    }
+
+    /// In a run every login is fetched whole; only the Postbox a fresh Scalable web session asked for stays forced.
+    private func runTargets(_ targets: SyncTargets, for connection: BankConnection) -> SyncTargets {
+        guard targets.postboxConnectionID == connection.id, forcedPostboxInRun.remove(connection.id) != nil else { return SyncTargets() }
+        return SyncTargets(postboxConnectionID: connection.id)
     }
 
     /// Takes the next login that waits out of the queue, with what it was asked for; in a run every login whole.
     private func takeNextInQueue() -> (BankConnection, SyncTargets) {
         let next = syncQueue.removeFirst()
+        if syncRunActive, forcedPostboxInRun.contains(next.id) { return (next, SyncTargets(postboxConnectionID: next.id)) }
         guard !syncRunActive, queuedSyncTargets[next.id]?.isEmpty == false else { return (next, SyncTargets()) }
         return (next, queuedSyncTargets[next.id]!.removeFirst())
     }
@@ -989,7 +1005,17 @@ extension AppModel {
 
     /// Forgets what the next sync was asked to fetch besides (or instead of)
     /// the login's bookings: statements, Postbox, one account.
-    func clearSyncTargets() { syncTargets = SyncTargets() }
+    func clearSyncTargets() {
+        syncTargets = SyncTargets()
+        clearScalableJustApplied()
+    }
+
+    /// Forgets the "session just handed over" marker, unless that login's handoff fetch still waits in the queue:
+    /// a fetch that failed or was cancelled before it must not make the handoff reopen the browser (#4543).
+    func clearScalableJustApplied() {
+        guard let id = scalableWebSessionJustAppliedID, !syncQueue.contains(where: { $0.id == id }) else { return }
+        scalableWebSessionJustAppliedID = nil
+    }
 
     /// Another vault: the ids of a login asked for before may name another one there. A request that
     /// waits for the policy sees it by `vaultRevision`. A running fetch still needs its targets for
@@ -1211,8 +1237,25 @@ extension AppModel {
                 }
             } else if postboxConnectionID == connection.id {
                 postboxConnectionID = nil
+                let justApplied = scalableWebSessionJustAppliedID == connection.id
+                if justApplied { scalableWebSessionJustAppliedID = nil }
                 documentsVersion += 1
-                toast = syncNotice(connection, s) + " · " + Self.postboxNote(s, connection)
+                // Scalable web session rejected by the server (purged during store_fetch): open the
+                // browser login window directly unless we just came from it (#4543).
+                if connection.connector == .scalableCapital,
+                   s.postboxDocuments == nil,
+                   !hasScalableWebSession(connection.id),
+                   !justApplied,
+                   webLoginConnection == nil {
+                    toast = Self.postboxNote(s, connection)
+                    webLoginConnection = connection
+                } else if quietSyncConnectionID != connection.id, syncRun?.status(of: connection.id) == .running {
+                    // the forced Postbox of a handover inside "Alle abrufen": its row ends like the others
+                    let detail = (syncRunNotes(s, connection) + [Self.postboxNote(s, connection)]).joined(separator: " · ")
+                    syncRun?.finish(connection.id, imported: Int(s.transactionsImported), detail: detail)
+                } else {
+                    toast = syncNotice(connection, s) + " · " + Self.postboxNote(s, connection)
+                }
             } else {
                 let quiet = quietSyncConnectionID == connection.id
                 if !quiet, syncRun?.status(of: connection.id) == .running {
@@ -1687,6 +1730,7 @@ extension AppModel {
         let asked = syncTargets  // what a retry keeps to
         statementsAccountID = nil
         postboxConnectionID = nil
+        clearScalableJustApplied()
         // syncAccountID stays: the prompts below keep to the account
         syncingConnectionIDBeforeError = syncingConnectionID
         endFetchPrompt()

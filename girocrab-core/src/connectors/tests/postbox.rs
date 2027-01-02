@@ -925,3 +925,511 @@ fn documents_switched_off_during_the_sync_keep_the_postbox_due() {
     assert!(v.ing_known_documents().unwrap().is_empty());
     assert_eq!(v.get_setting(postbox_last_key(c)).unwrap(), None);
 }
+
+#[test]
+fn scalable_postbox_switches_and_cost_info_reopens_window() {
+    let (_dir, v) = vault("girocrab-postbox-scalable-switch");
+    let c = connection(&v, crate::connectors::scalable_postbox::SCALABLE_KEY);
+
+    assert!(!v.comdirect_postbox_enabled(c).unwrap());
+    v.set_comdirect_postbox(c, true).unwrap();
+    assert!(v.comdirect_postbox_enabled(c).unwrap());
+
+    assert!(!v.scalable_cost_info_enabled(c).unwrap());
+    v.set_setting(postbox_last_key(c), "2026-12-20".into())
+        .unwrap();
+    v.set_scalable_cost_info(c, true).unwrap();
+    assert!(v.scalable_cost_info_enabled(c).unwrap());
+    assert_eq!(v.get_setting(postbox_last_key(c)).unwrap(), None);
+
+    v.set_scalable_cost_info(c, false).unwrap();
+    assert!(!v.scalable_cost_info_enabled(c).unwrap());
+
+    assert!(!v.has_scalable_web_session(c).unwrap());
+    assert!(v.set_scalable_web_session(c, "bad".into()).is_err());
+    // Non-Scalable connections are rejected
+    let other = connection(&v, "fints:50010517");
+    assert!(
+        v.set_scalable_web_session(other, "session=abc".into())
+            .is_err()
+    );
+
+    v.set_scalable_web_session(c, "session=abc123".into())
+        .unwrap();
+    assert!(v.has_scalable_web_session(c).unwrap());
+    // Stored as secret (`is_secret = 1`), so `get_setting` does not expose it as a plain setting
+    let is_secret: i64 = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT is_secret FROM settings WHERE key = ?1",
+            [format!("scalable.postbox.session.{c}")],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(is_secret, 1);
+
+    // Stored session stays available regardless of age until Scalable rejects it or it is cleared
+    let older = jiff::Timestamp::now().as_second() - 24 * 60 * 60;
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE settings SET value = ?1 WHERE key = ?2",
+            rusqlite::params![
+                serde_json::json!({"cookies": "session=older", "saved_unix": older}).to_string(),
+                format!("scalable.postbox.session.{c}")
+            ],
+        )
+        .unwrap();
+    assert!(v.has_scalable_web_session(c).unwrap());
+
+    // Corrupt or invalid stored payload is purged immediately
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE settings SET value = ?1 WHERE key = ?2",
+            rusqlite::params![
+                serde_json::json!({"cookies": "invalid", "saved_unix": older}).to_string(),
+                format!("scalable.postbox.session.{c}")
+            ],
+        )
+        .unwrap();
+    assert!(!v.has_scalable_web_session(c).unwrap());
+    let remaining: i64 = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM settings WHERE key = ?1",
+            [format!("scalable.postbox.session.{c}")],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(remaining, 0);
+
+    // Auth failure during postbox sync clears the stored session immediately
+    v.set_scalable_web_session(c, "session=revoked".into())
+        .unwrap();
+    assert!(v.has_scalable_web_session(c).unwrap());
+    let used = scalable_session_fingerprint(&v.db().unwrap(), c).unwrap();
+    store_fetch(
+        &v,
+        ConnectorKind::ScalableCapital,
+        c,
+        FetchResult {
+            postbox_auth_failed: true,
+            scalable_session: used,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(!v.has_scalable_web_session(c).unwrap());
+
+    v.set_scalable_web_session(c, "session=xyz".into()).unwrap();
+    v.set_comdirect_postbox(c, false).unwrap();
+    assert!(!v.comdirect_postbox_enabled(c).unwrap());
+    assert!(!v.has_scalable_web_session(c).unwrap());
+
+    // Removing the connection cleans up session and cost_info settings
+    v.set_scalable_cost_info(c, true).unwrap();
+    v.set_scalable_web_session(c, "session=del".into()).unwrap();
+    v.delete_bank_connection(c).unwrap();
+    let leftovers: i64 = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM settings WHERE key IN (?1, ?2)",
+            rusqlite::params![
+                format!("scalable.postbox.session.{c}"),
+                format!("scalable.postbox.cost_info.{c}")
+            ],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(leftovers, 0);
+}
+
+#[test]
+fn scalable_postbox_now_without_cookies_asks_for_browser_and_unarchive_reopens_window() {
+    let (_dir, v) = vault("scalable-now-unarchive");
+    let c = connection(&v, "scalable");
+    v.set_comdirect_postbox(c, true).unwrap();
+
+    // PostboxMode::Now without stored cookies returns BrowserLoginRequired instead of skipping
+    let err = v
+        .clone()
+        .fetch_comdirect_postbox(c, String::new(), false)
+        .err()
+        .expect("missing web cookies should ask for browser login");
+    assert!(matches!(err, CoreError::BrowserLoginRequired { .. }));
+
+    // Reactivating an archived Scalable account clears the saved cutoff so skipped PDFs return
+    store_fetch(
+        &v,
+        ConnectorKind::ScalableCapital,
+        c,
+        FetchResult {
+            accounts: vec![RemoteAccount {
+                external_ref: "sc:overnight:ov1".into(),
+                name: "Tagesgeld".into(),
+                owner: String::new(),
+                iban: String::new(),
+                account_number: String::new(),
+                currency: "EUR".into(),
+                kind: AccountKind::Savings,
+                balance_cents: 0,
+                balance_date: "2026-12-20".into(),
+            }],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let account_id = v.list_accounts().unwrap()[0].id;
+    v.set_account_archived(account_id, true).unwrap();
+    v.set_setting(postbox_last_key(c), "2026-12-20".into())
+        .unwrap();
+    v.set_account_archived(account_id, false).unwrap();
+    assert_eq!(v.get_setting(postbox_last_key(c)).unwrap(), None);
+}
+
+fn scalable_account(external_ref: &str) -> FetchResult {
+    FetchResult {
+        accounts: vec![RemoteAccount {
+            external_ref: external_ref.into(),
+            name: "Tagesgeld".into(),
+            owner: String::new(),
+            iban: String::new(),
+            account_number: String::new(),
+            currency: "EUR".into(),
+            kind: AccountKind::Savings,
+            balance_cents: 0,
+            balance_date: "2026-12-20".into(),
+        }],
+        ..Default::default()
+    }
+}
+
+/// What a Scalable retrieval that began with the window at `generation` reports.
+fn finished_scalable_retrieval(v: &Vault, c: i64, generation: Option<&str>) {
+    let data = FetchResult {
+        postbox_fetched: true,
+        documents_only: true,
+        c24_window_generation: generation.map(Into::into),
+        ..Default::default()
+    };
+    store_fetch(v, ConnectorKind::ScalableCapital, c, data).unwrap();
+}
+
+#[test]
+fn cost_info_switched_on_during_a_retrieval_keeps_the_window_open() {
+    let (_dir, v) = vault("scalable-cost-info-running");
+    let c = connection(&v, crate::connectors::scalable_postbox::SCALABLE_KEY);
+    // the retrieval began before the switch
+    v.set_scalable_cost_info(c, true).unwrap();
+    finished_scalable_retrieval(&v, c, None);
+    assert_eq!(v.get_setting(postbox_last_key(c)).unwrap(), None);
+    // one that began after it moves the window
+    finished_scalable_retrieval(&v, c, Some("1"));
+    assert!(v.get_setting(postbox_last_key(c)).unwrap().is_some());
+}
+
+#[test]
+fn a_scalable_account_restored_during_a_retrieval_keeps_the_window_open() {
+    let (_dir, v) = vault("scalable-restore-running");
+    let c = connection(&v, crate::connectors::scalable_postbox::SCALABLE_KEY);
+    store_fetch(
+        &v,
+        ConnectorKind::ScalableCapital,
+        c,
+        scalable_account("sc:overnight:ov1"),
+    )
+    .unwrap();
+    let account_id = v.list_accounts().unwrap()[0].id;
+    v.set_account_archived(account_id, true).unwrap();
+    v.set_account_archived(account_id, false).unwrap();
+    finished_scalable_retrieval(&v, c, None);
+    assert_eq!(v.get_setting(postbox_last_key(c)).unwrap(), None);
+}
+
+#[test]
+fn a_scalable_account_restored_by_its_folded_twin_fetches_older_documents() {
+    let (_dir, v) = vault("scalable-restore-twin");
+    let c = connection(&v, crate::connectors::scalable_postbox::SCALABLE_KEY);
+    store_fetch(
+        &v,
+        ConnectorKind::ScalableCapital,
+        c,
+        scalable_account("sc:overnight:ov1"),
+    )
+    .unwrap();
+    let other = connection(&v, "enablebanking:DE:X");
+    store_fetch(
+        &v,
+        ConnectorKind::EnableBanking,
+        other,
+        scalable_account("twin"),
+    )
+    .unwrap();
+    let id_of = |connection_id: i64| -> i64 {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT id FROM accounts WHERE connection_id = ?1",
+                [connection_id],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    let (bank, twin) = (id_of(c), id_of(other));
+    v.set_account_archived(bank, true).unwrap();
+    v.set_setting(postbox_last_key(c), "2026-12-20".into())
+        .unwrap();
+    // the twin is restored later than the bank account was archived
+    let db = v.db().unwrap();
+    db.execute(
+        "UPDATE accounts SET archived_unix = NULL,
+                archived_ms = (SELECT archived_ms FROM accounts WHERE id = ?2) + 1000
+          WHERE id = ?1",
+        [twin, bank],
+    )
+    .unwrap();
+    crate::user_groups::pass_archive_on(&db, twin, bank).unwrap();
+    drop(db);
+    assert_eq!(v.get_setting(postbox_last_key(c)).unwrap(), None);
+    // and a retrieval that began before does not bring the cutoff back
+    finished_scalable_retrieval(&v, c, None);
+    assert_eq!(v.get_setting(postbox_last_key(c)).unwrap(), None);
+}
+
+#[test]
+fn a_newly_linked_scalable_account_reopens_the_window() {
+    let (_dir, v) = vault("scalable-relinked");
+    let c = connection(&v, crate::connectors::scalable_postbox::SCALABLE_KEY);
+    let kind = ConnectorKind::ScalableCapital;
+    store_fetch(&v, kind, c, scalable_account("sc:overnight:ov1")).unwrap();
+    v.set_setting(postbox_last_key(c), "2026-12-20".into())
+        .unwrap();
+    // the same accounts: the window stays
+    store_fetch(&v, kind, c, scalable_account("sc:overnight:ov1")).unwrap();
+    assert!(v.get_setting(postbox_last_key(c)).unwrap().is_some());
+    // another account joins (e.g. a deleted one selected again): its older documents come
+    let mut both = scalable_account("sc:overnight:ov1");
+    both.accounts
+        .extend(scalable_account("sc:fixedterm:ft1").accounts);
+    store_fetch(&v, kind, c, both).unwrap();
+    assert_eq!(v.get_setting(postbox_last_key(c)).unwrap(), None);
+}
+
+#[test]
+fn a_rejected_scalable_session_does_not_delete_a_newer_one() {
+    let (_dir, v) = vault("scalable-session-replaced");
+    let c = connection(&v, crate::connectors::scalable_postbox::SCALABLE_KEY);
+    v.set_scalable_web_session(c, "session=old".into()).unwrap();
+    let used = scalable_session_fingerprint(&v.db().unwrap(), c).unwrap();
+    assert!(used.is_some());
+    // the browser login saves a new session while the fetch with the old one runs
+    v.set_scalable_web_session(c, "session=new".into()).unwrap();
+    let rejected = FetchResult {
+        postbox_auth_failed: true,
+        scalable_session: used,
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::ScalableCapital, c, rejected.clone()).unwrap();
+    assert!(v.has_scalable_web_session(c).unwrap());
+    // the session the fetch used is deleted
+    let used = scalable_session_fingerprint(&v.db().unwrap(), c).unwrap();
+    let rejected = FetchResult {
+        scalable_session: used,
+        ..rejected
+    };
+    store_fetch(&v, ConnectorKind::ScalableCapital, c, rejected).unwrap();
+    assert!(!v.has_scalable_web_session(c).unwrap());
+}
+
+#[test]
+fn scalable_second_fetch_links_known_receipt_to_new_cash_booking() {
+    let (_dir, v) = vault("girocrab-postbox-scalable-late-link");
+    let c = connection(&v, crate::connectors::scalable_postbox::SCALABLE_KEY);
+
+    let cash_acc = RemoteAccount {
+        external_ref: "sc:cash:p1".into(),
+        name: "Verrechnungskonto".into(),
+        owner: String::new(),
+        iban: String::new(),
+        account_number: String::new(),
+        currency: "EUR".into(),
+        kind: AccountKind::Checking,
+        balance_cents: 100_00,
+        balance_date: "2026-12-20".into(),
+    };
+    let depot_acc = RemoteAccount {
+        external_ref: "sc:depot:p1".into(),
+        name: "Depot".into(),
+        owner: String::new(),
+        iban: String::new(),
+        account_number: String::new(),
+        currency: "EUR".into(),
+        kind: AccountKind::Brokerage,
+        balance_cents: 500_00,
+        balance_date: "2026-12-20".into(),
+    };
+    let mut receipt = doc("sc:depot:p1", "trade_late");
+    receipt.source_url = format!(
+        "{}trade_late",
+        crate::connectors::scalable_postbox::SOURCE_PREFIX
+    );
+    receipt.doc_type = "abrechnung".into();
+    receipt.booking_external_id = Some("sc:ORDER_LATE".into());
+
+    // First fetch: receipt arrives before its cash booking exists
+    store_fetch(
+        &v,
+        ConnectorKind::ScalableCapital,
+        c,
+        FetchResult {
+            accounts: vec![cash_acc.clone(), depot_acc.clone()],
+            documents: vec![receipt.clone()],
+            postbox_fetched: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let linked_before: Option<i64> = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT booking_id FROM booking_documents WHERE source_url = ?1",
+            [&receipt.source_url],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(linked_before.is_none());
+
+    // Second fetch: cash booking arrives; stub (without PDF bytes) links the stored receipt
+    let mut stub = receipt.clone();
+    stub.bytes.clear();
+    let cash_tx = RemoteTransaction {
+        account_ref: "sc:cash:p1".into(),
+        external_id: "sc:ORDER_LATE".into(),
+        booking_date: "2026-12-20".into(),
+        value_date: "2026-12-20".into(),
+        amount_cents: -120_00,
+        currency: "EUR".into(),
+        counterparty: "Beispiel ETF".into(),
+        counterparty_iban: String::new(),
+        purpose: "Kauf".into(),
+        booking_text: "Wertpapierkauf".into(),
+        end_to_end_id: String::new(),
+        mandate_id: String::new(),
+        creditor_id: String::new(),
+        ..Default::default()
+    };
+    store_fetch(
+        &v,
+        ConnectorKind::ScalableCapital,
+        c,
+        FetchResult {
+            accounts: vec![cash_acc, depot_acc],
+            transactions: vec![cash_tx],
+            documents: vec![stub],
+            postbox_fetched: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let linked_after: Option<i64> = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT booking_id FROM booking_documents WHERE source_url = ?1",
+            [&receipt.source_url],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(linked_after.is_some());
+}
+
+#[test]
+fn scalable_known_documents_and_depot_to_cash_booking_link() {
+    let (_dir, v) = vault("girocrab-postbox-scalable-link");
+    let c = connection(&v, crate::connectors::scalable_postbox::SCALABLE_KEY);
+
+    let cash_acc = RemoteAccount {
+        external_ref: "sc:cash:p1".into(),
+        name: "Verrechnungskonto".into(),
+        owner: String::new(),
+        iban: String::new(),
+        account_number: String::new(),
+        currency: "EUR".into(),
+        kind: AccountKind::Checking,
+        balance_cents: 100_00,
+        balance_date: "2026-12-20".into(),
+    };
+    let depot_acc = RemoteAccount {
+        external_ref: "sc:depot:p1".into(),
+        name: "Depot".into(),
+        owner: String::new(),
+        iban: String::new(),
+        account_number: String::new(),
+        currency: "EUR".into(),
+        kind: AccountKind::Brokerage,
+        balance_cents: 500_00,
+        balance_date: "2026-12-20".into(),
+    };
+    let cash_tx = RemoteTransaction {
+        account_ref: "sc:cash:p1".into(),
+        external_id: "sc:ORDER_42".into(),
+        booking_date: "2026-12-20".into(),
+        value_date: "2026-12-20".into(),
+        amount_cents: -250_00,
+        currency: "EUR".into(),
+        counterparty: "Beispiel ETF".into(),
+        counterparty_iban: String::new(),
+        purpose: "Kauf".into(),
+        booking_text: "Wertpapierkauf".into(),
+        end_to_end_id: String::new(),
+        mandate_id: String::new(),
+        creditor_id: String::new(),
+        ..Default::default()
+    };
+    let mut receipt = doc("sc:depot:p1", "trade_42");
+    receipt.source_url = format!(
+        "{}trade_42",
+        crate::connectors::scalable_postbox::SOURCE_PREFIX
+    );
+    receipt.doc_type = "abrechnung".into();
+    receipt.booking_external_id = Some("sc:ORDER_42".into());
+
+    let data = FetchResult {
+        accounts: vec![cash_acc, depot_acc],
+        transactions: vec![cash_tx],
+        documents: vec![receipt],
+        postbox_fetched: true,
+        ..Default::default()
+    };
+    let sum = store_fetch(&v, ConnectorKind::ScalableCapital, c, data).unwrap();
+    assert_eq!(sum.postbox_documents, Some(1));
+    assert!(v.scalable_known_documents().unwrap().contains("trade_42"));
+
+    let (doc_id, acc_ref, tx_ext): (i64, String, String) = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT d.id, a.external_ref, t.external_id
+               FROM booking_documents d
+               JOIN accounts a ON a.id = d.account_id
+               JOIN transactions t ON t.id = d.booking_id
+              WHERE d.source_url = ?1",
+            [format!(
+                "{}trade_42",
+                crate::connectors::scalable_postbox::SOURCE_PREFIX
+            )],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(acc_ref, "sc:depot:p1");
+    assert_eq!(tx_ext, "sc:ORDER_42");
+
+    // Rule 7 (#3020): deleting the document removes it from `scalable_known_documents`.
+    v.delete_document(doc_id).unwrap();
+    assert!(!v.scalable_known_documents().unwrap().contains("trade_42"));
+}

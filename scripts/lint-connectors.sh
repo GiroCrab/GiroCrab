@@ -14,6 +14,7 @@ allowlist = {
     "ing_postbox",  # Post-Box-Quelle neben FinTS (#1465), kein eigener Konnektor
     "norisbank_postbox",  # Postfach-Downloads neben FinTS (#2379), kein eigener Konnektor
     "c24_postbox",  # Kontoauszüge aus dem C24 Web-Banking neben Enable Banking, kein eigener Konnektor
+    "scalable_postbox",  # Postfach und Abrechnungen aus dem Scalable-Web-Portal (#4543), kein eigener Konnektor
     "capabilities_export",  # Export von Bank-Faehigkeiten fuer GitHub-Issues, kein eigener Konnektor
     "sparkasse_postfach",  # e-Postfach-Fallback neben FinTS (#2633), kein eigener Konnektor
     "depot_split",  # Trennung von Verrechnungskonto und Depot beim Speichern (#2997), kein eigener Konnektor
@@ -72,6 +73,7 @@ DOCUMENT_SOURCE = {
     "consorsbank_archive": "Consorsbank (Online-Archiv, inoffiziell)",  # its row has kind: None
     "ing_postbox": "ING (Post-Box, inoffiziell)",  # Post-Box next to an ING FinTS login (#1465)
     "norisbank_postbox": "norisbank (Postfach, inoffiziell)",  # Postfach next to a norisbank FinTS login (#2379)
+    "scalable_postbox": "Scalable Capital",  # mailbox & broker PDFs next to Scalable Capital (#4543)
     "sparkasse_postfach": "FinTS-Bank (BLZ + URL)",  # e-Postfach-Fallback next to a Sparkasse FinTS login (#2633)
 }
 # Browser-portal rows (kind: None) whose PDFs are stored via `importers/portal_statements.rs`
@@ -161,7 +163,7 @@ import pathlib, re, sys
 
 # "Alle Konten abrufen" shows a login fetched in its browser window as skipped unless the window
 # reports the import: every sheet of `WebLoginContent` calls `webLoginImportedInSyncRun`.
-STARTS_A_SYNC = {"WebLoginSheet"}  # Trade Republic: hands over the session, the sync itself reports
+STARTS_A_SYNC = {"WebLoginSheet", "ScalableWebLoginSheet"}  # Trade Republic & Scalable: hand over session, sync reports
 ui = pathlib.Path("GiroCrabApp/Sources/GiroCrabUI")
 files = {p: p.read_text() for p in ui.rglob("*.swift")}
 content = next(t for t in files.values() if "struct WebLoginContent: View" in t)

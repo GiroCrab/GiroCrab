@@ -356,8 +356,12 @@ impl Vault {
         // portal session cookies the Linux front end keeps per login; dropped here
         // so cleanup does not depend on which UI path deleted the login
         db.execute(
-            "DELETE FROM settings WHERE key = ?1",
-            [format!("web.secret_cookies.{connection_id}")],
+            "DELETE FROM settings WHERE key IN (?1, ?2, ?3)",
+            params![
+                format!("web.secret_cookies.{connection_id}"),
+                format!("scalable.postbox.session.{connection_id}"),
+                format!("scalable.postbox.cost_info.{connection_id}")
+            ],
         )?;
         // the login's own browser data store on Apple platforms (#3001): its identifier
         // moves to the list of stores the app still has to remove
