@@ -281,7 +281,7 @@ impl Vault {
         }
         let source = document_source(connection_id, id);
         let name = format!("FNZ_{}.pdf", URL_SAFE_NO_PAD.encode(id));
-        Ok(crate::documents::insert_doc(
+        Ok(crate::documents::insert_doc_once(
             &db,
             None,
             Some(account_id),

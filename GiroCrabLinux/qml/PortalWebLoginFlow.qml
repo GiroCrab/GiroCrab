@@ -772,7 +772,6 @@ return true;`
         const since = all ? "" : Qt.formatDate(from, "yyyy-MM-dd")
         const finish = (added, failed) => {
             loadingStatements = false
-            if (added > 0) AppModel.documentsVersion++
             const notes = []
             if (added > 0) notes.push(qsTr("%1 neue Kontoauszüge").arg(added))
             if (failed > 0) notes.push(qsTr("%1 Kontoauszüge konnten nicht geladen werden – beim nächsten Abruf erneut versuchen.").arg(failed))
@@ -789,7 +788,11 @@ return true;`
             if (!r.statements.length) { finish(0, r.failed); return }
             AppModel.coreAsync("import_portal_statements", { connection_id: connection.id, card_key: r.card, card_number: r.number,
                                                              statements: r.statements, vault_identity: statementVault },
-                               added => finish(added || 0, r.failed), () => finish(0, r.failed + r.statements.length))
+                               added => {
+                                   // also without a new statement: a stored copy may have got the card's account (#4111)
+                                   AppModel.documentsVersion++
+                                   finish(added || 0, r.failed)
+                               }, () => finish(0, r.failed + r.statements.length))
         })
     }
     /// discardMessage (an alert on the Mac, never part of a bug report picture)

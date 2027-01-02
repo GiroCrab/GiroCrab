@@ -445,7 +445,7 @@ impl Vault {
             )
             .optional()?
             .ok_or_else(invalid)?;
-        Ok(crate::documents::insert_doc(
+        Ok(crate::documents::insert_doc_once(
             &db,
             None,
             Some(account_id),
