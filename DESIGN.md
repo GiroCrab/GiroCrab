@@ -190,7 +190,7 @@ Festbreitenschrift nur, wo man Zeichen vergleicht (IBAN, TAN, Schlüssel, Muster
 - iOS: Navigationsstapel. Auf dem iPhone öffnet sich der Inspektor als Sheet (`.medium`, `.large`), bei Bedienungshilfen-Schriftgrößen in voller Höhe (`.large`).
 - Abstände der Hauptspalten: `ViewLayout.sectionInset` (12 pt) seitlich, `sectionPadding` (8 pt) oben und
   unten, `sectionSpacing` (4 pt) zwischen Elementen; `cardGap` (4 pt) zwischen den Blöcken der Buchungsliste.
-  Konto-Ansichten: `assetBlockSpacing` (14 pt), Karten dort 16 pt Innenabstand.
+  Konto-Ansichten: `assetBlockSpacing` (14 pt), Karten dort 16 pt Innenabstand; seitlicher Rand `assetBlockInset`, derselbe wie in „Vermögen“ (`controlInset`).
 - **Feste Maße, die Text enthalten, wachsen mit** der Schriftgröße (`textScale`, `CLAUDE.md` › Text size).
 - **Lange deutsche Texte:** Ansichten bleiben bei schmalen Fenstern und auf dem iPhone lesbar; lieber eine
   zweite Zeile als ein abgeschnittenes Wort.
