@@ -151,23 +151,38 @@ struct KeychainEnableBankingLoginStore: EnableBankingLoginStore {
         for item in items {
             guard let account = item[kSecAttrAccount as String] as? String else { return nil }
             guard account.hasPrefix(Self.loginPrefix) else { continue }
-            guard let data = item[kSecValueData as String] as? Data,
-                  let id = String(data: data, encoding: .utf8),
-                  let modified = item[kSecAttrModificationDate as String] as? Date,
-                  let entry = EnableBankingLoginEntry.fromKeychain(applicationID: id, modified: modified,
-                                                                   attribute: item[kSecAttrGeneric as String]) else { return nil }
+            guard let entry = Self.loginEntry(item) else { return nil }
             logins[String(account.dropFirst(Self.loginPrefix.count))] = entry
         }
         return logins
     }
 
-    /// An upload racing a re-add must not replace the new generation with an
-    /// old one. Match the observation on both update and delete.
-    private func matchingLogin(_ key: String, _ entry: EnableBankingLoginEntry) throws -> [String: Any] {
+    private static func loginEntry(_ item: [String: Any]) -> EnableBankingLoginEntry? {
+        guard let data = item[kSecValueData as String] as? Data,
+              let id = String(data: data, encoding: .utf8),
+              let modified = item[kSecAttrModificationDate as String] as? Date else { return nil }
+        return EnableBankingLoginEntry.fromKeychain(applicationID: id, modified: modified,
+                                                    attribute: item[kSecAttrGeneric as String])
+    }
+
+    private static func readLogin(_ query: [String: Any]) -> [String: Any]? {
+        var out: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess else { return nil }
+        return out as? [String: Any]
+    }
+
+    /// macOS can drop the modification date from update and delete queries.
+    /// Re-read just this assignment before either operation. The read and
+    /// write are not atomic, so also match the generation in the write itself.
+    func matchingLogin(_ key: String, _ entry: EnableBankingLoginEntry,
+                       read: ([String: Any]) -> [String: Any]? = KeychainEnableBankingLoginStore.readLogin) throws -> [String: Any] {
         var q = query(Self.loginPrefix + key)
+        var lookup = q
+        lookup[kSecReturnAttributes as String] = true
+        lookup[kSecReturnData as String] = true
+        lookup[kSecMatchLimit as String] = kSecMatchLimitOne
+        guard let item = read(lookup), Self.loginEntry(item) == entry else { throw CocoaError(.fileReadUnknown) }
         if let stamp = entry.attribute { q[kSecAttrGeneric as String] = stamp }
-        guard let modified = entry.modified else { throw CocoaError(.fileReadUnknown) }
-        q[kSecAttrModificationDate as String] = modified
         return q
     }
 

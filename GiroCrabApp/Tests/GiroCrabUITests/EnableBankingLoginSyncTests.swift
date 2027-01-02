@@ -1,3 +1,4 @@
+import Security
 import XCTest
 @testable import GiroCrabUI
 
@@ -144,6 +145,39 @@ final class EnableBankingLoginSyncTests: XCTestCase {
         XCTAssertNil(read(Data("-1".utf8)))
         XCTAssertNil(read(Data("invalid".utf8)))
         XCTAssertNil(read("1000"))
+    }
+
+    func testKeychainUpdateAndDeleteRecheckTheObservedAssignment() throws {
+        let store = KeychainEnableBankingLoginStore()
+        let written = Date(timeIntervalSince1970: 42)
+        let stamps: [Int64?] = [nil, 1000]
+        for stamp in stamps {
+            let observed = EnableBankingLoginEntry(applicationID: "app-a", createdMs: stamp, modified: written)
+            var item: [String: Any] = [
+                kSecValueData as String: Data("app-a".utf8),
+                kSecAttrModificationDate as String: written,
+            ]
+            if let attribute = observed.attribute { item[kSecAttrGeneric as String] = attribute }
+            let query = try store.matchingLogin("test", observed) { lookup in
+                XCTAssertEqual(lookup[kSecAttrAccount as String] as? String, "login.test")
+                XCTAssertEqual(lookup[kSecReturnAttributes as String] as? Bool, true)
+                XCTAssertEqual(lookup[kSecReturnData as String] as? Bool, true)
+                return item
+            }
+            XCTAssertEqual(query[kSecAttrGeneric as String] as? Data, observed.attribute)
+            XCTAssertNil(query[kSecReturnData as String])
+            XCTAssertNil(query[kSecReturnAttributes as String])
+            XCTAssertThrowsError(try store.matchingLogin("test", observed, read: { _ in nil }))
+            // Same generation and write date, but the application changed.
+            item[kSecValueData as String] = Data("app-b".utf8)
+            XCTAssertThrowsError(try store.matchingLogin("test", observed, read: { _ in item }))
+            item[kSecValueData as String] = Data("app-a".utf8)
+            item[kSecAttrModificationDate as String] = written.addingTimeInterval(1)
+            XCTAssertThrowsError(try store.matchingLogin("test", observed, read: { _ in item }))
+            item[kSecAttrModificationDate as String] = written
+            item[kSecAttrGeneric as String] = Data("3000:2000".utf8)
+            XCTAssertThrowsError(try store.matchingLogin("test", observed, read: { _ in item }))
+        }
     }
 
     func testOldAssignmentsUseTheLastWriteOnlyWhenTheLoginAgeIsUnknown() {
