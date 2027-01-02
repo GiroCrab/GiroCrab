@@ -6420,9 +6420,9 @@ class AppViewModel(
         "Der letzte Einzug wird noch mit dem Tresor abgeglichen. Bitte gleich erneut versuchen."
 
     /**
-     * The error line of the collection sheet once the persisted locks have loaded: the stale
-     * "locks are still loading" placeholder gives way to the selected account's current state
-     * (reconciling or uncertain) — or to nothing. Any other message stays untouched.
+     * The error line of the collection sheet once the persisted locks have loaded or a result has
+     * been reconciled: the stale "still loading"/"still reconciling" placeholder gives way to the
+     * selected account's current state — or to nothing. Any other message stays untouched.
      */
     private fun collectionErrorAfterLocksLoaded(s: AppUiState): String? {
         val accountId = s.collectionAccountId ?: return null
@@ -6431,7 +6431,8 @@ class AppViewModel(
             accountId in s.collectionUncertainAccountIds -> collectionUncertainMessage()
             else -> null
         }
-        return if (s.collectionError == collectionLocksPendingMessage()) current else s.collectionError
+        val placeholders = listOf(collectionLocksPendingMessage(), collectionReconcilingMessage())
+        return if (s.collectionError in placeholders) current else s.collectionError
     }
 
     /** Blocks new builds/submissions until the just-finished run has published its result. */
@@ -6449,7 +6450,9 @@ class AppViewModel(
         synchronized(recipientLock) {
             if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) return
             _state.update {
-                it.copy(collectionReconcilingAccountIds = it.collectionReconcilingAccountIds - accountId)
+                val ended = it.copy(collectionReconcilingAccountIds = it.collectionReconcilingAccountIds - accountId)
+                if (ended.collectionAccountId == null || !ended.collectionLocksLoaded) ended
+                else ended.copy(collectionError = collectionErrorAfterLocksLoaded(ended))
             }
         }
     }
@@ -7422,7 +7425,8 @@ class AppViewModel(
                         // Keep the account lock independent of the sheet, but only warn the
                         // sheet that is actually showing this account (#4098 review).
                         collectionError = if (it.collectionAccountId == accountId) {
-                            listOfNotNull(it.collectionError, collectionUncertainMessage()).joinToString(" ")
+                            val shown = it.collectionError?.takeIf { text -> text != collectionReconcilingMessage() }
+                            listOfNotNull(shown, collectionUncertainMessage()).joinToString(" ")
                         } else it.collectionError,
                     )
                 }

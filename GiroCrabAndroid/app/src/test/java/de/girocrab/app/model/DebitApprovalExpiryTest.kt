@@ -1217,6 +1217,52 @@ class DebitApprovalExpiryTest {
         assertTrue("mandate 12 would be preselected again", "1" in vm.state.value.collectionUncertainAccountIds)
     }
 
+    @Test
+    fun reconcilingHintGivesWayToTheCurrentStateAndOtherErrorsStay() {
+        val notSaved = "GiroCrab konnte sich diesen Einzug nicht merken."
+        // reason of the unconfirmed cancellation, creditor id readable, what the sheet says in the end
+        listOf(
+            Triple(unclearReason, true, null),
+            Triple(notSaved, true, "noch ungeklärt"),
+            Triple(unclearReason, false, "Gläubiger-ID nicht lesbar"),
+        ).forEach { (reason, creditorReadable, expected) ->
+            val enteredSnapshot = CountDownLatch(1)
+            val releaseSnapshot = CountDownLatch(1)
+            val vault = object : FakeDebitVault(
+                current = snapshot(),
+                buildResult = listOf(file),
+                startStep = { push(expiresInSeconds = 0) },
+                pollStep = { waiting(expiresInSeconds = 0) },
+                cancelOutcome = TransferCancel.Unknown(reason),
+            ) {
+                override fun snapshot(): VaultSnapshot {
+                    enteredSnapshot.countDown()
+                    releaseSnapshot.await(5, TimeUnit.SECONDS)
+                    return super.snapshot()
+                }
+                override fun creditorId(accountId: Long): String =
+                    if (creditorReadable || enteredSnapshot.count > 0) super.creditorId(accountId)
+                    else throw IllegalStateException("Gläubiger-ID nicht lesbar")
+            }
+            val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+            vm.adoptOwnVault(snapshot(), vault)
+            try {
+                submit(vm, vault)
+                assertTrue("reload reached snapshot()", enteredSnapshot.await(3, TimeUnit.SECONDS))
+                vm.openCollection("1")
+                if (creditorReadable) {
+                    assertTrue(vm.state.value.collectionError?.contains("wird noch mit dem Tresor abgeglichen") == true)
+                }
+            } finally {
+                releaseSnapshot.countDown()
+            }
+            runBlocking { vm.lastTransfer?.join() }
+            val shown = vm.state.value.collectionError
+            assertFalse("the hint is gone: $shown", shown?.contains("abgeglichen") == true)
+            if (expected == null) assertNull(shown) else assertTrue("$expected: $shown", shown?.contains(expected) == true)
+        }
+    }
+
     /** A bank call that stays open until [release]; only then does the vault hold [noted]. */
     private fun openPollVault(entered: CountDownLatch, release: CountDownLatch, noted: VaultSnapshot) =
         object : FakeDebitVault(
