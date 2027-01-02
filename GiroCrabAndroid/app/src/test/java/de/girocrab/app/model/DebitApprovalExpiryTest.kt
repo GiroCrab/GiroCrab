@@ -1357,9 +1357,62 @@ class DebitApprovalExpiryTest {
         } finally {
             releaseSnapshot.countDown()
         }
+        assertEquals("stored behind the demo", "1", vault.settings[AppViewModel.COLLECTION_UNCERTAIN_KEY])
+        // Android ends the app before the return: a new one only knows what the vault holds.
+        val restarted = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+        restarted.adoptOwnVault(snapshot(), vault)
+        awaitUntil(5_000) { restarted.state.value.collectionLocksLoaded }
+        assertTrue("1" in restarted.state.value.collectionUncertainAccountIds)
+
         vm.showOwnVault()
         awaitUntil(5_000) { vm.state.value.collectionLocksLoaded }
         assertTrue("the mandate has no marker, only the lock", "1" in vm.state.value.collectionUncertainAccountIds)
+    }
+
+    @Test
+    fun interruptedCollectionStoresItsLockBehindTheDemoWhenAnotherWriteWasFirst() {
+        val demoEntered = CountDownLatch(1)
+        val releaseDemo = CountDownLatch(1)
+        val mergeEntered = CountDownLatch(1)
+        val releaseMerge = CountDownLatch(1)
+        val core = object : CoreBridge by DefaultCoreBridge() {
+            override fun demoSnapshot(): VaultSnapshot {
+                demoEntered.countDown()
+                releaseDemo.await(10, TimeUnit.SECONDS)
+                return VaultSnapshot()
+            }
+        }
+        val vault = object : FakeDebitVault(
+            current = snapshot(),
+            buildResult = listOf(file),
+            startStep = { push(expiresInSeconds = null) },
+            pollStep = { waiting(expiresInSeconds = null) },
+        ) {
+            override fun mergePeerSnapshot(otherPath: String): CoreMergeStats {
+                mergeEntered.countDown()
+                releaseMerge.await(10, TimeUnit.SECONDS)
+                throw IllegalStateException("Datei beschädigt")
+            }
+        }
+        val vm = AppViewModel(core = core, ioDispatcher = Dispatchers.IO)
+        vm.adoptOwnVault(snapshot(), vault)
+        awaitUntil { vm.state.value.collectionLocksLoaded }
+        try {
+            vm.showDemo()
+            assertTrue(demoEntered.await(3, TimeUnit.SECONDS))
+            submit(vm, vault)
+            awaitUntil { vm.state.value.transferChallenge != null }
+            stageMerge(vm)
+            vm.confirmMerge()
+            assertTrue("the merge holds the write lock", mergeEntered.await(3, TimeUnit.SECONDS))
+            releaseDemo.countDown()
+            awaitUntil { vm.state.value.vaultState == VaultState.Demo }
+            assertNull(vault.settings[AppViewModel.COLLECTION_UNCERTAIN_KEY])
+        } finally {
+            releaseDemo.countDown()
+            releaseMerge.countDown()
+        }
+        awaitUntil { vault.settings[AppViewModel.COLLECTION_UNCERTAIN_KEY] == "1" }
     }
 
     @Test
