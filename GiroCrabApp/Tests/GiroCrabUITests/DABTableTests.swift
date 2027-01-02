@@ -213,6 +213,31 @@ final class DABTableTests: XCTestCase {
         XCTAssertEqual(snapshot(), positions)
         depot.evaluateScript("footer.querySelectorAll=()=>[node('240,00 EUR')]")
 
+        // The bank's full footer has a two-column label and three value fields:
+        // market value, absolute gain/loss and percentage, in that order.
+        depot.evaluateScript("""
+        const footerLabel=footer.cells[0];
+        const fullFooter = fields => {
+          footer.cells=[{...footerLabel,colSpan:2},{},cell({".betrag":fields}),{}];
+          footer.querySelectorAll=()=>fields.map(make);
+        };
+        fullFooter(["240,00 EUR","+70,00 EUR","+33,33%"]);
+        """)
+        XCTAssertEqual(snapshot(), positions)
+        depot.evaluateScript("fullFooter([ghost('240,00 EUR'),'240,00 EUR','+33,33%'])")
+        XCTAssertEqual(depot.evaluateScript(DABTable.depotScript)?.toDictionary()?["error"] as? String, "D05")
+        depot.evaluateScript("""
+        fullFooter([{...node("240,00 EUR"),innerText:""},"240,00 EUR","+33,33%"]);
+        """)
+        XCTAssertEqual(depot.evaluateScript(DABTable.depotScript)?.toDictionary()?["error"] as? String, "D05")
+        depot.evaluateScript("fullFooter(['240,00 EUR',ghost('+70,00 EUR'),ghost('+33,33%')])")
+        XCTAssertEqual(snapshot(), positions)
+        depot.evaluateScript("fullFooter(['240,01 EUR','240,00 EUR','+33,33%'])")
+        XCTAssertEqual(depot.evaluateScript(DABTable.depotScript)?.toDictionary()?["error"] as? String, "D12")
+        depot.evaluateScript("fullFooter(['240,00 EUR','240,00 EUR','+70,00 EUR','+33,33%'])")
+        XCTAssertEqual(depot.evaluateScript(DABTable.depotScript)?.toDictionary()?["error"] as? String, "D05")
+        depot.evaluateScript("footer.cells=[footerLabel];footer.querySelectorAll=()=>[node('240,00 EUR')]")
+
         // Hidden stale rows neither add a zero position nor duplicate a WKN.
         depot.evaluateScript("rows.splice(1,0,pos('STALE1','0,00','EUR'));rows[1].hidden=true")
         XCTAssertEqual(snapshot(), positions)

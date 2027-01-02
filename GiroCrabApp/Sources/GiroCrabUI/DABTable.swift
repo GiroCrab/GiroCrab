@@ -55,9 +55,18 @@ enum DABTable {
           const footer = rows.pop();
           if (!footer.classList?.contains("saldo_btm") ||
               !/^Summe in Wertpapierart\s*\(Alle\)/i.test(text(footer.cells[0]))) return {error:"D04"};
-          const amounts = Array.from(footer.querySelectorAll(".betrag")).filter(visible);
+          const allAmounts = Array.from(footer.querySelectorAll(".betrag"));
+          let amounts = allAmounts.filter(visible);
+          // The full DAB footer spans the first two columns with its label.
+          // Its value cell contains market value, absolute gain/loss and percentage.
+          // Keep the market-value role even when either optional value is hidden.
+          if (footer.cells.length === 4 && footer.cells[0].colSpan === 2) {
+            const fields = Array.from(footer.cells[2].querySelectorAll(".betrag"));
+            if (fields.length !== 3 || allAmounts.length !== 3 || !visible(fields[0])) return {error:"D05"};
+            amounts = [fields[0]];
+          }
           if (amounts.length !== 1) return {error:"D05"};
-          const total = text(amounts[0]);
+          const total = clean(amounts[0].innerText);
           if (!/ EUR$/.test(total)) return {error:"D05"};
           const target = cents(total.slice(0,-4));
           if (target === null) return {error:"D05"};
