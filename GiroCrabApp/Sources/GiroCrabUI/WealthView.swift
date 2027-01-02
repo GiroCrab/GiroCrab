@@ -598,8 +598,9 @@ struct WealthView: View {
             .padding(.horizontal, ViewLayout.controlInset)
             .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .onGeometryChange(for: Bool.self) { [textScale] in $0.size.width >= 740 * textScale } action: { wide = $0 }
+            .onGeometryChange(for: Bool.self) { [textScale, bar = ScrollPage.barWidth] in $0.steadyPageWidth(barWidth: bar) >= 740 * textScale } action: { wide = $0 }
         }
+        .coordinateSpace(name: ScrollPage.space)
         .background(Theme.canvas)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewportHeight = $0 }
         #if os(macOS)

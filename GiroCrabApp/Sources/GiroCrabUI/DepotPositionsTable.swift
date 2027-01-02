@@ -130,7 +130,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
             footer.background(Theme.dayBand)
         }
         .frame(maxWidth: .infinity)
-        .onGeometryChange(for: Bool.self) { [textScale] in Self.showsColumns(width: $0.size.width, textScale: textScale) } action: { tableFits = $0 }
+        .onGeometryChange(for: Bool.self) { [textScale, bar = ScrollPage.barWidth] in Self.showsColumns(width: $0.steadyPageWidth(barWidth: bar), textScale: textScale) } action: { tableFits = $0 }
         .onAppear { if LaunchOptions.current.expandRows, expanded.isEmpty { expanded = Set(positions.prefix(2).map(\.id)) } }
         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.card))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.border, lineWidth: 1))

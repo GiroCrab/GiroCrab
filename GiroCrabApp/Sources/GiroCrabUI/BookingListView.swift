@@ -408,7 +408,7 @@ struct BookingStreamView: View {
     /// forth between both widths forever (#4517).
     #if os(macOS)
     @State private var scrollerInset = Self.scrollerWidth
-    private static var scrollerWidth: CGFloat {
+    static var scrollerWidth: CGFloat {
         guard NSScroller.preferredScrollerStyle == .legacy else { return 0 }
         return NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
     }
