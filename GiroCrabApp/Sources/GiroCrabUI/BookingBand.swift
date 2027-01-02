@@ -66,7 +66,9 @@ extension StreamHeaderCard {
     /// The credit line the issuer reports (#1143): available of the whole line; the bank's own figure
     /// when it gave one, as it also deducts pending payments (#2626).
     private var creditLine: Text? {
-        guard let account, let credit = CardAvailability(available: account.availableCreditCents,
+        // without a balance only the issuer's own figure says what is left, not the whole line
+        guard let account, !account.balanceUnknown || account.availableCreditCents != nil,
+              let credit = CardAvailability(available: account.availableCreditCents,
                                                         limit: account.creditLimitCents,
                                                         balance: account.balanceCents) else { return nil }
         let available = Money.format(credit.available, currency: account.currency)

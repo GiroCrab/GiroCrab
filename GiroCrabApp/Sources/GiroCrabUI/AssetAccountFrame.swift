@@ -209,6 +209,9 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
 
     private var currency: String { account.currency.isEmpty ? "EUR" : account.currency }
 
+    /// Neither the bank nor the positions gave a value yet.
+    private var valueUnknown: Bool { account.balanceUnknown && valueCents == 0 }
+
     private var showsChart: Bool { !plain && !diagramHidden && chartAreaFits && model.hasDiagram }
     private var details: [(id: AccountIdentity.Detail, text: String)] {
         showsIdentity ? identity.depotDetails(account, positions: bandExtra ?? "") : []
@@ -228,9 +231,9 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
                     if allowsCopy { AccountCopyMenu(account: account) }
                 }
             } value: {
-                Text(Money.format(valueCents, currency: currency)).sensitive(.amounts)
+                Text(valueUnknown ? "—" : Money.format(valueCents, currency: currency)).sensitive(.amounts)
                     .contextMenu {
-                        if allowsCopy {
+                        if allowsCopy, !valueUnknown {
                             Button("\(valueLabel) kopieren", systemImage: "doc.on.doc") {
                                 model.copyHoldings(Money.clipboard(valueCents))
                             }

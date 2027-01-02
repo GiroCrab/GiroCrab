@@ -548,6 +548,26 @@ final class AccountGroupsTests: XCTestCase {
         XCTAssertEqual(Set(model.userGroupBalanceAccountIDs(alle)), [kept.id, old.id])
     }
 
+    func testGroupSumWithAnUnknownBalanceIsMarkedAlsoOutsideTheTotal() throws {
+        let uuid = try XCTUnwrap(model.createUserGroup(name: "Unbekannt (3873)"))
+        let eur = Array(model.allAccounts.filter { $0.currency == "EUR" && $0.kind == .checking && !$0.isArchived }.prefix(2))
+        for a in eur { model.moveAccount(a.id, to: uuid) }
+        for included in [true, false] {
+            model.updateUserGroup(try group(uuid), includeInTotal: included)
+            XCTAssertNil(model.errorMessage)
+            XCTAssertEqual(try group(uuid).accounts.allSatisfy(\.inTotal), included)
+            XCTAssertEqual(model.userGroupUnknownCurrencies(uuid), [])
+
+            let g = try XCTUnwrap(model.userGroups.firstIndex { $0.uuid == uuid })
+            model.userGroups[g].accounts[0].balanceUnknown = true
+            XCTAssertEqual(model.userGroupUnknownCurrencies(uuid), ["EUR"], "included: \(included)")
+            // an account the sum leaves out does not mark it
+            model.userGroups[g].accounts[0].includeInTotal = false
+            model.userGroups[g].accounts[0].inTotal = false
+            XCTAssertEqual(model.userGroupUnknownCurrencies(uuid), [], "included: \(included)")
+        }
+    }
+
     // MARK: delete
 
     func testDeleteGroupKeepsAccounts() throws {

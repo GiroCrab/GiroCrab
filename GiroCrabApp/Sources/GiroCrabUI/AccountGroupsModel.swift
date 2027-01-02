@@ -663,9 +663,17 @@ extension AppModel {
     /// balance has not been reported yet.
     static func unknownCurrencyCodes(in accounts: [Account]) -> Set<String> {
         let evidence = accounts.allSatisfy { $0.kind == .order }
-        return Set(accounts
-            .filter { ($0.inTotal || (evidence && !$0.isArchived)) && $0.balanceUnknown }
-            .map { $0.currency.isEmpty ? "EUR" : $0.currency.uppercased() })
+        return unknownCodes(accounts.filter { $0.inTotal || (evidence && !$0.isArchived) })
+    }
+
+    /// The same for a user group's own sum: an excluded group still sums its accounts, which are
+    /// not `inTotal` then (review point 1 on #1100).
+    func userGroupUnknownCurrencies(_ uuid: String) -> Set<String> {
+        Self.unknownCodes(userGroupBalanceAccounts(uuid))
+    }
+
+    private static func unknownCodes(_ counted: [Account]) -> Set<String> {
+        Set(counted.filter(\.balanceUnknown).map { $0.currency.isEmpty ? "EUR" : $0.currency.uppercased() })
     }
 
     /// The sums of a section by kind or bank, one per currency, EUR last like the group sums. The accounts in the

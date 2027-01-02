@@ -33,6 +33,31 @@ final class WealthSummaryTests: XCTestCase {
         XCTAssertEqual(s.netCents(includingLiabilities: true), s.netCents)
     }
 
+    func testUnknownBalancesMarkOnlyTheSumsTheyBelongTo() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        func summary(unknown kind: AccountKind?) -> WealthSummary {
+            WealthSummary(accounts: model.allAccounts.map { account in
+                var a = account
+                a.balanceUnknown = a.kind == kind
+                return a
+            })
+        }
+        XCTAssertTrue(model.allAccounts.contains { $0.kind == .loan && $0.inTotal && $0.currency == "EUR" })
+        let known = summary(unknown: nil)
+        XCTAssertFalse(known.unknownNet(includingLiabilities: true))
+
+        let cash = summary(unknown: .checking)
+        XCTAssertTrue(cash.unknownGross)
+        XCTAssertFalse(cash.unknownLiabilities)
+        XCTAssertTrue(cash.unknownNet(includingLiabilities: false))
+        XCTAssertFalse(cash.scoped(to: .securities).unknownNet(includingLiabilities: true))
+
+        let debts = summary(unknown: .loan)
+        XCTAssertFalse(debts.unknownGross)
+        XCTAssertTrue(debts.unknownNet(includingLiabilities: true))
+        XCTAssertFalse(debts.unknownNet(includingLiabilities: false), "debts left out cannot make the total incomplete")
+    }
+
     func testOverallTotalLabelRespondsToBothSwitches() {
         let scope = WealthScope.all
         XCTAssertEqual(scope.totalLabel(includingLiabilities: true, propertyHidden: false), "Nettovermögen")

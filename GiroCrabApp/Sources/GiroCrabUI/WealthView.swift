@@ -76,6 +76,11 @@ struct WealthSummary: Equatable {
     func netCents(includingLiabilities: Bool) -> Int64 {
         grossCents + (includingLiabilities ? liabilitiesCents : 0)
     }
+    /// No bank has reported a balance for one of the accounts behind these sums: they are incomplete.
+    var unknownGross: Bool { buckets.contains { $0.key != .liabilities && $0.value.contains(where: \.balanceUnknown) } }
+    var unknownLiabilities: Bool { liabilities.contains(where: \.balanceUnknown) }
+    func unknownNet(includingLiabilities: Bool) -> Bool { unknownGross || (includingLiabilities && unknownLiabilities) }
+
     func scoped(to scope: WealthScope) -> Self {
         guard scope != .all else { return self }
         let bucket: WealthBucket = switch scope {
@@ -1144,7 +1149,9 @@ struct WealthView: View {
                         }
                         .appFont(.callout, weight: .semibold)
                         if showsOwnerTotals && (option != selected || showsDistributions) {
-                            Text(noData ? String(localized: "Keine Daten") : Money.format(total)).sensitive(.amounts)
+                            Text(noData ? String(localized: "Keine Daten")
+                                 : shown.unknownNet(includingLiabilities: includeLiabilities) ? "—" : Money.format(total))
+                                .sensitive(.amounts)
                                 .appFont(.caption).foregroundStyle(Theme.secondary).monospacedDigit()
                                 .contentTransition(.numericText())
                         }
@@ -1253,7 +1260,7 @@ struct WealthView: View {
         let extra: String? = switch scope {
         case .securities where showsDistributions: nil
         case .all:
-            String(localized: "Werte \(Money.format(max(s.grossCents, 0))) · Schulden \(Money.format(min(s.liabilitiesCents, 0)))")
+            String(localized: "Werte \(s.unknownGross ? "—" : Money.format(max(s.grossCents, 0))) · Schulden \(s.unknownLiabilities ? "—" : Money.format(min(s.liabilitiesCents, 0)))")
         case .securities where isHistorical: DepotKPIs.gainLine(heldAssets(d), currency: "EUR")
         case .tangibles: String(localized: "\(tangibleRows(s).count) Positionen")
         default: nil
@@ -1268,7 +1275,10 @@ struct WealthView: View {
             if showsDistributions, let distributions, displayMode.showsBreakdown {
                 Text(distributions.value).sensitive(.amounts).contentTransition(.numericText())
             } else if !showsDistributions && displayMode.showsBreakdown {
-                Text(total.map { Money.format($0) } ?? String(localized: "Keine Daten"))
+                let unknown = total != nil && s.unknownNet(includingLiabilities: includeLiabilities)
+                let shown = unknown ? "—" : total.map { Money.format($0) } ?? String(localized: "Keine Daten")
+                Text(shown)
+                    .accessibilityLabel(Text(verbatim: unknown ? String(localized: "Saldo unbekannt") : shown))
                     .sensitive(.amounts)
                     .contentTransition(.numericText())
             }
@@ -1556,7 +1566,9 @@ struct WealthView: View {
                 HStack {
                     title.appFont(.headline)
                     Spacer()
-                    if hasKnownTotal && showsTotal {
+                    if accounts.contains(where: \.balanceUnknown) {
+                        if showsTotal { Text(verbatim: "—").foregroundStyle(Theme.secondary).accessibilityLabel("Saldo unbekannt") }
+                    } else if hasKnownTotal && showsTotal {
                         Text(Money.format(total)).sensitive(.amounts).appFont(.headline).monospacedDigit()
                             .contentTransition(.numericText())
                     } else if !hasKnownTotal {
@@ -1581,7 +1593,9 @@ struct WealthView: View {
                                 }
                             }
                             Spacer()
-                            if unknownAccountIds.contains(a.id) {
+                            if a.balanceUnknown {
+                                Text(verbatim: "—").foregroundStyle(Theme.secondary).accessibilityLabel("Saldo unbekannt")
+                            } else if unknownAccountIds.contains(a.id) {
                                 Text("–").foregroundStyle(Theme.tertiary)
                                     .help("Keine historischen Daten")
                             } else {
