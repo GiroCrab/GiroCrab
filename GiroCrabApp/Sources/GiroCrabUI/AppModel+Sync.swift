@@ -67,6 +67,12 @@ extension AppModel {
                       let status = syncRun?.status(of: connection.id), status == .waiting || status == .running
                 else { return }
             }
+            // A run that began meanwhile would only leave it out: Advanzia has a window and a login of its own.
+            if syncRunActive, !inRun, connection.connector == .advanzia, !isDemo, !Self.isMagicDemoLogin(connection.loginName),
+               bankingGate(for: connection) == nil {
+                startAdvanzia(connection, by: .app, refreshAccountID: targets.advanziaAccountID)
+                return
+            }
             if waitsForBankDialog(connection, targets) { return }
             if let gate = bankingGate(for: connection) {
                 if syncingConnectionID == nil { clearSyncTargets() }  // else those of the running sync
@@ -97,8 +103,10 @@ extension AppModel {
 
     /// Waits for the banking policy with a fetch asked for by hand: not beside an order, neither now nor after the wait.
     /// `connection`: nil for "Alle abrufen". `stillWanted` is asked after the wait and first: a request that is void
-    /// says nothing and leaves what others asked for alone.
+    /// says nothing and leaves what others asked for alone. `bringing`: the logins of a run, which a click before it leaves
+    /// to that run (`isLeftToRun`).
     private func startFetch(_ connection: BankConnection?, by origin: FetchOrigin, targets: SyncTargets = SyncTargets(),
+                            bringing logins: (@MainActor () -> [BankConnection])? = nil,
                             if stillWanted: @escaping @MainActor () -> Bool = { true },
                             _ action: @escaping @MainActor () -> Void) {
         let refused = { [self] in refusesFetch(connection) || (connection == nil && refusesRunBehindOrderForm()) }
@@ -106,13 +114,32 @@ extension AppModel {
         if origin == .user { dropStoppedFetch() }
         let id = UUID()
         var fetch = RequestedFetch(login: connection?.id, targets: targets, vaultRevision: vaultRevision)
-        if connection == nil { fetch.start = { [weak self] in self?.startFetch(nil, by: .app, if: stillWanted, action) } }
+        if connection == nil { fetch.start = { [weak self] in self?.startFetch(nil, by: .app, bringing: logins, if: stillWanted, action) } }
+        fetch.logins = logins
         fetchesStarting.append((id, fetch))
         withFreshBankingPolicy { [self] in
             guard let i = fetchesStarting.firstIndex(where: { $0.id == id }) else { return }  // stopped (`pauseFetch`)
             fetchesStarting.remove(at: i)
+            if isLeftToRun(fetch, before: fetchesStarting[i...].map(\.fetch)) { return }
             if stillWanted(), !refused() { action() } else if !syncRunActive { resumeAfterScheduledSync() }
         }
+    }
+
+    /// Nothing runs, asks or waits that a run would begin over.
+    private var canBeginRun: Bool {
+        syncingConnectionID == nil && syncRun == nil && portalBatchConnectionID == nil && promptedLogin == nil && syncQueue.isEmpty
+    }
+
+    /// A whole login clicked before a run that begins now: the run fetches it, in its window. Not if the run is refused, or
+    /// if something it does not bring stands between the two (`waiting`: what was clicked after `fetch`).
+    private func isLeftToRun(_ fetch: RequestedFetch, before waiting: [RequestedFetch]) -> Bool {
+        let waiting = waiting.filter { $0.vaultRevision == vaultRevision }
+        guard let login = fetch.login, fetch.targets == SyncTargets(), fetch.vaultRevision == vaultRevision,
+              canBeginRun, !orderUsesBankDialog, !showsOrderSheet,
+              let run = waiting.firstIndex(where: { $0.login == nil }), let logins = waiting[run].logins?() else { return false }
+        let brought = Set(logins.map(\.id))
+        return brought.contains(login)
+            && waiting[..<run].allSatisfy { $0.targets == SyncTargets() && $0.login.map(brought.contains) == true }
     }
 
     /// The window of a run cannot show over an order form: its PIN prompt would wait unseen while the run keeps the
@@ -575,8 +602,7 @@ extension AppModel {
     private func requestSyncBatch(_ logins: @escaping @MainActor () -> [BankConnection]) {
         // a batch waiting for its browser login keeps its queue: no second batch over it, and none over the prompt
         // of a single fetch (⌘R works over a sheet) or the requests that wait: they would be lost
-        guard syncingConnectionID == nil, syncRun == nil, portalBatchConnectionID == nil,
-              promptedLogin == nil, syncQueue.isEmpty else { return }
+        guard canBeginRun else { return }
         // iOS: the sync window cannot appear over the Einstellungen sheet (#1831)
         if showSettings {
             let current = vault
@@ -589,10 +615,17 @@ extension AppModel {
         }
         refreshAssetPrices()
         let revision = vaultRevision  // not the logins of another vault opened meanwhile
-        startFetch(nil, by: .user, if: { [self] in vaultRevision == revision }) { [self] in
-            guard syncingConnectionID == nil, syncRun == nil, portalBatchConnectionID == nil,
-                  promptedLogin == nil, syncQueue.isEmpty else { return }
+        startFetch(nil, by: .user, bringing: logins, if: { [self] in vaultRevision == revision }) { [self] in
             let batch = logins()
+            guard canBeginRun else {
+                // A fetch began during the wait, e.g. of statements clicked before. No run over it, but the click
+                // counts: what neither a run nor the open prompt brings is asked for like single logins.
+                let prompted = syncTargets == SyncTargets() ? promptedLogin?.id : nil
+                for c in batch where c.id != prompted && syncRun?.contains(c.id) != true && bankingGate(for: c) == nil {
+                    if !waitsForBankDialog(c, SyncTargets()) { requestSync(c, by: .app, targets: SyncTargets()) }
+                }
+                return
+            }
             // Logins the banking policy blocks are skipped; the window names them.
             let blocked = batch.filter { bankingGate(for: $0) != nil }
             let allowed = batch.filter { bankingGate(for: $0) == nil }

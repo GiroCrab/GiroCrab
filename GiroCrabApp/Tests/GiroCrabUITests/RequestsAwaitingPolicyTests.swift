@@ -96,8 +96,7 @@ final class RequestsAwaitingPolicyTests: XCTestCase {
           Fetch(login: login.id, account: account.id))]
     }
 
-    /// Runs `actions` one after the other while the policy is downloaded. Which of them goes on
-    /// first afterwards is not defined, so the tests try every order.
+    /// Runs `actions` one after the other while the policy is downloaded. They go on in that order.
     private func whileThePolicyIsChecked(_ actions: [@MainActor () -> Void]) async throws {
         let held = try holdThePolicy()
         for action in actions {
@@ -197,7 +196,7 @@ final class RequestsAwaitingPolicyTests: XCTestCase {
                     model.syncGeneration != generation && model.syncingConnectionID != nil
                 }
                 fetches.append(runningFetch)
-                XCTAssertEqual(Set(fetches), [first.fetch, second.fetch], what)
+                XCTAssertEqual(fetches, [first.fetch, second.fetch], what)
                 model.cancelAllSync()
                 XCTAssertNil(model.syncingConnectionID, what)
             }
