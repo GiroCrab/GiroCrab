@@ -83,8 +83,11 @@ struct AssetAccountFrame<Top: View, Header: View, Metrics: View, Analysis: View,
                     header().padding(.horizontal, -20)
                     #endif
                     metrics(wide)
-                    analysis()
-                    content(wide)
+                    // what filters the table stands closer to it than the blocks above
+                    VStack(alignment: .leading, spacing: ViewLayout.cardSpacing) {
+                        analysis()
+                        content(wide)
+                    }
                 }
                 .frame(maxWidth: .infinity, minHeight: minContentHeight, alignment: .topLeading)
                 .padding(.horizontal, 20)
@@ -156,6 +159,9 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
     @AppStorage(ViewLayout.lastFetchKey) private var showLastFetch = true
     private var identity = AccountIdentity()
     @Environment(\.chartAreaFits) private var chartAreaFits
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    #endif
     @State private var showDocuments = false
 
     let account: Account
@@ -174,9 +180,12 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
     var plain = false
     let subtitle: () -> Subtitle
     let valueNote: () -> ValueNote
+    /// The `DepotFigureRow`: directly above the chart, on the iPhone below it. Shown without the chart too.
+    var figures: [DepotMetricTile] = []
     /// The chart below the value (an `AssetValueChart`): finished data, no query of its own.
     let accessory: () -> Accessory
-    let actions: () -> Actions
+    /// Receives whether the chart is shown: what its card offers is not repeated here.
+    let actions: (Bool) -> Actions
 
     init(
         account: Account,
@@ -190,8 +199,9 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
         plain: Bool = false,
         @ViewBuilder subtitle: @escaping () -> Subtitle,
         @ViewBuilder valueNote: @escaping () -> ValueNote,
+        figures: [DepotMetricTile] = [],
         @ViewBuilder accessory: @escaping () -> Accessory,
-        @ViewBuilder actions: @escaping () -> Actions
+        @ViewBuilder actions: @escaping (Bool) -> Actions
     ) {
         self.account = account
         self.title = title
@@ -204,6 +214,7 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
         self.plain = plain
         self.subtitle = subtitle
         self.valueNote = valueNote
+        self.figures = figures
         self.accessory = accessory
         self.actions = actions
     }
@@ -220,6 +231,13 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
                          follows: showsIdentity ? !details.isEmpty : bandExtra != nil, wraps: showsIdentity && identity.wraps)
     }
     private var allowsCopy: Bool { model.exportAllowed && redaction.allowsWholeBookingCopy }
+    private var figuresBelowChart: Bool {
+        #if os(iOS)
+        sizeClass == .compact
+        #else
+        false
+        #endif
+    }
 
     var body: some View {
         @Bindable var model = model
@@ -241,28 +259,74 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
                 Text(valueLabel).help(valueHelp ?? "")
             } extra: {
                 if showsIdentity {
-                    AccountIdentityLine(account: account, details: details, wraps: identity.wraps)
+                    AccountIdentityLine(account: account, details: details, wraps: identity.wraps, dots: !identity.wraps)
                 } else if let bandExtra { Text(bandExtra).sensitive(.amounts) }
             }
-            VStack(alignment: .leading, spacing: 9) {
-                VStack(alignment: .leading, spacing: 3) {
-                    subtitle()
-                    valueNote()
-                }
+            belowBand.padding(.horizontal, ViewLayout.assetBlockInset)
+            Group {
+                if !figuresBelowChart { figureRow }
                 if showsChart { accessory() }
-                if !plain { footer }
+                if figuresBelowChart { figureRow }
             }
-            .padding(.horizontal, ViewLayout.sectionInset)
+            .padding(.horizontal, ViewLayout.assetBlockInset)
         }
         .capturableSheet(isPresented: $showDocuments) { AccountDocumentsSheet(account: account) }
         .capturablePopover(isPresented: $model.showCustomPeriod, arrowEdge: .bottom) { CustomPeriodForm() }
     }
-    /// Documents (and, with the header minimised, the period) stay at hand; the kind-specific actions
-    /// follow, on a second line if the card is too narrow for one.
-    private var footer: some View {
-        let controls = HStack(spacing: 12) {
-            // with the chart shown, the period chips above it choose the period (`AssetValueChart`)
+
+    /// A depot on the Mac: the controls stand at the end of the figures instead of in a row of their own.
+    private var controlsBesideFigures: Bool {
+        #if os(macOS)
+        showsIdentity && !figures.isEmpty
+        #else
+        false
+        #endif
+    }
+
+    @ViewBuilder
+    private var figureRow: some View {
+        if !figures.isEmpty {
+            DepotFigureRow(figures: figures) {
+                if controlsBesideFigures { HStack(spacing: 12) { controls }.fixedSize() }
+            }
+        }
+    }
+
+    /// What the band has no room for, and beside it (below it where the width does not allow it) the controls.
+    @ViewBuilder
+    private var belowBand: some View {
+        let lines = VStack(alignment: .leading, spacing: 3) {
+            subtitle()
+            valueNote()
+        }
+        if plain || controlsBesideFigures {
+            // no stack: without any line it must not leave a gap
+            subtitle()
+            valueNote()
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    lines
+                    Spacer(minLength: 8)
+                    HStack(spacing: 12) { controls }
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    lines
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 12) { controls }
+                        VStack(alignment: .leading, spacing: 6) { controls }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Documents (and, without the chart, the period) stay at hand, with the kind-specific actions.
+    private var controls: some View {
+        Group {
+            // with the chart shown, the period chips of its card choose the period (`AssetValueChart`)
             if !showsChart { PeriodMenuButton(forDepot: periodForDepot) }
+            actions(showsChart)
             #if os(iOS)
             if allowsCopy {
                 Menu { AccountCopyMenu(account: account) } label: {
@@ -272,26 +336,24 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
             }
             #endif
             Button { showDocuments = true } label: {
-                Label("Dokumente", systemImage: "doc.text").lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                    #if os(iOS)
-                    .mobileTouchTarget()
-                    #endif
+                let label = Label("Dokumente", systemImage: "doc.text").lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                #if os(iOS)
+                label.mobileTouchTarget()
+                #else
+                // a depot has this button alone in the row of its figures
+                if showsIdentity { label.labelStyle(.iconOnly) } else { label }
+                #endif
             }
             .buttonStyle(.borderless)
-        }
-        return ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) { controls; Spacer(minLength: 8); actions() }
-            VStack(alignment: .leading, spacing: 6) {
-                controls
-                actions()
-            }
+            .help("Dokumente")
         }
         .appFont(.caption)
         .foregroundStyle(BandText.secondary)
     }
 }
 
-/// The value chart of a holdings view. It is handed finished data and runs no vault query: the
+/// The value chart of a holdings view as a card: title, € / % and period in one row, below it the change
+/// over the period, the chart and what limits it. It is handed finished data and runs no vault query: the
 /// host decides which series it shows (account, selected item, a future depot valuation history) and
 /// in which state. Missing valuations are never filled in: a single value is a sentence, not a line.
 /// The chart reads only with real values; the big total in the header is not touched by hovering.
@@ -311,8 +373,6 @@ struct AssetValueChart: View {
 
     /// Which period chips sit above the chart.
     enum PeriodControl {
-        /// The host has its own period control.
-        case none
         /// A depot or a sum of depots: no pay cycle.
         case depot
         /// Other assets (Sachwerte): the app's period as it is.
@@ -322,24 +382,31 @@ struct AssetValueChart: View {
     @Environment(\.chartAreaHeight) private var chartAreaHeight
     let content: Content
     var currency = "EUR"
-    /// Why a change in value is no return: behind the info button next to the change.
-    var footnote: LocalizedStringKey?
     /// What a sum leaves out (depots in another currency), shown like a partial sum.
     var excludedNote: String?
-    var periodControl: PeriodControl = .none
+    var periodControl: PeriodControl = .depot
+    /// Opens the "Datenlage" from the card's menu; nil: the menu has nothing to offer and is left out.
+    var showCoverage: (() -> Void)?
     /// Optional pinned reference date (ISO `YYYY-MM-DD`).
     var selectedDate: String? = nil
     /// Optional click/tap handler returning the selected ISO day.
     var onSelect: ((String) -> Void)? = nil
 
+    /// Height the card gives back to the page because the figures above it take more there.
+    var givesBack: CGFloat = 0
+
+    @Environment(\.textScale) private var textScale
     @AppStorage(ValueChartUnit.defaultsKey) private var unit: ValueChartUnit = .amount
     /// The ISO day under the pointer (the line above the chart names it).
     @State private var hoveredDay: String?
-    @State private var showsFootnote = false
+    @State private var showsExplanation = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            controls
+            ValueChartLayout(chartHeight: chartAreaHeight, total: chartAreaHeight + ValueChartLayout.barSpace * textScale - givesBack) {
+                bar
+                if let drawnPoints, case .depot(_, let from, let to) = content { curve(drawnPoints, from: from, to: to) }
+            }
             switch content {
             case .loading:
                 ProgressView().controlSize(.small).frame(maxWidth: .infinity)
@@ -353,10 +420,13 @@ struct AssetValueChart: View {
                     if let retry { Button("Erneut versuchen", action: retry).buttonStyle(.borderless).appFont(.caption) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-            case .depot(let points, let from, let to):
-                depotChart(points, from: from, to: to)
+            case .depot(let points, let from, _):
+                if drawnPoints != nil { limits(points, from: from) }
             }
         }
+        .card()
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Wertverlauf")
     }
 
     /// A line to draw: at least two valued days.
@@ -365,50 +435,177 @@ struct AssetValueChart: View {
         return nil
     }
 
-    // MARK: the row above the chart
-
-    /// Wide: the change on the left, switch and chips on the right. Narrow (iPhone): the chips over the
-    /// full width first, the change and the switch below.
-    @ViewBuilder
-    private var controls: some View {
-        let points = drawnPoints
-        let percentOK = points.flatMap { DepotValueHistory.percentChange($0) } != nil
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .center, spacing: 12) {
-                if let points { changeLine(points) }
-                Spacer(minLength: 8)
-                if points != nil, percentOK { ValueChartUnitPicker(unit: $unit, currency: currency) }
-                chips
-            }
-            VStack(alignment: .leading, spacing: 8) {
-                chips
-                if let points {
-                    HStack(alignment: .center, spacing: 8) {
-                        // the last layout: the line may wrap instead of running past the edge (large text)
-                        changeLine(points, fixed: false)
-                        Spacer(minLength: 8)
-                        if percentOK { ValueChartUnitPicker(unit: $unit, currency: currency) }
-                    }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var chips: some View {
-        switch periodControl {
-        case .none: EmptyView()
-        case .depot: ChartPeriodChips(forDepot: true)
-        case .general: ChartPeriodChips()
-        }
-    }
-
-    /// At rest "+1.140,00 € · +7,4 % seit 01.06.2026", while hovering the day, its value and its change.
-    /// The amount change only between days with the same coverage (a joining depot is no gain); the
-    /// percentage continues across a join (`DepotValueHistory.percentChange`).
-    private func changeLine(_ points: [DepotValuePoint], fixed: Bool = true) -> some View {
+    /// In place of the change where there is no line to draw.
+    private var tooFewValues: (text: String, namesAmount: Bool)? {
+        guard case .depot(let points, _, _) = content else { return nil }
         let valued = DepotValueHistory.valued(points)
-        let first = valued[0]
+        guard let only = valued.first else { return (String(localized: "Keine Bewertungen im gewählten Zeitraum"), false) }
+        return valued.count > 1 ? nil
+            : (String(localized: "Nur eine Bewertung: \(DateText.medium(only.date)) · \(Money.format(only.valueCents, currency: currency))"), true)
+    }
+
+    // MARK: the bar above the chart
+
+    /// The change on the left, the controls on the right, in one row; narrow (iPhone): the chips below it.
+    private var bar: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                change.fixedSize()
+                Spacer(minLength: 8)
+                unitPicker
+                chips.fixedSize()
+                menu
+            }
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 10) {
+                    change
+                    Spacer(minLength: 8)
+                    unitPicker
+                    menu
+                }
+                chips
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var change: some View {
+        if let drawnPoints {
+            ZStack(alignment: .leading) {
+                // as wide as the line gets under the pointer: hovering must not change the bar's layout
+                ValueChangeLine(points: drawnPoints, currency: currency, hoveredDay: drawnPoints.max { $0.valueCents < $1.valueCents }?.date)
+                    .hidden()
+                ValueChangeLine(points: drawnPoints, currency: currency, hoveredDay: hoveredDay)
+            }
+            .help(DepotValueHistory.footnote)
+        } else if let tooFewValues {
+            Text(tooFewValues.text).sensitive(tooFewValues.namesAmount ? .amounts : []).appFont(.caption).foregroundStyle(BandText.secondary)
+        }
+    }
+
+    /// Only where a percent line can be drawn.
+    @ViewBuilder
+    private var unitPicker: some View {
+        if let drawnPoints, DepotValueHistory.percentChange(drawnPoints) != nil {
+            ValueChartUnitPicker(unit: $unit, currency: currency)
+        }
+    }
+
+    private var chips: some View { ChartPeriodChips(forDepot: periodControl == .depot) }
+
+    @ViewBuilder
+    private var menu: some View {
+        if showCoverage != nil || drawnPoints != nil {
+            Menu {
+                if drawnPoints != nil {
+                    Button("Was die Veränderung bedeutet", systemImage: "info.circle") { showsExplanation = true }
+                }
+                if let showCoverage {
+                    Button("Datenlage …", systemImage: "calendar.badge.checkmark", action: showCoverage)
+                }
+            } label: {
+                Label("Weitere Optionen", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
+                    #if os(iOS)
+                    .mobileTouchTarget()
+                    #endif
+            }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .help("Weitere Optionen")
+            .capturablePopover(isPresented: $showsExplanation, arrowEdge: .bottom) {
+                Text(DepotValueHistory.footnote).appFont(.body)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding().frame(width: 290 * textScale)
+                    #if os(iOS)
+                    .presentationCompactAdaptation(.popover)
+                    #endif
+            }
+        }
+    }
+
+    // MARK: chart
+
+    /// Its height comes from the `ValueChartLayout`.
+    private func curve(_ points: [DepotValuePoint], from: String?, to: String?) -> some View {
+        let period = from.flatMap { DateText.parseISODay($0) }.map { start in
+            start...(to.flatMap { DateText.parseISODay($0) } ?? Date())
+        }
+        let shownUnit = DepotValueHistory.percentChange(points) == nil ? ValueChartUnit.amount : unit
+        return DepotValueChart(points: points, currency: currency, period: period, unit: shownUnit,
+                               hover: $hoveredDay, selectedDate: selectedDate, onSelect: onSelect,
+                               // up to today the last value is the view's figure on the band
+                               labelsEnd: Self.endsInPast(to))
+            .sensitive(.amounts)
+    }
+
+    /// What limits the line drawn.
+    @ViewBuilder
+    private func limits(_ points: [DepotValuePoint], from: String?) -> some View {
+        if let start = DepotValueHistory.startNote(points, from: from) {
+            Text(start).appFont(.caption2).foregroundStyle(BandText.secondary)
+        }
+        if let coverage = DepotValueHistory.coverageNote(points) {
+            Label(coverage, systemImage: "chart.line.uptrend.xyaxis")
+                .appFont(.caption2, weight: .semibold).foregroundStyle(BandText.warning)
+        }
+        if let excludedNote {
+            Label(excludedNote, systemImage: "dollarsign.circle")
+                .appFont(.caption2, weight: .semibold).foregroundStyle(BandText.warning)
+        }
+    }
+
+    /// Whether a period (ISO end, nil: open) is over, so its last value is not today's.
+    static func endsInPast(_ to: String?, today: Date = Date()) -> Bool {
+        to.map { $0 < DateText.iso(today) } ?? false
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text).appFont(.caption).foregroundStyle(BandText.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// The bar and, below it, the curve: what the bar leaves of `total` goes to the curve, never less than `chartHeight`.
+/// So the card keeps its height whether the bar takes one row or two.
+struct ValueChartLayout: Layout {
+    /// What the card has above the curve at most before the curve stops growing.
+    static let barSpace: CGFloat = 53
+
+    let chartHeight: CGFloat
+    let total: CGFloat
+    private let spacing: CGFloat = 8
+
+    private func heights(_ width: CGFloat?, _ subviews: Subviews) -> (bar: CGFloat, chart: CGFloat) {
+        let bar = subviews.first?.sizeThatFits(.init(width: width, height: nil)).height ?? 0
+        return (bar, subviews.count > 1 ? max(chartHeight, total - bar - spacing) : 0)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let h = heights(proposal.width, subviews)
+        let width = proposal.width ?? subviews.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0
+        return CGSize(width: width, height: h.chart > 0 ? h.bar + spacing + h.chart : h.bar)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let h = heights(bounds.width, subviews)
+        subviews.first?.place(at: bounds.origin, proposal: .init(width: bounds.width, height: h.bar))
+        if subviews.count > 1 {
+            subviews[1].place(at: CGPoint(x: bounds.minX, y: bounds.minY + h.bar + spacing),
+                              proposal: .init(width: bounds.width, height: h.chart))
+        }
+    }
+}
+
+/// At rest "+1.140,00 € · +7,4 % seit 01.06.2026", while hovering the day, its value and its change.
+/// The amount change only between days with the same coverage (a joining depot is no gain); the
+/// percentage continues across a join (`DepotValueHistory.percentChange`).
+private struct ValueChangeLine: View {
+    /// At least two valued days.
+    let points: [DepotValuePoint]
+    let currency: String
+    let hoveredDay: String?
+
+    var body: some View {
+        let valued = DepotValueHistory.valued(points)
         // a hovered day before the first value, past the last value or in a gap has no value
         let hovered = hoveredDay.flatMap { DepotValueHistory.hoveredPoint(on: $0, in: points) }
         let unknown = hoveredDay != nil && hovered == nil
@@ -419,81 +616,33 @@ struct AssetValueChart: View {
         let tint = BandText.amount(change?.cents ?? Int64(((percent ?? 0) * 100).rounded()))
         let parts = [change.map { Money.signed($0.cents, currency: currency) },
                      percent.map { DepotFormat.percent($0, signed: true, digits: 1) }].compactMap { $0 }
-        return HStack(alignment: .firstTextBaseline, spacing: 6) {
-            if let hoveredDay {
-                Text(DateText.medium(hoveredDay)).appFont(.caption).foregroundStyle(BandText.secondary)
-                if unknown {
-                    Text("kein Wert bekannt").appFont(.callout).foregroundStyle(BandText.secondary)
-                } else {
-                    Text(Money.format(point.valueCents, currency: currency)).sensitive(.amounts)
-                        .appFont(.callout, weight: .semibold, monospacedDigit: true).foregroundStyle(Theme.text)
-                }
-            }
-            if !parts.isEmpty {
-                Text(parts.joined(separator: " · ")).sensitive(.amounts)
-                    .appFont(.callout, weight: .semibold, monospacedDigit: true).foregroundStyle(tint)
-            }
-            if !unknown {
-                Text(hoveredDay == nil ? "seit \(DateText.medium(first.date))" : "seit Beginn")
-                    .appFont(.caption).foregroundStyle(BandText.secondary)
-            }
-            if hoveredDay == nil, let footnote {
-                Button { showsFootnote.toggle() } label: {
-                    Image(systemName: showsFootnote ? "info.circle.fill" : "info.circle")
-                }
-                .buttonStyle(.borderless)
-                .foregroundStyle(BandText.secondary)
-                .appFont(.caption)
-                .help(footnote)
-                .accessibilityLabel(Text("Was die Veränderung bedeutet"))
+        let day = hoveredDay.map { Text(DateText.medium($0)).appFont(.caption).foregroundStyle(BandText.secondary) }
+        let since = unknown ? nil : Text(hoveredDay == nil ? "seit \(DateText.medium(valued[0].date))" : "seit Beginn")
+            .appFont(.caption).foregroundStyle(BandText.secondary)
+        let value = Group {
+            if unknown {
+                Text("kein Wert bekannt").appFont(.callout).foregroundStyle(BandText.secondary)
+            } else if hoveredDay != nil {
+                Text(Money.format(point.valueCents, currency: currency)).sensitive(.amounts)
+                    .appFont(.title3, weight: .semibold, monospacedDigit: true).foregroundStyle(Theme.text)
             }
         }
-        .lineLimit(fixed ? 1 : 2)
-        .fixedSize(horizontal: fixed, vertical: true)
-    }
-
-    // MARK: chart
-
-    @ViewBuilder
-    private func depotChart(_ points: [DepotValuePoint], from: String?, to: String?) -> some View {
-        let valued = DepotValueHistory.valued(points)
-        if valued.isEmpty {
-            note(String(localized: "Keine Bewertungen im gewählten Zeitraum"))
-        } else if valued.count == 1, let only = valued.first {
-            Text("Nur eine Bewertung: \(DateText.medium(only.date)) · \(Money.format(only.valueCents, currency: currency))")
-                .sensitive(.amounts)
-                .appFont(.caption).foregroundStyle(BandText.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        } else {
-            let period = from.flatMap { DateText.parseISODay($0) }.map { start in
-                start...(to.flatMap { DateText.parseISODay($0) } ?? Date())
+        let amounts = parts.isEmpty ? nil : Text(parts.joined(separator: " · ")).sensitive(.amounts).foregroundStyle(tint)
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                day
+                value
+                amounts.appFont(.title3, weight: .semibold, monospacedDigit: true)
+                since
             }
-            let shownUnit = DepotValueHistory.percentChange(points) == nil ? ValueChartUnit.amount : unit
-            DepotValueChart(points: points, currency: currency, period: period, unit: shownUnit,
-                            hover: $hoveredDay, selectedDate: selectedDate, onSelect: onSelect)
-                .frame(height: chartAreaHeight)
-                .sensitive(.amounts)
-                .chartArea()
-            if let start = DepotValueHistory.startNote(points, from: from) {
-                Text(start).appFont(.caption2).foregroundStyle(BandText.secondary)
-            }
-            if let coverage = DepotValueHistory.coverageNote(points) {
-                Label(coverage, systemImage: "chart.line.uptrend.xyaxis")
-                    .appFont(.caption2, weight: .semibold).foregroundStyle(BandText.warning)
-            }
-            if let excludedNote {
-                Label(excludedNote, systemImage: "dollarsign.circle")
-                    .appFont(.caption2, weight: .semibold).foregroundStyle(BandText.warning)
-            }
-            if showsFootnote, let footnote {
-                Text(footnote).appFont(.caption2).foregroundStyle(BandText.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            .lineLimit(1)
+            // too narrow (iPhone): two lines; an amount wraps and is never cut
+            VStack(alignment: .leading, spacing: 1) {
+                if hoveredDay != nil { HStack(alignment: .firstTextBaseline, spacing: 6) { day; value } }
+                amounts.appFont(hoveredDay == nil ? .title3 : .caption, weight: .semibold, monospacedDigit: true)
+                since
             }
         }
-    }
-
-    private func note(_ text: String) -> some View {
-        Text(text).appFont(.caption).foregroundStyle(BandText.secondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }

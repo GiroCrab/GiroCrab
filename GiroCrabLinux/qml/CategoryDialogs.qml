@@ -53,8 +53,13 @@ Item {
         id: unsplit
         readonly property var request: AppModel.splitCategoryRequest
         property var current: null
-        readonly property int splitCount: current ? current.list.filter(b => b.split_count > 0).length : 0
-        readonly property bool hasLoanParts: current ? current.list.some(b => AppModel.hasPartLoanLinks(b)) : false
+        /// What the parts carry besides their categories (`CategoryReplacement` of the core, #4049).
+        readonly property string alsoLost: {
+            const r = current ? current.replacement : null
+            const names = !r ? [] : [r.notes ? qsTr("Notizen") : "", r.refunds ? qsTr("Erstattungszuordnungen") : "",
+                                     r.loans ? qsTr("Darlehenszuordnungen") : ""].filter(n => n !== "")
+            return names.length > 1 ? names.slice(0, -1).join(", ") + qsTr(" und ") + names[names.length - 1] : names.join("")
+        }
         readonly property var category: current ? AppModel.categoryByID(current.categoryID) : null
         readonly property string categoryName: current && current.name ? current.name : (category ? category.name : "")
         visible: request !== null
@@ -63,14 +68,11 @@ Item {
         onClosed: AppModel.splitCategoryRequest = null
         heading: qsTr("Aufteilung entfernen?")
         message: current === null ? ""
-            : hasLoanParts
-                ? (current.list.length === 1
-                    ? qsTr("Die Buchung ist aufgeteilt, ihre Teile haben eigene Kategorien und Darlehenszuordnungen. Mit der Kategorie „%1“ wird die Aufteilung samt Darlehenszuordnung entfernt.").arg(categoryName)
-                    : qsTr("%1 von %2 Buchungen sind aufgeteilt, ihre Teile haben eigene Kategorien und Darlehenszuordnungen. Mit der Kategorie „%3“ wird ihre Aufteilung samt Darlehenszuordnung entfernt.").arg(splitCount).arg(current.list.length).arg(categoryName))
-                : (current.list.length === 1
-                    ? qsTr("Die Buchung ist aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%1“ wird die Aufteilung entfernt.").arg(categoryName)
-                    : qsTr("%1 von %2 Buchungen sind aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%3“ wird ihre Aufteilung entfernt.").arg(splitCount).arg(current.list.length).arg(categoryName))
+            : (current.list.length === 1
+                ? qsTr("Die Buchung ist aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%1“ wird die Aufteilung entfernt.").arg(categoryName)
+                : qsTr("%1 von %2 Buchungen sind aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%3“ wird ihre Aufteilung entfernt.").arg(current.replacement.split_count).arg(current.list.length).arg(categoryName))
+              + (alsoLost === "" ? "" : "\n\n" + qsTr("Damit gehen auch verloren: %1.").arg(alsoLost))
         actionTitle: qsTr("Aufteilung entfernen")
-        onConfirmed: AppModel.setCategoryFor(current.list, current.categoryID, true, "", current.skippedZero)
+        onConfirmed: AppModel.setCategoryFor(current.list, current.categoryID, current.replacement, "", current.skippedZero)
     }
 }

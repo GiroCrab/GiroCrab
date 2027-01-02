@@ -3283,6 +3283,17 @@ fn store_fetch_inner(
                     [id],
                 )?;
             }
+            // Its bookings move the window of the next full sync, which alone reads all documents
+            // of Trade Republic: that one reaches back to the last full sync for them.
+            if kind == ConnectorKind::TradeRepublic {
+                tx.execute(
+                    "INSERT INTO settings(key, value)
+                     SELECT ?1, date(last_sync_unix, 'unixepoch', '-10 days')
+                       FROM bank_connections WHERE id = ?2 AND last_sync_unix IS NOT NULL
+                     ON CONFLICT(key) DO UPDATE SET value = min(value, excluded.value)",
+                    params![documents_catchup_key(connection_id), connection_id],
+                )?;
+            }
         } else if !data.documents_only {
             tx.execute(
                 "UPDATE bank_connections SET last_sync_unix = strftime('%s','now') WHERE id = ?1",
@@ -3608,7 +3619,9 @@ impl Vault {
 
     /// Like [`begin_sync`](Self::begin_sync) for one account of its login
     /// ("<Konto> abrufen", #1124): only its balance and bookings are fetched
-    /// and stored; the login's other accounts stay as they are. An account
+    /// and stored; the login's other accounts stay as they are. A Trade
+    /// Republic depot brings the bookings of its cash account along
+    /// (`trade_republic::stored_along`). An account
     /// still under a MoneyMoney ref (imported and not yet taken over, or
     /// marked by „Abrufweg umstellen“) is not known to the bank under it, so
     /// it gets a sync of the whole login, documents included (see
@@ -4147,7 +4160,7 @@ impl Vault {
                 }
             }
             // Incremental, per account: from its newest booking minus 10 days.
-            let newest: Vec<(String, Option<String>)> = {
+            let all_newest: Vec<(String, Option<String>)> = {
                 let mut st = db.prepare(
                     "SELECT a.external_ref,
                             (SELECT MAX(t.booking_date) FROM transactions t
@@ -4155,14 +4168,15 @@ impl Vault {
                        FROM accounts a
                       WHERE a.connection_id = ?1 AND a.archived_unix IS NULL AND a.deleted_ms IS NULL",
                 )?;
-                let rows = st
-                    .query_map([connection_id], |r| Ok((r.get(0)?, r.get(1)?)))?
-                    .collect::<Result<Vec<(String, Option<String>)>, _>>()?;
-                // one account: the window starts at its own newest booking
-                rows.into_iter()
-                    .filter(|(r, _)| only_account.as_ref().is_none_or(|o| o == r))
-                    .collect()
+                st.query_map([connection_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<Result<_, _>>()?
             };
+            // one account: the window starts at its own newest booking
+            let newest: Vec<_> = all_newest
+                .iter()
+                .filter(|(r, _)| only_account.as_ref().is_none_or(|o| o == r))
+                .cloned()
+                .collect();
             let skipped = super::account_selection::skipped_refs(&db, connection_id)?;
             // one account, archived or switched off: store_fetch would drop all it brings
             if only_account.as_ref().is_some_and(|r| skipped.contains(r)) {
@@ -4197,7 +4211,17 @@ impl Vault {
             let full_days = history
                 .as_deref()
                 .map(|v| super::history::HistoryRange::parse(v).days(kind));
-            let since = since_window(today, days, &newest, full_days);
+            let mut since = since_window(today, days, &newest, full_days);
+            // the account stored along may have been fetched longer ago: no gap in its bookings
+            let along = only_account
+                .as_deref()
+                .and_then(super::trade_republic::stored_along)
+                .filter(|r| !skipped.iter().any(|s| s == r));
+            if let Some(row) = all_newest.iter().find(|(r, _)| along == Some(r.as_str())) {
+                let (start, per) = since_window(today, days, std::slice::from_ref(row), full_days);
+                since.0 = since.0.min(start);
+                since.1.extend(per);
+            }
             let last_fetch_by_account = crate::bank_balance::last_fetch_days(&db, connection_id)?;
             (
                 kind,
