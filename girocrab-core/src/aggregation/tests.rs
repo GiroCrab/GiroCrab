@@ -338,6 +338,13 @@ fn a_split_booking_counts_once_per_period_group_and_measure() {
         (60_00, 3),
         "expenses and invested share one"
     );
+    let filter = BookingFilter {
+        date_to: Some("2026-01-07".into()),
+        ..Default::default()
+    };
+    let (by, side) = (BookingGroupBy::Account, FlowSide::Expenses);
+    let giro = w.v.group_bookings(filter, by, side).unwrap().groups;
+    assert_eq!((giro[0].sum_cents, giro[0].booking_count), first.outflows);
     assert_eq!(first.groups[&Some(w.food)][1], (16_00, 1));
     assert_eq!(first.groups[&Some(w.fun)][1], (14_00, 3));
     assert!(!first.groups.contains_key(&Some(w.own)));
