@@ -55,12 +55,18 @@ class VaultReplacementTest {
         return result!!
     }
 
+    /** What each restore was told about the keys. */
+    private val takenOver = mutableListOf<Boolean>()
+
     private fun fakeVault(path: String, restored: () -> RestoreOutcome): OwnVault =
-        Proxy.newProxyInstance(OwnVault::class.java.classLoader, arrayOf(OwnVault::class.java)) { _, method, _ ->
+        Proxy.newProxyInstance(OwnVault::class.java.classLoader, arrayOf(OwnVault::class.java)) { _, method, args ->
             when (method.name) {
                 "legacyRah10ConfirmationMessage" -> "Schlüssel übernehmen?"
                 "restorePreview" -> RestorePreview(false, 0, 0, 0, 0, 0, 0, false, "leer")
-                "restoreConfirmedBackupWithLegacyRah10Confirmation" -> restored()
+                "restoreConfirmedBackupWithLegacyRah10Confirmation" -> {
+                    takenOver += args[3] as Boolean
+                    restored()
+                }
                 "close" -> File("$path-wal").delete().let { }
                 else -> error(method.name)
             }
@@ -83,6 +89,18 @@ class VaultReplacementTest {
         assertEquals(1, asked)
         assertEquals(setOf("vault", "vault-wal"), files().keys)
         assertEquals("neu", vault.readText())
+    }
+
+    @Test
+    fun theAnswerReachesTheRestoreAndANoStillRestoresTheData() {
+        for (answer in listOf(true, false)) {
+            takenOver.clear()
+            put(*old)
+            val result = restore(ask = { answer }, restored = { RestoreOutcome(true, "Hinweis") })
+            assertEquals(listOf(answer), takenOver)
+            assertEquals("Hinweis", (result as ImportResult.Imported).notice)
+            assertEquals("neu", vault.readText())
+        }
     }
 
     @Test
@@ -111,6 +129,35 @@ class VaultReplacementTest {
         put("vault.replaced" to "alt", "vault-wal" to "alt, noch nicht übertragen")
         settleInterruptedImport(vault, VaultKeyStore.State.NotSetUp)
         assertEquals(mapOf(*old), files())
+    }
+
+    @Test
+    fun aMoveCutOffAfterTheWalGoesOnUnderTheSameName() {
+        put("vault" to "halb", "vault.kept-1-wal" to "halb", "vault.replaced" to "alt", "vault.replaced-wal" to "alt, noch nicht übertragen")
+        settleInterruptedImport(vault, VaultKeyStore.State.NotSetUp)
+        assertEquals(mapOf(*old, "vault.kept-1" to "halb", "vault.kept-1-wal" to "halb"), files())
+
+        dir.listFiles()!!.forEach { it.delete() }
+        put("vault" to "neu", "vault.replaced" to "alt", "vault.kept-1-wal" to "alt")
+        settleInterruptedImport(vault, VaultKeyStore.State.Invalidated)
+        assertEquals(mapOf("vault" to "neu", "vault.kept-1" to "alt", "vault.kept-1-wal" to "alt"), files())
+    }
+
+    @Test
+    fun aMoveAsideCutOffBeforeTheWalKeepsBothTogether() {
+        put("vault.replaced" to "alt", "vault-wal" to "alt")
+        settleInterruptedImport(vault, VaultKeyStore.State.Invalidated)
+        assertEquals(mapOf("vault.kept-1" to "alt", "vault.kept-1-wal" to "alt"), files())
+    }
+
+    @Test
+    fun filesOfAnotherVaultAreNotOverwritten() {
+        put("vault" to "neu", "vault.replaced" to "alt", "vault.replaced-wal" to "alt", "vault.kept-1-wal" to "fremd")
+        settleInterruptedImport(vault, VaultKeyStore.State.Invalidated)
+        assertEquals(
+            mapOf("vault" to "neu", "vault.kept-2" to "alt", "vault.kept-2-wal" to "alt", "vault.kept-1-wal" to "fremd"),
+            files(),
+        )
     }
 
     @Test

@@ -14,9 +14,11 @@ private val SIDECARS = listOf("-wal", "-shm", "-journal")
 
 private fun beside(file: File, suffix: String) = File(file.path + suffix)
 
+/** Goes on where an earlier move was cut off; never over a file that is already there. */
 private fun moveSidecars(from: File, to: File): Boolean = SIDECARS.all { suffix ->
     val file = beside(from, suffix)
-    !file.exists() || file.renameTo(beside(to, suffix))
+    val target = beside(to, suffix)
+    !file.exists() || (!target.exists() && file.renameTo(target))
 }
 
 internal fun deleteVaultFile(file: File) {
@@ -55,8 +57,10 @@ internal fun moveVaultBack(vaultPath: File) {
 }
 
 private fun keep(file: File, vaultPath: File): Boolean {
+    // Only files beside a name and no vault: this very move was cut off and goes on there. Unless
+    // `file` still has the same ones, then they belong to another vault.
     val kept = generateSequence(1) { it + 1 }.map { File("${vaultPath.path}.kept-$it") }
-        .first { free -> !free.exists() && SIDECARS.none { beside(free, it).exists() } }
+        .first { name -> !name.exists() && SIDECARS.none { beside(name, it).exists() && beside(file, it).exists() } }
     return moveSidecars(file, kept) && file.renameTo(kept)
 }
 
@@ -79,6 +83,7 @@ internal fun settleInterruptedImport(vaultPath: File, state: VaultKeyStore.State
         if (vaultPath.exists() && vaultPath.length() == 0L) deleteVaultFile(vaultPath)
         if (!vaultPath.exists() || keep(vaultPath, vaultPath)) moveVaultBack(vaultPath)
     } else {
-        keep(replaced, vaultPath)
+        // without a vault there, what lies at its place is the old one's: a move was cut off
+        if (vaultPath.exists() || moveSidecars(vaultPath, replaced)) keep(replaced, vaultPath)
     }
 }
