@@ -308,12 +308,12 @@ fn restore(
                 Some(restore::Stop::Done { notice }) => {
                     gs.set_backup_password(SharedString::new());
                     refresh_main(win, &vault);
-                    set_status(win, &restored_status(&notice));
+                    set_status(win, restored_status(&notice));
                 }
                 None => {
                     gs.set_backup_password(SharedString::new());
                     refresh_main(win, &vault);
-                    set_status(win, &restored_status(""));
+                    set_status(win, restored_status(""));
                 }
             }
         },
