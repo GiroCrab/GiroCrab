@@ -4716,6 +4716,8 @@ class AppViewModel(
             onResult = { success ->
                 synchronized(recipientLock) {
                     if (classificationGen == gen) {
+                        // a later save still has to decide: its choice must not vanish with the dialog
+                        if (success && classificationSaves != save) return@synchronized
                         if (success) {
                             _state.update {
                                 it.copy(

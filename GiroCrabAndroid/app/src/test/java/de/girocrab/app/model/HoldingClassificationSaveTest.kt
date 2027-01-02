@@ -23,6 +23,7 @@ class HoldingClassificationSaveTest {
         var failRead: Boolean = false,
     ) : FakeDebitVault(current = VaultSnapshot()) {
         val writes = mutableListOf<String>()
+        var whileSaving: () -> Unit = {}
 
         override fun classifiedAssets(accountId: Long): List<HoldingClassificationRow> {
             if (failRead) throw IllegalStateException("nicht lesbar")
@@ -31,6 +32,7 @@ class HoldingClassificationSaveTest {
 
         override fun setAssetClassOverride(securityKey: String, value: String?) {
             writes += "class=$value"
+            whileSaving().also { whileSaving = {} }
             row = row.copy(assetClass = value ?: "EQUITY", assetClassSource = if (value != null) "USER" else "RULE")
         }
 
@@ -137,5 +139,26 @@ class HoldingClassificationSaveTest {
         settle(vm)
         assertEquals(listOf("class=BOND", "class=null", "instrument=null"), vault.writes)
         assertNull("saved dialog closes", vm.state.value.classificationHoldingId)
+    }
+
+    /** Zweimal schnell gespeichert: Das erste Ergebnis schließt den Dialog nicht über der neueren Auswahl. */
+    @Test
+    fun anEarlierSaveDoesNotCloseTheDialogOverALaterOne() {
+        val vault = ClassificationVault(row())
+        val vm = open(vault)
+        vault.whileSaving = {
+            vault.failInstrument = true
+            vm.saveHoldingClassification(assetClass = "BOND", instrument = "FUND")
+        }
+        vm.saveHoldingClassification(assetClass = "BOND", instrument = null)
+        settle(vm)
+        settle(vm)
+        assertNotNull("the later choice failed and stays in the dialog", vm.state.value.classificationHoldingId)
+        assertNotNull(vm.state.value.classificationError)
+        vault.failInstrument = false
+        vm.saveHoldingClassification(assetClass = "BOND", instrument = "FUND")
+        settle(vm)
+        assertEquals("instrument=FUND", vault.writes.last())
+        assertNull(vm.state.value.classificationHoldingId)
     }
 }

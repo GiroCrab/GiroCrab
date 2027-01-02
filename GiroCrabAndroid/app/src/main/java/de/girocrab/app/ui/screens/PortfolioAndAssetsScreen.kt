@@ -52,6 +52,7 @@ import de.girocrab.app.model.AppUiState
 import de.girocrab.app.model.CryptoPositionRow
 import de.girocrab.app.model.DepotValuePoint
 import de.girocrab.app.model.Holding
+import de.girocrab.app.model.Account
 import de.girocrab.app.model.AccountKind
 import de.girocrab.app.model.ManualLoan
 import de.girocrab.app.model.VaultState
@@ -192,14 +193,19 @@ private fun AllesTab(
     }
 }
 
-@Composable
-private fun CashTab(state: AppUiState) {
-    val m = state.privacyMode
+/** The accounts of the cash page: like the account list without hidden and archived ones. */
+internal fun cashAccounts(accounts: List<Account>): List<Account> {
     val cashKinds = setOf(
         AccountKind.Giro, AccountKind.Savings, AccountKind.TimeDeposit,
         AccountKind.BuildingSavings, AccountKind.Wallet, AccountKind.Cash, AccountKind.Order,
     )
-    val accounts = state.data.accounts.filter { it.kind in cashKinds && !it.archived }
+    return accounts.filter { it.kind in cashKinds && !it.hidden && !it.archived }
+}
+
+@Composable
+private fun CashTab(state: AppUiState) {
+    val m = state.privacyMode
+    val accounts = cashAccounts(state.data.accounts)
     LazyColumn(
         Modifier.fillMaxWidth(),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
