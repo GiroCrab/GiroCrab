@@ -1,0 +1,126 @@
+{
+  "connector": "fints",
+  "description": "Standardfall aus dem Katalog in #3042, frei erfundene Daten: Der zweite Abruf reicht weiter zurück als der erste und liefert ältere Buchungen nach, hier über den Jahreswechsel. Die Bank nennt keine IDs (MT940), GiroCrab erkennt eine Buchung nur an ihrem Inhalt. Erwartet: Die zwei älteren Buchungen kommen dazu, die drei schon gespeicherten bleiben einmal da und behalten ihre ID, obwohl sie in der Lieferung jetzt weiter hinten stehen. Die zwei gleichen Zahlungen vom 5. Januar bleiben zwei, die gleiche Zahlung vom 30. Dezember ist eine eigene Buchung. Der Saldo bleibt der von der Bank gemeldete, die nachgeladenen Buchungen ändern ihn nicht.",
+  "fetches": [
+    {
+      "accounts": [
+        {
+          "external_ref": "giro",
+          "name": "Girokonto",
+          "owner": "Alex Beispiel",
+          "iban": "DE90999999990000004711",
+          "account_number": "4711",
+          "currency": "EUR",
+          "kind": "checking",
+          "balance_cents": 100000,
+          "balance_date": "2026-01-07"
+        }
+      ],
+      "mt940_accounts": [
+        "giro"
+      ],
+      "transactions": [
+        {
+          "account_ref": "giro",
+          "booking_date": "2026-01-05",
+          "value_date": "2026-01-05",
+          "amount_cents": -480,
+          "currency": "EUR",
+          "counterparty": "Bäckerei Beispiel",
+          "purpose": "Filiale 12",
+          "booking_text": "Kartenzahlung"
+        },
+        {
+          "account_ref": "giro",
+          "booking_date": "2026-01-05",
+          "value_date": "2026-01-05",
+          "amount_cents": -480,
+          "currency": "EUR",
+          "counterparty": "Bäckerei Beispiel",
+          "purpose": "Filiale 12",
+          "booking_text": "Kartenzahlung"
+        },
+        {
+          "account_ref": "giro",
+          "booking_date": "2026-01-07",
+          "value_date": "2026-01-07",
+          "amount_cents": 6000,
+          "currency": "EUR",
+          "counterparty": "Kim Muster",
+          "purpose": "Anteil Konzertkarten",
+          "booking_text": "Gutschrift"
+        }
+      ]
+    },
+    {
+      "accounts": [
+        {
+          "external_ref": "giro",
+          "name": "Girokonto",
+          "owner": "Alex Beispiel",
+          "iban": "DE90999999990000004711",
+          "account_number": "4711",
+          "currency": "EUR",
+          "kind": "checking",
+          "balance_cents": 100000,
+          "balance_date": "2026-01-08"
+        }
+      ],
+      "mt940_accounts": [
+        "giro"
+      ],
+      "transactions": [
+        {
+          "account_ref": "giro",
+          "booking_date": "2025-12-30",
+          "value_date": "2025-12-30",
+          "amount_cents": -480,
+          "currency": "EUR",
+          "counterparty": "Bäckerei Beispiel",
+          "purpose": "Filiale 12",
+          "booking_text": "Kartenzahlung"
+        },
+        {
+          "account_ref": "giro",
+          "booking_date": "2026-01-02",
+          "value_date": "2026-01-02",
+          "amount_cents": -78000,
+          "currency": "EUR",
+          "counterparty": "Hausverwaltung Beispiel",
+          "purpose": "Miete Januar 2026",
+          "booking_text": "Dauerauftrag"
+        },
+        {
+          "account_ref": "giro",
+          "booking_date": "2026-01-05",
+          "value_date": "2026-01-05",
+          "amount_cents": -480,
+          "currency": "EUR",
+          "counterparty": "Bäckerei Beispiel",
+          "purpose": "Filiale 12",
+          "booking_text": "Kartenzahlung"
+        },
+        {
+          "account_ref": "giro",
+          "booking_date": "2026-01-05",
+          "value_date": "2026-01-05",
+          "amount_cents": -480,
+          "currency": "EUR",
+          "counterparty": "Bäckerei Beispiel",
+          "purpose": "Filiale 12",
+          "booking_text": "Kartenzahlung"
+        },
+        {
+          "account_ref": "giro",
+          "booking_date": "2026-01-07",
+          "value_date": "2026-01-07",
+          "amount_cents": 6000,
+          "currency": "EUR",
+          "counterparty": "Kim Muster",
+          "purpose": "Anteil Konzertkarten",
+          "booking_text": "Gutschrift"
+        }
+      ]
+    }
+  ]
+}
