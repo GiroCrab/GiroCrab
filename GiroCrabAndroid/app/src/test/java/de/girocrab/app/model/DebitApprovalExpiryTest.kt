@@ -1327,6 +1327,41 @@ class DebitApprovalExpiryTest {
         assertEquals("a deliberate collection is possible again", 2, vault.buildCalls.size)
     }
 
+    @Test
+    fun fallbackLockIsKeptWhenTheReloadEndsBehindTheDemo() {
+        val enteredSnapshot = CountDownLatch(1)
+        val releaseSnapshot = CountDownLatch(1)
+        val vault = object : FakeDebitVault(
+            current = snapshot(),
+            buildResult = listOf(file),
+            startStep = { push(expiresInSeconds = 0) },
+            pollStep = { waiting(expiresInSeconds = 0) },
+            cancelOutcome = TransferCancel.Unknown("GiroCrab konnte sich diesen Einzug nicht merken."),
+        ) {
+            override fun snapshot(): VaultSnapshot {
+                enteredSnapshot.countDown()
+                releaseSnapshot.await(5, TimeUnit.SECONDS)
+                return super.snapshot()
+            }
+        }
+        val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+        vm.adoptOwnVault(snapshot(), vault)
+        try {
+            submit(vm, vault)
+            assertTrue("reload reached snapshot()", enteredSnapshot.await(3, TimeUnit.SECONDS))
+            val driver = vm.lastTransfer
+            vm.showDemo()
+            awaitUntil { vm.state.value.vaultState == VaultState.Demo }
+            releaseSnapshot.countDown()
+            runBlocking { driver?.join() }
+        } finally {
+            releaseSnapshot.countDown()
+        }
+        vm.showOwnVault()
+        awaitUntil(5_000) { vm.state.value.collectionLocksLoaded }
+        assertTrue("the mandate has no marker, only the lock", "1" in vm.state.value.collectionUncertainAccountIds)
+    }
+
     /** A bank call that stays open until [release]; only then does the vault hold [noted]. */
     private fun openPollVault(entered: CountDownLatch, release: CountDownLatch, noted: VaultSnapshot) =
         object : FakeDebitVault(

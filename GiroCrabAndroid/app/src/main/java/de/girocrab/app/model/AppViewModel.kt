@@ -7418,7 +7418,8 @@ class AppViewModel(
         // account safeguard: reopening the sheet while the reload runs still locks the account.
         var locked = false
         synchronized(recipientLock) {
-            if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) return
+            // Also behind the demo: the lock survives the visit, and nothing else would set it later.
+            if (!isCurrent(vault)) return
             val markerLost = expectedUnclear != null && ownSnapshot?.let {
                 debitUnclearMarkerMissing(it, expectedUnclear.first, expectedUnclear.second)
             } == true
