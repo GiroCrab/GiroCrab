@@ -89,7 +89,7 @@ test("the header says so for an account and for a sum", () => {
 
 test("net worth, assets and debts follow the accounts they sum", () => {
     const ctx = context();
-    vm.runInContext(["summarize(b, foreign)", "netCents(s)", "netText(s)"].map(s => fn(wealth, s)).join("\n"), ctx);
+    vm.runInContext(["mayHoldCredit(a)", "summarize(b, foreign)", "netCents(s)", "netText(s)"].map(s => fn(wealth, s)).join("\n"), ctx);
     const view = o => ctx.summarize({ cash: [account(900)], securities: [], tangibles: [], liabilities: [account(-300, { kind: "Loan" })], ...o }, 0);
     assert.equal(ctx.netText(view({})), "600 EUR");
     assert.equal(ctx.netText(view({ cash: [account(900), unknown()] })), "—");
@@ -97,6 +97,39 @@ test("net worth, assets and debts follow the accounts they sum", () => {
     assert.deepEqual([debts.unknownGross, debts.unknownLiabilities, ctx.netText(debts)], [false, true, "—"]);
     ctx.prefs.includeLiabilities = false;
     assert.equal(ctx.netText(debts), "900 EUR");
+});
+
+test("a card can hold credit, so an unread one leaves the assets open", () => {
+    const ctx = context();
+    vm.runInContext(["mayHoldCredit(a)", "summarize(b, foreign)", "netCents(s)", "netText(s)"].map(s => fn(wealth, s)).join("\n"), ctx);
+    ctx.prefs.includeLiabilities = false;
+    const view = card => ctx.summarize({ cash: [account(900)], securities: [], tangibles: [], liabilities: [card] }, 0);
+    assert.equal(ctx.netText(view(unknown({ kind: "CreditCard" }))), "—");
+    assert.equal(ctx.netText(view(account(0, { kind: "CreditCard" }))), "900 EUR");
+});
+
+test("class rows carry the unknown balance, without a negative rest for an unread depot", () => {
+    const ctx = context({ DepotMetrics: { has: v => v !== null && v !== undefined } });
+    vm.runInContext(["mayHoldCredit(a)", "rowClassification(assetClass, source)", "makeRows(s, assets, unvalued)", "knownCents(rows, allMissing)",
+                     "totalText(cents)", "rowsText(rows, allMissing)"].map(s => fn(wealth, s)).join("\n"), ctx);
+    const holding = cents => ({ holding: { name: "", value_cents: cents, current_price_cents: cents }, classification: {} });
+    const s = { cash: [unknown({ id: 1 })], securities: [unknown({ id: 4, kind: "Brokerage" })], tangibles: [],
+                liabilities: [unknown({ id: 2, kind: "CreditCard" }), unknown({ id: 3, kind: "Loan" })] };
+    const rows = ctx.makeRows(s, { 4: [holding(2000), holding(0)] });
+    assert.deepEqual(Array.from(rows.filter(r => r.balanceUnknown), r => r.id), ["cash:1", "credit:2", "asset:4:1", "rest:4"]);
+    assert.equal(rows.reduce((t, r) => t + r.cents, 0), 2000);
+    assert.equal(ctx.rowsText(rows), "—");
+    assert.equal(ctx.rowsText(rows.filter(r => !r.balanceUnknown)), "2000 EUR");
+});
+
+test("a depot has a value without the bank's total only when every position has one", () => {
+    const ctx = context();
+    vm.runInContext(fn(read("DepotMetrics.qml"), "resolveValue(reportedCents, holdings, balanceUnknown)"), ctx);
+    const h = cents => ({ value_cents: cents, current_price_cents: cents });
+    assert.equal(ctx.resolveValue(0, [], true).unknown, true);
+    assert.equal(ctx.resolveValue(0, [h(1000), h(0)], true).unknown, true);
+    assert.equal(ctx.resolveValue(0, [h(1000), h(2000)], true).unknown, false);
+    assert.equal(ctx.resolveValue(5000, [h(1000), h(0)], false).unknown, false);
 });
 
 test("the views format balances through these helpers", () => {

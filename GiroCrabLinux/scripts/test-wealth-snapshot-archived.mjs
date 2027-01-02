@@ -19,7 +19,7 @@ function extract(name) {
 const ctx = { AppModel: { isTangible: () => false }, DepotMetrics: { has: v => v !== null && v !== undefined },
               Fmt: { hasUnknown: accounts => accounts.some(a => !!a.balance_unknown) } };
 vm.createContext(ctx);
-for (const name of ["buildSnapshotViewData", "makeSummary", "summarize", "bucket", "accountsFingerprint",
+for (const name of ["buildSnapshotViewData", "mayHoldCredit", "makeSummary", "summarize", "bucket", "accountsFingerprint",
                     "ownerName", "makeOwnerOptions", "isForeignDepot", "archivedDepotIds",
                     "withArchived", "transactionsKnown", "transactionsOf"])
     vm.runInContext(extract(name), ctx);
@@ -38,6 +38,14 @@ test("an archived account the core lists counts on the Stichtag", () => {
     assert.equal(s.cashCents, 120000);
     assert.equal(s.liabilitiesCents, -500000);
     assert.ok(!data.accounts.some(a => a.id === 5));
+});
+
+test("a value known on the day stays one while the live balance is not read", () => {
+    const unread = live.map(a => Object.assign({}, a, { balance_unknown: a.id === 1 || a.id === 4 }));
+    const data = ctx.buildSnapshotViewData(snap, unread);
+    assert.equal(ctx.makeSummary(data.accounts).unknownGross, false);
+    assert.equal(data.accounts.find(a => a.id === 1).balance_unknown, false);
+    assert.equal(data.missingAccounts[0].balance_unknown, true);
 });
 
 test("one without data on the day is named as missing, not dropped", () => {

@@ -13,8 +13,8 @@ Card {
     property var account
     property string title
     property real valueCents: 0
-    /// Neither the bank nor the positions gave a value yet.
-    readonly property bool valueUnknown: !!account && !!account.balance_unknown && valueCents === 0
+    /// No complete value yet (DepotMetrics.resolveValue): "—", and nothing to copy.
+    property bool valueUnknown: false
     property string valueLabel
     /// A securities depot has no pay cycle: its period menu hides "since last salary".
     property bool periodForDepot: false

@@ -192,10 +192,12 @@ Rectangle {
         s.creditCents = s.liabilities.reduce((t, a) => t + Math.max(a.balance_cents, 0), 0)
         s.grossCents = s.cashCents + s.assetsCents + s.creditCents
         /// Sums with an account whose balance no bank has reported yet are incomplete.
-        s.unknownGross = [s.cash, s.securities, s.tangibles].some(list => Fmt.hasUnknown(list, "EUR"))
+        s.unknownGross = [s.cash, s.securities, s.tangibles, s.liabilities.filter(mayHoldCredit)].some(list => Fmt.hasUnknown(list, "EUR"))
         s.unknownLiabilities = Fmt.hasUnknown(s.liabilities, "EUR")
         return s
     }
+    /// A card can hold credit, an asset (`creditCents`); a loan only owes.
+    function mayHoldCredit(a) { return a.kind === "CreditCard" }
     /// WealthSummary.scoped(to:): only the bucket of the selected tab.
     function scoped(s, sc) {
         if (sc === "all") return s
@@ -318,6 +320,7 @@ Rectangle {
         if (!transactionsKnown(depots.map(d => d.id), archivedSnapshotDepotIds, archivedTransactions)) return []
         const incomplete = {}
         for (const d of activeSnapshot ? activeSnapshot.partiallyItemizedDepots : []) incomplete[d.id] = true
+        for (const d of depots) if (d.balance_unknown) incomplete[d.id] = true
         if (!DistributionMetrics.positionsCover(depots, effectiveClassified, distributionTransactions, distributionsUntil, incomplete)) return []
         return [].concat(...depots.map(d => effectiveClassified[d.id] || []))
     }
@@ -364,9 +367,10 @@ Rectangle {
     /// `unvalued` (optional, item id → true): Sachwerte without a valuation on the shown past day.
     function makeRows(s, assets, unvalued) {
         const accountRow = (prefix, a) => ({ id: prefix + a.id, name: a.name, accountName: a.bank_name, cents: a.balance_cents, scope: "cash",
-                                             classification: rowClassification("cash"), quantity: null, identifier: "", kind: a.kind })
+                                             classification: rowClassification("cash"), quantity: null, identifier: "", kind: a.kind,
+                                             balanceUnknown: !!a.balance_unknown })
         const rows = s.cash.map(a => accountRow("cash:", a))
-            .concat(s.liabilities.filter(a => a.balance_cents > 0).map(a => accountRow("credit:", a)))
+            .concat(s.liabilities.filter(a => a.balance_cents > 0 || (a.balance_unknown && mayHoldCredit(a))).map(a => accountRow("credit:", a)))
         for (const [list, sc] of [[s.securities, "securities"], [s.tangibles, "tangibles"]]) {
             for (const account of list) {
                 const items = assets[account.id] || []
@@ -374,11 +378,14 @@ Rectangle {
                     id: "asset:" + account.id + ":" + i, name: item.holding.name, accountName: account.name, cents: item.holding.value_cents,
                     scope: sc, classification: item.classification, quantity: item.holding.quantity,
                     identifier: item.holding.isin || item.holding.wkn,
-                    valueUnknown: !!unvalued && DepotMetrics.has(item.asset_item_id) && !!unvalued[item.asset_item_id] }))
-                const remainder = account.balance_cents - items.reduce((t, x) => t + x.holding.value_cents, 0)
-                if (remainder !== 0)
+                    valueUnknown: !!unvalued && DepotMetrics.has(item.asset_item_id) && !!unvalued[item.asset_item_id],
+                    balanceUnknown: !!account.balance_unknown && item.holding.value_cents === 0 && item.holding.current_price_cents === 0 }))
+                // without the depot's total there is no difference to its positions, only an open rest
+                const remainder = account.balance_unknown ? 0 : account.balance_cents - items.reduce((t, x) => t + x.holding.value_cents, 0)
+                if (remainder !== 0 || account.balance_unknown)
                     rows.push({ id: "rest:" + account.id, name: qsTr("Ohne Positionsdaten / Bewertungsdifferenz"), accountName: account.name,
-                                cents: remainder, scope: sc, classification: rowClassification("unclassified", "Unknown"), quantity: null, identifier: "" })
+                                cents: remainder, scope: sc, classification: rowClassification("unclassified", "Unknown"), quantity: null, identifier: "",
+                                balanceUnknown: !!account.balance_unknown })
             }
         }
         return rows
@@ -610,7 +617,7 @@ Rectangle {
             const live = account.archived_unix !== null && account.in_history
                        ? Object.assign({}, account, { archived_unix: null, in_total: true }) : account
             if (!s.has_data) { missingAccounts.push(live); continue }
-            const copy = Object.assign({}, live, { balance_cents: s.balance_cents, balance_date: s.valuation_date })
+            const copy = Object.assign({}, live, { balance_cents: s.balance_cents, balance_date: s.valuation_date, balance_unknown: false })
             accounts.push(copy)
             if (unitemizedSet[live.id]) unitemizedDepots.push(copy)
             else if (partialSet[live.id]) partiallyItemizedDepots.push(copy)
@@ -800,6 +807,8 @@ Rectangle {
         return rows.length === 0 || rows.some(r => !r.valueUnknown) ? rows.reduce((t, r) => t + r.cents, 0) : null
     }
     function totalText(cents) { return cents === null ? qsTr("Keine Daten") : Fmt.money(cents) }
+    /// The total of class rows: "—" while a balance behind them has not been reported yet.
+    function rowsText(rows, allMissing) { return rows.some(r => r.balanceUnknown) ? "—" : totalText(knownCents(rows, allMissing)) }
     /// WealthSnapshotViewData.lacksAllData: the Stichtag knows no value of `s` (a tab of one owner)
     /// but misses some (`missing`): its total is unknown, not 0. `assets`: the shown positions per
     /// account (direct property may be hidden), `unvalued`: item id → true. A Sachwerte account
@@ -1134,7 +1143,7 @@ Rectangle {
                                : wv.grouping === "liquidity" ? qsTr("Liquiditätsgrade · Vermögenswerte (brutto)") : qsTr("Anlageklassen · Vermögenswerte (brutto)")
                            font.pixelSize: Theme.subheadline + 1; font.weight: Font.DemiBold; color: Theme.text; Layout.fillWidth: true; elide: Text.ElideRight }
                     Text { readonly property var cents: wv.knownCents(wv.classRows, wv.lacksAllData)
-                           text: wv.totalText(cents); font.pixelSize: Theme.body; font.features: { "tnum": 1 }
+                           text: wv.rowsText(wv.classRows, wv.lacksAllData); font.pixelSize: Theme.body; font.features: { "tnum": 1 }
                            color: cents === null ? Theme.secondary : Theme.text; Sensitive { amounts: true } }
                 }
                 ClassCards { visible: wv.classMode; Layout.fillWidth: true }
@@ -1651,7 +1660,9 @@ Rectangle {
         onFilterRequested: keys => wv.classFilter = keys ? keys[0] : "all"
         expandedKey: "wealth." + wv.scope + "CompositionExpanded"
         displayKey: "wealth." + wv.scope + "CompositionDisplay"
-        note: wv.classMode || wv.scope === "all" ? "" : wv.composition.title
+        // the ring adds up what it draws: say what its total and shares leave out
+        note: [wv.classMode || wv.scope === "all" ? "" : wv.composition.title, wv.summary.unknownGross ? qsTr("Ohne Konten mit unbekanntem Saldo") : ""]
+              .filter(t => t !== "").join(" · ")
         emptyText: qsTr("Keine Daten")
         // always names the active grouping; one more grouping is one more entry
         grouping: Segmented {
@@ -1707,7 +1718,7 @@ Rectangle {
                         Layout.fillWidth: true
                         Text { text: groupCard.modelData.group.title; font.pixelSize: Theme.subheadline + 2; font.weight: Font.DemiBold; color: Theme.text; Layout.fillWidth: true }
                         Text { readonly property var cents: wv.knownCents(groupCard.modelData.rows)
-                               text: wv.totalText(cents); font.pixelSize: Theme.body; font.features: { "tnum": 1 }
+                               text: wv.rowsText(groupCard.modelData.rows); font.pixelSize: Theme.body; font.features: { "tnum": 1 }
                                color: cents === null ? Theme.secondary : Theme.text; Sensitive { amounts: true } }
                     }
                     Divider {}
@@ -1737,7 +1748,7 @@ Rectangle {
                                        ToolTip.visible: subtitleHover.hovered; ToolTip.delay: 600; ToolTip.text: AssetClassification.sourceDescription(classRow.modelData.classification)
                                        HoverHandler { id: subtitleHover }
                                        Sensitive {} } }
-                            Text { text: classRow.modelData.valueUnknown ? "–" : Fmt.money(classRow.modelData.cents); font.pixelSize: Theme.body; font.features: { "tnum": 1 }
+                            Text { text: classRow.modelData.balanceUnknown ? "—" : classRow.modelData.valueUnknown ? "–" : Fmt.money(classRow.modelData.cents); font.pixelSize: Theme.body; font.features: { "tnum": 1 }
                                    color: classRow.modelData.valueUnknown ? Theme.tertiary : Theme.text; Sensitive { amounts: true } }
                             IconButton {
                                 visible: !!classRow.modelData.classification.security_key

@@ -107,13 +107,15 @@ QtObject {
 
     // MARK: DepotValue
     /// The bank's depot value; without one the position sum stands in; a larger gap is shown.
-    function resolveValue(reportedCents, holdings) {
+    /// `unknown`: the bank reported no total and the positions do not stand in for it: none, or one without a value.
+    function resolveValue(reportedCents, holdings, balanceUnknown) {
         const sum = holdings.reduce((t, h) => t + h.value_cents, 0)
+        const unknown = !!balanceUnknown && (holdings.length === 0 || holdings.some(h => h.value_cents === 0 && h.current_price_cents === 0))
         if (reportedCents === 0 && holdings.length > 0 && sum !== 0)
-            return { cents: sum, source: "positionSum", positionSumCents: sum, positionCount: holdings.length, differenceCents: null }
+            return { cents: sum, source: "positionSum", positionSumCents: sum, positionCount: holdings.length, differenceCents: null, unknown: unknown }
         const diff = reportedCents - sum
         const flagged = holdings.length > 0 && Math.abs(diff) > Math.max(holdings.length, 100)
-        return { cents: reportedCents, source: "reported", positionSumCents: sum, positionCount: holdings.length, differenceCents: flagged ? diff : null }
+        return { cents: reportedCents, source: "reported", positionSumCents: sum, positionCount: holdings.length, differenceCents: flagged ? diff : null, unknown: unknown }
     }
 
     // MARK: DepotMetrics (totals over the current inventory)
