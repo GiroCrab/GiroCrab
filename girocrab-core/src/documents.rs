@@ -201,6 +201,10 @@ pub(crate) fn insert_doc_once(
         remember_source(conn, &sha, booking_id, source_url)?;
         return Ok(None);
     }
+    // known by a further name: a new download with other bytes is the same document
+    if !source_url.is_empty() && source_known(conn, source_url)? {
+        return Ok(None);
+    }
     insert_doc(
         conn, booking_id, account_id, title, doc_type, mime, file_name, bytes, source_url, date,
     )

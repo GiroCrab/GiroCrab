@@ -602,3 +602,29 @@ fn booking_of_id(v: &Vault, id: i64) -> Option<i64> {
         )
         .unwrap()
 }
+
+/// A document known by a further bank name is not stored again when a later download brings
+/// other bytes (#4111).
+#[test]
+fn a_document_known_by_a_further_name_is_not_stored_again_with_other_bytes() {
+    let (_dir, v) = vault("girocrab-dedup-other-bytes");
+    imported(&v, None, None);
+    let once = |bytes: &[u8]| {
+        crate::documents::insert_doc_once(
+            &v.db().unwrap(),
+            None,
+            None,
+            "Abrechnung",
+            "kontoauszug",
+            "application/pdf",
+            "abrechnung.pdf",
+            bytes,
+            "portal:statement:1",
+            "2026-11-30",
+        )
+        .unwrap()
+    };
+    assert_eq!(once(PDF), None, "the import is the document");
+    assert_eq!(once(b"%PDF-1.4 Kontoauszug 11/2026, neu erzeugt"), None);
+    assert_eq!(stored(&v).len(), 1);
+}
