@@ -116,6 +116,31 @@ final class ViewCustomizeTests: XCTestCase {
         }
     }
 
+    /// Eine ausgeblendete Schaltfläche verschwindet über den Buchungen und steht im Menü „Filter“ (#4126).
+    func testBookingHeaderPageMovesAButtonIntoTheFilterMenu() {
+        let app = launchApp()
+        let filters = app.descendants(matching: .any)["bookings.filters"].firstMatch
+        let amount = app.buttons["Betrag"].firstMatch
+        XCTAssertTrue(amount.waitForExistence(timeout: 10), "„Betrag“ fehlt ab Werk")
+        openFromMenu(in: app)
+        app.buttons["Kopfleiste"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Kopfleiste"].waitForExistence(timeout: 5), "die Seite „Kopfleiste“ öffnet sich nicht")
+        setSwitch("Betrag", to: false, in: app)
+        XCTAssertFalse(app.switches["Filter"].firstMatch.isEnabled, "„Filter“ lässt sich ausblenden")
+        attachNavigationScreenshot("customize-booking-header")
+        app.navigationBars["Kopfleiste"].buttons["Ansicht anpassen"].firstMatch.tap()
+        app.navigationBars["Ansicht anpassen"].buttons["Fertig"].tap()
+        XCTAssertTrue(amount.waitForNonExistence(timeout: 5), "„Betrag“ bleibt stehen")
+        attachNavigationScreenshot("booking-header-without-amount")
+
+        filters.buttons["Status: Alle"].firstMatch.tap()
+        let entry = app.buttons["Betrag …"].firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout: 5), "„Betrag …“ fehlt unter „Weitere Filter“")
+        attachNavigationScreenshot("booking-header-filter-menu")
+        entry.tap()
+        XCTAssertTrue(app.staticTexts["Betrag ohne Vorzeichen."].firstMatch.waitForExistence(timeout: 5), "der Betragsfilter öffnet sich nicht")
+    }
+
     private func openFromMenu(in app: XCUIApplication, bar: XCUIElement? = nil, file: StaticString = #filePath, line: UInt = #line) {
         // ohne `bar`: die Leiste der Hauptspalte; „GiroCrab“ heißt die der Seitenleiste
         let main = app.navigationBars.matching(NSPredicate(format: "identifier != 'GiroCrab'"))

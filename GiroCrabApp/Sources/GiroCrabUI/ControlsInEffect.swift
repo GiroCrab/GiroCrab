@@ -1,4 +1,3 @@
-#if os(macOS)
 import Foundation
 
 /// Nothing works unseen: a filter or switch hidden with „Ansicht anpassen“ shows for as long as it has an effect
@@ -6,13 +5,23 @@ import Foundation
 /// Rules: docs/SYMBOLLEISTE_UI.md.
 extension AppModel {
     /// „Einfach“: „Neue Umsätze“ lists everything new, only accounts and amount narrow it. The other filters stay away there.
-    var offersOnlyEffectiveFilters: Bool { viewMode.template == .simple && shownSelection == .newBookings }
+    /// iPhone and iPad have one view only.
+    var offersOnlyEffectiveFilters: Bool {
+        #if os(macOS)
+        viewMode.template == .simple && shownSelection == .newBookings
+        #else
+        false
+        #endif
+    }
 
     func offersHeaderItem(_ item: BookingHeaderLayout.Item) -> Bool {
         if item == .categorySums { return showsCategorySumsPin || showsCategorySumsSwitch }
         guard offersOnlyEffectiveFilters else { return true }
         switch item {
-        case .period, .direction, .tags, .uncategorized, .unchecked: return false
+        #if os(macOS)
+        case .direction: return false
+        #endif
+        case .period, .tags, .uncategorized, .unchecked: return false
         default: return true
         }
     }
@@ -35,7 +44,7 @@ extension AppModel {
     }
 
     /// `analytics`: the account's cashflow and budgets are open.
-    func headerItemsInEffect(header: BookingHeaderLayout, toolbar: ToolbarLayout, analytics: Bool) -> Set<BookingHeaderLayout.Item> {
+    func headerItemsInEffect(header: BookingHeaderLayout, analytics: Bool) -> Set<BookingHeaderLayout.Item> {
         var items = Set<BookingHeaderLayout.Item>()
         if amountFilter.isActive { items.insert(.amount) }
         if showsAccountFilter, !categoryAccountIDs.isEmpty { items.insert(.accounts) }
@@ -52,6 +61,13 @@ extension AppModel {
         if (statusFilter != .all && !uncheckedShowsStatus) || (showsSubcategoryFilter && !includeSubcategories) {
             items.insert(.filters)
         }
+        return items
+    }
+
+    #if os(macOS)
+    func headerItemsInEffect(header: BookingHeaderLayout, toolbar: ToolbarLayout, analytics: Bool) -> Set<BookingHeaderLayout.Item> {
+        var items = headerItemsInEffect(header: header, analytics: analytics)
+        guard shownSelection != .newBookings else { return items }
         // the filter menu and the toolbar's segments name the direction too
         let directionNamed = header.isShown(.filters) || items.contains(.filters)
             || (toolbar.toolbarShown && toolbar.isShown(.direction))
@@ -72,5 +88,5 @@ extension AppModel {
         if !onFirstTab { items.insert(.viewTabs) }
         return items
     }
+    #endif
 }
-#endif

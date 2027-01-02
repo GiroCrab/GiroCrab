@@ -1,5 +1,5 @@
-import Foundation
 import Observation
+import SwiftUI
 
 /// The order of the controls in the booking-list header. Hidden controls retain their position.
 struct BookingHeaderLayout: Equatable, Codable {
@@ -124,6 +124,25 @@ struct BookingHeaderLayout: Equatable, Codable {
         rows.swapAt(index, index + step)
         order = rows.map(\.id)
     }
+
+    #if os(iOS)
+    /// What „Ansicht anpassen“ › „Kopfleiste“ lists. The search chip and the reset button come and go by themselves.
+    var customizableItems: [Item] {
+        rows.compactMap { if case .item(let item) = $0, item != .search, item != .reset { item } else { nil } }
+    }
+
+    /// Offsets into `customizableItems`; everything else keeps its place.
+    mutating func moveItems(fromOffsets source: IndexSet, toOffset destination: Int) {
+        let before = customizableItems
+        var items = before
+        items.move(fromOffsets: source, toOffset: destination)
+        var next = items.makeIterator()
+        order = rows.map { row in
+            guard case .item(let item) = row, before.contains(item), let moved = next.next() else { return row.id }
+            return moved.rawValue
+        }
+    }
+    #endif
 }
 
 #if os(macOS)
@@ -137,6 +156,7 @@ enum CardAvailabilityPlacement: String, CaseIterable {
         }
     }
 }
+#endif
 
 @MainActor @Observable
 final class BookingHeaderLayoutStore {
@@ -166,4 +186,3 @@ final class BookingHeaderLayoutStore {
             .flatMap { try? JSONDecoder().decode(BookingHeaderLayout.self, from: $0) } ?? BookingHeaderLayout()
     }
 }
-#endif

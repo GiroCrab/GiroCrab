@@ -15,7 +15,8 @@ extension XCTestCase {
         // Deutsch erzwingen: die Tests suchen deutsche Beschriftungen, egal in welcher Sprache der Simulator läuft
         app.launchArguments = ["--demo-seed", "--view", view, "-AppleLanguages", "(de)", "-AppleLocale", "de_DE",
                                "-sidebar.hiddenParts", "()", "-sidebar.accountView", "byGroup",
-                               "-sidebar.showArchived", "YES"] + extraArguments // jeder Test beginnt mit der ganzen Seitenleiste
+                               "-sidebar.showArchived", "YES", // jeder Test beginnt mit der ganzen Seitenleiste
+                               "-booking.header.layout", "()"] + extraArguments // und mit allen Schaltflächen der Kopfleiste
         app.launchEnvironment["GIROCRAB_DEMO_SEED"] = "1"
         app.launchEnvironment["GIROCRAB_NO_KEYCHAIN"] = "1"
         app.launch()

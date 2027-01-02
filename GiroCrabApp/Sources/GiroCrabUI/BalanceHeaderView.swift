@@ -113,9 +113,9 @@ struct StreamHeaderCard: View {
     #endif
     #if os(macOS)
     @State private var hoveredHeaderButton: HeaderHoverHint?
-    /// Tags or amount chosen under „Weitere Filter“: its button shows at least until the popover closes.
-    @State private var openedFilter: BookingHeaderLayout.Item?
     #endif
+    /// Tags, amount or (iOS) documents chosen under „Weitere Filter“: its button shows at least until that closes.
+    @State private var openedFilter: BookingHeaderLayout.Item?
     @State private var showDocuments = false
     @AppStorage("showAccountAnalytics") private var showAnalytics: Bool = false
     /// Where the tag button sits in the filter row: the tag popover points at it (#228).
@@ -586,7 +586,7 @@ struct StreamHeaderCard: View {
             .help(help)
             #endif
             #if os(iOS)
-            Divider().frame(height: 20)
+            if visibleRows.last != .item(.categorySums) { Divider().frame(height: 20) }
             #endif
         }
     }
@@ -713,24 +713,43 @@ struct StreamHeaderCard: View {
         .help("Nur ungeprüfte Buchungen zeigen")
     }
 
-    #if os(macOS)
     private var visibleRows: [BookingHeaderLayout.Row] {
         let header = BookingHeaderLayoutStore.shared.layout
+        #if os(macOS)
         var inEffect = model.headerItemsInEffect(header: header, toolbar: ToolbarLayoutStore.shared.layout, analytics: showAnalytics)
+        #else
+        var inEffect = model.headerItemsInEffect(header: header, analytics: showAnalytics)
+        #endif
         if let openedFilter { inEffect.insert(openedFilter) }
-        return model.offeredHeaderRows(header.visibleRows(inEffect: inEffect))
+        let rows = model.offeredHeaderRows(header.visibleRows(inEffect: inEffect))
+        #if os(macOS)
+        return rows
+        #else
+        // the category sums bring their own line
+        return rows.filter { if case .item = $0 { true } else { false } }
+        #endif
+    }
+
+    /// The controls that are switched off but work on this page. iPhone and iPad have no menu bar, so there every one is listed.
+    private var furtherItems: [BookingHeaderLayout.Item] {
+        var items: [BookingHeaderLayout.Item?] = [
+            model.showsTagFilter ? .tags : nil,
+            model.offersAccountMenu ? .accounts : nil,
+            .amount,
+            model.scope == .all ? .uncategorized : nil,
+        ]
+        #if os(iOS)
+        items.insert(.period, at: 0)
+        items += [.categorySums, account == nil ? nil : .documents, offersAnalytics ? .analytics : nil]
+        #endif
+        let visible = visibleRows
+        return items.compactMap { $0 }.filter { !visible.contains(.item($0)) && model.offersHeaderItem($0) }
     }
 
     /// The filters whose button is switched off, at the end of the menu „Filter“.
     @ViewBuilder
     private var furtherFilters: some View {
-        let visible = visibleRows
-        let offered: [BookingHeaderLayout.Item] = [
-            model.showsTagFilter ? .tags : nil,
-            model.offersAccountMenu ? .accounts : nil,
-            .amount,
-            model.scope == .all ? .uncategorized : nil,
-        ].compactMap { $0 }.filter { !visible.contains(.item($0)) && model.offersHeaderItem($0) }
+        let offered = furtherItems
         if !offered.isEmpty {
             // nothing above them in „Neue Umsätze“
             Section(model.offersOnlyEffectiveFilters ? "Filter" : "Weitere Filter") {
@@ -739,35 +758,54 @@ struct StreamHeaderCard: View {
                     case .tags: Button("Tags …") { openedFilter = .tags }
                     case .accounts: Menu("Konten") { accountFilterToggles }
                     case .amount: Button("Betrag …") { openedFilter = .amount }
-                    default: Button(model.uncategorizedLabel) { model.toggleUncategorizedPill() }
+                    #if os(iOS)
+                    case .period: PeriodMenuButton()
+                    case .categorySums: categorySumsToggle
+                    case .documents: Button("Dokumente") { openedFilter = .documents }
+                    case .analytics: Toggle("Analyse", isOn: Binding(get: { showAnalytics }, set: { _ in toggleAnalytics() }))
+                    #endif
+                    default: Button(redaction.masking(model.uncategorizedLabel, .categoryNames)) { model.toggleUncategorizedPill() }
                     }
                 }
             }
         }
     }
 
-    /// Opens the popover once the button it points at is laid out.
-    private func openFilterIfChosen(_ item: BookingHeaderLayout.Item) {
-        guard openedFilter == item else { return }
-        DispatchQueue.main.async {
-            if item == .tags { model.showTagFilter = true } else { showAmountFilter = true }
+    #if os(iOS)
+    /// `categorySumsControl` as a menu entry.
+    @ViewBuilder
+    private var categorySumsToggle: some View {
+        if model.showsCategorySumsPin {
+            Toggle("Filter an diese Kategorie binden",
+                   isOn: Binding(get: { model.shownCategoryPinned }, set: { _ in model.toggleCategoryPin() }))
+        } else {
+            Toggle("Filter auch in den Kategorien anwenden",
+                   isOn: Binding(get: { model.categorySumsFollowAccountFilter }, set: { model.categorySumsFollowAccountFilter = $0 }))
         }
     }
     #endif
 
+    /// Opens the popover once the button it points at is laid out.
+    private func openFilterIfChosen(_ item: BookingHeaderLayout.Item) {
+        guard openedFilter == item else { return }
+        DispatchQueue.main.async {
+            switch item {
+            case .tags: model.showTagFilter = true
+            case .documents: showDocuments = true
+            default: showAmountFilter = true
+            }
+        }
+    }
+
     /// The controls without a container: `filterRow` lays them out.
     @ViewBuilder
     private var filterControls: some View {
-        #if os(macOS)
         ForEach(visibleRows, id: \.self) { row in
             switch row {
             case .item(let item): filterControl(item)
             case .separator: headerSeparator
             }
         }
-        #else
-        ForEach(BookingHeaderLayout.Item.allCases, id: \.self) { filterControl($0) }
-        #endif
     }
 
     @ViewBuilder
@@ -783,19 +821,15 @@ struct StreamHeaderCard: View {
             if model.showsTagFilter {
                 TagFilterButton { tagButtonFrame = $0 }
                     .filterPill(active: model.tagFilter.isActive)
-                    #if os(macOS)
                     .onAppear { openFilterIfChosen(.tags) }
                     .onChange(of: model.showTagFilter) { _, open in if !open { openedFilter = nil } }
-                    #endif
             }
         case .accounts:
             if model.offersAccountMenu { categoryAccountMenu }
         case .amount:
             amountFilterPill
-                #if os(macOS)
                 .onAppear { openFilterIfChosen(.amount) }
                 .onChange(of: showAmountFilter) { _, open in if !open { openedFilter = nil } }
-                #endif
         case .uncategorized: uncategorizedPill
         case .unchecked: uncheckedPill
         #if os(iOS)
@@ -867,9 +901,7 @@ struct StreamHeaderCard: View {
                     Toggle("Unterkategorien einbeziehen", isOn: $model.interactiveIncludeSubcategories)
                 }
             }
-            #if os(macOS)
             furtherFilters
-            #endif
         } label: {
             #if os(iOS)
             if sizeClass == .compact {
@@ -939,13 +971,19 @@ struct StreamHeaderCard: View {
             }
             .buttonStyle(.borderless)
             .capturableSheet(isPresented: $showDocuments) { AccountDocumentsSheet(account: a) }
+            .onAppear { openFilterIfChosen(.documents) }
+            .onChange(of: showDocuments) { _, open in if !open { openedFilter = nil } }
             #endif
         }
     }
 
+    private var offersAnalytics: Bool {
+        showStatistics && !model.showsOverview && !model.isOrderSelection && model.scope != .investments && !model.allAccounts.isEmpty
+    }
+
     @ViewBuilder
     private var analyticsButton: some View {
-        if showStatistics, !model.showsOverview, !model.isOrderSelection, model.scope != .investments, !model.allAccounts.isEmpty {
+        if offersAnalytics {
             #if os(macOS)
             headerIconButton("Analyse", symbol: "chart.bar.xaxis", active: showAnalytics, action: toggleAnalytics)
             #else
@@ -1124,33 +1162,34 @@ struct PeriodMenuButton: View {
     var steps = false
 
     var body: some View {
-        HStack(spacing: 2) {
-            // both before the name: its length changes from month to month, and › would move away under the pointer
-            step(-1, "chevron.left", "Vorheriger Zeitraum")
-            step(1, "chevron.right", "Nächster Zeitraum")
-            menu
+        if steps {
+            HStack(spacing: 2) {
+                // both before the name: its length changes from month to month, and › would move away under the pointer
+                step(-1, "chevron.left", "Vorheriger Zeitraum")
+                step(1, "chevron.right", "Nächster Zeitraum")
+                menu
+            }
+        } else {
+            menu // alone it also works as a submenu („Weitere Filter“)
         }
     }
 
     /// Always there, so that the row does not change with the period; switched off where nothing lies before or after it.
-    @ViewBuilder
     private func step(_ n: Int, _ symbol: String, _ name: LocalizedStringKey) -> some View {
-        if steps {
-            let next = model.requestedPeriod.stepped(by: n), hasNeighbours = model.requestedPeriod.stepped(by: -1) != nil
-            Button { if let next { model.showPeriod(next) } } label: {
-                Image(systemName: symbol).frame(minWidth: 20, minHeight: 20).contentShape(Rectangle())
-                    #if os(iOS)
-                    .mobileTouchTarget()
-                    #else
-                    .padding(.vertical, -2) // the button stays as low as its neighbours
-                    #endif
-            }
-            .buttonStyle(.plain)
-            .disabled(next == nil)
-            .help(hasNeighbours ? name : "Zum Blättern einen Zeitraum mit Anfang und Ende wählen, z. B. einen Monat")
-            .accessibilityLabel(name)
-            .accessibilityValue(model.requestedPeriod.title)
+        let next = model.requestedPeriod.stepped(by: n), hasNeighbours = model.requestedPeriod.stepped(by: -1) != nil
+        return Button { if let next { model.showPeriod(next) } } label: {
+            Image(systemName: symbol).frame(minWidth: 20, minHeight: 20).contentShape(Rectangle())
+                #if os(iOS)
+                .mobileTouchTarget()
+                #else
+                .padding(.vertical, -2) // the button stays as low as its neighbours
+                #endif
         }
+        .buttonStyle(.plain)
+        .disabled(next == nil)
+        .help(hasNeighbours ? name : "Zum Blättern einen Zeitraum mit Anfang und Ende wählen, z. B. einen Monat")
+        .accessibilityLabel(name)
+        .accessibilityValue(model.requestedPeriod.title)
     }
 
     private var menu: some View {
