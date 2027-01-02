@@ -303,7 +303,9 @@ struct SubscriptionsView: View {
                 }
             }
         }
+        #if os(iOS)
         .padding(.horizontal, ViewLayout.sectionInset)
+        #endif
         .padding(.bottom, 18)
     }
 
@@ -353,6 +355,7 @@ private struct SubscriptionKindHeader: View {
             Spacer(minLength: 0)
         }
         .padding(.top, 18)
+        .macStreamInset()
         .accessibilityElement(children: .combine)
     }
 }
@@ -405,6 +408,7 @@ private struct SubscriptionGroupHeader: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, 14).padding(.bottom, 6)
+        .macStreamInset()
         .overlay(alignment: .bottom) { Divider() }
         .accessibilityElement(children: .combine)
     }

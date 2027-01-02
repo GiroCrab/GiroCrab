@@ -142,11 +142,14 @@ struct SubscriptionExtraLines: View {
 /// bookings are in the inspector on the right. A coloured bar marks a deadline within 30 days (orange) and
 /// a cancelled contract that still runs (green); a contract that is over is struck through.
 struct SubscriptionRow: View {
-    private static let sidePadding: CGFloat = 10
-    /// On the Mac the fill of a booking's tags: `card` is as light as one of the two row tints.
+    /// `tagFill` is on the Mac the fill of a booking's tags: `card` is as light as one of the two row tints.
     #if os(macOS)
+    private static let sidePadding = ViewLayout.listRowPadding
+    private static let cornerRadius: CGFloat = 0
     private static let tagFill = Theme.neutralTint
     #else
+    private static let sidePadding: CGFloat = 10
+    private static let cornerRadius: CGFloat = 8
     private static let tagFill = Theme.card
     #endif
     @Environment(\.listSelectionPalette) private var palette
@@ -183,19 +186,14 @@ struct SubscriptionRow: View {
             .buttonStyle(.plain)
             Divider().touchRowLine()
         }
-        #if os(macOS)
-        // as wide as the highlight: beyond the column's edges, the content sits on them
-        .padding(.horizontal, Self.sidePadding)
         .listRowGround(index)
-        .padding(.horizontal, -Self.sidePadding)
-        #endif
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
 
     private func rowContent(_ attention: SubscriptionAttention) -> some View {
         let ink = self.ink
-        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
         let layout = typeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
             : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
@@ -247,10 +245,6 @@ struct SubscriptionRow: View {
             }
         }
         .contentShape(Rectangle())
-        #if os(macOS)
-        // only the highlight reaches beyond the column's edges, the content sits on them
-        .padding(.horizontal, -Self.sidePadding)
-        #endif
     }
 
     private func background(_ attention: SubscriptionAttention) -> Color {

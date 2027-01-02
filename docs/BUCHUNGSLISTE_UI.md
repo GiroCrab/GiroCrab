@@ -107,6 +107,13 @@ und zählen nicht mit. Bei jeder Größenänderung ist die Breite unter dem Hän
 
 In Kompakt scrollen ↑ und ↓ nur so weit, bis die Auswahl sichtbar ist. Ist die aufgeklappte Buchung höher als der sichtbare Bereich, bleibt ihr Titel oben.
 
+### Ränder
+
+Auf dem Mac reichen Zeilenfarbe, Auswahl und Linien bis an beide Kanten der Spalte, auch in „Neue Umsätze“. Der Inhalt beginnt
+und endet bei 16 pt. Nur in „Kompakt“ beginnen die Linien zwischen den Buchungen (sichtbar mit „Kontrast erhöhen“) ebenfalls bei 16 pt.
+In „Neue Umsätze“ zeigen der Kontokopf mit Linie (und Signet, wenn das Konto in der Seitenleiste steht) und die je Konto neu
+beginnende Tönung, zu welchem Konto eine Zeile gehört.
+
 ### Zeilenfarben
 
 | Fall | Hintergrund |
