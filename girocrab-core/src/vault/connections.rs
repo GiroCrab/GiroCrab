@@ -4,6 +4,7 @@
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::booking_category::{Assignment, Stamp, Stored, take_manual_category, write_category};
+use crate::booking_edits::{take_checked_if_untouched, take_note_if_untouched};
 use crate::connectors::trade_republic::normalize_phone;
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::{tr, trf};
@@ -1146,24 +1147,9 @@ impl Vault {
             .collect::<Result<_, _>>()?;
         for (stale, live, deleted) in stale_bookings {
             if !deleted {
-                // SET expressions see the old values of the live booking
-                // what the user cleared on it stays cleared
-                const TAKE_NOTE: &str = "transactions.note = '' AND transactions.note_ms = 0";
-                const TAKE_CHECK: &str =
-                    "transactions.checked = 0 AND transactions.checked_ms = 0 AND s.checked = 1";
-                tx.execute(
-                    &format!(
-                        "UPDATE transactions SET
-                            note = CASE WHEN {TAKE_NOTE} THEN s.note ELSE transactions.note END,
-                            note_ms = CASE WHEN {TAKE_NOTE} THEN s.note_ms ELSE transactions.note_ms END,
-                            checked = CASE WHEN {TAKE_CHECK} THEN 1 ELSE transactions.checked END,
-                            checked_ms = CASE WHEN {TAKE_CHECK} THEN s.checked_ms ELSE transactions.checked_ms END
-                           FROM (SELECT note, note_ms, checked, checked_ms
-                                   FROM transactions WHERE id = ?2) AS s
-                          WHERE transactions.id = ?1"
-                    ),
-                    params![live, stale],
-                )?;
+                // a note cleared or check mark removed on the live booking stays that way
+                take_note_if_untouched(&tx, stale, live, true)?;
+                take_checked_if_untouched(&tx, stale, live)?;
                 take_manual_category(&tx, stale, live)?;
                 // a manual category from the stale copy next to the live booking's parts (#1662)
                 crate::planning::enforce_split_rules_for(&tx, live)?;
@@ -3666,6 +3652,35 @@ mod tests {
             !stale_id.starts_with("mm-"),
             "no takeover candidate any more: {stale_id}"
         );
+    }
+
+    /// A note cleared on the stale booking takes its time along: an older copy of the note on
+    /// another device does not bring it back.
+    #[test]
+    fn a_note_cleared_on_the_stale_booking_stays_cleared_after_the_switch() {
+        let dir = crate::test_support::TempDir::new("girocrab-switch-stale-cleared");
+        let (v, c, giro, _, booking) = comdirect_vault(dir.path(), "v.db");
+        v.db()
+            .unwrap()
+            .execute(
+                "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty,
+                                          purpose, note, note_ms)
+                 VALUES (?1, 'mm-switch-rest-1', '2026-11-03', -8600, 'Vattenfall', 'Abschlag', '', 5)",
+                [giro],
+            )
+            .unwrap();
+
+        v.switch_comdirect_access(c).unwrap();
+        let live: (String, i64) = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT note, note_ms FROM transactions WHERE id = ?1",
+                [booking],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(live, (String::new(), 5));
     }
 
     /// The live booking of `comdirect_vault` with a stale copy of it whose category was set

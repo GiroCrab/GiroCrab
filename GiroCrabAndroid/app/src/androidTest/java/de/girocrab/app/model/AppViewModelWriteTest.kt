@@ -41,6 +41,7 @@ import uniffi.girocrab_core.PeriodGranularity as CorePeriodGranularity
 import uniffi.girocrab_core.TransactionSplit as CoreSplit
 import uniffi.girocrab_core.TransactionSplitInput as CoreSplitInput
 import uniffi.girocrab_core.ManualBookingSetup as CoreManualBookingSetup
+import uniffi.girocrab_core.LoanSetup as CoreLoanSetup
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -176,6 +177,20 @@ class AppViewModelWriteTest {
             return true
         }
         override fun createOfflineAccount(name: String, kind: String, currency: String, openingCents: Long) = 0L
+
+        private fun loanSetupText(setup: CoreLoanSetup) =
+            "${setup.name}, ${setup.originalCents}, ${setup.anchorDate}, ${setup.anchorBalanceCents}, " +
+                "${setup.interestRatePpm}, ${setup.matchExpr}"
+
+        override fun createManualLoan(setup: CoreLoanSetup): Long {
+            write("createManualLoan(${loanSetupText(setup)})")
+            return 77L
+        }
+
+        override fun updateManualLoan(accountId: Long, setup: CoreLoanSetup) =
+            write("updateManualLoan($accountId, ${loanSetupText(setup)})")
+
+        override fun deleteAccount(accountId: Long) = write("deleteAccount($accountId)")
         override fun renameAccount(accountId: Long, name: String) = write("renameAccount($accountId, $name)")
         override fun setAccountOwner(accountId: Long, owner: String) = write("setAccountOwner($accountId, $owner)")
         override fun setAccountIban(accountId: Long, iban: String) = write("setAccountIban($accountId, $iban)")
@@ -3936,5 +3951,52 @@ class AppViewModelWriteTest {
         assertEquals(FlowTotals(0L, 420L), totals.monthlyFlows[month])
         assertEquals(listOf("3"), totals.topCategories.map { it.id })
         assertEquals(listOf(420L), totals.topCategories.map { it.amountCents })
+    }
+
+    /** 3.2b: own-vault manual loans are written through the core and deleted like iOS. */
+    @Test
+    fun manualLoanWritesThroughTheCoreAndDeletesArchived() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+        val loan = ManualLoan(
+            accountId = "",
+            name = " Autokredit ",
+            originalCents = 1_200_000,
+            anchorDate = LocalDate.of(2026, 1, 15),
+            anchorBalanceCents = 900_000,
+            interestRatePpm = 49_900,
+            matchExpr = " name:\"Bank\" ",
+            remainingCents = 900_000,
+            asOfDate = null,
+            paymentCount = 0,
+            paidCents = 0,
+            principalCents = 0,
+            interestCents = 0,
+            beforeAnchorCount = 0,
+            lastPaymentCents = null,
+            lastPaymentDate = null,
+            monthsLeft = null,
+        )
+
+        vm.upsertLoan(loan)
+        await(vm)
+        assertEquals(
+            listOf("createManualLoan(Autokredit, 1200000, 2026-01-15, 900000, 49900, name:\"Bank\")"),
+            vault.calls,
+        )
+
+        vault.calls.clear()
+        vm.upsertLoan(loan.copy(accountId = "12"))
+        await(vm)
+        assertEquals(
+            listOf("updateManualLoan(12, Autokredit, 1200000, 2026-01-15, 900000, 49900, name:\"Bank\")"),
+            vault.calls,
+        )
+
+        vault.calls.clear()
+        vm.deleteLoan("12")
+        await(vm)
+        assertEquals(listOf("setAccountArchived(12, true)", "deleteAccount(12)"), vault.calls)
     }
 }

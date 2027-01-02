@@ -597,7 +597,7 @@ struct DocumentsView: View {
                         .listRowBackground(Theme.canvas)
                         .selectionDisabled()
                     }
-                    ForEach(docs) { d in
+                    ForEach(Array(docs.enumerated()), id: \.element.id) { index, d in
                         DocumentRow(doc: d, account: accountText(d), focusedSelection: selected.contains(d.id) && listHasFocus,
                                     showsUnlinked: unlinkedOnly)
                             .tag(d.id)
@@ -606,6 +606,10 @@ struct DocumentsView: View {
                             // the system's solid accent fill leaves the row's own colours unreadable:
                             // the soft fill of the booking list instead
                             .listRowBackground(selected.contains(d.id) ? Theme.selection : nil)
+                            #else
+                            // tints instead of the system's lines; a selected row keeps the system's highlight
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(selected.contains(d.id) ? nil : Color.clear.listRowGround(index))
                             #endif
                     }
                 }
@@ -614,6 +618,8 @@ struct DocumentsView: View {
                 .listStyle(.inset)
                 #if os(macOS)
                 .focused($listFocused)
+                // the system's list colour would show above and below the tinted rows
+                .scrollContentBackground(.hidden).background(Theme.row)
                 #endif
                 // Don't put a tap gesture on the rows: it swallows the click
                 // before List selection sees it, leaving only the row padding

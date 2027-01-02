@@ -217,8 +217,7 @@ extension AppModel {
         }
         // Trade Republic: AWS WAF blocks raw logins – without a stored
         // session the in-app browser login is the default flow.
-        let magicDemo = Self.isMagicDemoLogin(connection.loginName)
-        if !isDemo, !magicDemo, connection.connector == .tradeRepublic, !(connectionStatus(connection.id)?.hasSession ?? false) {
+        if needsTradeRepublicBrowserLogin(connection) {
             guard strictAccountSyncConnectionID != connection.id else {
                 refuseScopedSync()
                 return
@@ -252,20 +251,26 @@ extension AppModel {
         requestSync(connection, by: .user, targets: SyncTargets())
     }
 
-    /// "<Konto> abrufen": only this account of its login (#1124). Login
-    /// prompts and retries of this sync keep to it.
+    /// "<Konto> abrufen": only this account of its login (#1124; a Trade
+    /// Republic depot brings its cash account along). Login prompts
+    /// and retries of this sync keep to it.
     func requestSyncAccount(_ account: Account, by origin: FetchOrigin) {
         guard syncingConnectionID == nil, !account.isArchived, let cid = account.connectionId,
               let connection = connections.first(where: { $0.id == cid }) else { return }
         requestSync(connection, by: origin, targets: SyncTargets(syncAccountID: supportsAccountSync(connection) ? account.id : nil))
     }
 
+    /// Nothing runs or asks for input that a fetch of the selection would collide with.
+    private var canStartSelectedSync: Bool {
+        isUnlocked && syncingConnectionID == nil && syncRun == nil && !bankingPolicyChecking
+            && pendingLogin == nil && setupRequest == nil && webLoginConnection == nil
+            && activeChallenge == nil && !transferBusy && advanziaWorkflow == nil
+    }
+
     /// Both macOS entry points require a real single-account fetch. The sidebar
     /// context menu may still open a login-wide portal, as it did before.
     var selectedAccountForSync: Account? {
-        guard isUnlocked, syncingConnectionID == nil, syncRun == nil, !bankingPolicyChecking,
-              pendingLogin == nil, setupRequest == nil, webLoginConnection == nil,
-              activeChallenge == nil, !transferBusy, advanziaWorkflow == nil,
+        guard canStartSelectedSync,
               case .account(let id) = sidebarSelection, let account = account(for: id),
               !account.isArchived, !account.accessRevoked, let cid = account.connectionId,
               let connection = connections.first(where: { $0.id == cid }),
@@ -319,6 +324,60 @@ extension AppModel {
               expectedAccountID == nil || account.id == expectedAccountID,
               let connection = connections.first(where: { $0.id == account.connectionId }) else { return }
         requestSync(connection, by: .user, selectedAccountID: account.id)
+    }
+
+    /// The accounts picked together with ⌘/⇧ click (#3884); empty for any other selection.
+    private var pickedAccounts: [Account] {
+        guard case .accounts(let ids) = sidebarSelection else { return [] }
+        return ids.compactMap { account(for: $0) }
+    }
+
+    /// Whether "Ausgewählte Konten abrufen" can start. Menus read this while they render, so it
+    /// never opens the vault: a card whose route needs a lookup counts until the click.
+    var canSyncPickedAccounts: Bool {
+        guard canStartSelectedSync else { return false }
+        let ids = Self.fetchableLoginIDs(pickedAccounts)
+        return connections.contains {
+            ids.contains($0.id) && portalWithoutAppLookup($0) != true && !usesFileImport($0) && bankingGate(for: $0) == nil
+        }
+    }
+
+    /// "Ausgewählte Konten abrufen": the logins behind the picked accounts, each once, as
+    /// "Konten abrufen" of a group would. Keeps to the accounts picked at the click.
+    func requestPickedAccountsSync() {
+        guard canSyncPickedAccounts else { return }
+        let picked = pickedAccounts
+        guard !syncConnections(of: picked).isEmpty else {
+            showError(String(localized: "Für die ausgewählten Konten ist kein Abruf möglich."), "")
+            return
+        }
+        let revision = vaultRevision
+        requestSyncBatch { [self] in vaultRevision == revision ? syncConnections(of: picked) : [] }
+    }
+
+    /// ⇧⌘R and "Aktualisieren": the selected account, or all accounts picked together.
+    var canSyncSelection: Bool { selectedAccountForSync != nil || canSyncPickedAccounts }
+
+    func requestSelectionSync() {
+        if case .accounts = sidebarSelection { requestPickedAccountsSync() } else { requestSelectedAccountSync() }
+    }
+
+    private static func fetchableLoginIDs(_ accounts: [Account]) -> Set<Int64> {
+        Set(accounts.filter { !$0.isArchived && !$0.accessRevoked }.compactMap(\.connectionId))
+    }
+
+    private func syncConnections(of accounts: [Account]) -> [BankConnection] {
+        let ids = Self.fetchableLoginIDs(accounts)
+        return connections.filter {
+            ids.contains($0.id) && !usesPortal($0) && !usesFileImport($0) && !needsTradeRepublicBrowserLogin($0)
+        }
+    }
+
+    /// Trade Republic without a stored session signs in through the in-app browser (AWS WAF
+    /// blocks raw logins). Reads the vault: call it on a click, never while a menu renders.
+    private func needsTradeRepublicBrowserLogin(_ connection: BankConnection) -> Bool {
+        !isDemo && !Self.isMagicDemoLogin(connection.loginName) && connection.connector == .tradeRepublic
+            && !(connectionStatus(connection.id)?.hasSession ?? false)
     }
 
     /// Logins with their own flow (web portal, file import, Advanzia) fetch
@@ -919,7 +978,7 @@ extension AppModel {
     /// After a scheduled fetch, or one that failed or was cancelled: a login asked for while it ran
     /// is next, unless another one runs (its end goes on with the queue). Without one nothing
     /// is left to do; the end of a finished run was announced already.
-    private func resumeAfterScheduledSync() {
+    func resumeAfterScheduledSync() {
         if syncingConnectionID == nil, promptedLogin == nil, !syncQueue.isEmpty { syncNextInQueue() }
     }
 
@@ -1084,7 +1143,7 @@ extension AppModel {
                     await s?.cancel()
                     guard self.syncGeneration == generation else { return }
                     self.syncingConnectionID = nil
-                    self.resumeAfterScheduledSync()
+                    self.continueAfterScheduledSync()
                 }
                 checkConsentExpiry()
                 return
@@ -1169,7 +1228,7 @@ extension AppModel {
             let wasQuiet = quietSyncConnectionID == connection.id
             quietSyncConnectionID = nil
             followUpStoredSync(s, of: connection, quiet: wasQuiet, statements: statementsFetch)
-            if wasQuiet { resumeAfterScheduledSync() } else { syncNextInQueue() }
+            if wasQuiet { continueAfterScheduledSync() } else { syncNextInQueue() }
         }
     }
 
@@ -1622,7 +1681,7 @@ extension AppModel {
             let name = connections.first { $0.id == quietID }?.displayName ?? ""
             toast = String(localized: "\(name): automatischer Abruf fehlgeschlagen – \(describe(error))")
             autoSyncStatus.failureDetail = describe(error)
-            resumeAfterScheduledSync()
+            continueAfterScheduledSync()
             return
         }
         let asked = syncTargets  // what a retry keeps to

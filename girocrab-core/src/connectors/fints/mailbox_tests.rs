@@ -486,6 +486,43 @@ async fn a_statement_stored_before_is_not_stored_twice() {
     );
 }
 
+/// The mailbox's name of a stored copy goes with that copy (#4111): deleting it lets the
+/// document come once more (#3020).
+#[tokio::test]
+async fn a_deleted_copy_found_in_the_mailbox_comes_back_once() {
+    let list = entry(
+        "g1",
+        "Kontoauszug    8/2025 vom 07.08.2025 zu Konto 0000202051",
+        "20250808",
+        GIRO,
+    );
+    let (url, asked) = bank(vec![list], all_documents());
+    let l = login(&url);
+    let account = l.account(GIRO);
+    let copy = {
+        let db = l.vault.db().unwrap();
+        crate::documents::insert_doc(
+            &db,
+            None,
+            Some(account),
+            "Alt",
+            "kontoauszug",
+            "application/pdf",
+            "alt.pdf",
+            &pdf("g1"),
+            "import:1",
+            "2025-08-07",
+        )
+        .unwrap()
+        .unwrap()
+    };
+    assert_eq!(l.fetch(GIRO).await.unwrap().documents_imported, 0);
+    l.vault.delete_document(copy).unwrap();
+    assert_eq!(l.fetch(GIRO).await.unwrap().documents_imported, 1);
+    assert_eq!(l.fetch(GIRO).await.unwrap().documents_imported, 0);
+    assert_eq!(asked.lock().unwrap().documents(), ["g1", "g1"]);
+}
+
 #[tokio::test]
 async fn a_tan_for_a_document_is_asked_for_and_can_be_skipped() {
     const TAN: &str = "HIRMS:3:2:4+0030::Auftrag empfangen - TAN erforderlich.'HITAN:4:7:4+4++TASK2+Bitte TAN eingeben.'";
@@ -977,36 +1014,6 @@ async fn without_a_usable_mailbox_the_cash_account_uses_hkekp() {
         assert_eq!(l.fetch(DEPOT_A).await.is_err(), warnings == 1);
         assert_eq!(asked.lock().unwrap().count("HKEKP"), 1);
     }
-}
-
-#[test]
-fn hkekp_statements_are_compared_with_mailbox_documents_only() {
-    let l = login("http://127.0.0.1:1");
-    let (giro, joint) = (l.account(GIRO), l.account(JOINT));
-    let db = l.vault.db().unwrap();
-    let store = |account: i64, source: &str| {
-        let (kind, mime) = ("kontoauszug", "application/pdf");
-        crate::documents::insert_doc(
-            &db,
-            None,
-            Some(account),
-            "Alt",
-            kind,
-            mime,
-            "a.pdf",
-            &pdf("x"),
-            source,
-            "",
-        )
-        .unwrap();
-    };
-    store(giro, "fints:hkkaa:g:1");
-    store(joint, "fints:hkekp:j:1");
-    let known = |account, source| mailbox::stored_already(&db, account, source, &pdf("x")).unwrap();
-    assert!(known(giro, "fints:hkekp:g:2"));
-    assert!(!known(joint, "fints:hkekp:j:2"), "as without a mailbox");
-    assert!(known(joint, "fints:hkkaa:j:2"));
-    assert!(!known(giro, "other:1"));
 }
 
 #[tokio::test]

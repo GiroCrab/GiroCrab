@@ -6,6 +6,9 @@ use std::collections::HashMap;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::booking_category::{Assignment, Stamp, Stored, write_category};
+use crate::booking_edits::{
+    clear_copied_note, mark_advanzia_copied_notes_migration, write_copied_note,
+};
 use crate::error::{CoreError, CoreResult};
 use crate::vault::Vault;
 
@@ -31,11 +34,9 @@ pub(crate) fn add_transfer_provenance(conn: &Connection) -> CoreResult<()> {
     if !crate::schema::has_column(conn, "main", "advanzia_hold_matches", "initial_category_ms")? {
         conn.execute_batch(
             "ALTER TABLE advanzia_hold_matches ADD COLUMN initial_category_ms INTEGER;
-             UPDATE advanzia_hold_matches SET initial_category_ms=category_ms;
-             UPDATE transactions SET note_ms=-1 WHERE note_ms=0 AND note<>''
-              AND EXISTS (SELECT 1 FROM advanzia_hold_matches m
-                 WHERE m.posting_id=transactions.id AND m.note=transactions.note);",
+             UPDATE advanzia_hold_matches SET initial_category_ms=category_ms;",
         )?;
+        mark_advanzia_copied_notes_migration(conn)?;
     }
     Ok(())
 }
@@ -231,10 +232,7 @@ fn reconcile(conn: &Connection, mut pair: Pair, collision: bool) -> CoreResult<(
             restore_category(conn, pair.hold, category, stamp)?;
         }
         clear_copied_category(conn, pair.posting)?;
-        conn.execute(
-            "UPDATE transactions SET note='', note_ms=0 WHERE id=?1 AND note_ms=-1",
-            [pair.posting],
-        )?;
+        clear_copied_note(conn, pair.posting)?;
         return Ok(());
     }
 
@@ -303,11 +301,7 @@ fn reconcile(conn: &Connection, mut pair: Pair, collision: bool) -> CoreResult<(
         }
     }
     if let Some(note) = &pair.note {
-        conn.execute(
-            "UPDATE transactions SET note=?2, note_ms=-1 WHERE id=?1 AND deleted_ms IS NULL
-               AND (note_ms=-1 OR (note_ms=0 AND note='')) AND (note IS NOT ?2 OR note_ms=0)",
-            params![pair.posting, note],
-        )?;
+        write_copied_note(conn, pair.posting, note)?;
     }
     Ok(())
 }

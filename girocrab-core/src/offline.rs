@@ -21,6 +21,7 @@ use std::collections::HashSet;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::booking_category::{Assignment, Stamp, Stored, clear_categories, write_category};
+use crate::booking_edits::{EditStamp, write_note};
 use crate::connectors::group_for;
 use crate::dates::{now_ms, today_iso as today};
 use crate::error::{CoreError, CoreResult};
@@ -474,10 +475,7 @@ impl Vault {
                     )?;
                 }
                 if old.1 != note {
-                    tx.execute(
-                        "UPDATE transactions SET note = ?1, note_ms = next_version_stamp(note_ms) WHERE id = ?2",
-                        params![note, id],
-                    )?;
+                    write_note(&tx, id, &note, EditStamp::Edit)?;
                 }
                 if old.0 != setup.category_id {
                     // never below the stored stamp: a split's sweep may have stamped a peer's clock (#1662)
@@ -684,18 +682,14 @@ impl Vault {
                 // Both devices derive the same booking key from the source's sync
                 // identity. The database scopes the key to the target account.
                 let source_key = crate::sync_merge::account_key(&tx, source_account)?;
-                let external_id = loan_payments::payment_key(&source_key, &source_external_id);
-                let exists: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM transactions WHERE account_id = ?1 AND external_id = ?2)",
-                    params![account_id, external_id],
-                    |r| r.get(0),
-                )?;
-                // A deleted copy still blocks a replay, including after syncing.
-                if exists || loan_payments::already_mirrored(&tx, booking_id, account_id)? {
+                let first_key = loan_payments::payment_key(&source_key, &source_external_id);
+                let Some(external_id) =
+                    loan_payments::next_key(&tx, booking_id, account_id, &first_key)?
+                else {
                     return Err(CoreError::invalid(tr(
                         "Für diese Rate wurde bereits eine Tilgung auf dieses Darlehenskonto übernommen.",
                     )));
-                }
+                };
                 (principal, Some(external_id))
             }
             ("loan", None) | (_, Some(_)) => {

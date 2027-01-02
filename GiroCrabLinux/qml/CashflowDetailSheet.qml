@@ -129,7 +129,7 @@ Sheet {
                                    elide: Text.ElideRight; Layout.fillWidth: true; Sensitive {} }
                             Text { text: Fmt.medium(modelData.booking.booking_date) + " · " + modelData.booking.account_name; font.pixelSize: Theme.caption
                                    color: Theme.secondary; elide: Text.ElideRight; Layout.fillWidth: true; Sensitive {} }
-                            Text { visible: modelData.booking.category_name !== ""; text: modelData.booking.category_name; font.pixelSize: Theme.caption
+                            Text { visible: modelData.booking.category_name !== "" && BookingPrefs.showsCategoryChip(modelData.booking.account_id); text: modelData.booking.category_name; font.pixelSize: Theme.caption
                                    color: Theme.secondary; Sensitive { labels: true } }
                         }
                         Text {

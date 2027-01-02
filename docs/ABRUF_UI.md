@@ -6,7 +6,8 @@ einzelnen Fenstern und der Angabe „Bankzugang 2 von 5“.
 
 ## Wann es erscheint
 
-„Alle abrufen“ und „Konten abrufen“ einer Gruppe öffnen das Fenster, sobald mehr als ein
+„Alle abrufen“, „Konten abrufen“ einer Gruppe und „Ausgewählte Konten abrufen“ (mehrere Konten
+mit ⌘/⇧-Klick, macOS) öffnen das Fenster, sobald mehr als ein
 Bankzugang beteiligt ist. Es bleibt für den ganzen Lauf offen. Der Abruf eines einzelnen
 Zugangs oder Kontos und die automatischen Abrufe im Hintergrund behalten ihre bisherigen
 Fenster und Hinweise.
@@ -68,6 +69,10 @@ Fenster und Hinweise.
   Ergebnis, laufen sie wieder und ändern die Liste nicht. „Erneut versuchen“ und Zusatzaktionen
   warten, bis ein gerade laufender automatischer Abruf fertig und sein Bankdialog beendet ist.
   „Alle abbrechen“ beendet auch ihn.
+- Automatische Abrufe holen alle fälligen Zugänge direkt nacheinander, ohne Fenster (#1997). Ein
+  Fehler oder eine verlangte Freigabe beendet nur den einen Zugang. Ein selbst gestarteter Abruf
+  kommt als Nächster dran, die übrigen fälligen Zugänge folgen dann beim nächsten Durchgang
+  (alle 15 Minuten).
 - „Abruf unterbrechen“ in einem Auftragsformular beendet den Lauf und nimmt das Fenster weg. Ist das
   Formular zu und der Ausgang des Auftrags gelesen, kommt es wieder und holt nur die Zugänge, die noch
   fehlen. Ein Abruf, den der Nutzer selbst startet oder abbricht, oder das Sperren des Tresors verwirft

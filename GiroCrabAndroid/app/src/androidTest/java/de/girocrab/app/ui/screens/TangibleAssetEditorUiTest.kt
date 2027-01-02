@@ -4,12 +4,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import de.girocrab.app.model.AppUiState
 import de.girocrab.app.model.TangibleAsset
@@ -38,9 +40,9 @@ class TangibleAssetEditorUiTest {
                         vaultState = VaultState.Own,
                         data = VaultSnapshot(assets = listOf(bike)),
                     ),
-                    onUpsertLoan = {},
+                    onUpsertLoan = { _, _ -> },
                     onDeleteLoan = {},
-                    onUpsertAsset = { asset, _ -> onUpsert(asset) },
+                    onUpsertAsset = { asset, done -> onUpsert(asset); done("Testfehler, Dialog bleibt offen") },
                     onDeleteAsset = onDelete,
                 )
             }
@@ -80,5 +82,19 @@ class TangibleAssetEditorUiTest {
         assertEquals(emptyList<String>(), deleted)
         compose.onNodeWithText("„Fahrrad“ löschen?").assertDoesNotExist()
         compose.onNodeWithText("Sachwert bearbeiten").assertExists()
+    }
+
+    /** „12000.50“ stand früher als 1.200.050,00 € im Tresor: der Punkt galt immer als Tausenderpunkt. */
+    @Test
+    fun valueReadsDotAndCommaAsDecimalSeparator() {
+        val saved = mutableListOf<TangibleAsset>()
+        openEditor(onUpsert = { saved += it })
+        listOf("12000.50", "12.000,50", "12000,50").forEach { input ->
+            compose.onNode(hasText("Aktueller Wert (€)") and hasSetTextAction()).performTextReplacement(input)
+            compose.onNodeWithText("Speichern").performClick()
+            compose.waitForIdle()
+            assertEquals(input, 1_200_050L, saved.last().valueCents)
+        }
+        assertEquals(3, saved.size)
     }
 }

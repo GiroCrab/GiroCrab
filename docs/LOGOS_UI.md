@@ -32,7 +32,8 @@ auftritt, bleibt das Symbol beziehungsweise die Kachel.
 Gesendet wird nur die Website-Domain (zum Beispiel `lidl.de`), keine Beträge, keine Kontodaten, kein Name des Nutzers. Der
 Fußtext nennt die Stellen und weist darauf hin, dass, wer die Händler-Logos schon eingeschaltet hat, damit auch die Logos der
 Banken sieht. Wer „Aus“ wählt, sieht auch schon zwischengespeicherte Logos sofort nicht mehr. Ein Anbieterwechsel zeigt vorhandene
-Logos weiter und lädt fehlende vom neuen Anbieter; der Cache gilt je Domain, nicht je Anbieter.
+Logos weiter und lädt fehlende vom neuen Anbieter; der Cache gilt je Domain, nicht je Anbieter. Findet ein Anbieter kein Logo,
+merkt sich der Tresor das 7 Tage lang, aber nur für diesen Anbieter.
 
 Der Schalter hängt nicht an der Händlererkennung: Auch bei ausgeschalteter Erkennung erscheinen die Logos der Banken.
 

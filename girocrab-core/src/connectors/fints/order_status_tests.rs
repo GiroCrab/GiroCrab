@@ -582,7 +582,9 @@ async fn confirming_the_name_never_sends_an_order_again_that_waits_for_its_appro
             assert!(open, "{case}: {phase:?}");
         }
         assert_eq!(seen.lock().unwrap().len(), sent, "{case}");
-        assert_eq!(is_unclear(&c), unclear, "{case}");
+        // an order that still waits for its approval has no result yet
+        let ended = matches!(phase, Ok(Phase::Ready));
+        assert_eq!(ended && is_unclear(&c), unclear, "{case}");
         if asks && sent == 1 {
             // the approval goes on alone, with HKVPA unless the bank needs none
             let _ = c.respond(&test_ctx(), ChallengeResponse::Poll).await;
