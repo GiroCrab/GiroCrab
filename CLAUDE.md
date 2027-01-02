@@ -19,6 +19,7 @@ Lists only what a file name does not tell: entry points, responsibilities spread
 - `girocrab-core/src/booking_edits.rs` – the only place that writes `note`, `note_ms`, `checked`, and `checked_ms` of a stored booking (`write_note`, `write_checked`, `take_note_if_untouched`, `take_checked_if_untouched`); enforced by `scripts/lint-sql-owners.sh` + `scripts/sql-owners.tsv` (CI)
 - `girocrab-core/src/merchants.rs` – merchant matching (`MerchantRules`: the bundled table with the user's changes, per vault);
   `merchants/custom.rs` – the user's merchant settings (#1373): master switch, switched-off bundled merchants, own merchants, iCloud merge
+- `girocrab-core/src/aggregation.rs` – adds up the bookings of a filter per period and group: income, expenses and invested, each with its bookings (currency, totals set); callers name the periods and groups: `grouping.rs` (chart "Gruppen")
 - `girocrab-core/src/institutions.rs` – website domain of the institution behind a connection or account (for logos; docs: `docs/LOGOS_UI.md`): connector, BIC code, local Sparkasse/Volksbank → group brand
 - `girocrab-core/src/security_prices.rs` – daily prices per ISIN or coin (coins under the key `crypto:BTC`); `security_prices/series.rs` decides what the price chart shows (stored + bank prices, trade marks); decision: ADR 0015
 - `girocrab-core/src/document_links.rs` – linked receipts (#590): references to documents kept outside the vault, listed together with the stored files of `documents.rs`

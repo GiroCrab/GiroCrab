@@ -766,3 +766,146 @@ fn groups_add_up_to_the_sums_of_the_booking_list() {
         "{groups} groups, {nonzero} with money"
     );
 }
+
+/// Parts on both sides and a neutral one, dollars, no currency, an account outside the totals.
+#[test]
+fn every_entry_counts_on_its_side_and_every_booking_once() {
+    let (_dir, v) = open("grouping-rules");
+    let giro = insert_account(&v, "Giro", AccountKind::Checking, "EUR", 0, "", None);
+    let dollar = insert_account(&v, "Dollar", AccountKind::Cash, "USD", 0, "", None);
+    let outside = insert_account(&v, "Verein", AccountKind::Checking, "EUR", 0, "", None);
+    v.set_account_include_in_total(outside, false).unwrap();
+    let food = category(&v, "Essen", None, Some(CategoryRole::Consumption));
+    let own = category(&v, "Umbuchung", None, Some(CategoryRole::Neutral));
+    let pay = category(&v, "Lohn", None, Some(CategoryRole::Income));
+    let split = |account, cents, party, parts: &[(i64, i64)]| {
+        let id = book(&v, account, "2026-01-05", cents, party, None);
+        let parts = parts.iter().map(|(c, cents)| part(*c, *cents)).collect();
+        v.set_transaction_splits(id, parts).unwrap();
+    };
+    let in_currency = |account, cents, party, category, currency: &str| {
+        let id = book(&v, account, "2026-01-06", cents, party, Some(category));
+        let db = v.db().unwrap();
+        db.execute(
+            "UPDATE transactions SET currency = ?2 WHERE id = ?1",
+            params![id, currency],
+        )
+        .unwrap();
+    };
+    let wages = [(pay, 120_00), (food, -10_00), (food, -5_00), (own, -5_00)];
+    split(giro, 100_00, "Betrieb Nord", &wages);
+    split(giro, -7_00, "Sparbuch", &[(own, -3_00), (own, -4_00)]);
+    split(dollar, -3_00, "Diner", &[(food, -2_00), (own, -1_00)]);
+    // like the list, a booking without a currency counts as one in the currency of the sums
+    in_currency(dollar, -9_00, "Diner", food, "");
+    in_currency(outside, -50_00, "Hofladen", food, "eur");
+    in_currency(outside, -60_00, "Sparbuch", own, "EUR");
+    in_currency(outside, -70_00, "Diner", food, "USD");
+
+    let check = |respect_in_total, by, side, want: &[(&str, u32, i64)], apart: (u32, u32)| {
+        let filter = BookingFilter {
+            respect_in_total,
+            ..Default::default()
+        };
+        let g = v.group_bookings(filter.clone(), by, side).unwrap();
+        assert_eq!(rows(&g), want, "{by:?} {side:?}");
+        assert_eq!(g.total_cents, want.iter().map(|w| w.2).sum::<i64>());
+        assert_eq!((g.neutral_count, g.other_currency_count), apart);
+        assert_groups_open_as_shown(&v, &filter);
+    };
+    let [party, category, account] = BY;
+    let [expenses, income] = SIDES;
+    let (nord, diner) = (("Betrieb Nord", 1, 15_00), ("Diner", 1, 9_00));
+    let all = [("Hofladen", 1, 50_00), nord, diner];
+    check(false, party, expenses, &all, (2, 2));
+    check(true, party, expenses, &all[1..], (1, 1));
+    check(true, category, expenses, &[("Essen", 2, 24_00)], (1, 1));
+    let accounts = [("Giro", 1, 15_00), ("Dollar", 1, 9_00)];
+    check(true, account, expenses, &accounts, (1, 1));
+    check(true, party, income, &[("Betrieb Nord", 1, 120_00)], (1, 1));
+}
+
+#[test]
+fn a_linked_refund_moves_to_its_purchase_only_when_netted() {
+    let s = small();
+    let bought = book(&s.v, s.giro, "2026-04-01", -100_00, "Laden", Some(s.fuel));
+    let back = book(&s.v, s.giro, "2026-04-03", 30_00, "Hofladen", Some(s.fuel));
+    s.v.link_refund(back, String::new(), bought, String::new())
+        .unwrap();
+    let filter = BookingFilter {
+        date_from: Some("2026-04-01".into()),
+        ..Default::default()
+    };
+    for (net, sums) in [(false, [100_00, -30_00]), (true, [70_00, 0])] {
+        s.v.set_net_refunds_in_stats(net).unwrap();
+        let g = s.v.group_bookings(filter.clone(), BY[0], SIDES[0]).unwrap();
+        assert_eq!(rows(&g), [("Laden", 1, sums[0]), ("Hofladen", 1, sums[1])]);
+    }
+}
+
+#[test]
+fn equal_sums_stand_by_name_and_the_newest_booking_names_a_counterparty() {
+    let (_dir, v) = open("grouping-order");
+    let account = |name| insert_account(&v, name, AccountKind::Checking, "EUR", 0, "", None);
+    let (last, first, second) = (account("Haushalt"), account("Giro"), account("Giro"));
+    let names = |account_ids: Vec<i64>| -> Vec<String> {
+        let filter = BookingFilter {
+            account_ids,
+            ..BookingFilter::default()
+        };
+        let g = v.group_bookings(filter, BY[0], SIDES[0]);
+        g.unwrap().groups.into_iter().map(|g| g.name).collect()
+    };
+    book(&v, second, "2026-01-02", -5_00, "Kiosk", None);
+    book(&v, first, "2026-01-02", -3_00, "Imbiss-Stube", None);
+    book(&v, first, "2026-01-01", -2_00, "Imbiss Stube", None);
+    assert_eq!(names(vec![]), ["Imbiss-Stube", "Kiosk"]);
+    // accounts by name although the last one has the lowest id, those of one name by key
+    // at most nine accounts: keys compare as text, so 10 would come before 2
+    let more: Vec<_> = (0..6).map(|_| account("Giro")).collect();
+    for &a in more.iter().chain([&last]) {
+        book(&v, a, "2026-01-02", -5_00, "Markt", None);
+    }
+    let g = v
+        .group_bookings(BookingFilter::default(), BY[2], SIDES[0])
+        .unwrap();
+    let keys: Vec<_> = g.groups.into_iter().map(|g| g.key).collect();
+    let key = |account_id| BookingGroupKey::Account { account_id };
+    let order = [first, second].into_iter().chain(more).chain([last]);
+    let expected: Vec<_> = order.map(key).collect();
+    assert_eq!(keys, expected);
+    // on the same day the later entry is the newer one, in whatever order the bookings are read
+    book(&v, second, "2026-01-02", -1_00, "Kiosk", None);
+    book(&v, first, "2026-01-02", -1_00, "Imbiss Stube", None);
+    for accounts in [vec![], vec![first, second]] {
+        let found = names(accounts);
+        let found: Vec<_> = found.iter().filter(|n| n.as_str() != "Markt").collect();
+        assert_eq!(found, ["Imbiss Stube", "Kiosk"]);
+    }
+}
+
+/// Spending and investing at one recipient are one group, named by the newest of both; what it
+/// paid in is the other side.
+#[test]
+fn a_recipient_of_spending_and_investments_is_one_group() {
+    let (_dir, v) = open("grouping-newest");
+    let giro = insert_account(&v, "Giro", AccountKind::Checking, "EUR", 0, "", None);
+    let food = category(&v, "Essen", None, Some(CategoryRole::Consumption));
+    let funds = category(&v, "Anlegen", None, Some(CategoryRole::Investment));
+    let pay = category(&v, "Lohn", None, Some(CategoryRole::Income));
+    // stored in the other order than dated: the later day is the newer one, not the later entry
+    book(&v, giro, "2026-01-02", -30_00, "Imbiss-Stube", Some(funds));
+    book(&v, giro, "2026-01-01", -2_00, "Imbiss Stube", Some(food));
+    book(&v, giro, "2026-01-03", 5_00, "IMBISS STUBE", Some(pay));
+    book(&v, giro, "2026-01-04", 7_00, "Arbeit AG", Some(pay));
+    let all = BookingFilter::default;
+    let g = v.group_bookings(all(), BY[0], SIDES[0]).unwrap();
+    assert_eq!(rows(&g), [("Imbiss-Stube", 2, 32_00)]);
+    let g = v.group_bookings(all(), BY[0], SIDES[1]).unwrap();
+    let income: Vec<_> = rows(&g).iter().map(|r| (r.1, r.2)).collect();
+    assert_eq!(income, [(1, 7_00), (1, 5_00)]);
+    book(&v, giro, "2026-01-06", -1_00, "Imbiss Stube", Some(food));
+    book(&v, giro, "2026-01-05", -4_00, "Imbiss-Stube", Some(funds));
+    let g = v.group_bookings(all(), BY[0], SIDES[0]).unwrap();
+    assert_eq!(rows(&g), [("Imbiss Stube", 4, 37_00)]);
+}
