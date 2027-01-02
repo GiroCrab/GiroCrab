@@ -81,11 +81,8 @@ extension AppModel {
             // merges. Never write back automatically across a peer's deletion.
             // A different choice needs an explicit save for this login.
             if predatesDeletion, let entry {
-                if entry.applicationID == login.applicationId {
-                    enableBankingLoginConflicts.remove(login.connectionId)
-                    continue
-                }
-                raw = .conflict
+                // Matching assignments can still repair a missing key below.
+                raw = entry.applicationID == login.applicationId ? .none : .conflict
             }
             // Do not silently adopt a former login's application into its replacement.
             if let deleted = login.previousDeletedMs, let entry,
@@ -155,10 +152,20 @@ extension AppModel {
                 do {
                     // locked or reset meanwhile: write nothing more
                     let written = try gate.run {
-                        // the key first: a device that sees the assignment must find its key
-                        if let key = upload.key { try store.saveApp(key) }
-                        try store.saveLogin(syncKey: upload.login.syncKey, entry: upload.entry,
-                                            replacing: stored[upload.login.syncKey])
+                        let syncKey = upload.login.syncKey
+                        let observed = stored[syncKey]
+                        if let key = upload.key, let observed, observed.applicationID == key.applicationID {
+                            // Recheck after waiting for the gate. Repair only the
+                            // missing key, never rewrite a peer's newer assignment.
+                            guard store.loadLogins()?[syncKey] == observed,
+                                  VaultKeyManager.shared.syncViaICloudKeychain else { throw CocoaError(.fileWriteUnknown) }
+                            try store.addMissingApp(key)
+                            if observed.attribute == upload.entry.attribute { return }
+                        } else if let key = upload.key {
+                            // The key must arrive before a new assignment.
+                            try store.saveApp(key)
+                        }
+                        try store.saveLogin(syncKey: syncKey, entry: upload.entry, replacing: observed)
                     }
                     guard written else { break }
                     saved.append((upload.login.connectionId, upload.entry.applicationID))

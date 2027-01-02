@@ -108,6 +108,7 @@ final class EnableBankingLoginSyncTests: XCTestCase {
             var reads = 0
             func loadApp(id: String) -> EnableBankingApp? { nil }
             func saveApp(_ app: EnableBankingApp) throws {}
+            func addMissingApp(_ app: EnableBankingApp) throws {}
             func saveLogin(syncKey: String, entry: EnableBankingLoginEntry, replacing: EnableBankingLoginEntry?) throws {}
             func loadLogins() -> [String: EnableBankingLoginEntry]? {
                 reads += 1
@@ -167,6 +168,7 @@ final class EnableBankingLoginSyncTests: XCTestCase {
             var saved: [[String: String]] = []
             func loadApp(id: String) -> EnableBankingApp? { nil }
             func saveApp(_ app: EnableBankingApp) throws {}
+            func addMissingApp(_ app: EnableBankingApp) throws {}
             func loadLogins() -> [String: EnableBankingLoginEntry]? { loads += 1; return [:] }
             func saveLogin(syncKey: String, entry: EnableBankingLoginEntry, replacing: EnableBankingLoginEntry?) throws { saved.append([syncKey: entry.applicationID]) }
         }

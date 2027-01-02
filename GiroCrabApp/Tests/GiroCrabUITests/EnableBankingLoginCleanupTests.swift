@@ -15,11 +15,17 @@ final class EnableBankingLoginCleanupTests: XCTestCase {
         /// What another device or the user does at that moment.
         var onLoadLogins: (() -> Void)?, onLoadAppEntries: (() -> Void)?, onDeleteLogin: (() -> Void)?
         var beforeSave: ((String) -> Void)?
+        var beforeAddApp: (() -> Void)?
         func loadApp(id: String) -> EnableBankingApp? { keys[id].map { EnableBankingApp(applicationID: id, pem: $0) } }
         func saveApp(_ app: EnableBankingApp) throws {
             guard writable else { throw CocoaError(.fileWriteUnknown) }
             keys[app.applicationID] = app.pem
             apps[app.applicationID] = Date()
+        }
+        func addMissingApp(_ app: EnableBankingApp) throws {
+            beforeAddApp?()
+            guard keys[app.applicationID] == nil else { throw CocoaError(.fileWriteUnknown) }
+            try saveApp(app)
         }
         func loadLogins() -> [String: EnableBankingLoginEntry]? {
             onLoadLogins?()
@@ -593,9 +599,31 @@ final class EnableBankingLoginCleanupTests: XCTestCase {
     /// Another device tidied up a key before this device's assignment reached it.
     func testAMissingKeyOfASharedAssignmentIsSharedAgain() async throws {
         try await open()
+        let key = try syncKey(first)
+        let initial = try XCTUnwrap(store.logins[key])
+        let created = try XCTUnwrap(initial.createdMs)
+        let expectedKey = try XCTUnwrap(store.keys["app-a"])
+        let deletions: [Int64?] = [nil, created - 1, created + 1]
+        for deleted in deletions {
+            var entry = initial
+            if let deleted {
+                entry.createdMs = created + 2
+                entry.previousDeletedMs = deleted
+            }
+            store.logins[key] = entry
+            try store.deleteApp(id: "app-a")
+            try await open()
+            XCTAssertTrue(store.keys["app-a"] == expectedKey)
+            XCTAssertEqual(store.logins[key], entry, "repair only the key, including for a newer login")
+        }
+
+        let newest = store.logins[key]
         try store.deleteApp(id: "app-a")
+        store.beforeAddApp = { [store] in store!.keys["app-a"] = "peer-key" }
         try await open()
-        XCTAssertNotNil(store.keys["app-a"])
+        store.beforeAddApp = nil
+        XCTAssertEqual(store.keys["app-a"], "peer-key")
+        XCTAssertEqual(store.logins[key], newest)
     }
 
     // MARK: The switch in the settings

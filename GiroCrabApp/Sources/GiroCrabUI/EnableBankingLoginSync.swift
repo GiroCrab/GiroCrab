@@ -62,6 +62,8 @@ protocol EnableBankingLoginStore {
     /// An application by its ID (with its key), saved by any device.
     func loadApp(id: String) -> EnableBankingApp?
     func saveApp(_ app: EnableBankingApp) throws
+    /// A repair must not overwrite a key that arrived since the last read.
+    func addMissingApp(_ app: EnableBankingApp) throws
     /// Login (`sync_key` from the core) → application ID; `""` = back to the default application.
     /// `nil` when the store could not be read (not the same as no entries).
     func loadLogins() -> [String: EnableBankingLoginEntry]?
@@ -121,6 +123,17 @@ struct KeychainEnableBankingLoginStore: EnableBankingLoginStore {
 
     func saveApp(_ app: EnableBankingApp) throws {
         try save(JSONEncoder().encode(app), Self.appAccount(app.applicationID))
+    }
+
+    func addMissingApp(_ app: EnableBankingApp) throws {
+        var q = query(Self.appAccount(app.applicationID))
+        q[kSecValueData as String] = try JSONEncoder().encode(app)
+        q[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlocked
+        let status = SecItemAdd(q as CFDictionary, nil)
+        // A duplicate may be a concurrent write or a failed read. Retry on open.
+        guard status == errSecSuccess else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+        }
     }
 
     func loadLogins() -> [String: EnableBankingLoginEntry]? {
