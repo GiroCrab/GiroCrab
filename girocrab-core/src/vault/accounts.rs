@@ -1245,7 +1245,13 @@ impl Vault {
         // No balance of these accounts was ever reported: no line at 0 that looks like money.
         let mut asked = accounts
             .iter()
-            .filter(|a| account_ids.contains(&a.id))
+            .filter(|a| {
+                if account_ids.is_empty() {
+                    a.in_history && a.currency == "EUR"
+                } else {
+                    account_ids.contains(&a.id)
+                }
+            })
             .peekable();
         if asked.peek().is_some() && asked.all(|a| a.balance_unknown) {
             return Ok(BalanceHistoryWithVisa {
@@ -2913,8 +2919,13 @@ mod archived_history_tests {
             )
             .unwrap();
         book(&v, unknown, "b1", &date, 5_000);
+        // no ids: all accounts, and none of them has a balance
+        assert!(v.balance_history(vec![], 5).unwrap().is_empty());
+        let wealth = |cash: Vec<i64>| v.wealth_history(cash, vec![], vec![], vec![], 5).unwrap();
+        assert!(wealth(vec![unknown]).is_empty());
         let known = add_cash(&v, "known", 100_000, &date, Some(conn));
         book(&v, known, "b2", &date, 2_000);
+        assert_eq!(wealth(vec![unknown, known]), wealth(vec![known]));
 
         // No walk back from the 0 placeholder, and no line at zero that looks like money.
         assert!(v.balance_history(vec![unknown], 5).unwrap().is_empty());

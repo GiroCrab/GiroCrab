@@ -175,17 +175,19 @@ fn wealth_history_in(
             .map(|a| a.id)
             .collect()
     };
+    // an account without a reported balance has no course (depots bring their own values)
     let cash = pick(&lists.cash, &|a| {
-        !matches!(
-            a.kind,
-            AccountKind::Brokerage | AccountKind::CreditCard | AccountKind::Loan
-        )
+        !a.balance_unknown
+            && !matches!(
+                a.kind,
+                AccountKind::Brokerage | AccountKind::CreditCard | AccountKind::Loan
+            )
     });
     let depots = pick(&lists.depots, &|a| {
         a.kind == AccountKind::Brokerage && !tangible.contains(&a.id)
     });
     let liabilities = pick(&lists.liabilities, &|a| {
-        matches!(a.kind, AccountKind::CreditCard | AccountKind::Loan)
+        !a.balance_unknown && matches!(a.kind, AccountKind::CreditCard | AccountKind::Loan)
     });
     // a Sachwerte account is always EUR: another currency has no items
     let item_ids: &[i64] = if currency == "EUR" { &lists.items } else { &[] };
