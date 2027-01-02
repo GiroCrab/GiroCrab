@@ -2130,8 +2130,9 @@ extension AppModel {
         return headerTotalAccounts ?? []
     }
 
-    /// Currencies whose header sum misses a balance no bank has reported yet.
-    var headerUnknownCurrencies: Set<String> { Self.unknownCodes(displayHeaderAccounts) }
+    /// Currencies whose header sum misses a balance no bank has reported yet. None for an order
+    /// selection: its figures are the sums of its bookings.
+    var headerUnknownCurrencies: Set<String> { isOrderSelection ? [] : Self.unknownCodes(displayHeaderAccounts) }
 
     func displayHeaderTotalSplit(showUsedCredit: Set<Int64>) -> HeaderTotal.Split? {
         guard var split = headerTotalSplit else { return nil }

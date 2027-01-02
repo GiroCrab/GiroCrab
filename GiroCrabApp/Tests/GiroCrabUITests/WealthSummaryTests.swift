@@ -57,6 +57,13 @@ final class WealthSummaryTests: XCTestCase {
         XCTAssertTrue(debts.unknownNet(includingLiabilities: true))
         XCTAssertFalse(debts.unknownNet(includingLiabilities: false), "debts left out cannot make the total incomplete")
 
+        // the debt list and its switch keep a loan whose 0 is only a placeholder
+        XCTAssertTrue(debts.debtAccounts.contains { $0.kind == .loan })
+        let zero = WealthSummary(accounts: model.allAccounts.map { var a = $0; a.balanceCents = 0; return a })
+        XCTAssertTrue(zero.debtAccounts.isEmpty)
+        let open = WealthSummary(accounts: model.allAccounts.map { var a = $0; a.balanceCents = 0; a.balanceUnknown = a.kind == .loan; return a })
+        XCTAssertEqual(Set(open.debtAccounts.map(\.kind)), [.loan])
+
         // a card can hold credit, which counts as an asset also while the debts are left out
         XCTAssertTrue(model.allAccounts.contains { $0.kind == .creditCard && $0.inTotal && $0.currency == "EUR" })
         let card = summary(unknown: .creditCard)

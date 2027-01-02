@@ -395,6 +395,8 @@ struct WealthAssetSelection {
                 guard hideDirectProperty, !properties.isEmpty else { return account }
                 let kept = items.filter { !Self.isDirectProperty($0) }
                 self.assets[account.id] = kept
+                // the 0 of an unread balance does not contain them, and it stays unread without them
+                guard !account.balanceUnknown else { return account }
                 var adjusted = account
                 adjusted.balanceCents -= properties.reduce(0) { $0 + $1.holding.valueCents }
                 return kept.isEmpty && adjusted.balanceCents == 0 ? nil : adjusted

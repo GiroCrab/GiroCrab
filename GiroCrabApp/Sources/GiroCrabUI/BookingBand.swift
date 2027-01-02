@@ -18,7 +18,7 @@ extension StreamHeaderCard {
                     .help(amountHelp)
                     .contextMenu {
                         if model.exportAllowed, redaction.allowsWholeBookingCopy,
-                           !(account?.balanceUnknown == true && figure.value == "—") {
+                           figure.value != "—" {
                             Button("\(figure.caption) kopieren", systemImage: "doc.on.doc") {
                                 if model.exportAllowed, redaction.allowsWholeBookingCopy { copyToPasteboard(figure.value) }
                             }
@@ -26,7 +26,7 @@ extension StreamHeaderCard {
                     }
             }
         } caption: {
-            if let figure { Text(figure.caption).help(amountHelp) }
+            if let figure { Text(figure.caption).help(amountHelp).sensitive(figure.value == "—" ? .amounts : []) }
         } extra: {
             if let credit {
                 if usedCreditAmount != nil {

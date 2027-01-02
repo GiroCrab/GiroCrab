@@ -83,6 +83,8 @@ struct WealthSummary: Equatable {
     /// A card can hold credit, an asset (`creditCents`); a loan only owes.
     static func mayHoldUnknownCredit(_ account: Account) -> Bool { account.balanceUnknown && account.kind == .creditCard }
     var unknownLiabilities: Bool { liabilities.contains(where: \.balanceUnknown) }
+    /// The accounts that owe something, or may: nobody has reported their balance yet.
+    var debtAccounts: [Account] { liabilities.filter { $0.balanceCents < 0 || $0.balanceUnknown } }
     func unknownNet(includingLiabilities: Bool) -> Bool { unknownGross || (includingLiabilities && unknownLiabilities) }
 
     func scoped(to scope: WealthScope) -> Self {
@@ -363,6 +365,7 @@ struct WealthView: View {
     private var classMode: Bool { grouping != .account && scope != .cash }
     /// Credit cards and loans reduce the net worth (on by default).
     @AppStorage("wealth.includeLiabilities") private var includeLiabilities = true
+    @Environment(\.reportRedaction) private var redaction
     @State private var historyDays = 90
     @AppStorage(BalanceChartStyle.defaultsKey) private var cashChartStyle: BalanceChartStyle = .line
     @AppStorage(BalanceBarUnit.defaultsKey) private var cashBarUnit: BalanceBarUnit = .automatic
@@ -727,7 +730,7 @@ struct WealthView: View {
             }
         }
         if showsBreakdown {
-            let debtAccounts = classMode ? s.liabilities.filter { $0.balanceCents < 0 } : s.liabilities
+            let debtAccounts = classMode ? s.debtAccounts : s.liabilities
             let missingDebts = missingAccounts(in: .liabilities)
             if scope == .all && (!debtAccounts.isEmpty || !missingDebts.isEmpty) {
                 if classMode {
@@ -1327,7 +1330,7 @@ struct WealthView: View {
     @ViewBuilder
     private func filterStrip(_ s: WealthSummary, _ d: Derived) -> some View {
         let offerPropertySwitch = displayMode.showsBreakdown && !showsDistributions && offersPropertyToggle(d)
-        let offerDebtSwitch = displayMode.showsBreakdown && !showsDistributions && s.liabilitiesCents < 0
+        let offerDebtSwitch = displayMode.showsBreakdown && !showsDistributions && !s.debtAccounts.isEmpty
         // with the chart, its card brings the period and the "Datenlage"
         let withoutChart = scope == .securities && !showsDistributions && !hasDepotChart(d)
         let offerPeriod = withoutChart
@@ -1544,7 +1547,7 @@ struct WealthView: View {
         let (title, allParts) = slices(s, d)
         let depotSlices = compositionSlices(s, d)
         // the ring adds up what it draws: say what its total and shares leave out
-        let notes = [classMode || scope == .all ? nil : title, s.unknownGross ? String(localized: "Ohne Konten mit unbekanntem Saldo") : nil].compactMap { $0 }
+        let notes = [classMode || scope == .all ? nil : title, s.unknownGross && redaction.effective.isDisjoint(with: .amounts) ? String(localized: "Ohne Konten mit unbekanntem Saldo") : nil].compactMap { $0 }
         let filter = Binding<Set<String>?>(
             get: { depotSlices.contains { $0.id == classFilter } ? [classFilter] : nil },
             set: { classFilter = $0?.first ?? "all" })
@@ -1590,7 +1593,7 @@ struct WealthView: View {
                     title.appFont(.headline)
                     Spacer()
                     if accounts.contains(where: \.balanceUnknown) {
-                        if showsTotal { Text(verbatim: "—").foregroundStyle(Theme.secondary).accessibilityLabel("Saldo unbekannt") }
+                        if showsTotal { Text(verbatim: "—").foregroundStyle(Theme.secondary).accessibilityLabel("Saldo unbekannt").sensitive(.amounts) }
                     } else if hasKnownTotal && showsTotal {
                         Text(Money.format(total)).sensitive(.amounts).appFont(.headline).monospacedDigit()
                             .contentTransition(.numericText())
@@ -1617,7 +1620,7 @@ struct WealthView: View {
                             }
                             Spacer()
                             if a.balanceUnknown {
-                                Text(verbatim: "—").foregroundStyle(Theme.secondary).accessibilityLabel("Saldo unbekannt")
+                                Text(verbatim: "—").foregroundStyle(Theme.secondary).accessibilityLabel("Saldo unbekannt").sensitive(.amounts)
                             } else if unknownAccountIds.contains(a.id) {
                                 Text("–").foregroundStyle(Theme.tertiary)
                                     .help("Keine historischen Daten")
@@ -1970,7 +1973,7 @@ struct WealthView: View {
     @ViewBuilder
     private func classTotal(_ rows: [WealthClassRow], allMissing: Bool = false) -> some View {
         if rows.contains(where: \.balanceUnknown) {
-            Text(verbatim: "—").foregroundStyle(Theme.secondary).accessibilityLabel("Saldo unbekannt")
+            Text(verbatim: "—").foregroundStyle(Theme.secondary).accessibilityLabel("Saldo unbekannt").sensitive(.amounts)
         } else if let cents = WealthClassRow.knownCents(rows, allMissing: allMissing) {
             Text(Money.format(cents)).sensitive(.amounts).monospacedDigit()
         } else {

@@ -58,6 +58,7 @@ struct LoanProgressCard: View {
                 if !compact { Label("Tilgung", systemImage: "house").appFont(.headline).fixedSize() }
                 if account.balanceUnknown {
                     Text("Saldo unbekannt")
+                        .sensitive(.amounts)
                         .appFont(.callout, weight: .semibold).foregroundStyle(Theme.secondary)
                         .fixedSize()
                 } else if let repaid {
@@ -184,6 +185,7 @@ struct LoanTotalCard: View {
                     }
                     if total.unknownCount > 0 {
                         Text("Saldo unbekannt")
+                            .sensitive(.amounts)
                             .appFont(.caption).foregroundStyle(Theme.secondary)
                     }
                 }
