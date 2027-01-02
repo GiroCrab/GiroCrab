@@ -1,0 +1,70 @@
+{
+  "connector": "fints",
+  "description": "Standardfall aus dem Katalog in #3042, frei erfundene Daten: Überweisungen von und an andere, die Gegenseite nennt jeweils eine fremde IBAN. Der Eingang ist eine Einnahme, die Ausgänge sind Ausgaben. Gegenprobe: Kims Anteil geht auf dem Girokonto ein, am nächsten Tag geht der gleiche Betrag vom Zweitkonto an Jona. Gleicher Betrag auf zwei eigenen Konten an benachbarten Tagen, aber keine Umbuchung, denn beide IBANs gehören anderen. Die Überweisung zwischen eigenen Konten zeigt standard/buchung/umbuchung.",
+  "fetches": [
+    {
+      "accounts": [
+        {
+          "external_ref": "giro",
+          "name": "Girokonto",
+          "owner": "Alex Beispiel",
+          "iban": "DE90999999990000004711",
+          "account_number": "4711",
+          "currency": "EUR",
+          "kind": "checking",
+          "balance_cents": 163000,
+          "balance_date": "2026-04-15"
+        },
+        {
+          "external_ref": "zweit",
+          "name": "Zweitkonto",
+          "owner": "Alex Beispiel",
+          "iban": "DE63999999990000004712",
+          "account_number": "4712",
+          "currency": "EUR",
+          "kind": "checking",
+          "balance_cents": 45000,
+          "balance_date": "2026-04-15"
+        }
+      ],
+      "transactions": [
+        {
+          "account_ref": "giro",
+          "external_id": "camt:giro-1",
+          "booking_date": "2026-04-13",
+          "value_date": "2026-04-13",
+          "amount_cents": -8700,
+          "currency": "EUR",
+          "counterparty": "Beispiel Werkstatt",
+          "counterparty_iban": "DE57999999990000004820",
+          "purpose": "Rechnung 4712",
+          "booking_text": "Überweisung"
+        },
+        {
+          "account_ref": "giro",
+          "external_id": "camt:giro-2",
+          "booking_date": "2026-04-14",
+          "value_date": "2026-04-14",
+          "amount_cents": 25000,
+          "currency": "EUR",
+          "counterparty": "Kim Muster",
+          "counterparty_iban": "DE30999999990000004821",
+          "purpose": "Anteil Ferienwohnung",
+          "booking_text": "Gutschrift"
+        },
+        {
+          "account_ref": "zweit",
+          "external_id": "camt:zweit-1",
+          "booking_date": "2026-04-15",
+          "value_date": "2026-04-15",
+          "amount_cents": -25000,
+          "currency": "EUR",
+          "counterparty": "Jona Muster",
+          "counterparty_iban": "DE03999999990000004822",
+          "purpose": "Ferienwohnung Mai",
+          "booking_text": "Überweisung"
+        }
+      ]
+    }
+  ]
+}
