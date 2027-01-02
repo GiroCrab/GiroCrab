@@ -168,7 +168,11 @@ class MainActivity : FragmentActivity() {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T =
                 AppViewModel(
-                    hasLocalVault = VaultUnlocker.hasLocalVault(applicationContext.filesDir),
+                    hasLocalVault = run {
+                        // before anything looks for a vault: an import may have been cut off
+                        VaultImporter.settleInterrupted(applicationContext.filesDir)
+                        VaultUnlocker.hasLocalVault(applicationContext.filesDir)
+                    },
                     initialLanguage = storedLanguage(applicationContext),
                     announcementCenter = AnnouncementCenter(applicationContext),
                     vaultInstanceId = { OfflineAccountVaultIdentity.current(applicationContext) },
