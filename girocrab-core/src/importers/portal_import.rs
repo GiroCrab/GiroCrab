@@ -5962,7 +5962,7 @@ mod tests {
 
     #[test]
     fn openbank_existing_tagged_hold_is_settled_without_losing_posted_edits() {
-        for cleared in [false, true] {
+        for (cleared, already_present) in [(false, false), (true, false), (false, true)] {
             let dir = crate::test_support::TempDir::new("girocrab-openbank-tagged-pair");
             let v = Vault::open(
                 dir.join("v.db").to_string_lossy().to_string(),
@@ -6014,7 +6014,25 @@ mod tests {
             assert_eq!(id("pending-hold-portal-id:H1"), hold_id);
             v.link_document(receipt, Some(posted)).unwrap();
             let snapshot = dir.join("before.db").to_string_lossy().to_string();
+            if already_present {
+                // A peer's posting edit is newer than our posting but older than the hold.
+                v.db()
+                    .unwrap()
+                    .execute(
+                        "UPDATE transactions SET tags_ms = CASE id WHEN ?1 THEN 300 ELSE 200 END
+                          WHERE id IN (?1, ?2)",
+                        [hold_id, posted],
+                    )
+                    .unwrap();
+            }
             v.write_snapshot(snapshot.clone()).unwrap();
+            if already_present {
+                v.set_booking_tags(posted, vec![a, b, shared]).unwrap();
+                v.db()
+                    .unwrap()
+                    .execute("UPDATE transactions SET tags_ms = 100 WHERE id = ?1", [posted])
+                    .unwrap();
+            }
 
             let check = || {
                 let db = v.db().unwrap();
@@ -6037,6 +6055,19 @@ mod tests {
                 let mut expected = if cleared { vec![] } else { vec![a, b, shared] };
                 expected.sort_unstable();
                 assert_eq!(tags, expected);
+                if already_present {
+                    let stamp: i64 = db
+                        .query_row(
+                            "SELECT tags_ms FROM transactions WHERE id = ?1",
+                            [posted],
+                            |r| r.get(0),
+                        )
+                        .unwrap();
+                    assert_eq!(
+                        stamp, 300,
+                        "the newer hold edit survives without a tag insert"
+                    );
+                }
                 let documents: i64 = db
                     .query_row(
                         "SELECT COUNT(*) FROM booking_documents WHERE booking_id = ?1",
