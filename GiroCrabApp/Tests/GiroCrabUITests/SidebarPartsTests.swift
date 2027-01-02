@@ -50,6 +50,18 @@ final class SidebarPartsTests: XCTestCase {
         XCTAssertTrue(model.allAccounts.filter { !$0.isArchived }.allSatisfy(model.isSidebarAccountListed))
     }
 
+    /// Every tag is in ⌘K, also while the sidebar hides its section, and opens the bookings that carry it.
+    func testPaletteOpensATag() throws {
+        let model = makeModel()
+        model.setShownInSidebar(.tags, false)
+        let items = CommandPaletteView.tagItems(model)
+        XCTAssertFalse(items.isEmpty)
+        XCTAssertEqual(items.map(\.title), model.tags.map(\.name))
+        XCTAssertTrue(items.allSatisfy { $0.hides == .tagNames })
+        try XCTUnwrap(items.last).action()
+        XCTAssertEqual(model.sidebarSelection, try .tag(XCTUnwrap(model.tags.last).id))
+    }
+
     /// „Ohne Kategorie“ stays reachable while the categories are hidden, under the user's own name for it.
     func testPaletteOpensTheBookingsWithoutCategory() {
         let model = makeModel()
