@@ -206,7 +206,9 @@ impl ScalablePostbox {
         let v: Value = match serde_json::from_slice(&bytes) {
             Ok(v) => v,
             Err(_) => {
-                if bytes.iter().copied().find(|b| !b.is_ascii_whitespace()) == Some(b'<') {
+                // a login page instead of JSON means the session is gone; an HTML error page of a
+                // failed request (e.g. 502) is a server failure, not a rejected session
+                if html_login_page(status, &bytes) {
                     self.auth_failed = true;
                     return Err(session_expired_error());
                 }
@@ -525,7 +527,10 @@ impl PostboxSource for ScalablePostbox {
             }
         }
 
-        if !mailbox_ok && (tx_attempted == 0 || !tx_ok_any) {
+        // a failed listing still hands over what its successful pages brought (marked incomplete,
+        // the window stays); nothing usable, or a rejected session: no listing
+        if !mailbox_ok && (tx_attempted == 0 || !tx_ok_any) && (out.is_empty() || self.auth_failed)
+        {
             return None;
         }
         // Download newest documents first so partial/skipped runs already bring the latest
@@ -657,6 +662,12 @@ impl PostboxSource for ScalablePostbox {
 }
 
 // ------------------------------------------------------------------ validation & mapping
+
+/// A successful response that is an HTML page (the sign-in) instead of JSON: the session is
+/// gone. An HTML error page of a failed request (e.g. 502) is a server failure instead.
+fn html_login_page(status: reqwest::StatusCode, body: &[u8]) -> bool {
+    status.is_success() && body.iter().copied().find(|b| !b.is_ascii_whitespace()) == Some(b'<')
+}
 
 fn session_expired_error() -> CoreError {
     CoreError::Authentication {
@@ -1002,6 +1013,25 @@ fn classify_broker_doc_type(label: &str, title: &str) -> &'static str {
 mod tests {
     use super::*;
     use crate::models::AccountKind;
+
+    #[test]
+    fn only_a_successful_html_answer_rejects_the_session() {
+        use reqwest::StatusCode;
+        assert!(html_login_page(
+            StatusCode::OK,
+            b"  <!DOCTYPE html><title>Login</title>"
+        ));
+        assert!(!html_login_page(StatusCode::OK, br#"{"data":{}}"#));
+        // a server failure with an HTML error page keeps the session
+        assert!(!html_login_page(
+            StatusCode::BAD_GATEWAY,
+            b"<html>502 Bad Gateway</html>"
+        ));
+        assert!(!html_login_page(
+            StatusCode::SERVICE_UNAVAILABLE,
+            b"<html></html>"
+        ));
+    }
 
     fn account(external_ref: &str, kind: AccountKind) -> RemoteAccount {
         RemoteAccount {

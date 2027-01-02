@@ -21,6 +21,8 @@ struct ScalableWebLoginSheet: View {
     @State private var foundCookies: String?
     /// Restarts the cookie polling after a confirmation found the session gone.
     @State private var pollRound = 0
+    /// „Sitzung übernehmen“ reading the cookies; cancelled when the login closes.
+    @State private var confirmTask: Task<Void, Never>?
     /// Vault the sheet was opened in: a login handed to another vault would name another connection there.
     @State private var openedRevision: Int?
     @State private var info = String(localized: "Melden Sie sich wie gewohnt bei Scalable Capital an und bestätigen Sie die Freigabe in der Scalable-App. Danach schließt sich das Fenster automatisch.")
@@ -83,6 +85,7 @@ struct ScalableWebLoginSheet: View {
             .padding(12)
         }
         .onAppear { if openedRevision == nil { openedRevision = model.vaultRevision } }
+        .onDisappear { confirmTask?.cancel() }
         .task(id: pollRound) {
             while !Task.isCancelled {
                 if Self.isCockpitURL(currentURL), await Self.scalableCookies(in: webHolder.store) != nil {
@@ -119,8 +122,12 @@ struct ScalableWebLoginSheet: View {
     /// Hands over the browser's current session, not the header cached when the sheet found it: the portal may
     /// have replaced or dropped its cookies since. Without a usable session the login stays open.
     private func confirm() {
-        Task { @MainActor in
-            if let fresh = await Self.scalableCookies(in: webHolder.store) {
+        confirmTask?.cancel()
+        confirmTask = Task { @MainActor in
+            let fresh = await Self.scalableCookies(in: webHolder.store)
+            // „Abbrechen“ meanwhile, or the prompt is no longer this login's: nothing is handed over
+            guard !Task.isCancelled, model.webLoginConnection?.id == connection.id else { return }
+            if let fresh {
                 handOver(cookies: fresh)
             } else {
                 foundCookies = nil

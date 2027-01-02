@@ -1249,6 +1249,10 @@ extension AppModel {
                    webLoginConnection == nil {
                     toast = Self.postboxNote(s, connection)
                     webLoginConnection = connection
+                } else if quietSyncConnectionID != connection.id, syncRun?.status(of: connection.id) == .running {
+                    // the forced Postbox of a handover inside "Alle abrufen": its row ends like the others
+                    let detail = (syncRunNotes(s, connection) + [Self.postboxNote(s, connection)]).joined(separator: " · ")
+                    syncRun?.finish(connection.id, imported: Int(s.transactionsImported), detail: detail)
                 } else {
                     toast = syncNotice(connection, s) + " · " + Self.postboxNote(s, connection)
                 }
