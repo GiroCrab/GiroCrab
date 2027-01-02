@@ -61,7 +61,7 @@ final class DirectDebitTests: XCTestCase {
     func testEmptyPageExplainsItself() async throws {
         model.sidebarSelection = .directDebits
         await model.reloadMandates()
-        let why = "Lastschriften, die von deinem Konto abgehen"
+        let why = "Abbuchungen vom eigenen Konto"
         let filled = said(until: "Jan Muster")
         XCTAssertTrue(filled.contains("Jan Muster"), filled)
         XCTAssertTrue(filled.contains(model.title), filled)
@@ -73,7 +73,7 @@ final class DirectDebitTests: XCTestCase {
         }
         let empty = said(until: "Lege ein Mandat an")
         XCTAssertTrue(empty.contains(model.title), empty)
-        for text in ["Keine Mandate", "Hier ziehst du selbst Geld per Lastschrift ein", why, "Lege ein Mandat an"] {
+        for text in ["Keine Mandate", "lassen sich fällige Beträge von anderen Konten einziehen", why, "Lege ein Mandat an"] {
             XCTAssertTrue(empty.contains(text), "\(text) fehlt in \(empty)")
         }
     }

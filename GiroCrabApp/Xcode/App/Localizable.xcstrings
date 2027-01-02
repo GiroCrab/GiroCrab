@@ -24038,17 +24038,6 @@
         }
       }
     },
-    "Hier ziehst du selbst Geld per Lastschrift ein, etwa Mitgliedsbeiträge oder Mieten. Du brauchst dafür eine Gläubiger-ID und eine Vereinbarung mit deiner Bank. Lastschriften, die von deinem Konto abgehen, findest du in den Umsätzen." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Here you collect money from others by direct debit, such as membership fees or rent. You need a creditor ID and an agreement with your bank. Direct debits taken from your own account are listed in the transactions."
-          }
-        }
-      }
-    },
     "Hilfe & FAQ" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -31678,6 +31667,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Compare with previous year"
+          }
+        }
+      }
+    },
+    "Mit dem Lastschrifteinzug lassen sich fällige Beträge von anderen Konten einziehen, etwa Mitgliedsbeiträge oder Mieten. Voraussetzung sind eine Gläubiger-ID und eine Vereinbarung mit der Bank. Abbuchungen vom eigenen Konto stehen in den Umsätzen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use this to collect amounts due from other accounts by direct debit, such as membership fees or rent. This requires a creditor ID and an agreement with the bank. Debits from your own account are listed in the transactions."
           }
         }
       }

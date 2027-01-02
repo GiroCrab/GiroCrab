@@ -150,7 +150,7 @@ Rectangle {
                 SFIcon { Layout.alignment: Qt.AlignHCenter; symbol: "doc.text"; size: 36; color: Theme.tertiary }
                 Text { Layout.alignment: Qt.AlignHCenter; text: qsTr("Keine Mandate"); font.pixelSize: Theme.title3; font.weight: Font.DemiBold; color: Theme.text }
                 Text { Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: Theme.body; color: Theme.secondary
-                       text: qsTr("Hier ziehst du selbst Geld per Lastschrift ein, etwa Mitgliedsbeiträge oder Mieten. Du brauchst dafür eine Gläubiger-ID und eine Vereinbarung mit deiner Bank. Lastschriften, die von deinem Konto abgehen, findest du in den Umsätzen.") }
+                       text: qsTr("Mit dem Lastschrifteinzug lassen sich fällige Beträge von anderen Konten einziehen, etwa Mitgliedsbeiträge oder Mieten. Voraussetzung sind eine Gläubiger-ID und eine Vereinbarung mit der Bank. Abbuchungen vom eigenen Konto stehen in den Umsätzen.") }
                 Text { Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: Theme.body; color: Theme.secondary
                        text: qsTr("Lege ein Mandat an oder importiere eine Mitgliederliste (CSV) oder eine SEPA-Lastschriftdatei.") }
                 RowLayout {

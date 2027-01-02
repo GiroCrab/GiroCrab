@@ -778,7 +778,7 @@ pub fn render_view(win: &MainWindow) {
             }
             set_columns(win, &lists::MANDATE_COLUMNS);
             win.set_view_note(if rows.is_empty() {
-                "Hier ziehst du selbst Geld per Lastschrift ein, etwa Mitgliedsbeiträge oder Mieten. Du brauchst dafür eine Gläubiger-ID und eine Vereinbarung mit deiner Bank. Lastschriften, die von deinem Konto abgehen, findest du in den Umsätzen.".into()
+                "Mit dem Lastschrifteinzug lassen sich fällige Beträge von anderen Konten einziehen, etwa Mitgliedsbeiträge oder Mieten. Voraussetzung sind eine Gläubiger-ID und eine Vereinbarung mit der Bank. Abbuchungen vom eigenen Konto stehen in den Umsätzen.".into()
             } else {
                 "Mandate, unter denen du Lastschriften einziehst. Der nächste Einzug nennt die Folgeart; ein festes Datum gibt es pro Mandat nicht.".into()
             });

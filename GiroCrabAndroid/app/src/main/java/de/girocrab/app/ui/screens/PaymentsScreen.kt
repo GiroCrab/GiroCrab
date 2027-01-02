@@ -1148,9 +1148,10 @@ private fun DirectDebitsTab(state: AppUiState, today: LocalDate, masked: Boolean
         if (mandates.isEmpty()) item {
             Text(
                 "Keine Lastschriftmandate vorhanden.\n\n" +
-                    "Hier ziehst du selbst Geld per Lastschrift ein, etwa Mitgliedsbeiträge oder Mieten. " +
-                    "Du brauchst dafür eine Gläubiger-ID und eine Vereinbarung mit deiner Bank. " +
-                    "Lastschriften, die von deinem Konto abgehen, findest du in den Umsätzen.",
+                    "Mit dem Lastschrifteinzug lassen sich fällige Beträge von anderen Konten einziehen, " +
+                    "etwa Mitgliedsbeiträge oder Mieten. " +
+                    "Voraussetzung sind eine Gläubiger-ID und eine Vereinbarung mit der Bank. " +
+                    "Abbuchungen vom eigenen Konto stehen in den Umsätzen.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
