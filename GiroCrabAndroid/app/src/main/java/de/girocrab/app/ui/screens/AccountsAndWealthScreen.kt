@@ -160,6 +160,10 @@ data class WealthBreakdown(
     val net get() = assets - liabilities
 }
 
+/** No complete value: the bank reported none and the positions do not stand in for it (none, or one without a price). */
+fun depotValueUnknown(account: Account, holdings: List<Holding>): Boolean =
+    account.balanceUnknown && (holdings.isEmpty() || holdings.any { it.priceCents == 0L })
+
 fun wealthBreakdown(s: AppUiState): WealthBreakdown {
     val d = s.data
     // `effectiveInTotal` ist der wirksame Wert aus Gruppe/Archiv und eigenem Schalter.
@@ -203,7 +207,8 @@ fun wealthBreakdown(s: AppUiState): WealthBreakdown {
     val summed = plain.filter { it.kind != AccountKind.Depot || it.id !in holdingsByAccount }
     fun sumOf(vararg kinds: AccountKind) =
         plain.filter { it.kind in kinds }.sumOf { it.balanceCents }
-    val depotAccounts = plain.filter { it.kind == AccountKind.Depot }.sumOf { it.balanceCents }
+    // A depot without positions counts with its balance, also next to depots that have some.
+    val depotAccounts = summed.filter { it.kind == AccountKind.Depot }.sumOf { it.balanceCents }
     val cards = sumOf(AccountKind.CreditCard)
     val loanAccounts = sumOf(AccountKind.Loan)
     val liabilityKinds = setOf(AccountKind.Loan, AccountKind.CreditCard)
@@ -213,7 +218,7 @@ fun wealthBreakdown(s: AppUiState): WealthBreakdown {
             AccountKind.Giro, AccountKind.Savings, AccountKind.TimeDeposit,
             AccountKind.BuildingSavings, AccountKind.Wallet, AccountKind.Cash, AccountKind.Order,
         ),
-        depot = if (holdingsByAccount.isNotEmpty()) depotFromHoldings else depotAccounts,
+        depot = depotFromHoldings + depotAccounts,
         tangibles = d.assets
             .filter { it.accountId.isBlank() || it.accountId in countedIds }
             .sumOf { it.valueCents },

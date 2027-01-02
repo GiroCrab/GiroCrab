@@ -133,6 +133,10 @@ private fun DepotTab(
     val wealth = remember(state.data) { wealthBreakdown(state) }
     val holdings = state.data.holdings.filter { it.accountId in state.scopedAccountIds }
     val value = holdings.sumOf { it.valueCents }
+    val valueUnknown = state.data.accounts.any { a ->
+        a.kind == AccountKind.Depot && !a.archived && a.id in state.scopedAccountIds &&
+            depotValueUnknown(a, holdings.filter { it.accountId == a.id })
+    }
     val cost = holdings.sumOf { it.costBasisCents }
     val gain = value - cost
     val gainPct = if (cost > 0) gain * 100.0 / cost else 0.0
@@ -164,12 +168,12 @@ private fun DepotTab(
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Kpi("Depotwert", money(value, masked = m), Modifier.weight(1f))
+                    Kpi("Depotwert", if (valueUnknown) "—" else money(value, masked = m), Modifier.weight(1f))
                     Kpi("Einstand", money(cost, masked = m), Modifier.weight(1f))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Kpi("Gewinn/Verlust", money(gain, masked = m), Modifier.weight(1f), gainColor)
-                    Kpi("Rendite", pct(gainPct, m), Modifier.weight(1f), gainColor)
+                    Kpi("Gewinn/Verlust", if (valueUnknown) "—" else money(gain, masked = m), Modifier.weight(1f), gainColor)
+                    Kpi("Rendite", if (valueUnknown) "—" else pct(gainPct, m), Modifier.weight(1f), gainColor)
                 }
             }
         }

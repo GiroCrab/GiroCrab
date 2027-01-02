@@ -89,6 +89,32 @@ class WealthUnknownBalanceTest {
     }
 
     @Test
+    fun `a depot without positions counts next to one with positions`() {
+        fun state(unknown: Boolean) = AppUiState(data = VaultSnapshot(
+            accounts = listOf(
+                account("itemized", kind = AccountKind.Depot, balanceCents = 50_000),
+                account("total", kind = AccountKind.Depot, balanceCents = if (unknown) 0 else 30_000, balanceUnknown = unknown),
+            ),
+            holdings = listOf(Holding("h", "itemized", "ETF", "DE0000000009", 1.0, 50_000, 40_000)),
+        ))
+        assertEquals(80_000L, wealthBreakdown(state(unknown = false)).depot)
+        assertFalse(wealthBreakdown(state(unknown = false)).hasUnknownBalances)
+        assertEquals(50_000L, wealthBreakdown(state(unknown = true)).depot)
+        assertTrue(wealthBreakdown(state(unknown = true)).hasUnknownAssets)
+    }
+
+    @Test
+    fun `an unread depot has a value only when every position has one`() {
+        val unread = account("depot", kind = AccountKind.Depot, balanceUnknown = true)
+        val priced = Holding("h1", "depot", "ETF", "DE0000000009", 1.0, 50_000, 40_000)
+        val unpriced = Holding("h2", "depot", "Bond", "DE0000000017", 1.0, 0, 0)
+        assertTrue(depotValueUnknown(unread, emptyList()))
+        assertTrue(depotValueUnknown(unread, listOf(priced, unpriced)))
+        assertFalse(depotValueUnknown(unread, listOf(priced)))
+        assertFalse(depotValueUnknown(unread.copy(balanceUnknown = false), listOf(priced, unpriced)))
+    }
+
+    @Test
     fun `negative holdings stay in the depot sum`() {
         val s = AppUiState(data = VaultSnapshot(
             accounts = listOf(account("depot", kind = AccountKind.Depot, balanceCents = 99_999)),
