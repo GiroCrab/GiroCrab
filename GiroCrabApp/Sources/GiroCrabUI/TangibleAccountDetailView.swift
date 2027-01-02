@@ -40,11 +40,7 @@ struct TangibleAccountDetailView: View {
             minContentHeight: 420,
             top: { EmptyView() },
             header: { header },
-            metrics: { wide in
-                if !heldItems.isEmpty {
-                    DepotMetricGrid(tiles: DepotKPIs.tangibles(items: heldItems, previousUnits: previousUnits, currency: currency), wide: wide)
-                }
-            },
+            metrics: { _ in EmptyView() },
             analysis: {
                 if classificationLoaded, classificationError == nil, heldAssets.contains(where: { $0.holding.valueCents > 0 }) {
                     AssetCompositionCard(assets: heldAssets, currency: currency, modes: [.position, .assetClass],
@@ -144,8 +140,10 @@ struct TangibleAccountDetailView: View {
             bandExtra: heldItems.isEmpty ? nil : String(localized: "\(heldItems.count) Positionen"),
             subtitle: { subtitle },
             valueNote: { EmptyView() },
-            accessory: { AssetValueChart(content: chartContent, currency: currency, footnote: DepotValueHistory.footnote, periodControl: .general) },
-            actions: { actions }
+            // always of the whole account, also while an item is selected
+            figures: heldItems.isEmpty ? [] : DepotKPIs.tangibles(items: heldItems, previousUnits: previousUnits, currency: currency),
+            accessory: { AssetValueChart(content: chartContent, currency: currency, periodControl: .general) },
+            actions: { _ in actions }
         )
     }
 

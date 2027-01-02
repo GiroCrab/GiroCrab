@@ -46,7 +46,12 @@ enum ViewLayout {
     /// Hide the header diagram and its chart controls on Mac, iPhone and iPad (toolbar „Diagramm“).
     static let compactHeaderKey = "compactHeader"
     /// Height of the header band (`ViewBand`) at standard text size.
+    #if os(macOS)
+    /// Room for the figure, its label and one more line.
+    static let bandHeight: CGFloat = 68
+    #else
     static let bandHeight: CGFloat = 84
+    #endif
     /// Cashflow / monthly budget cards folded to a one-line header (GitHub #603).
     static let cashflowCollapsedKey = "cashflowCollapsed"
     static let budgetsCollapsedKey = "budgetsCollapsed"
@@ -112,6 +117,8 @@ enum ViewLayout {
     static let cardGap: CGFloat = 4
     /// Gap between the blocks of an asset account view (header, metrics, analysis, content).
     static let assetBlockSpacing: CGFloat = 14
+    /// Side inset of the blocks of a holdings page (depot, Sachwerte).
+    static let assetBlockInset: CGFloat = 20
     /// Bottom padding for the demo banner inside a stack with `stackSpacing`, so the
     /// banner sits `cardGap` above the next card in every view (#1538).
     static func demoBannerBottomPadding(stackSpacing: CGFloat) -> CGFloat { cardGap - stackSpacing }

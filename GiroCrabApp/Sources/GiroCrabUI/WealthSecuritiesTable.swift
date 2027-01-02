@@ -58,7 +58,7 @@ struct WealthSecuritiesTable: View {
         let sold = compositionFilter == nil && !historical ? sold : []
         VStack(alignment: .leading, spacing: 8) {
             if !positions.isEmpty || !histories.values.allSatisfy(\.isEmpty) {
-                header(shown)
+                header
                 if shown.isEmpty, !query.isEmpty {
                     Text("Keine Position passt zu „\(redaction.masking(query))“.")
                         .appFont(.callout).foregroundStyle(Theme.secondary)
@@ -80,27 +80,15 @@ struct WealthSecuritiesTable: View {
         }
     }
 
-    private func header(_ shown: [DepotPosition]) -> some View {
+    private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Positionen aller Depots").appFont(.headline)
-            HStack(spacing: 12) {
-                HStack(spacing: 4) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(Theme.secondary)
-                    TextField("Wertpapier, ISIN oder WKN", text: $query)
-                        .textFieldStyle(.roundedBorder).autocorrectionDisabled()
-                }
-                .appFont(.callout).frame(maxWidth: 320)
-                Spacer(minLength: 0)
-                Button {
-                    csv = CSVFileDocument(data: Data(DepotCSV.positions(shown, currency: "EUR").utf8))
-                    exporting = true
-                } label: {
-                    Label("Als CSV exportieren …", systemImage: "square.and.arrow.up").lineLimit(1)
-                }
-                .buttonStyle(.borderless)
-                .disabled(shown.isEmpty || !model.exportAllowed)
-                .help("Exportiert, was die Tabelle gerade zeigt (Suche und Filter)")
+            HStack(spacing: 4) {
+                Image(systemName: "magnifyingglass").foregroundStyle(Theme.secondary)
+                TextField("Wertpapier, ISIN oder WKN", text: $query)
+                    .textFieldStyle(.roundedBorder).autocorrectionDisabled()
             }
+            .appFont(.callout).frame(maxWidth: 320)
         }
     }
 
@@ -115,6 +103,11 @@ struct WealthSecuritiesTable: View {
                     }
                 }
             })
+        .csvExport {
+            guard model.exportAllowed else { return }
+            csv = CSVFileDocument(data: Data(DepotCSV.positions(shown, currency: "EUR").utf8))
+            exporting = true
+        }
         .depotLabel { p in
             let names = Self.holding(p, depots: depots, assets: assets).map(\.name)
             return names.isEmpty ? nil : names.joined(separator: ", ")

@@ -31,7 +31,7 @@ Diagramme, Filter, Umschalter, Knöpfe und Kennzahlenreihen gehören nicht ins B
 
 Beträge verschiedener Währungen werden nicht summiert (#569). Weitere Währungen stehen in der Zeile unter dem Band, außer neben „Monatlich investiert“.
 
-**Abrufzeit** steht überall am selben Platz: rechts, am Ende der Zusatzzeile, mit einem Punkt angehängt (`ViewBand(fetch:)`, `BandFetch`). Ist die Zeile sonst leer, steht sie dort allein. Unter das Band rückt sie nie. Auf Mac und iPad wird das Band durch sie nicht höher. Eine Uhr mit Datum und Uhrzeit nennt den letzten Abruf, bei mehreren Bankzugängen die Spanne vom ältesten bis zum neuesten. Ein Einzelabruf zählt mit. Ist der Kontofilter aktiv, zählen nur die gewählten Konten. Blendet der Privatmodus persönliche Angaben aus, fehlt die Zeit, auch im Fenster der Menüleiste. Konten ohne Bankzugang haben keine Abrufzeit. Ein Depot nennt keinen Bewertungstag; er steht unter „Datenlage …“ (Mac) und im Wertverlauf.
+**Abrufzeit** steht überall am selben Platz: rechts, am Ende der Zusatzzeile, mit einem Punkt angehängt (`ViewBand(fetch:)`, `BandFetch`). Ist die Zeile sonst leer, steht sie dort allein. Unter das Band rückt sie nie. Sie ist überall etwas kleiner und heller als die Angaben davor. Auf Mac und iPad wird das Band durch sie nicht höher. Eine Uhr mit Datum und Uhrzeit nennt den letzten Abruf, bei mehreren Bankzugängen die Spanne vom ältesten bis zum neuesten. Ein Einzelabruf zählt mit. Ist der Kontofilter aktiv, zählen nur die gewählten Konten. Blendet der Privatmodus persönliche Angaben aus, fehlt die Zeit, auch im Fenster der Menüleiste. Konten ohne Bankzugang haben keine Abrufzeit. Ein Depot nennt keinen Bewertungstag; er steht unter „Datenlage …“ (Mac) und im Wertverlauf.
 
 Reicht der Platz auf Mac oder iPad nicht, entfällt die Abrufzeit als Erstes, bevor Angaben oder der Name gekürzt werden. Auf dem Mac nennt dann der Tooltip der Zusatzzeile den Abruf.
 
@@ -62,6 +62,8 @@ Umfasst die Auswahl mindestens zwei Darlehen (Kontogruppe, Kontoart, Bank oder M
 ## Diagrammhöhe
 
 Die Standardhöhe für Verlaufs- und Kopfdiagramme beträgt bis zu 140 pt auf dem Mac, 130 pt bei regulärer Breite auf dem iPad und 92 pt bei kompakter Breite (`ChartArea`). Bei geringer Fensterhöhe verkleinert sich das Diagramm. Reicht die Höhe auch für das kleinste Diagramm (44 pt) nicht mehr, bleibt das Diagramm auf dem Mac weg, damit Band, Diagramm und Filter nie mehr als die halbe Fensterhöhe belegen (`ChartArea.fits`). In Vermögen teilen sich Band, Diagramm und Filter die obere Hälfte der verfügbaren Höhe. Die Sicht-Umschalter haben ihr eigenes Höhenbudget. Umfangreiche Legenden bleiben im begrenzten Diagrammbereich scrollbar. Die Legendenzeile von „Konsum vs. Investition“ kommt zur Diagrammhöhe dazu. Auf iPhone und iPad wachsen dieses Diagramm und das der Sparpläne eines Depots mit der Schriftgröße.
+
+Die Karte „Wertverlauf“ nutzt in Depot und Sachwerte-Konto dieselbe Höhe, dazu, was ihre einzeilige Leiste frei lässt; der Platz darunter gehört der Positionsliste. In `Vermögen › Wertpapiere` ist das Diagramm wie die übrigen Verläufe dort bis zu 220 pt hoch, dazu kommt auch hier der freie Platz der Leiste. Die Linie trägt die Akzentfarbe auf dem Grund der Karte, ohne getöntes Feld.
 
 Linie und Fläche tragen die Farbe des gewählten Farbstils, der Diagrammbereich liegt auf einem eigenen getönten Feld (`ChartColors`, `chartArea()`); bei „Dezent“ zurückhaltender. Kategorien in Balken und Torte behalten ihre Farben.
 

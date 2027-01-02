@@ -467,7 +467,7 @@ final class DistributionMetricsTests: XCTestCase {
         var opened = 0
         let tiles = DepotKPIs.securities(assets: [], transactions: [], currency: "EUR", periodTitle: "2026",
                                          from: nil, to: nil, showDistributions: { opened += 1 })
-        XCTAssertEqual(tiles.map { $0.action != nil }, [false, false, true, false])
+        XCTAssertEqual(tiles.map { $0.action != nil }, [false, false, true, false, false])
         tiles[2].action?()
         XCTAssertEqual(opened, 1)
         XCTAssertEqual(DepotTab.allCases, [.positions, .activities, .distributions, .plans])
