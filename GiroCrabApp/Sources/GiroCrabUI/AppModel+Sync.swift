@@ -1348,7 +1348,7 @@ extension AppModel {
                 : activeTransferIsBatch
                 ? String(localized: "Sammelüberweisung abgebrochen – es wurde nichts gesendet, solange die TAN nicht bestätigt wurde.")
                 : activeTransferIsScheduled
-                ? String(localized: "Terminüberweisung abgebrochen – es wurde nichts gesendet, solange die TAN nicht bestätigt wurde.")
+                ? String(localized: "Vorgang abgebrochen – es wurde nichts gesendet, solange die TAN nicht bestätigt wurde. Die Terminüberweisung bleibt unverändert.")
                 : activeTransferIsStanding
                 ? String(localized: "Dauerauftrag abgebrochen – es wurde nichts gesendet, solange die TAN nicht bestätigt wurde.")
                 : String(localized: "Überweisung abgebrochen – es wurde nichts gesendet, solange die TAN nicht bestätigt wurde."))

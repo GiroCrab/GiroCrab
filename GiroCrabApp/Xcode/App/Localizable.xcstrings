@@ -42444,17 +42444,6 @@
         }
       }
     },
-    "Terminüberweisung abgebrochen – es wurde nichts gesendet, solange die TAN nicht bestätigt wurde." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Scheduled transfer cancelled – nothing was sent as long as the TAN was not confirmed."
-          }
-        }
-      }
-    },
     "Terminüberweisung gelöscht" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -45168,6 +45157,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Collection Defaults"
+          }
+        }
+      }
+    },
+    "Vorgang abgebrochen – es wurde nichts gesendet, solange die TAN nicht bestätigt wurde. Die Terminüberweisung bleibt unverändert." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Action cancelled – nothing was sent unless the TAN was confirmed. The scheduled transfer remains unchanged."
           }
         }
       }
