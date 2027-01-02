@@ -1130,6 +1130,14 @@ fun GiroCrabRoot(
                             onRefreshCrypto = vm::refreshCryptoPrices,
                             onSaveCrypto = vm::saveCryptoPosition,
                             onDeleteCrypto = vm::deleteCryptoPosition,
+                            onRefreshAssetPrices = { vm.refreshAssetPrices() },
+                            onOpenAssetHistory = vm::openAssetItemHistory,
+                            onCloseAssetHistory = vm::closeAssetItemHistory,
+                            onDepotDetailsAccount = vm::setDepotDetailsAccount,
+                            onDepotSavingsMonths = vm::setDepotSavingsMonths,
+                            onOpenHoldingClassification = vm::openHoldingClassification,
+                            onSaveHoldingClassification = vm::saveHoldingClassification,
+                            onCloseHoldingClassification = vm::closeHoldingClassification,
                           )
                         }
                         MainTab.More -> if (showDocuments) {
