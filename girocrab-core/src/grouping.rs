@@ -1,16 +1,18 @@
 //! Groups the bookings of a filter and adds each group up: who got how much, which category
 //! costs what. The groups of one side (expenses or income) add up to the sum the booking list
-//! shows for the same filter, because both use `kpi_side` and the same entries.
+//! shows for the same filter, because both use `kpi_side` and the same entries. The adding up
+//! itself is in `aggregation.rs`.
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::aggregation::Tally;
 use crate::error::CoreError;
 use crate::merchants::MerchantRules;
-use crate::models::{BookingFilter, CategorySelection, FlowSide, KpiSide, kpi_side};
+use crate::models::{BookingFilter, CategorySelection, FlowSide};
 use crate::vault::Vault;
-use crate::vault::bookings::{GroupedEntry, net_currency, sql_int_list, totals_set};
+use crate::vault::bookings::{GroupedEntry, sql_int_list};
 
 /// What the bookings are grouped by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -70,43 +72,6 @@ pub struct BookingGroups {
     pub other_currency_count: u32,
 }
 
-/// Counts bookings whose entries follow each other.
-#[derive(Default)]
-struct Distinct {
-    last: Option<i64>,
-    count: u32,
-}
-
-impl Distinct {
-    fn add(&mut self, id: i64) {
-        if self.last != Some(id) {
-            self.last = Some(id);
-            self.count += 1;
-        }
-    }
-}
-
-/// Counts bookings with neutral entries only; the entries of a booking follow each other.
-#[derive(Default)]
-struct Neutral {
-    last: Option<i64>,
-    is_counted: bool,
-    count: u32,
-}
-
-impl Neutral {
-    fn see(&mut self, id: i64, is_neutral: bool) {
-        if self.last != Some(id) {
-            self.last = Some(id);
-            self.is_counted = is_neutral;
-            self.count += u32::from(is_neutral);
-        } else if self.is_counted && !is_neutral {
-            self.is_counted = false;
-            self.count -= 1;
-        }
-    }
-}
-
 /// A group while adding up. Unlike `BookingGroupKey` it shares the merchant key with the
 /// class cache, so a booking costs no new string.
 #[derive(PartialEq, Eq, Hash)]
@@ -115,26 +80,6 @@ enum Key {
     Category { id: i64, direct: bool },
     Uncategorized,
     Account(i64),
-}
-
-#[derive(Default)]
-struct Tally {
-    bookings: Distinct,
-    sum: i64,
-    /// Date and id of the newest booking, whose text gives a counterparty its name.
-    newest: (String, i64),
-}
-
-impl Tally {
-    fn add(&mut self, e: &GroupedEntry<'_>, cents: i64) {
-        self.bookings.add(e.booking_id);
-        self.sum += cents;
-        if (e.date, e.booking_id) > (self.newest.0.as_str(), self.newest.1) {
-            self.newest.0.clear();
-            self.newest.0.push_str(e.date);
-            self.newest.1 = e.booking_id;
-        }
-    }
 }
 
 /// The names and the category tree; only what `by` asks for is read.
@@ -260,49 +205,28 @@ impl Vault {
         };
         let db = self.db()?;
         let lookup = Lookup::load(&db, by)?;
-        let scope = totals_set(&db, &filter)?;
-        let currency = net_currency(&db, &filter)?;
-        let sign = match side {
-            FlowSide::Expenses => -1,
-            FlowSide::Income => 1,
-        };
         // one level below the one chosen category; several have no common one, so their top ones
         let base = filter
             .category_id
             .filter(|_| filter.category_ids.is_empty());
-        let (mut neutral, mut other_currency) = (Neutral::default(), Distinct::default());
-        let mut tallies: HashMap<Key, Tally> = HashMap::new();
-        self.visit_kept_entries(&db, &filter, |e| {
-            if !scope.has(e.account_id) {
-                return;
-            }
-            // also within one account: a loan lists rates paid in another currency
-            if !e.currency.is_empty() && !e.currency.eq_ignore_ascii_case(&currency) {
-                other_currency.add(e.booking_id);
-                return;
-            }
-            neutral.see(e.booking_id, kpi_side(e.flow, e.share) == KpiSide::Neutral);
-            if side.holds(e.flow, e.share) {
-                let key = lookup.key(by, base, &e);
-                tallies.entry(key).or_default().add(&e, sign * e.share);
-            }
-        })?;
+        let sums = self.aggregate_bookings(&db, &filter, side, |e| lookup.key(by, base, e))?;
 
         let parties = if by == BookingGroupBy::Counterparty {
-            let newest: Vec<i64> = tallies.values().map(|t| t.newest.1).collect();
+            let newest: Vec<i64> = sums.groups.values().map(Tally::newest_booking).collect();
             counterparty_names(&db, &*self.merchant_rules(&db)?, &newest)?
         } else {
             HashMap::new()
         };
-        let mut groups: Vec<BookingGroup> = tallies
+        let mut groups: Vec<BookingGroup> = sums
+            .groups
             .into_iter()
             .map(|(key, tally)| {
-                let (key, name) = lookup.named(key, tally.newest.1, &parties);
+                let (key, name) = lookup.named(key, tally.newest_booking(), &parties);
                 BookingGroup {
                     key,
                     name,
-                    booking_count: tally.bookings.count,
-                    sum_cents: tally.sum,
+                    booking_count: tally.booking_count(),
+                    sum_cents: tally.sum_cents(),
                 }
             })
             .collect();
@@ -314,8 +238,8 @@ impl Vault {
         Ok(BookingGroups {
             total_cents: groups.iter().map(|g| g.sum_cents).sum(),
             groups,
-            neutral_count: neutral.count,
-            other_currency_count: other_currency.count,
+            neutral_count: sums.neutral_count,
+            other_currency_count: sums.other_currency_count,
         })
     }
 }
