@@ -238,11 +238,10 @@ QtObject {
         setBatch({ pin: "" })
         showBatchSheet = true
     }
-    /// cancelSync for a batch (#533): the batch sheet comes back with a notice.
-    function cancelBatchRun() {
+    /// endOrder: no PIN of a cancelled order stays in the forms.
+    function dropPins() {
         setBatch({ pin: "" })
-        AppModel.transferError = qsTr("Sammelüberweisung abgebrochen – es wurde nichts gesendet, solange die TAN nicht bestätigt wurde.")
-        showBatchSheet = true
+        setStanding({ pin: "" })
     }
 
     /// BatchRow.samples: fictional members with valid German IBANs; rows 7 and 31 are
@@ -665,13 +664,12 @@ QtObject {
         reloadStandingOrders()
         standingUnknown = reason
     }
-    /// The user cancelled while the bank waited for the TAN: nothing was sent, back to the sheet.
-    function cancelStandingOrderRun() {
-        standingDraft = Object.assign(copyDraft(standingDraft), { pin: "" })
-        AppModel.transferError = qsTr("Dauerauftrag abgebrochen – es wurde nichts gesendet, solange die TAN nicht bestätigt wurde.")
-        showStandingSheet = true
+    /// dropOrderForm: cancelled, but the bank may have executed it.
+    function dropStandingDraft() {
+        standingDraft = newStandingDraft()
+        if (AppModel.isUnlocked) reloadStandingOrders()
     }
-    /// An error before the bank accepted anything: back to the sheet, nothing is lost.
+    /// Cancelled, or an error before the bank accepted anything: back to the sheet, nothing is lost.
     function failStandingOrder() {
         standingDraft = Object.assign(copyDraft(standingDraft), { pin: "" })
         showStandingSheet = true

@@ -26,7 +26,7 @@ function world(mandates) {
     vm.createContext(w);
     Object.assign(w, {
         collectionLines: { get count() { return lines.length; }, get: i => lines[i], clear() { lines.length = 0; }, append: l => lines.push(l), set: (i, p) => Object.assign(lines[i], p) },
-        linesRevision: 0, collectionBuild: 0, collectionDue: null, collectionFiles: [], debitRun: null, marking: false, error: "", showCollectionSheet: false,
+        linesRevision: 0, collectionBuild: 0, collectionDue: null, collectionFiles: [], debitRun: null, marking: false, error: "", unclearText: "Ob die Bank den Einzug angenommen hat, ist unklar.", showCollectionSheet: false,
         account: { id: 1 }, pinStored: true, changed() { w.reloads++; }, draftFrom: m => ({ ...m }), input: d => d, sequenceText: s => s,
         qsTr: t => ({ toString: () => t, arg: v => t.replace("%1", v) }), Payments: { plannedVersion: 0 },
         Fmt: { iso, medium: s => s, plain: c => String(c / 100), parseCents: t => { const n = Number(t); return t === "" || isNaN(n) ? null : Math.round(n * 100); } },

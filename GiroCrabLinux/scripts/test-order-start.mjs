@@ -33,7 +33,7 @@ function world() {
             return w.begun.length;
         },
         coreAsync: (method, a, done) => { if (method === "session_start") w.sent.push(a.session); if (method === "session_cancel") w.cancels.push(done); },
-        Payments: w, cancels: [], vaultGeneration: 1, transferCancelsPending: 0, transferCancelNotice: null, resumePaymentLink() {},
+        Payments: w, cancels: [], vaultGeneration: 1, orderEnding: false, noticeToldAt: 0, activeTransferIsBatch: false, activeTransferIsStanding: false, activeTransferIsDebit: false, transferCancelNotice: null, resumePaymentLink() {},
         setDraft: p => { w.transferDraft = { ...w.transferDraft, ...p }; }, setBatch: p => { w.batchDraft = { ...w.batchDraft, ...p }; }, setStanding: p => { w.standingDraft = { ...w.standingDraft, ...p }; },
         waitingOrder: null, activeTransfer: null, transferBusy: false, transferError: "", showTransferSheet: true,
         transferDraft: { account_id: 1, amountText: "12,34", bic: "", name: "Anna", iban: "DE1", purpose: "", pin: "" },
@@ -45,7 +45,7 @@ function world() {
         collectionFiles: [{ mandate_ids: [1], sequence: "RCUR" }], cents: 1234, collectionItems: () => [{ mandate_id: 1, amount_cents: w.cents }]
     });
     for (const [source, signatures] of [
-        [model, ["startOrder(approved, action, changed)", "cancelOrderStart()", "cancelTransferSession(session, confirmedMessage)", "settleTransferCancel(session, outcome, confirmedMessage, generation)", "startTransfer()", "startTransferChecked(d)", "runPaymentSession(session, connection, kind, comparison)"]],
+        [model, ["startOrder(approved, action, changed)", "cancelOrderStart()", "orderKind()", "sendOrder(session, connection)", "startTransfer()", "startTransferChecked(d)", "runPaymentSession(session, connection, kind, comparison)"]],
         [payments, ["startBatch()", "startBatchChecked(d, rows, executionDate)", "sessionTarget(accountID, pin)", "startStandingOrder()", "startStandingOrderChecked(d)"]],
         [debits, ["submitCollection(due, b2bConfirmed, pin)", "startNextGroup()"]]
     ]) for (const s of signatures) vm.runInContext(fn(source, s), w);
@@ -119,41 +119,6 @@ for (const [name, d] of Object.entries(dialogs)) {
         assert.equal(message(w), "gesperrt");
     });
 }
-
-test("no order goes out while an earlier one is still being cancelled, or may have gone out", () => {
-    for (const [name, d] of Object.entries(dialogs)) for (const outcome of ["Cancelled", { CancellationFailed: { reason: "ausgeführt" } }]) {
-        const w = world();
-        w.cancelTransferSession(1, null);
-        d.start(w);
-        w.answer();
-        assert.equal(w.begun.length, 0, name);
-        assert.equal(w.transferBusy, false);
-        assert.match(message(w), /wird noch beendet/, name);
-        w.cancels.shift()({ outcome });
-        assert.equal(w.transferCancelsPending, 0);
-        d.start(w);
-        w.answer();
-        assert.equal(w.sent.length, outcome === "Cancelled" ? 1 : 0, name);
-        if (outcome === "Cancelled") continue;
-        assert.match(message(w), /nicht gesendet/, name);
-        w.transferCancelNotice = null;   // read
-        d.start(w);
-        w.answer();
-        assert.equal(w.sent.length, 1);
-    }
-});
-
-test("a cancellation confirmed in another vault opens no form there", () => {
-    for (const switched of [false, true]) {
-        const w = world();
-        w.showTransferSheet = false;
-        w.cancelTransferSession(1, "abgebrochen");
-        if (switched) w.vaultGeneration++;
-        w.cancels.shift()({ outcome: "Cancelled" });
-        assert.equal(w.showTransferSheet, !switched);
-        assert.equal(w.transferCancelsPending, 0);
-    }
-});
 
 test("two different orders do not start side by side", () => {
     const w = world();

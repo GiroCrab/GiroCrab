@@ -6,7 +6,7 @@ import QtQuick
 // AppModel+DirectDebitSubmit.swift (submitting the files via FinTS, one TAN each) and
 // DirectDebitTypes.swift (MandateDraft, CollectionLine, DebitRun). The submission runs as a
 // TransferSession through AppModel.runPaymentSession(…, "debit"); AppModel.qml calls back
-// here (finishGroup, outcomeUnknown, cancelRun, failRun, endForLock).
+// here (finishGroup, outcomeUnknown, dropCollection, failRun, endForLock).
 QtObject {
     id: dd
 
@@ -318,7 +318,7 @@ QtObject {
     /// canSubmitDebits: the creditor account is a FinTS account that can send now.
     readonly property bool canSubmit: { void AppModel.bankingPolicy
         return account !== null && ["VolksbankKasselGoettingen", "Direkt1822", "FinTsGeneric"].indexOf(account.connector) >= 0
-            && AppModel.canSendTransfer(account.id) && AppModel.activeTransfer === null }
+            && AppModel.canSendTransfer(account.id) && AppModel.activeTransfer === null && !AppModel.orderEnding }
     /// debitPinStored: the bank connection of the creditor account has a stored PIN.
     readonly property bool pinStored: {
         if (!account || account.connection_id === null) return false
@@ -393,6 +393,7 @@ QtObject {
         showCollectionSheet = true
         changed()
     }
+    readonly property string unclearText: qsTr("Ob die Bank den Einzug angenommen hat, ist unklar. Bitte erst im Online-Banking prüfen und die Einzüge nicht erneut einreichen, bevor das geklärt ist.")
     /// debitOutcomeUnknown: the unclear file goes and its mandates are not ticked any more. The files after it were
     /// never sent and hold other mandates: they stay, and go out after another click.
     function outcomeUnknown(reason) {
@@ -400,14 +401,19 @@ QtObject {
         if (sent.length) untick(sent[0], unclearHint(debitRun.due))
         debitRun = null
         collectionFiles = sent.slice(1)
-        error = qsTr("Ob die Bank den Einzug angenommen hat, ist unklar. Bitte erst im Online-Banking prüfen und die Einzüge nicht erneut einreichen, bevor das geklärt ist.") + " " + reason
+        error = unclearText + " " + reason
         if (sent.length > 1) error += " " + qsTr("Das betrifft „%1“. Die Dateien danach hat GiroCrab nicht gesendet.").arg(sent[0].file_name)
         showCollectionSheet = true
         changed()
     }
-    /// cancelSync for a collection run: its sheet comes back with a notice.
-    function cancelRun() {
-        failRun(qsTr("Einzug abgebrochen – die TAN wurde nicht bestätigt. Bereits freigegebene Dateien bitte unter „Geplant“ prüfen, bevor Sie erneut einreichen."))
+    /// dropOrderForm: cancelled, but the bank has `file` (`accepted`) or may have it. Its mandates are not ticked any
+    /// more; the files after it were not sent, the notice says what to do with them.
+    function dropCollection(file, due, accepted) {
+        if (file) untick(file, accepted ? submittedHint(due) : unclearHint(due))
+        debitRun = null
+        collectionFiles = []
+        if (!accepted) error = unclearText
+        if (AppModel.isUnlocked) changed()
     }
     /// endBankDialogsForLock: no sheet stays open, no PIN stays in memory.
     function endForLock() {

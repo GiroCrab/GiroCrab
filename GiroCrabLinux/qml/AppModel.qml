@@ -633,6 +633,7 @@ QtObject {
     function vaultSwitched() {
         cancelOrderStart()   // the click was made for the vault before
         vaultGeneration++
+        transferCancelLeavesVault()
         // a report the core still builds belongs to the previous vault: it is dropped with its
         // notice (printReport drops its answer)
         if (printJob && printJob.html === undefined) printJob = null
@@ -2909,7 +2910,7 @@ QtObject {
         const a = selectedAccount
         if (!a || !isUnlocked || eligibleSelectedSyncAccountID !== a.id || a.archived_unix !== null || a.access_revoked
             || syncingConnectionID !== null || syncBatchTotal > 0 || bankingPolicyChecking || pendingLogin !== null
-            || setupRequest !== null || webLoginConnection !== null || activeChallenge !== null || transferBusy) return null
+            || setupRequest !== null || webLoginConnection !== null || activeChallenge !== null || transferBusy || orderEnding) return null
         const c = connections.find(x => x.id === a.connection_id)
         return c && !bankingGate(c) ? a : null
     }
@@ -5515,7 +5516,7 @@ QtObject {
     readonly property var transferFormAccounts: transferAccounts.concat(savingsTransferSources, giroCodeAccounts)
     function canSendTransfer(accountID) { void bankingPolicy
         return transferAccounts.concat(savingsTransferSources).some(a => a.id === accountID) && bankingGateForAccount(accountID) === null }
-    readonly property bool canTransfer: isUnlocked && transferFormAccounts.length > 0 && syncingConnectionID === null && activeTransfer === null
+    readonly property bool canTransfer: isUnlocked && transferFormAccounts.length > 0 && syncingConnectionID === null && activeTransfer === null && !orderEnding
 
     /// TransferSheetView.groupedIBAN: upper-case, only A–Z/0–9, groups of four.
     function groupedIBAN(raw) { return (raw || "").toUpperCase().replace(/[^A-Z0-9]/g, "").replace(/(.{4})(?=.)/g, "$1 ") }
@@ -5610,15 +5611,14 @@ QtObject {
     }
     /// Opens the form for `pendingPaymentLink` once the vault is open, its accounts are loaded
     /// (also not while they load again, e.g. after a sync: the source account comes from the new list), no sync or bank order is running and no form is open (also not one on its result step:
-    /// the link waits until it is closed, never replaces it). Nor while a cancellation is unsettled
-    /// (`transferCancelsPending`): its result reopens the form with the cancelled draft; nor while
-    /// the bank has not confirmed one (`transferCancelNotice`): "Status erneut prüfen" can still
-    /// confirm it and reopen that form.
+    /// the link waits until it is closed, never replaces it). Nor while a cancelled
+    /// order is still ending (`orderEnding`): its result reopens the form with the cancelled draft; nor
+    /// before the notice about one the bank did not confirm (`transferCancelNotice`) was read.
     /// Later changes retry (`resumePaymentLink`).
     function presentPendingPaymentLink() {
         const payment = pendingPaymentLink
         if (payment === null || !vaultLoaded || vaultState !== "open" || !accountsLoaded || isLoadPending("accounts")
-            || syncingConnectionID !== null || activeTransfer !== null || transferCancelsPending > 0
+            || syncingConnectionID !== null || activeTransfer !== null || orderEnding
             || transferCancelNotice !== null
             || Payments.transferKindSwitching
             || showTransferSheet || Payments.showBatchSheet || Payments.showStandingSheet) return
@@ -5684,8 +5684,7 @@ QtObject {
         activeTransferIsDebit = kind === "debit"
         activeTransfer = session
         activeTransferComparison = comparison || null
-        coreAsync("session_start", { session: session }, step => { if (activeTransfer === session) handleTransfer(step, connection) },
-                  err => { if (activeTransfer === session) finishTransfer(err) })
+        sendOrder(session, connection)
     }
     function suggestRecipients(query) { try { return core("suggest_recipients", { query: query, limit: 5 }) } catch (e) { return [] } }
     // AppModel+Transfer.swift › knownRecipients / setRecipientHidden ("Empfänger verwalten", #978)
@@ -5700,15 +5699,21 @@ QtObject {
     /// An order is with the bank: the sheets stay open. A click that only waits can still be cancelled.
     readonly property bool orderRunning: transferBusy && waitingOrder === null
     /// `approved()` describes what the click approves: if it differs once the check is back, nothing is
-    /// sent and `changed(message)` says so. `action` gets copies made at the click, never the drafts.
+    /// sent and `changed(message)` says so in the form. `action` gets copies made at the click, never the drafts.
     function startOrder(approved, action, changed) {
-        if (waitingOrder !== null || activeTransfer !== null) return
-        // An order cancelled before may still go out, and this may be the same payment (#4048)
-        if (transferCancelsPending > 0) { changed(qsTr("Der abgebrochene Auftrag wird noch beendet …")); return }
+        if (waitingOrder !== null || activeTransfer !== null || orderEnding) return
+        // An order may have gone out and nobody has read it: this click is told so in its form instead of
+        // sending; a later one sends.
+        const now = Date.now()
         if (transferCancelNotice !== null) {
-            changed(qsTr("Dieser Auftrag wurde nicht gesendet, weil der vorige, abgebrochene Auftrag vielleicht noch ausgeführt wird. Bitte zuerst dessen Status prüfen."))
+            const text = transferCancelFormMessage(transferCancelNotice)
+            transferCancelNotice = null
+            noticeToldAt = now
+            changed(text)
             return
         }
+        // The rest of a double click, or a held Return: nobody has read the text yet. Each one waits anew.
+        if (now >= noticeToldAt && now - noticeToldAt < 1000) { noticeToldAt = now; return }
         const click = { approved: approved(), action: action }
         waitingOrder = click
         transferBusy = true
@@ -5771,8 +5776,7 @@ QtObject {
         activeTransfer = session
         // the TAN sheet asks to compare what was sent: amount and the end of the recipient IBAN (#949)
         activeTransferComparison = makeTanComparison(request.recipient_iban, cents)
-        coreAsync("session_start", { session: session }, step => { if (activeTransfer === session) handleTransfer(step, connection) },
-                  err => { if (activeTransfer === session) finishTransfer(err) })
+        sendOrder(session, connection)
     }
 
     function handleTransfer(step, connection) {
@@ -5847,9 +5851,9 @@ QtObject {
         // reply (arriving after the submit's) would put the login's challenge back over the
         // order's one (#949). The submit's reply schedules the next poll itself.
         if (activeChallenge !== null && activeChallenge.busy) return
-        const t = activeTransfer, gen = transferSubmitGeneration
+        const t = activeTransfer, gen = transferSubmitGeneration, kind = orderKind()
         coreAsync("session_poll", { session: t }, step => {
-            if (activeTransfer !== t) return
+            if (activeTransfer !== t) { lateOrderAnswer(t, step, kind); return }
             // A TAN sent after this poll started (or still on its way) owns the sheet: an older
             // poll reply must not put the login's challenge back over the order's one (#949).
             // A last step (Finished, …) still ends the transfer, as in pollSession.
@@ -5861,94 +5865,186 @@ QtObject {
     /// Counts the TANs sent in transfer sessions: a poll reply older than the latest one is stale.
     property int transferSubmitGeneration: 0
     function submitTransferCode(code) {
-        const t = activeTransfer, ch = activeChallenge
+        const t = activeTransfer, ch = activeChallenge, kind = orderKind()
         transferSubmitGeneration++
         activeChallenge = Object.assign({}, ch, { busy: true, error: "" })
         // cancelled while the TAN was on its way: the cancel notice owns the sheet
-        coreAsync("session_submit", { session: t, code: code }, step => { if (activeTransfer === t) handleTransfer(step, ch.connection) },
+        coreAsync("session_submit", { session: t, code: code }, step => { if (activeTransfer === t) handleTransfer(step, ch.connection); else lateOrderAnswer(t, step, kind) },
                   err => { if (activeTransfer === t) finishTransfer(err) })
     }
     function cancelTransfer() {
-        pollTimer.stop()
-        const t = activeTransfer
-        activeTransfer = null; activeChallenge = null; transferBusy = false
-        transferError = ""
-        // A collection run: its sheet comes back with a notice (AppModel+Sync.swift › cancelSync).
-        if (activeTransferIsDebit) {
-            activeTransferIsDebit = false
-            DirectDebits.cancelRun()
-            cancelTransferSession(t, null)
-            return
-        }
-        // A batch or a standing order (#533): its own sheet comes back (the rows are still
-        // there), and the flag must not make the next single transfer end as one of them.
-        if (activeTransferIsBatch || activeTransferIsStanding) {
-            const batch = activeTransferIsBatch
-            activeTransferIsBatch = false; activeTransferIsStanding = false
-            if (batch) Payments.cancelBatchRun(); else Payments.cancelStandingOrderRun()
-            cancelTransferSession(t, null)
-            return
-        }
-        // The bank has to confirm: a bunq draft stays approvable until it is rejected.
-        cancelTransferSession(t, qsTr("Überweisung abgebrochen – es wurde nichts gesendet, solange die TAN nicht bestätigt wurde."))
+        const kind = orderKind()
+        endOrder(activeTransfer, kind === "debit"
+            ? qsTr("Einzug abgebrochen – die TAN wurde nicht bestätigt. Bereits freigegebene Dateien bitte unter „Geplant“ prüfen, bevor Sie erneut einreichen.")
+            : kind === "batch"
+            ? qsTr("Sammelüberweisung abgebrochen – es wurde nichts gesendet, solange die TAN nicht bestätigt wurde.")
+            : kind === "standing"
+            ? qsTr("Dauerauftrag abgebrochen – es wurde nichts gesendet, solange die TAN nicht bestätigt wurde.")
+            : qsTr("Überweisung abgebrochen – es wurde nichts gesendet, solange die TAN nicht bestätigt wurde."))
     }
 
-    // MARK: transfer cancellation (AppModel+Transfer.swift › cancelTransferSession,
-    // AppModelTypes.swift › UnconfirmedTransferCancel, RootView "Stornierung nicht bestätigt")
-    /// `{ session, outcome, busy }` while the bank has not confirmed a cancellation.
-    property var transferCancelNotice: null
-    // the notice closed (or locking ended it): a link that waited for it comes now
-    onTransferCancelNoticeChanged: if (transferCancelNotice === null) resumePaymentLink()
-    /// Cancellations whose result has not come back yet: a waiting transfer link holds until
-    /// then, so it cannot take the draft the result's sheet shows (`presentPendingPaymentLink`).
-    property int transferCancelsPending: 0
-    /// Cancels the session and tells apart a confirmed cancellation from one the bank has
-    /// not confirmed. `confirmedMessage` replaces the sheet's error line only when confirmed.
-    function cancelTransferSession(session, confirmedMessage) {
-        if (session === null || session === undefined) return
-        transferCancelsPending++
-        const generation = vaultGeneration
-        coreAsync("session_cancel", { session: session },
-                  r => settleTransferCancel(session, r ? r.outcome : null, confirmedMessage, generation),
-                  () => settleTransferCancel(session, null, confirmedMessage, generation))
+    // MARK: one order at a time (AppModel+Transfer.swift › sendOrder / endOrder, #3883, #4048)
+    /// A cancelled order may still go out: its `session_cancel` has not returned. Outlives a lock.
+    property bool orderEnding: false
+    /// The last order given up whose outcome is unclear: { session, reference (EndToEnd ID) } or null.
+    property var unclearOrder: null
+    /// When an unread `transferCancelNotice` was last told in a form (startOrder), in ms.
+    property double noticeToldAt: 0
+    /// The form of one of the four kinds of order is on screen.
+    readonly property bool orderFormShown: showTransferSheet || Payments.showBatchSheet || Payments.showStandingSheet
+                                           || DirectDebits.showCollectionSheet
+    /// The running order: "single" | "batch" | "standing" | "debit".
+    function orderKind() { return activeTransferIsDebit ? "debit" : activeTransferIsBatch ? "batch" : activeTransferIsStanding ? "standing" : "single" }
+
+    /// Hands an order to the bank.
+    function sendOrder(session, connection) {
+        const kind = orderKind()
+        coreAsync("session_start", { session: session },
+                  step => { if (activeTransfer === session) handleTransfer(step, connection); else lateOrderAnswer(session, step, kind) },
+                  err => { if (activeTransfer === session) finishTransfer(err) })
     }
-    function settleTransferCancel(session, outcome, confirmedMessage, generation) {
-        transferCancelsPending = Math.max(0, transferCancelsPending - 1)
-        if (outcome === null || outcome === undefined || outcome === "Cancelled") {
-            transferCancelNotice = null
-            // in another vault there is no form to go back to
-            if (confirmedMessage && generation === vaultGeneration) { transferError = confirmedMessage; showTransferSheet = true }
-        } else {
-            transferError = ""
-            transferCancelNotice = { session: session, outcome: outcome, busy: false }
+    /// An answer to an order given up meanwhile belongs to no order on screen: `endOrder` tells what became of
+    /// it, except that it could not be stored (#808), and the reference of an unclear one.
+    function lateOrderAnswer(session, step, kind) {
+        if (step.Finished) {
+            const recordError = step.Finished.outcome.record_error
+            if (recordError) reportUnrecordedOrder(recordError, kind === "debit")
+        } else if (step.OutcomeUnknown && (kind === "single" || kind === "batch")) {
+            const reference = step.OutcomeUnknown.end_to_end_id
+            unclearOrder = { session: session, reference: reference }
+            const n = transferCancelNotice
+            if (n !== null && n.order === session) transferCancelNotice = Object.assign({}, n, { reference: reference })
         }
-        // Without a reopened sheet no close hook fires: a link that waited for this result
-        // comes now (later; a reopened sheet keeps it waiting until it is closed).
-        resumePaymentLink()
+    }
+    /// The one way a running order is given up (cancel, name check, lock). It may still go out until the core's
+    /// `cancel()` returns, which waits for the bank call that is running: until then no other order can be
+    /// approved (`orderEnding`), and only then its form comes back, or is emptied. `message`, `bankName`: for the form.
+    function endOrder(session, message, bankName) {
+        const kind = orderKind(), run = DirectDebits.debitRun
+        const account = accountsByID[transferDraft.account_id]
+        // bunq keeps an order that can be withdrawn and asked about again; any other bank answers the same each time
+        const sent = { session: session, kind: kind, ranIn: vaultGeneration, atBunq: kind === "single" && !!account && account.connector === "Bunq",
+                       file: run && run.remaining.length ? run.remaining[0] : null, due: run ? run.due : "", unsentFiles: !!run && run.remaining.length > 1 }
+        pollTimer.stop()
+        unclearOrder = null
+        orderEnding = true   // before `activeTransfer`, whose end lets a waiting payment link look again
+        activeTransfer = null; activeChallenge = null; payeeCheck = null; transferBusy = false
+        activeTransferIsBatch = false; activeTransferIsStanding = false; activeTransferIsDebit = false
+        transferError = ""
+        setDraft({ pin: "" })
+        Payments.dropPins()
+        DirectDebits.debitRun = null
+        cancelSession(session, outcome => {
+            orderEnding = false
+            if (outcome === "Cancelled") {
+                // not after a lock or in another vault: there is no form to go back to
+                if (isUnlocked && vaultGeneration === sent.ranIn) reopenOrderForm(kind, message, bankName)
+            } else dropOrderForm(sent, outcome)
+            resumePaymentLink()
+        })
+    }
+    /// `session_cancel`: its outcome, "Cancelled" also for a session that ended before without an order.
+    /// No answer at all says nothing about the order.
+    function cancelSession(session, done) {
+        coreAsync("session_cancel", { session: session }, r => done(r && r.outcome ? r.outcome : "Cancelled"),
+                  err => done({ CancellationUnknown: { reason: parseCoreError(err).message } }))
+    }
+    /// Nothing was sent: the form of the order comes back as it was approved.
+    function reopenOrderForm(kind, message, bankName) {
+        if (kind === "debit") { DirectDebits.failRun(message); return }
+        transferError = message
+        if (kind === "batch") Payments.failBatch()
+        else if (kind === "standing") {
+            if (bankName) Payments.setStanding({ name: bankName })
+            Payments.failStandingOrder()
+        } else {
+            if (bankName) setDraft({ name: bankName })
+            showTransferSheet = true
+        }
+    }
+    /// The order went out, or may have: one more click must not send it again, and the user hears why its form is empty.
+    /// `sent`: the order as `endOrder` gave it up.
+    function dropOrderForm(sent, outcome) {
+        const kind = sent.kind
+        if (kind === "debit") DirectDebits.dropCollection(sent.file, sent.due, outcome.CancellationFailed !== undefined)
+        else if (kind === "batch") Payments.resetBatchDraft()
+        else if (kind === "standing") Payments.dropStandingDraft()
+        else transferDraft = newTransferDraft(transferDraft.account_id)
+        Payments.plannedVersion++
+        if (isUnlocked) reloadAll()
+        showUnconfirmedCancel(sent, outcome)
+    }
+
+    // MARK: transfer cancellation (AppModelTypes.swift › UnconfirmedTransferCancel,
+    // RootView "Stornierung nicht bestätigt")
+    /// `{ session, order, outcome, busy, reference, booked, debit, unsentFiles }` until the user has read that the bank
+    /// did not confirm a cancellation. `session`: to ask again, only for an order at bunq; `order`: whose notice it is,
+    /// for a reference that comes late. What belongs to the vault is gone after a lock or in another one.
+    property var transferCancelNotice: null
+    // the notice was read: a link that waited for it comes now
+    onTransferCancelNoticeChanged: if (transferCancelNotice === null) resumePaymentLink()
+    /// On screen: not over the lock screen, nor over a form opened meanwhile (its approval tells it, startOrder).
+    readonly property bool transferCancelShown: transferCancelNotice !== null && isUnlocked && !orderFormShown
+    function showUnconfirmedCancel(sent, outcome) {
+        const here = isUnlocked && vaultGeneration === sent.ranIn
+        const reference = unclearOrder !== null && unclearOrder.session === sent.session ? unclearOrder.reference : null
+        transferCancelNotice = { session: here && sent.atBunq ? sent.session : null, order: here ? sent.session : null, outcome: outcome, busy: false,
+                                 reference: here ? reference : null,
+                                 // the core stored it as „Status unklar“, also where the reference does not come
+                                 booked: here && !sent.atBunq && (sent.kind === "single" || sent.kind === "batch") && outcome.CancellationUnknown !== undefined,
+                                 debit: sent.kind === "debit", unsentFiles: sent.unsentFiles }
+    }
+    /// Locked, or another vault (demo): what belongs to the vault goes, the text stays.
+    function transferCancelLeavesVault() {
+        if (transferCancelNotice !== null)
+            transferCancelNotice = Object.assign({}, transferCancelNotice, { session: null, order: null, reference: null, booked: false, busy: false })
     }
     /// "Status erneut prüfen": cancel again; the core re-queries before it resends anything.
     function recheckTransferCancel() {
         const n = transferCancelNotice
-        if (!n || n.busy) return
+        if (n === null || n.session === null || n.busy) return
+        const asked = { session: n.session, kind: "single", ranIn: vaultGeneration, atBunq: true, unsentFiles: false }
         transferCancelNotice = Object.assign({}, n, { busy: true })
-        cancelTransferSession(n.session, qsTr("Überweisung bei bunq storniert (bestätigt)."))
+        orderEnding = true
+        cancelSession(n.session, outcome => {
+            orderEnding = false
+            if (outcome === "Cancelled") {
+                transferCancelNotice = null
+                toast = qsTr("Überweisung bei bunq storniert (bestätigt).")
+            } else showUnconfirmedCancel(asked, outcome)
+            resumePaymentLink()
+        })
     }
-    function transferCancelMessage(outcome) {
-        if (!outcome || outcome === "Cancelled") return ""
-        const kind = Object.keys(outcome)[0], reason = outcome[kind].reason || ""
+    function transferCancelMessage(notice) {
+        if (!notice) return ""
+        const kind = Object.keys(notice.outcome)[0], reason = notice.outcome[kind].reason || ""
+        const unsent = notice.unsentFiles ? qsTr("Die übrigen Dateien dieses Einzugs wurden nicht gesendet. Haben Sie davon schon welche selbst bei der Bank eingereicht, erzeugen Sie nur diese neu und markieren Sie sie als eingezogen. Für die restlichen dieser Dateien bereiten Sie den Einzug neu vor.") : ""
+        if (notice.debit && kind !== "CancellationPending")
+            return [kind === "CancellationFailed" ? qsTr("Der Einzug konnte nicht abgebrochen werden. Bitte nicht erneut einreichen.") : DirectDebits.unclearText, reason, unsent]
+                .filter(p => p !== "").join("\n\n")
         const head = kind === "CancellationPending" ? qsTr("Die Stornierung wurde von der Bank angenommen, aber noch nicht bestätigt.")
                    : kind === "CancellationUnknown" ? qsTr("Es ist unklar, ob die Überweisung storniert wurde (keine eindeutige Antwort der Bank).")
                    : qsTr("Die Überweisung konnte nicht storniert werden.")
-        const advice = qsTr("Sie kann möglicherweise noch in der bunq-App freigegeben werden. Prüfen Sie den Status erneut oder lehnen Sie sie dort ab.")
-        return head + "\n\n" + reason + "\n\n" + advice
+        const advice = notice.session !== null
+            ? qsTr("Sie kann möglicherweise noch in der bunq-App freigegeben werden. Prüfen Sie den Status erneut oder lehnen Sie sie dort ab.")
+            : qsTr("Prüfen Sie in der App oder im Online-Banking Ihrer Bank, was aus ihr geworden ist, bevor Sie sie erneut senden.")
+        const parts = [head, reason, advice, unsent]
+        if (notice.reference || notice.booked) parts.push(qsTr("In GiroCrab ist sie als „Status unklar“ vorgemerkt."))
+        if (notice.reference) parts.push(qsTr("Referenz (EndToEnd-ID): %1").arg(masking(notice.reference)))
+        return parts.filter(p => p !== "").join("\n\n")
+    }
+    /// For the form of the next order, which any of the four kinds shows: no reference, no button to check again.
+    function transferCancelFormMessage(notice) {
+        return qsTr("Dieser Auftrag wurde noch nicht gesendet. Lesen Sie zuerst, was mit dem vorigen, abgebrochenen Auftrag ist:\n\n%1\n\nUm diesen Auftrag zu senden, geben Sie ihn erneut frei.")
+            .arg(transferCancelMessage(Object.assign({}, notice, { session: null, reference: null })))
     }
 
     /// Name check: send anyway (the bank then asks for the approval).
     function confirmPayee() {
-        const t = activeTransfer, pending = payeeCheck
+        const t = activeTransfer, pending = payeeCheck, kind = orderKind()
         if (t === null || !pending) return
         payeeCheck = Object.assign({}, pending, { busy: true })
-        coreAsync("session_confirm_payee", { session: t }, step => { if (activeTransfer === t) handleTransfer(step, pending.connection) },
+        coreAsync("session_confirm_payee", { session: t }, step => { if (activeTransfer === t) handleTransfer(step, pending.connection); else lateOrderAnswer(t, step, kind) },
                   err => { if (activeTransfer === t) finishTransfer(err) })
     }
     /// Name check: do not send. `useBankName` takes over the account holder's
@@ -5956,31 +6052,15 @@ QtObject {
     function cancelPayee(useBankName) {
         const pending = payeeCheck
         if (!pending) return
-        const t = activeTransfer
-        payeeCheck = null; activeTransfer = null; transferBusy = false
-        if (activeTransferIsDebit) {
-            activeTransferIsDebit = false
-            DirectDebits.failRun(qsTr("Überweisung abgebrochen – es wurde nichts gesendet."))
-            if (t !== null) cancelTransferSession(t, null)
-            return
-        }
-        // Linux: a batch or standing order goes back to its own sheet (the Mac reopens the transfer form)
-        if (activeTransferIsBatch || activeTransferIsStanding) {
-            const batch = activeTransferIsBatch
-            activeTransferIsBatch = false; activeTransferIsStanding = false
-            transferError = qsTr("Überweisung abgebrochen – es wurde nichts gesendet.")
-            if (batch) Payments.failBatch(); else Payments.failStandingOrder()
-            if (t !== null) cancelTransferSession(t, null)
-            return
-        }
-        if (useBankName && pending.check.bank_name) {
-            setDraft({ name: pending.check.bank_name })
-            transferError = qsTr("Name des Kontoinhabers übernommen – bitte prüfen und erneut freigeben. Es wurde nichts gesendet.")
-        } else {
-            transferError = qsTr("Überweisung abgebrochen – es wurde nichts gesendet.")
-        }
-        showTransferSheet = true
-        if (t !== null) cancelTransferSession(t, null)
+        const kind = orderKind()
+        // Linux: a batch or a collection goes back to its own sheet, which has no single name to take over
+        const name = useBankName && (kind === "single" || kind === "standing") ? pending.check.bank_name || "" : ""
+        const message = name !== "" ? qsTr("Name des Kontoinhabers übernommen – bitte prüfen und erneut freigeben. Es wurde nichts gesendet.")
+                      : kind === "standing" ? qsTr("Vorgang abgebrochen – es wurde nichts gesendet.")
+                      : qsTr("Überweisung abgebrochen – es wurde nichts gesendet.")
+        payeeCheck = null
+        if (activeTransfer !== null) endOrder(activeTransfer, message, name)
+        else reopenOrderForm(kind, message, name)
     }
     function finishTransfer(err) {
         pollTimer.stop()
@@ -6001,15 +6081,13 @@ QtObject {
     function endTransferForLock() {
         cancelOrderStart()
         pollTimer.stop()
-        const t = activeTransfer
-        if (t !== null) activeChallenge = null
-        activeTransfer = null; payeeCheck = null; transferBusy = false; showTransferSheet = false
-        activeTransferIsBatch = false; activeTransferIsStanding = false; activeTransferIsDebit = false
+        // what became of it is told after unlocking (`transferCancelNotice`)
+        if (activeTransfer !== null) endOrder(activeTransfer, "", "")
+        payeeCheck = null; transferBusy = false; showTransferSheet = false
         // the whole draft: name, IBAN and amount are personal too (#881)
         transferDraft = newTransferDraft(null)
         Payments.endForLock()
         DirectDebits.endForLock()
-        if (t !== null) coreAsync("session_cancel", { session: t }, null, () => {})
     }
 
     /// AppModel.endBankDialogsForLock: locking ends every bank dialog – no session keeps
@@ -6019,7 +6097,7 @@ QtObject {
         pollTimer.stop()
         const s = activeSession
         endTransferForLock()
-        transferCancelNotice = null
+        transferCancelLeavesVault()
         activeSession = null; activeChallenge = null; payeeCheck = null
         pendingLogin = null; setupRequest = null; webLoginConnection = null
         syncingConnectionID = null; statementsAccountID = null; postboxConnectionID = null
