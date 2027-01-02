@@ -1935,6 +1935,8 @@ pub(crate) fn settle_amazon_visa_holds(
 ) -> Result<Vec<(i64, i64)>, CoreError> {
     let no_linked_work_or_tags = format!("{VISA_NO_LINKED_WORK} {VISA_NO_TAGS}");
     let posted_no_linked_work = no_linked_work_or_tags.replace("t.", "h.");
+    // Empty history from a removed split is not linked work; nonempty tag history
+    // cannot yet be handed over to the posting and must remain protected.
     let mut posted_pair = db.prepare_cached(&format!(
         "SELECT h.id, t.id FROM transactions t
           JOIN transactions h ON h.account_id = t.account_id
@@ -1950,7 +1952,8 @@ pub(crate) fn settle_amazon_visa_holds(
             {VISA_NO_LINKED_WORK} {VISA_COMPATIBLE_EDITS}
             AND ({VISA_COMPATIBLE_TAG_STAMPS} OR EXISTS (
                 SELECT 1 FROM transaction_tags g WHERE g.transaction_id = t.id))
-            AND NOT EXISTS (SELECT 1 FROM hidden_part_tags g WHERE g.transaction_id = t.id)"
+            AND NOT EXISTS (SELECT 1 FROM hidden_part_tags g WHERE g.transaction_id = t.id
+                            AND g.tag_uuids != '[]')"
     ))?;
     let ids: std::collections::HashSet<(&str, &str)> = fetch
         .transactions
@@ -5958,6 +5961,76 @@ mod tests {
             stored()
         });
         assert_eq!(posted, ["Large/rule-2500"; 2]);
+    }
+
+    #[test]
+    fn openbank_removed_split_without_tags_does_not_block_settlement() {
+        use crate::models::TransactionSplitInput;
+
+        for tagged in [false, true] {
+            let dir = crate::test_support::TempDir::new("girocrab-openbank-removed-split");
+            let v = Vault::open(
+                dir.join("v.db").to_string_lossy().to_string(),
+                vec![3u8; 32],
+            )
+            .unwrap();
+            let conn = v
+                .add_bank_connection(
+                    ConnectorKind::AmazonVisa,
+                    String::new(),
+                    "Amazon Visa".into(),
+                )
+                .unwrap();
+            let hold = visa_authorization("-20");
+            v.clone()
+                .import_portal_capture(conn, vec![hold.clone()], "[]".into())
+                .unwrap();
+            let db = v.db().unwrap();
+            let id: i64 = db
+                .query_row("SELECT id FROM transactions", [], |r| r.get(0))
+                .unwrap();
+            let tag = tagged.then(|| Vault::ensure_tag(&db, "Einkauf").unwrap());
+            drop(db);
+            if let Some(tag) = tag {
+                v.set_booking_tags(id, vec![tag]).unwrap();
+            }
+            // Legacy or merged data can have split history on a hold; the current UI
+            // refuses new splits on pending bookings. Build that history in the fixture.
+            let parts = [-1200, -800].map(|amount_cents| TransactionSplitInput {
+                uuid: None,
+                category_id: None,
+                amount_cents,
+                note: String::new(),
+            });
+            crate::planning::store_splits(&v.db().unwrap(), id, &parts).unwrap();
+            v.set_transaction_splits(id, vec![]).unwrap();
+            let hidden: i64 = v
+                .db()
+                .unwrap()
+                .query_row(
+                    "SELECT COUNT(*) FROM hidden_part_tags WHERE transaction_id = ?1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(hidden > 0);
+            let booked = hold.replace("AUTHORIZED", "LIQUIDATED");
+            for _ in 0..2 {
+                v.clone()
+                    .import_portal_capture(conn, vec![booked.clone()], "[]".into())
+                    .unwrap();
+                let live: i64 = v
+                    .db()
+                    .unwrap()
+                    .query_row(
+                        "SELECT COUNT(*) FROM transactions WHERE deleted_ms IS NULL",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(live, if tagged { 2 } else { 1 });
+            }
+        }
     }
 
     #[test]

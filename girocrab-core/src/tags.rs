@@ -651,13 +651,13 @@ pub(crate) fn hand_over_hold_tags(conn: &Connection, hold: i64, booking: i64) ->
     let copied = copy_tags(conn, hold, booking)? > 0;
     // Even when every tag is already present, the hold's newer edit must survive sync.
     if parts.is_empty() {
-        if copied || hold_ms > own_ms {
-            let stamp = if copied { own_ms + 1 } else { own_ms };
-            conn.execute(
-                "UPDATE transactions SET tags_ms = MAX(?2, ?3) WHERE id = ?1",
-                [booking, hold_ms, stamp],
-            )?;
-        }
+        // An undone split can leave newer hidden part stamps but an unstamped visible set.
+        // Only a changed set needs to advance past the hidden edits.
+        conn.execute(
+            "UPDATE transactions SET tags_ms = MAX(tags_ms, ?2, ?3) WHERE id = ?1
+                AND (tags_ms < ?2 OR ?3 > 0)",
+            [booking, hold_ms, if copied { own_ms + 1 } else { 0 }],
+        )?;
         return Ok(());
     }
     // Per part, as in `join_duplicate`: an edit of one part must not make the others newer.
