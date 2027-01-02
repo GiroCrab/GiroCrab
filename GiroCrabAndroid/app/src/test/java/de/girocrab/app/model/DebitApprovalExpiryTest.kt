@@ -1263,6 +1263,39 @@ class DebitApprovalExpiryTest {
         }
     }
 
+    @Test
+    fun privacyModeDoesNotStopTheReloadAfterAnUnknownOutcome() {
+        val enteredSnapshot = CountDownLatch(1)
+        val releaseSnapshot = CountDownLatch(1)
+        val noted = snapshot(unclearDue = due)
+        val vault = object : FakeDebitVault(
+            current = snapshot(),
+            buildResult = listOf(file),
+            startStep = { TransferStep.OutcomeUnknown("Keine Antwort der Bank.", "GC1") },
+        ) {
+            override fun snapshot(): VaultSnapshot {
+                enteredSnapshot.countDown()
+                releaseSnapshot.await(5, TimeUnit.SECONDS)
+                current = noted
+                return super.snapshot()
+            }
+        }
+        val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+        vm.adoptOwnVault(snapshot(), vault)
+        try {
+            submit(vm, vault)
+            assertTrue("reload reached snapshot()", enteredSnapshot.await(3, TimeUnit.SECONDS))
+            val driver = vm.lastTransfer
+            vm.togglePrivacy()
+            releaseSnapshot.countDown()
+            runBlocking { driver?.join() }
+        } finally {
+            releaseSnapshot.countDown()
+        }
+        assertTrue("the unclear mandate is shown", vm.state.value.data === noted)
+        assertTrue("1" in vm.state.value.collectionUncertainAccountIds)
+    }
+
     /** A bank call that stays open until [release]; only then does the vault hold [noted]. */
     private fun openPollVault(entered: CountDownLatch, release: CountDownLatch, noted: VaultSnapshot) =
         object : FakeDebitVault(

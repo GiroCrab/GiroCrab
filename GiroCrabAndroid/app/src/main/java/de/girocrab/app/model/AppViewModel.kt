@@ -7543,7 +7543,8 @@ class AppViewModel(
             )
             }
         }
-        if (vault != null) {
+        // Also when privacy mode retires the payment driver meanwhile, as in [reloadDebitMandates].
+        if (vault != null) withContext(NonCancellable) {
             if (accountId != null) updatePersistedUncertain(vault, accountId, add = true)
             runWrite("Lastschriften laden", vault) { }
         }
