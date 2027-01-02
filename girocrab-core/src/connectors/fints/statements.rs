@@ -104,6 +104,13 @@ pub(super) fn statement_file_name(s: &syntax::Segment) -> Option<String> {
     })
 }
 
+/// Whether an HKEKA title names the statement's number and year (`12/2026`). Only that `/` can be
+/// in one: a bank's file name is cut after its last `/` or `\` ([`statement_file_name`]), a
+/// period has none.
+pub(super) fn title_names_number(title: &str) -> bool {
+    title.contains('/')
+}
+
 /// Display title from a bank file name: without `.pdf`, `_` as spaces
 /// (`Kontoauszug_10_2026_vom_05.10.2026.pdf` → `Kontoauszug 10 2026 vom 05.10.2026`).
 pub(super) fn statement_title(file_name: &str) -> String {
