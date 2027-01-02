@@ -85,6 +85,7 @@ QtObject {
     function runInOwnVault(action) {
         if (!AppModel.demoActive) { action(); return }
         if (AppModel.hasOwnVault) { AppModel.useVault(false); action(); return }
+        if (AppModel.ownVaultRefused()) return
         pendingOwnVaultAction = action
         AppModel.vaultState = "locked"
         AppModel.unlock()
