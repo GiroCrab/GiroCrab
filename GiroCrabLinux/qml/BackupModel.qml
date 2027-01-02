@@ -12,8 +12,25 @@ QtObject {
     /// A backup is being written or restored (one at a time).
     property bool busy: false
     /// Backup waiting for an explicit RAH-10 adoption decision (GCI-FD-2):
-    /// { path, password, prompt, done }. Shown by a ConfirmDialog in each caller.
+    /// { path, password, state, prompt, done, host }. Shown by LegacyKeyQuestion.qml: `host` is the one in the
+    /// window that asked, `run.closed` says that this window is gone.
     property var legacyRah10Pending: null
+    /// The restore that runs: { host, closed }, as above.
+    property var running: null
+    /// A window with a LegacyKeyQuestion goes away. Its open question is dismissed with it; a question or an
+    /// answer that comes later goes to the main window, so `busy` always ends (#4419).
+    function windowClosed(host) {
+        if (running === null || running.host !== host) return
+        running.closed = true
+        cancelLegacyRah10Pending()
+    }
+    /// Tells the window that asked how its restore ended; the main window when it is closed by now.
+    function finish(run, done, ok, error, changed) {
+        if (running === run) running = null
+        if (!run.closed) { if (done) done(ok, error, changed); return }
+        if (changed) AppModel.toast = qsTr("Die Daten in diesem Tresor haben sich gerade geändert. Bitte bestätigen Sie erneut.")
+        else if (error) AppModel.toast = error
+    }
     /// Counts the locks: what was prepared before one ends there, even if the vault is open again.
     property int locks: 0
     readonly property Connections lock: Connections {
@@ -75,7 +92,7 @@ QtObject {
     /// device-bound RAH-10 keys (GCI-FD-2). `done(ok, error, changed)`; on failure `error` says why
     /// (the Mac shows it as a toast, the import assistant below its form). `changed`: the vault
     /// holds other data by now, nothing was replaced, ask again.
-    function restoreBackup(path, password, state, confirmLegacyRah10, done) {
+    function restoreBackup(path, password, state, confirmLegacyRah10, done, host) {
         if (busy) { if (done) done(false, qsTr("Eine Sicherung läuft gerade. Bitte warten Sie, bis sie fertig ist.")); return }
         if (!AppModel.hasOwnVault) {
             const msg = qsTr("Bitte zuerst Ihren eigenen Tresor öffnen, dann die Sicherung wiederherstellen.")
@@ -83,21 +100,23 @@ QtObject {
             return
         }
         busy = true
+        const run = { host: host || null, closed: false }
+        running = run
         const started = locks
         // A legacy backup's device-bound RAH-10 keys need the user's explicit decision
         // (GCI-FD-2) before anything may be replaced. Ask before the preview/restore attempt;
         // `legacyRah10Pending` stays busy until resolveLegacyRah10Pending or
         // cancelLegacyRah10Pending answers, so no other restore can race the decision.
         AppModel.coreAsync("legacy_rah10_confirmation_message", { backup_path: path, password: password }, prompt => {
-            if (started !== locks) { busy = false; if (done) done(false, ""); return }
+            if (started !== locks) { busy = false; finish(run, done, false, ""); return }
             if (prompt && prompt.length > 0) {
-                legacyRah10Pending = { path: path, password: password, state: state, prompt: prompt, done: done }
+                legacyRah10Pending = { path: path, password: password, state: state, prompt: prompt, done: done, run: run, host: run.host }
             } else {
-                restoreConfirmed(path, password, state, false, done)
+                restoreConfirmed(path, password, state, false, done, run)
             }
         }, err => {
             busy = false
-            if (done) done(false, started !== locks ? "" : AppModel.parseCoreError(err).message)
+            finish(run, done, false, started !== locks ? "" : AppModel.parseCoreError(err).message)
         })
     }
 
@@ -106,7 +125,7 @@ QtObject {
         const p = legacyRah10Pending
         if (!p) return
         legacyRah10Pending = null
-        restoreConfirmed(p.path, p.password, p.state, confirm, p.done)
+        restoreConfirmed(p.path, p.password, p.state, confirm, p.done, p.run)
     }
 
     /// The dialog was dismissed without a choice, or the vault was locked: nothing is restored.
@@ -115,16 +134,18 @@ QtObject {
         if (!p) return
         legacyRah10Pending = null
         busy = false
-        if (p.done) p.done(false, "")
+        finish(p.run, p.done, false, "")
     }
+    /// The dialog over `asked` closed; nothing to do when it was answered.
+    function dismissLegacyRah10Pending(asked) { if (legacyRah10Pending === asked) cancelLegacyRah10Pending() }
 
-    function restoreConfirmed(path, password, state, confirmLegacyRah10, done) {
+    function restoreConfirmed(path, password, state, confirmLegacyRah10, done, run) {
         busy = true
         AppModel.coreAsync("restore_confirmed_backup_with_legacy_rah10_confirmation",
             { backup_path: path, password: password, expected_state: state, confirm_legacy_rah10: confirmLegacyRah10 },
             outcome => {
                 busy = false
-                if (!outcome.replaced) { if (done) done(false, "", true); return }
+                if (!outcome.replaced) { finish(run, done, false, "", true); return }
                 // also from the demo an empty vault shows on a new device. The Mac then calls
                 // syncNow() (iCloud merge); Linux has no folder sync yet, so nothing follows.
                 const text = qsTr("Tresor aus der Sicherung wiederhergestellt")
@@ -134,7 +155,7 @@ QtObject {
                 if (outcome.notice && !shown) noticeAfterUnlock = all
                 if (AppModel.hasOwnVault) AppModel.useVault(false)
                 AppModel.toast = shown ? all : text
-                if (done) done(true, "")
+                finish(run, done, true, "")
             }, err => {
                 busy = false
                 // the core released the refund pin (the restore may have replaced data before it
@@ -143,7 +164,7 @@ QtObject {
                 AppModel.refundGroupIDs = null
                 // the refund card reloads too: its rows may predate data the failed restore replaced
                 AppModel.refundLinksRevision++
-                if (done) done(false, AppModel.parseCoreError(err).message)
+                finish(run, done, false, AppModel.parseCoreError(err).message)
             })
     }
 }

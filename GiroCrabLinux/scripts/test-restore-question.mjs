@@ -21,7 +21,7 @@ const restoredOutcome = { replaced: true, notice: "" };
 function sheet(answers) {
     const calls = [], done = [], later = [], late = [];
     const s = {
-        pending: null, message: "", isOpen: false, busy: false, locks: 0,
+        pending: null, running: null, legacyKeys: null, message: "", isOpen: false, busy: false, locks: 0,
         open() { s.isOpen = true },
         close() { if (!s.isOpen) return; s.isOpen = false; vm.runInContext(block(question, "onAboutToHide: {").slice("onAboutToHide: ".length), s) },
         Qt: { callLater: f => later.push(f), locale: () => "de" },
@@ -42,7 +42,7 @@ function sheet(answers) {
     const functions = ["restore(path", "proceed(", "replace(", "lines(", "text(", "closedOver("].map(f => block(question, "function " + f));
     vm.runInContext(functions.join("\n") + `
         var BackupModel = {};
-        (function () { ${block(backup, "function restorePreview(")} ${block(backup, "function restoreBackup(")} ${block(backup, "function restoreConfirmed(")}
+        (function () { ${block(backup, "function restorePreview(")} ${block(backup, "function restoreBackup(")} ${block(backup, "function restoreConfirmed(")} ${block(backup, "function finish(")}
             BackupModel.restorePreview = restorePreview; BackupModel.restoreBackup = restoreBackup; BackupModel.restoreConfirmed = restoreConfirmed })();
         function confirmed() ${block(question, "onConfirmed: {").slice("onConfirmed: ".length)}
         function locked() { ${block(question, "function onIsUnlockedChanged()")} onIsUnlockedChanged() }`, s);
@@ -136,10 +136,10 @@ test("both ways to restore go through the question", () => {
 });
 
 /// BackupModel.qml on its own. `answers`: per core call `{ ok }` or `{ err }`, given by `answer()`.
-function model(answers) {
+function model(answers, host) {
     const calls = [], sent = [], done = [], waiting = [];
     const s = {
-        busy: false, locks: 0, legacyRah10Pending: null, noticeAfterUnlock: "", qsTr: t => t,
+        busy: false, locks: 0, legacyRah10Pending: null, running: null, noticeAfterUnlock: "", qsTr: t => t,
         AppModel: {
             hasOwnVault: true, isUnlocked: true, demoActive: false, toast: "", useVault() {},
             parseCoreError: e => ({ message: e }),
@@ -153,12 +153,12 @@ function model(answers) {
     };
     s.backup = s;
     vm.createContext(s);
-    const functions = ["restoreBackup(", "resolveLegacyRah10Pending(", "cancelLegacyRah10Pending(", "restoreConfirmed(",
+    const functions = ["restoreBackup(", "resolveLegacyRah10Pending(", "cancelLegacyRah10Pending(", "restoreConfirmed(", "finish(", "windowClosed(", "dismissLegacyRah10Pending(",
                        "showNoticeAfterUnlock(", "onIsUnlockedChanged("]
         .filter(f => backup.includes("function " + f)).map(f => block(backup, "function " + f));
     vm.runInContext(functions.join("\n"), s);
     const set = open => { s.AppModel.isUnlocked = s.AppModel.hasOwnVault = open; if (s.onIsUnlockedChanged) s.onIsUnlockedChanged() };
-    s.restoreBackup("/b", "pw", "s1", null, (ok, error) => done.push([ok, error]));
+    s.restoreBackup("/b", "pw", "s1", null, (ok, error) => done.push([ok, error]), host);
     return { s, calls, sent, done, answer() { waiting.shift()() }, lock() { set(false) },
              // AppModel.useVault(false) once the accounts are there
              unlock() { set(true); if (s.showNoticeAfterUnlock) s.showNoticeAfterUnlock() } };
@@ -231,4 +231,65 @@ test("showing the own vault brings the waiting notice", () => {
     const open = use.indexOf('vaultState = "open"'), notice = use.indexOf("BackupModel.showNoticeAfterUnlock()");
     assert.ok(open >= 0 && notice >= 0, `open ${open}, notice ${notice}`);
     assert.ok(open < notice);
+});
+
+/// Which of the dialogs opens: `mine` of LegacyKeyQuestion.qml for the window's own one and the one in Main.qml.
+function asks(m, question, fallback) {
+    const expression = read("LegacyKeyQuestion.qml").match(/property bool mine: (.+)/)[1];
+    return vm.runInNewContext(expression, { pending: m.s.legacyRah10Pending, question, fallback });
+}
+
+test("only the window that restores asks about the keys, not a second open one (#4419)", () => {
+    const settings = {}, assistant = {};
+    const m = model([{ ok: "Schlüssel?" }], settings);
+    assert.equal(asks(m, settings, false), false, "nothing to ask yet");
+    m.answer();
+    assert.deepEqual([asks(m, settings, false), asks(m, assistant, false), asks(m, {}, true)], [true, false, false]);
+    for (const file of ["VaultBackupSection.qml", "BackupImportView.qml"]) {
+        assert.match(read(file), /LegacyKeyQuestion \{ id: legacyKeyQuestion \}/, file);
+        assert.match(read(file), /RestoreQuestion \{ id: \w+; legacyKeys: legacyKeyQuestion \}/, file);
+        assert.doesNotMatch(read(file), /legacyRah10/i, file);
+    }
+    assert.match(question, /\}, legacyKeys\)/);
+    assert.match(read("Main.qml"), /LegacyKeyQuestion \{ fallback: true \}/);
+});
+
+test("the window closes while the question is open: cancelled, and the next restore can start (#4419)", () => {
+    const settings = {};
+    const m = model([{ ok: "Schlüssel?" }], settings);
+    m.answer();
+    m.s.windowClosed({});
+    assert.equal(m.s.busy, true, "another window does not matter");
+    m.s.windowClosed(settings);
+    assert.equal(m.s.legacyRah10Pending, null);
+    assert.equal(m.s.busy, false);
+    assert.deepEqual(m.calls, ["legacy_rah10_confirmation_message"], "nothing replaced");
+    assert.deepEqual(m.done, [], "no one is left to tell");
+});
+
+test("the window closes before the question comes: the main window asks, and says how it ended (#4419)", () => {
+    for (const [end, toast] of [[{ ok: { replaced: true, notice: "" } }, /wiederhergestellt/], [{ err: "kaputt" }, /kaputt/], [{ ok: { replaced: false } }, /haben sich gerade geändert/]]) {
+        const settings = {};
+        const m = model([{ ok: "Schlüssel?" }, end], settings);
+        m.s.windowClosed(settings);
+        assert.equal(m.s.busy, true);
+        m.answer();
+        assert.deepEqual([asks(m, settings, false), asks(m, {}, true)], [false, true]);
+        m.s.resolveLegacyRah10Pending(false);
+        m.answer();
+        assert.equal(m.s.busy, false);
+        assert.match(m.s.AppModel.toast, toast);
+        assert.deepEqual(m.done, []);
+    }
+});
+
+test("a dialog that closes after its answer cancels nothing", () => {
+    const m = model([{ ok: "Schlüssel?" }, { ok: { replaced: true, notice: "" } }]);
+    m.answer();
+    const asked = m.s.legacyRah10Pending;
+    m.s.resolveLegacyRah10Pending(true);
+    m.s.dismissLegacyRah10Pending(asked);
+    assert.equal(m.s.busy, true, "the restore runs on");
+    m.answer();
+    assert.deepEqual(m.done, [[true, ""]]);
 });
