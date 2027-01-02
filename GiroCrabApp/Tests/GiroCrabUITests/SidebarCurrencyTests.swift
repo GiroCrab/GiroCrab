@@ -257,7 +257,7 @@ final class SidebarCurrencyTests: XCTestCase {
         model.offlineStore.accountIDs.insert(id)
         model.reloadAccounts()
         model.sidebarSelection = .uncategorized // the sums follow the account filter of the category views
-        for (accounts, currency, other) in [([], "EUR", "USD"), ([id], "USD", "EUR")] as [([Int64], String, String)] {
+        for (accounts, currency, other) in [([], "EUR", "USD"), ([id], "USD", "EUR")] as [(Set<Int64>, String, String)] {
             model.categoryAccountFilter = accounts
             XCTAssertEqual(model.categorySumCurrency, currency)
             let drawn = try DrawnContent(row([], width: 300))
