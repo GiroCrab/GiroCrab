@@ -6030,7 +6030,10 @@ mod tests {
                 v.set_booking_tags(posted, vec![a, b, shared]).unwrap();
                 v.db()
                     .unwrap()
-                    .execute("UPDATE transactions SET tags_ms = 100 WHERE id = ?1", [posted])
+                    .execute(
+                        "UPDATE transactions SET tags_ms = 100 WHERE id = ?1",
+                        [posted],
+                    )
                     .unwrap();
             }
 
