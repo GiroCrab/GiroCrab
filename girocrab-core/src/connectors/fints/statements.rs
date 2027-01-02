@@ -713,6 +713,12 @@ impl FinTsConnector {
     ) {
         // the bank's own file name (e.g. DKB), else one of ours
         let bank_file_name = statement_file_name(s);
+        // HKEKA: the statement's number and year, part of every title: PDFs of one period and
+        // length are the same statement only with the same number (#2378)
+        let number = (!pdf_only)
+            .then(|| statement_number(s))
+            .flatten()
+            .map(|(year, number)| format!("{number}/{year}"));
         let (stmt_label, period, date) = if pdf_only {
             hiekp_details(s)
         } else {
@@ -746,10 +752,11 @@ impl FinTsConnector {
                         account_ref: label.to_string(),
                         booking_external_id: None,
                         // like MoneyMoney: the bank's file name, readable
-                        title: bank_file_name
-                            .as_deref()
-                            .map(statement_title)
-                            .unwrap_or_else(|| trf("Kontoauszug {0}", &[&stmt_label])),
+                        title: match (bank_file_name.as_deref(), &number) {
+                            (Some(f), Some(n)) => format!("{} ({n})", statement_title(f)),
+                            (Some(f), None) => statement_title(f),
+                            _ => trf("Kontoauszug {0}", &[&stmt_label]),
+                        },
                         doc_type: "kontoauszug".into(),
                         mime_type: "application/pdf".into(),
                         file_name: bank_file_name

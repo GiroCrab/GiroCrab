@@ -6964,6 +6964,39 @@ mod same_period {
         assert_eq!(stored, 2);
     }
 
+    /// The same with the bank's own file name, the same for both (#2378): the title still tells
+    /// the numbers apart.
+    #[tokio::test]
+    async fn the_same_file_name_and_length_is_not_the_same_statement() {
+        let named = |reply: &str| -> &'static str {
+            let body = reply.strip_suffix('\'').unwrap();
+            format!("{body}+Kontoauszug.pdf'").leak()
+        };
+        const EKA_11_SAME_LENGTH: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'HIEKA:3:5:3+3+20261231:20261231++2026+11+@9@%PDF-1.7b'";
+        let x = vault();
+        let (_, r) = fetch(
+            vec![EKA_NONE, KAU_2, named(EKA_12), named(EKA_11_SAME_LENGTH)],
+            STATEMENTS_STATE,
+        )
+        .await;
+        assert_eq!(r.documents.len(), 2);
+        assert_eq!(r.documents[0].file_name, r.documents[1].file_name);
+        x.store(r);
+        let db = x.v.db().unwrap();
+        let mut st = db
+            .prepare("SELECT title FROM booking_documents ORDER BY title")
+            .unwrap();
+        let titles: Vec<String> = st
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(titles, ["Kontoauszug (11/2026)", "Kontoauszug (12/2026)"]);
+        drop(st);
+        drop(db);
+        assert_eq!(remembered(&x.state()), ["2026/11", "2026/12"]);
+    }
+
     #[tokio::test]
     async fn one_not_stored_is_not_remembered() {
         let x = vault();
