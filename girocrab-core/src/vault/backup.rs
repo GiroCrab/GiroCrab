@@ -223,18 +223,17 @@ fn login_key_of(id: i64, logins: &[(i64, String)]) -> Option<&str> {
         .map(|(_, key)| key.as_str())
 }
 
-/// Where a RAH-10 setting of the login `id` here belongs in `there`, even when the
-/// backup holds several live logins under the same identity key: the first (lowest)
-/// matching login then carries this device's bundle, so it is never dropped.
+/// Where a RAH-10 setting of the login `id` here belongs in `there`. Of several live
+/// logins that are the same but for the case, `Vault::repair` keeps the first (lowest)
+/// one after the restore, so the bundle goes there at once: two bundles for one
+/// login meet on the same target and are refused, instead of one being dropped later.
 fn rah10_login_id_there(id: i64, here: &[(i64, String)], there: &[(i64, String)]) -> Option<i64> {
-    login_id_there(id, here, there).or_else(|| {
-        let key = login_key_of(id, here)?;
-        there
-            .iter()
-            .filter(|(_, k)| k.eq_ignore_ascii_case(key))
-            .map(|(i, _)| *i)
-            .min()
-    })
+    let key = login_key_of(id, here)?;
+    there
+        .iter()
+        .filter(|(_, k)| k.eq_ignore_ascii_case(key))
+        .map(|(i, _)| *i)
+        .min()
 }
 
 /// The live logins of `conn`'s main database: row id and what makes them the same
@@ -350,8 +349,7 @@ fn legacy_rah10_settings(conn: &Connection) -> CoreResult<Vec<(String, String, i
 /// Guards for adopting device-bound RAH-10 keys from a legacy backup (GCI-FD-2).
 ///
 /// Returns the backup login ids whose complete legacy RAH-10 bundle may be
-/// adopted, together with the local login identities that already own a RAH-10
-/// key. Adoption is allowed only after explicit user confirmation (`confirm`),
+/// adopted. Adoption is allowed only after explicit user confirmation (`confirm`),
 /// never overwrites a non-empty local key, and only attaches a legacy bundle to
 /// one unambiguously matching live bank connection: the login identity must be
 /// unique among live logins in the backup and must not be duplicated on this
@@ -362,7 +360,7 @@ fn legacy_rah10_adoption(
     there: &[(i64, String)],
     legacy_rah10: &[(String, String, i64)],
     confirm: bool,
-) -> (HashSet<i64>, HashSet<String>) {
+) -> HashSet<i64> {
     let own_rah10_keys: HashSet<String> = device
         .iter()
         .filter(|(k, v, _)| !v.is_empty() && rah10_key(k).is_some())
@@ -408,7 +406,7 @@ fn legacy_rah10_adoption(
             adoptable.insert(*id);
         }
     }
-    (adoptable, own_rah10_keys)
+    adoptable
 }
 
 fn rah10_id(k: &str) -> Option<i64> {
@@ -563,7 +561,7 @@ impl Vault {
             let (device, here) = device_settings_and_logins(&main)?;
             let there = login_ids(&tmp)?;
             let legacy_rah10 = legacy_rah10_settings(&tmp)?;
-            let (adoptable, _) = legacy_rah10_adoption(&device, &here, &there, &legacy_rah10, true);
+            let adoptable = legacy_rah10_adoption(&device, &here, &there, &legacy_rah10, true);
             Ok(if adoptable.is_empty() {
                 String::new()
             } else {
@@ -812,7 +810,7 @@ impl Vault {
         // state (a counter or bank-key override without a key file), and legacy
         // bundles are skipped by login key as well as by id: a backup with
         // several live logins under one key must not displace this device's key.
-        let (adoptable_legacy, own_rah10_keys) =
+        let adoptable_legacy =
             legacy_rah10_adoption(&device, &here, &there, &legacy_rah10, confirm_legacy_rah10);
         let notice = if legacy_rah10_skipped_without_local_key(
             &legacy_rah10,
@@ -943,17 +941,12 @@ impl Vault {
             if v.is_empty() && (rah10_key(k).is_some() || split_login_key(k).is_some()) {
                 continue;
             }
-            let Some(k) = remap_login_key(k, &here, &there).or_else(|| {
-                // Keep this device's RAH-10 rows even when the backup has
-                // duplicate logins under the same identity key.
-                let (id, prefix) = rah10_key(k)?;
-                let key = login_key_of(id, &here)?;
-                if !own_rah10_keys.contains(&key.to_ascii_lowercase()) {
-                    return None;
-                }
-                let target = rah10_login_id_there(id, &here, &there)?;
-                Some(format!("{prefix}{target}"))
-            }) else {
+            let k = match rah10_key(k) {
+                Some((id, prefix)) => rah10_login_id_there(id, &here, &there)
+                    .map(|target| format!("{prefix}{target}")),
+                None => remap_login_key(k, &here, &there),
+            };
+            let Some(k) = k else {
                 continue;
             };
             let v = match rah10_key(&k) {

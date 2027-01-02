@@ -2329,7 +2329,7 @@ fn case_only_duplicate_logins_block_legacy_rah10_adoption() {
         "SYNTHETIC-LEGACY".to_string(),
         1,
     )];
-    let (adoptable, _) = super::legacy_rah10_adoption(&device, &here, &there, &legacy, true);
+    let adoptable = super::legacy_rah10_adoption(&device, &here, &there, &legacy, true);
     assert!(
         !adoptable.contains(&1),
         "case-folded duplicate logins must not adopt a legacy bundle: {adoptable:?}"
@@ -2412,6 +2412,89 @@ fn a_login_in_two_spellings_in_the_backup_keeps_this_devices_settings() {
                 .as_deref(),
             Some(value),
             "{part}"
+        );
+    }
+}
+
+/// Both sides hold the login in two spellings, which the restore folds into one: two key files
+/// cannot both stay, so nothing is replaced and this device keeps both with their counters.
+#[test]
+fn two_key_files_for_one_login_in_two_spellings_are_refused() {
+    for (key_upper, key_lower) in [("key-a", "key-b"), ("key-a", "key-a")] {
+        let (src, _) = filled(1);
+        for login in ["Max", "max"] {
+            add_rah10_login(&src, "28040000", login, "1");
+        }
+        let backup = temp_path("bak-two-keys");
+        src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+
+        let (dst, _) = filled(2);
+        for n in 1..=3 {
+            add_login(&dst, &format!("9999999{n}"), "filler");
+        }
+        let logins =
+            [("Max", key_upper, "100"), ("max", key_lower, "500")].map(|(login, key, counter)| {
+                let id = add_rah10_login(&dst, "28040000", login, counter);
+                dst.set_setting(format!("fints.rah10.private.{id}"), key.into())
+                    .unwrap();
+                (id, key, counter)
+            });
+        let err = dst
+            .restore_backup(path(&backup), PASSWORD.into())
+            .unwrap_err();
+        assert!(
+            matches!(&err, CoreError::InvalidInput { message } if message.contains("denselben Zugang der Sicherung")),
+            "{err:?}"
+        );
+        for (id, key, counter) in logins {
+            for (part, value) in [("private", key), ("counter", counter)] {
+                assert_eq!(
+                    dst.get_setting(format!("fints.rah10.{part}.{id}"))
+                        .unwrap()
+                        .as_deref(),
+                    Some(value),
+                    "{part} of {id}"
+                );
+            }
+        }
+    }
+}
+
+/// The same key file under both spellings in the backup: the one login that is left has this
+/// device's key and the highest counter.
+#[test]
+fn a_key_file_under_two_spellings_keeps_the_highest_counter() {
+    for counters in [["100", "500"], ["500", "100"]] {
+        let (src, _) = filled(1);
+        let ids = ["max", "Max"].map(|login| add_rah10_login(&src, "28040000", login, "1"));
+        let backup = temp_path("bak-two-counters");
+        src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+        inject_legacy_rah10(
+            &backup,
+            &[
+                (ids[0], "key-same", counters[0], "bank-backup"),
+                (ids[1], "key-same", counters[1], "bank-backup"),
+            ],
+        );
+
+        let (dst, _) = filled(2);
+        let here = add_rah10_login(&dst, "28040000", "Max", "7");
+        dst.set_setting(format!("fints.rah10.private.{here}"), "key-same".into())
+            .unwrap();
+        dst.restore_backup(path(&backup), PASSWORD.into()).unwrap();
+        for (part, value) in [("private", "key-same"), ("counter", "500")] {
+            assert_eq!(
+                dst.get_setting(format!("fints.rah10.{part}.{}", ids[0]))
+                    .unwrap()
+                    .as_deref(),
+                Some(value),
+                "{part}"
+            );
+        }
+        assert_eq!(
+            dst.get_setting(format!("fints.rah10.private.{}", ids[1]))
+                .unwrap(),
+            None
         );
     }
 }
