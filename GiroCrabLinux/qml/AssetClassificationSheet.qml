@@ -16,6 +16,10 @@ Sheet {
     /// "" = Automatisch
     property string asset: ""
     property string instrument: ""
+    /// TickerDraft: only the user's own edit is written back (#3694).
+    property string ticker: ""
+    property string loadedTicker: ""
+    readonly property string tickerIsin: SecuritySymbols.isinOf(current)
     property bool saved: false
     property string error: ""
     // an explicit "unclassified" from an older state reads as automatic: both mean "not assigned"
@@ -32,12 +36,15 @@ Sheet {
 
     /// „Aktien · Importiert“; without a source there is nothing to add to „Nicht klassifiziert“.
     function stateText(value, source) { return source === "Unknown" ? value : value + " · " + AssetClassification.sourceTitle(source) }
-    function load() { asset = initialAsset; instrument = initialInstrument; error = "" }
+    function load() { asset = initialAsset; instrument = initialInstrument; loadedTicker = SecuritySymbols.ticker(tickerIsin); ticker = loadedTicker; error = "" }
     function save(advance) {
         const c = current
         if (!c || !c.security_key || !AppModel.isUnlocked) return
         const assetChanged = asset !== initialAsset, instrumentChanged = instrument !== initialInstrument
+        const tickerChanged = tickerIsin !== "" && ticker.trim() !== loadedTicker
         try {
+            // first: a rejected symbol saves nothing
+            if (tickerChanged) SecuritySymbols.save(tickerIsin, ticker.trim())
             if (assetChanged) AppModel.core("set_asset_class_override", { security_key: c.security_key, value: asset === "" ? null : asset })
             if (instrumentChanged) AppModel.core("set_instrument_override", { security_key: c.security_key, value: instrument === "" ? null : instrument })
         } catch (e) {
@@ -46,7 +53,7 @@ Sheet {
         }
         // only the classification changed: the views that show it reload on this counter
         if (assetChanged || instrumentChanged) AssetClassification.version++
-        saved = saved || assetChanged || instrumentChanged
+        saved = saved || assetChanged || instrumentChanged || tickerChanged
         if (advance && hasNext) { index++; load() } else close()
     }
 
@@ -87,6 +94,19 @@ Sheet {
                     model: sheet.instrumentOptions.map(o => o.title)
                     currentIndex: Math.max(0, sheet.instrumentOptions.findIndex(o => o.key === sheet.instrument))
                     onActivated: i => sheet.instrument = sheet.instrumentOptions[i].key
+                }
+            }
+            FormRow {
+                visible: sheet.tickerIsin !== ""
+                label: qsTr("Tickersymbol")
+                TextField {
+                    implicitWidth: 260
+                    text: sheet.ticker
+                    placeholderText: qsTr("z. B. 4I1.DE, leer = keins")
+                    inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhUppercaseOnly
+                    Accessible.name: qsTr("Tickersymbol")
+                    onTextEdited: { sheet.ticker = text; sheet.error = "" }
+                    Sensitive { when: sheet.ticker !== "" }
                 }
             }
             FormRow {

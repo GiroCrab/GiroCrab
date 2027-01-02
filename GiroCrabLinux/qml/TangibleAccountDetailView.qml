@@ -367,7 +367,7 @@ AssetAccountFrame {
         Accessible.onPressAction: AppModel.selectAssetItem(row.it.id)
         AppMenu {
             id: menu
-            AppMenuItem { text: qsTr("Klassifizierung bearbeiten"); visible: row.classification !== null; height: visible ? implicitHeight : 0
+            AppMenuItem { text: qsTr("Stammdaten bearbeiten"); visible: row.classification !== null; height: visible ? implicitHeight : 0
                           onTriggered: AssetClassification.edit(row.it.setup.name, row.classification) }
             AppMenuItem { text: qsTr("Sachwert bearbeiten …"); onTriggered: AppModel.openAssetEditor(tv.account.id, row.it.id) }
             AppMenuItem { text: qsTr("Bewertungen bearbeiten …"); visible: row.it.setup.price_source === "manual"; height: visible ? implicitHeight : 0
