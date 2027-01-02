@@ -833,15 +833,18 @@ impl FinTsConnector {
         if let Some(known) = self.st.statement_sources.get(label) {
             entries.retain(|e| !known.contains_key(&e.key()));
         }
-        // refused before: after the ones not tried yet; with the whole overview read, only those
-        // still listed stay noted
+        // refused before: after the ones not tried yet, the longest not asked for first; with the
+        // whole overview read, only those still listed stay noted
         let complete = out.warning.is_none();
         let refused_before = self.st.statements_refused.remove(label).unwrap_or_default();
-        let refused_before: std::collections::BTreeSet<String> = refused_before
+        let refused_before: Vec<String> = refused_before
             .into_iter()
             .filter(|k| !complete || entries.iter().any(|e| e.key() == *k))
             .collect();
-        entries.sort_by_key(|e| refused_before.contains(&e.key()));
+        entries.sort_by_key(|e| {
+            let key = e.key();
+            refused_before.iter().position(|k| *k == key).map(|p| p + 1)
+        });
         let mut refused_now = refused_before;
         crate::depot_debug::log(&format!(
             "statements: HIKAU listed={listed} retrievable={retrievable} unfetched={}",
@@ -870,7 +873,7 @@ impl FinTsConnector {
                         .entry(label.to_string())
                         .or_default()
                         .insert(e.key(), docs.collect());
-                    refused_now.remove(&e.key());
+                    refused_now.retain(|k| *k != e.key());
                     continue;
                 }
                 // no PDF, or pages left after the page limit: asked for again next time
@@ -885,7 +888,8 @@ impl FinTsConnector {
             let goes_on = err.is_none_or(|err| self.may_ask_on("HKEKA", &err));
             // this statement was refused, not the dialog or the TAN: tried after the others
             if goes_on {
-                refused_now.insert(e.key());
+                refused_now.retain(|k| *k != e.key());
+                refused_now.push(e.key());
             }
             // one statement may not be available; more than that is no reason to go on
             if refused >= MAX_REFUSED || !goes_on {

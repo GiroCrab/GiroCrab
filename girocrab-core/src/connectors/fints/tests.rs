@@ -6573,6 +6573,38 @@ async fn refused_statements_are_asked_for_after_the_others_next_time() {
     );
 }
 
+/// Refused ones take turns: one refused only once is asked for again although three newer ones are
+/// refused every time.
+#[tokio::test]
+async fn a_statement_refused_once_is_not_blocked_by_ones_always_refused() {
+    const KAU_4: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'HIKAU:4:2:3+12+0+J+2026+20261231'HIKAU:5:2:3+11+0+J+2026+20261130'HIKAU:6:2:3+10+0+J+2026+20261031'HIKAU:7:2:3+9+0+J+2026+20260930'";
+    let mut state = STATEMENTS_STATE.to_string();
+    for replies in [[REFUSED, REFUSED, REFUSED], [REFUSED, REFUSED, REFUSED]] {
+        let mut all = vec![EKA_NONE, KAU_4];
+        all.extend(replies);
+        let (url, _seen) = mock_bank_with(all, statement_label);
+        let mut c = statements_connector(&url, &state, &["HKSAL", "HKEKA", "HKKAU"]);
+        let r = c.fetch(&statements_ctx()).await.unwrap();
+        state = r
+            .state
+            .unwrap()
+            .decode::<serde_json::Value>()
+            .unwrap()
+            .to_string();
+    }
+    let (url, seen) = mock_bank_with(
+        vec![EKA_NONE, KAU_4, REFUSED, EKA_9, REFUSED, REFUSED],
+        statement_label,
+    );
+    let mut c = statements_connector(&url, &state, &["HKSAL", "HKEKA", "HKKAU"]);
+    let r = c.fetch(&statements_ctx()).await.unwrap();
+    assert_eq!(r.documents.len(), 1);
+    assert_eq!(
+        orders(&seen.lock().unwrap())[2..4],
+        ["HKEKA 10/2026", "HKEKA 9/2026"]
+    );
+}
+
 /// With the debug log on, a refusal of the overview or of a statement by number goes in with its
 /// code only: the bank's text may name the account.
 #[test]
