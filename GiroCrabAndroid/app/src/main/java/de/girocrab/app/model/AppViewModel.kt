@@ -1478,6 +1478,7 @@ class AppViewModel(
             // Nur beim echten Wechsel invalidieren; ein verworfener Kaltstart-Load darf
             // keine laufende eigene Flow-Abfrage um ihren Nachweis bringen.
             val discard = onlyWhileNoRealData && _state.value.vaultMayHoldRealData
+            var interrupted: String? = null
             if (!discard) {
                 ++flowTotalsGen
                 ++streamTotalsGen
@@ -1504,7 +1505,7 @@ class AppViewModel(
                 uncertainMarksAfterLock = false
                 // A payment session belongs to the own vault: cancel its driver, close the
                 // session and make late answers stale before the mode changes to Demo.
-                retireTransfer()
+                interrupted = retireTransferInOpenVault()
             }
             val demoSuggestions = if (discard) emptyMap() else computeDemoCategorySuggestions(demo.bookings)
             _state.update {
@@ -1552,7 +1553,7 @@ class AppViewModel(
                     cryptoError = null,
                     splitShownCents = null,
                     categorySuggestions = demoSuggestions,
-                    scope = Scope.All, filter = BookingFilter(), search = "", searchAppliedCategoryId = null, error = null,
+                    scope = Scope.All, filter = BookingFilter(), search = "", searchAppliedCategoryId = null, error = interrupted,
                     selectedBookingIds = emptySet(),
                     transferBusy = false, transferChallenge = null, transferPayee = null,
                     transferInstantDeclined = null, transferUnknown = null,
@@ -3095,12 +3096,12 @@ class AppViewModel(
         if (next) {
             // A payment waiting for TAN must not finish at the bank while privacy mode is on.
             val wasPaying = _state.value.transferBusy || activeTransfer != null
-            retireTransfer()
+            val interrupted = retireTransferInOpenVault()
             _state.update {
                 it.copy(
                     transferBusy = false, transferChallenge = null, transferPayee = null,
-                    error = if (wasPaying) "Im Datenschutzmodus lassen sich keine Zahlungen senden."
-                    else it.error,
+                    error = interrupted
+                        ?: if (wasPaying) "Im Datenschutzmodus lassen sich keine Zahlungen senden." else it.error,
                 )
             }
         }
@@ -6001,7 +6002,7 @@ class AppViewModel(
         val generation = transferGeneration
         lastTransfer = viewModelScope.launch {
             try {
-                driveTransfer(run, withContext(Dispatchers.IO) { run.submitCode(code) }, ownVault, generation)
+                driveTransfer(run, bankStep(run) { it.submitCode(code) }, ownVault, generation)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -6017,7 +6018,7 @@ class AppViewModel(
         val generation = transferGeneration
         lastTransfer = viewModelScope.launch {
             try {
-                driveTransfer(run, withContext(Dispatchers.IO) { run.confirmPayee() }, ownVault, generation)
+                driveTransfer(run, bankStep(run) { it.confirmPayee() }, ownVault, generation)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -6037,7 +6038,7 @@ class AppViewModel(
         val generation = transferGeneration
         lastTransfer = viewModelScope.launch {
             try {
-                when (val outcome = withContext(Dispatchers.IO) { run.cancel() }) {
+                when (val outcome = bankStep(run) { it.cancel() }) {
                     is TransferCancel.Cancelled -> {
                         val standing = activeTransferIsStanding || _state.value.transferIsStanding
                         if (kind == ActiveTransferKind.Debit) {
@@ -6223,7 +6224,7 @@ class AppViewModel(
             // Ask before looking at the clock (#2311 review): the core's last poll is where an
             // approval becomes Finished, InstantDeclined or OutcomeUnknown. Expiring before it would
             // tell the user to start again although the bank may have taken the order.
-            val step = withContext(Dispatchers.IO) { run.poll() }
+            val step = bankStep(run) { it.poll() }
             if (generation != transferGeneration) return null
             if (step !is TransferStep.StillWaiting) return step
             if (expiresAt != null && System.currentTimeMillis() > expiresAt) {
@@ -6235,7 +6236,7 @@ class AppViewModel(
                     // Evaluate the answer: expiring a login approval asks the core to cancel a
                     // session that never submitted an order, so `Cancelled` means nothing was sent.
                     val cancellation = withTimeoutOrNull(2_000) {
-                        runCatching { withContext(Dispatchers.IO) { run.cancel() } }.getOrNull()
+                        runCatching { bankStep(run) { it.cancel() } }.getOrNull()
                     }
                     throw DebitApprovalExpired(cancellation)
                 }
@@ -6335,6 +6336,72 @@ class AppViewModel(
     // ---------------------------------------------------------------------------------------
     // Sammelüberweisung (#240) und Lastschrifteinzug (#143) — shared TAN rail, core validates.
     // ---------------------------------------------------------------------------------------
+
+    /** Bank steps of a payment that have not answered yet, one entry per call. */
+    private val openBankSteps = java.util.concurrent.CopyOnWriteArrayList<TransferRun>()
+
+    private suspend fun <T> bankStep(run: TransferRun, step: suspend (TransferRun) -> T): T {
+        openBankSteps += run
+        try {
+            return withContext(Dispatchers.IO) { step(run) }
+        } finally {
+            openBankSteps -= run
+        }
+    }
+
+    /**
+     * [retireTransfer] while the vault stays open. A collection that may be at the bank locks its
+     * account at once, and the mandates are read again when the session has ended: only then does
+     * the core know that the collection is unclear. Returns what to tell the user, without account
+     * names or amounts (privacy mode); null when nothing of a collection was sent.
+     */
+    private fun retireTransferInOpenVault(): String? {
+        val vault = ownVault
+        val run = debitRun
+        val session = activeTransfer
+        val job = lastTransfer
+        val before = _state.value
+        val done = before.debitProgress?.done ?: 0
+        val total = before.debitProgress?.total ?: 0
+        // As in the core: an order waiting for a TAN that is typed here is not executed without it.
+        val kind = before.transferChallenge?.kind
+        val waitsForCode = before.transferPayee == null && kind != null &&
+            kind != ChallengeKind.PUSH && kind != ChallengeKind.PROGRESS
+        val unclear = session != null &&
+            (session in openBankSteps || (session.awaitsOrderApproval() && !waitsForCode))
+        retireTransfer()
+        if (vault == null || run == null || (!unclear && done == 0)) return null
+        val accountId = run.accountId.toString()
+        val lock = unclear || run.saveFailed
+        ++mandatesOutdated
+        synchronized(recipientLock) {
+            if (lock) noteUncertainLock(accountId)
+            _state.update {
+                it.copy(
+                    collectionLocksLoaded = false,
+                    collectionUncertainAccountIds =
+                        if (lock) it.collectionUncertainAccountIds + accountId else it.collectionUncertainAccountIds,
+                )
+            }
+        }
+        // As [settingsLoad], so that opening the sheet does not read before the session has ended.
+        settingsLoad = viewModelScope.launch {
+            if (lock) updatePersistedUncertain(vault, accountId, add = true)
+            job?.join()
+            if (!isCurrent(vault)) return@launch
+            ++mandatesOutdated
+            _state.update { if (it.vaultState == VaultState.Own) it.copy(collectionLocksLoaded = false) else it }
+            reloadSettings(vault)
+        }
+        if (!unclear) {
+            return "Lastschriften teilweise eingereicht ($done von $total) — die weiteren Dateien wurden nicht gesendet."
+        }
+        return debitApprovalNotice(
+            expired = false, outcome = null, done = done, total = total,
+            refusalMessage = "Der laufende Einzug wurde unterbrochen, sein Ausgang ist unklar. " +
+                "Bitte im Online-Banking prüfen und nicht erneut einreichen.",
+        )
+    }
 
     /** A session may only begin/continue while the same vault is open and privacy mode is off. */
     private fun paymentStale(vault: OwnVault, generation: Int): Boolean =
@@ -7033,7 +7100,7 @@ class AppViewModel(
             pending = null
             activeTransfer = session
             _state.update { it.copy(transferCancelNotice = null) }
-            driveTransfer(session, withContext(Dispatchers.IO) { session.start() }, vault, generation)
+            driveTransfer(session, bankStep(session) { it.start() }, vault, generation)
         } catch (e: kotlinx.coroutines.CancellationException) {
             pending?.let { runCatching { it.close() } }
             throw e
@@ -7138,7 +7205,7 @@ class AppViewModel(
         }
         activeTransfer = nextRun
         val step = try {
-            withContext(Dispatchers.IO) { nextRun.start() }
+            bankStep(nextRun) { it.start() }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {

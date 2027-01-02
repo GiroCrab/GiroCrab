@@ -970,6 +970,188 @@ class DebitApprovalExpiryTest {
         assertEquals("a deliberate collection is possible again", listOf(file), vm.state.value.collectionFiles)
     }
 
+    @Test
+    fun privacyModeDuringAnOpenApprovalLocksTheAccountAndReloadsTheMandates() {
+        val noted = snapshot(unclearDue = due)
+        val vault = object : FakeDebitVault(
+            current = snapshot(),
+            buildResult = listOf(file),
+            startStep = { push(expiresInSeconds = null) },
+            pollStep = { waiting(expiresInSeconds = null) },
+        ) {
+            // The core notes the unclear collection when the session ends.
+            override fun snapshot(): VaultSnapshot {
+                if (closes > 0) current = noted
+                return super.snapshot()
+            }
+        }
+        val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+        vm.adoptOwnVault(snapshot(), vault)
+        submit(vm, vault)
+        awaitUntil { vm.state.value.transferChallenge != null }
+
+        vm.togglePrivacy()
+
+        val st = vm.state.value
+        assertTrue("the account is locked at once", "1" in st.collectionUncertainAccountIds)
+        assertTrue("the message names the unclear outcome: ${st.error}", st.error?.contains("unklar") == true)
+        listOf("Girokonto", "Vattenfall", "DE", "12,50").forEach {
+            assertFalse("no account data or amount in privacy mode: ${st.error}", st.error!!.contains(it))
+        }
+        awaitUntil(5_000) { vm.state.value.data === noted }
+        awaitUntil { vault.settings[AppViewModel.COLLECTION_UNCERTAIN_KEY] == "1" }
+
+        vm.togglePrivacy()
+        vm.openCollection("1")
+        vm.buildCollectionFiles(1L, listOf(item), due.toString())
+        runBlocking { vm.lastCollectionBuild?.join() }
+        assertEquals("the same mandates cannot be prepared again", 1, vault.buildCalls.size)
+    }
+
+    @Test
+    fun interruptedCollectionStaysBlockedUntilItsSessionEndsAndThenUnlocksAfterTheCheck() {
+        val pollEntered = CountDownLatch(1)
+        val releasePoll = CountDownLatch(1)
+        val noted = snapshot(unclearDue = due)
+        val vault = object : FakeDebitVault(
+            current = snapshot(),
+            buildResult = listOf(file),
+            startStep = { push(expiresInSeconds = null) },
+            pollStep = {
+                pollEntered.countDown()
+                releasePoll.await(10, TimeUnit.SECONDS)
+                waiting(expiresInSeconds = null)
+            },
+            // Like the core: no approval is reported while a step is under way.
+            awaitsOrderApproval = false,
+        ) {
+            override fun snapshot(): VaultSnapshot {
+                if (releasePoll.count == 0L) current = noted
+                return super.snapshot()
+            }
+        }
+        val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+        vm.adoptOwnVault(snapshot(), vault)
+        try {
+            submit(vm, vault)
+            assertTrue("poll was reached", pollEntered.await(3, TimeUnit.SECONDS))
+            vm.togglePrivacy()
+            vm.togglePrivacy()
+            vm.openCollection("1")
+            assertTrue("1" in vm.state.value.collectionUncertainAccountIds)
+            assertFalse("the mandates wait for the end of the session", vm.state.value.collectionLocksLoaded)
+        } finally {
+            releasePoll.countDown()
+        }
+        awaitUntil(5_000) { vm.state.value.collectionLocksLoaded }
+        assertTrue("the mandates were read after the session ended", vm.state.value.data === noted)
+        assertTrue("1" in vm.state.value.collectionUncertainAccountIds)
+
+        vm.acknowledgeCollectionUnknown()
+        awaitUntil { "1" !in vm.state.value.collectionUncertainAccountIds }
+        assertFalse(collectionLines(vm.state.value.data.mandates, "1", today).single().included)
+        vm.buildCollectionFiles(1L, listOf(item), due.toString())
+        vm.lastCollectionBuild?.let { awaitUntil { it.isCompleted } }
+        assertEquals("a checked account can collect again", listOf(file), vm.state.value.collectionFiles)
+    }
+
+    @Test
+    fun privacyModeBeforeAnythingWasSentDoesNotLockTheAccount() {
+        val code = TransferStep.NeedsChallenge(
+            TransferChallenge(ChallengeKind.CODE, "TAN", "TAN eingeben", "smsTAN", null, null, null, 1),
+        )
+        // The login approval in the bank's app, and a TAN of the order nobody has typed yet.
+        listOf(push(expiresInSeconds = null) to false, code to true).forEach { (step, orderApproval) ->
+            val vault = FakeDebitVault(
+                current = snapshot(),
+                buildResult = listOf(file),
+                startStep = { step },
+                pollStep = { waiting(expiresInSeconds = null) },
+                awaitsOrderApproval = orderApproval,
+            )
+            val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+            vm.adoptOwnVault(snapshot(), vault)
+            submit(vm, vault)
+            awaitUntil { vm.state.value.transferChallenge != null }
+
+            vm.togglePrivacy()
+
+            assertTrue("nothing was sent", vm.state.value.collectionUncertainAccountIds.isEmpty())
+            assertTrue(vm.state.value.collectionLocksLoaded)
+            assertEquals("Im Datenschutzmodus lassen sich keine Zahlungen senden.", vm.state.value.error)
+        }
+    }
+
+    @Test
+    fun privacyModeAfterAnAcceptedFileReloadsTheMandatesWithoutLock() {
+        val files = listOf(
+            file,
+            DebitFile("2.xml", MandateScheme.Core, "FRST", 1, 2_000, "<p2/>", listOf(12L)),
+        )
+        val ids = listOf("11", "12")
+        val collected = snapshot(mandateIds = ids, collectedIds = setOf("11"))
+        val vault = FakeDebitVault(
+            current = snapshot(mandateIds = ids),
+            buildResult = files,
+            startStep = { index ->
+                if (index == 0) {
+                    TransferStep.Finished(TransferOutcome(instant = false, endToEndId = "e2e-1", recordError = null))
+                } else push(expiresInSeconds = null)
+            },
+            pollStep = { waiting(expiresInSeconds = null) },
+            awaitsOrderApproval = false,
+        )
+        val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+        vm.adoptOwnVault(vault.current, vault)
+        submit(vm, vault, items = listOf(item, CollectionItem(12L, 2_000, "Beitrag", false)), files = files)
+        awaitUntil { vault.debitBegins.size == 2 && vm.state.value.transferChallenge != null }
+        vault.current = collected
+
+        vm.togglePrivacy()
+
+        assertTrue(
+            "the accepted file is named: ${vm.state.value.error}",
+            vm.state.value.error?.contains("1 von 2") == true,
+        )
+        assertTrue(vm.state.value.collectionUncertainAccountIds.isEmpty())
+        awaitUntil(5_000) { vm.state.value.data === collected && vm.state.value.collectionLocksLoaded }
+    }
+
+    @Test
+    fun demoReplacingARunningCollectionKeepsTheAccountLocked() {
+        val demoEntered = CountDownLatch(1)
+        val releaseDemo = CountDownLatch(1)
+        val core = object : CoreBridge by DefaultCoreBridge() {
+            override fun demoSnapshot(): VaultSnapshot {
+                demoEntered.countDown()
+                releaseDemo.await(10, TimeUnit.SECONDS)
+                return VaultSnapshot()
+            }
+        }
+        val noted = snapshot(unclearDue = due)
+        val vault = FakeDebitVault(
+            current = snapshot(),
+            buildResult = listOf(file),
+            startStep = { push(expiresInSeconds = null) },
+            pollStep = { waiting(expiresInSeconds = null) },
+        )
+        val vm = AppViewModel(core = core, ioDispatcher = Dispatchers.Unconfined)
+        vm.adoptOwnVault(snapshot(), vault)
+        awaitUntil { vm.state.value.collectionLocksLoaded }
+        vm.showDemo()
+        assertTrue(demoEntered.await(3, TimeUnit.SECONDS))
+        submit(vm, vault)
+        awaitUntil { vm.state.value.transferChallenge != null }
+        vault.current = noted
+        releaseDemo.countDown()
+        awaitUntil { vm.state.value.vaultState == VaultState.Demo }
+
+        vm.showOwnVault()
+        assertTrue("1" in vm.state.value.collectionUncertainAccountIds)
+        awaitUntil(5_000) { vm.state.value.collectionLocksLoaded }
+        assertTrue("the own vault shows fresh mandates", vm.state.value.data === noted)
+    }
+
     /** The other device brings an unclear collection; the merge is saved, reading it back fails. */
     private fun mergeVault() = object : FakeDebitVault(current = snapshot(), buildResult = listOf(file)) {
         override fun mergePeerSnapshot(otherPath: String): CoreMergeStats {
