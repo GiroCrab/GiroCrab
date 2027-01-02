@@ -16,13 +16,25 @@ use rusqlite::{Connection, params};
 use super::{fold, normalize_links};
 use crate::error::CoreResult;
 use crate::schema::{has_column, has_table};
+use crate::sync_merge::stamped::Stamped;
 
-#[derive(Clone, PartialEq)]
-struct Row {
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TagBody {
     name: String,
     color_hex: String,
     sort_order: i32,
-    updated_ms: i64,
+}
+
+impl TagBody {
+    /// Explicit, total, version-stable tie-break key.
+    fn tie_break_key(&self) -> (&str, &str, i32) {
+        (self.name.as_str(), self.color_hex.as_str(), self.sort_order)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Row {
+    body: Stamped<TagBody>,
     deleted_ms: Option<i64>,
     merged_into: Option<String>,
 }
@@ -30,20 +42,8 @@ struct Row {
 impl Row {
     /// Joins `o` into `self`; the same result in either order.
     fn merge(&mut self, o: &Row) {
-        let key = |r: &Row| {
-            (
-                r.updated_ms,
-                r.name.clone(),
-                r.color_hex.clone(),
-                r.sort_order,
-            )
-        };
-        if key(o) > key(self) {
-            self.name = o.name.clone();
-            self.color_hex = o.color_hex.clone();
-            self.sort_order = o.sort_order;
-            self.updated_ms = o.updated_ms;
-        }
+        self.body
+            .merge_cmp(&o.body, |a, b| a.tie_break_key().cmp(&b.tie_break_key()));
         self.deleted_ms = self.deleted_ms.max(o.deleted_ms);
         self.merged_into = self.merged_into.clone().max(o.merged_into.clone());
     }
@@ -63,10 +63,14 @@ fn load(conn: &Connection, schema: &str) -> CoreResult<BTreeMap<String, Row>> {
             Ok((
                 r.get::<_, String>(0)?,
                 Row {
-                    name: r.get(1)?,
-                    color_hex: r.get(2)?,
-                    sort_order: r.get(3)?,
-                    updated_ms: r.get(4)?,
+                    body: Stamped::new(
+                        TagBody {
+                            name: r.get(1)?,
+                            color_hex: r.get(2)?,
+                            sort_order: r.get(3)?,
+                        },
+                        r.get(4)?,
+                    ),
                     deleted_ms: r.get(5)?,
                     merged_into: r.get(6)?,
                 },
@@ -80,12 +84,18 @@ fn load(conn: &Connection, schema: &str) -> CoreResult<BTreeMap<String, Row>> {
 /// length limit (a row without a usable name is dropped), colour reset when it
 /// is not `#RRGGBB`.
 fn sanitize_peer(mut r: Row) -> Option<Row> {
-    let name = r.name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let name = r
+        .body
+        .value
+        .name
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     if name.is_empty() {
         return None;
     }
-    r.name = name.chars().take(super::MAX_NAME).collect();
-    r.color_hex = super::clean_color(&r.color_hex).unwrap_or_default();
+    r.body.value.name = name.chars().take(super::MAX_NAME).collect();
+    r.body.value.color_hex = super::clean_color(&r.body.value.color_hex).unwrap_or_default();
     Some(r)
 }
 
@@ -107,18 +117,19 @@ pub(crate) fn merge_attached(conn: &Connection) -> CoreResult<()> {
         if r.deleted_ms.is_some() {
             continue;
         }
-        match survivors.entry(fold(&r.name)) {
+        match survivors.entry(fold(&r.body.value.name)) {
             Entry::Occupied(e) => {
                 let (survivor, survivor_ms) = e.get();
-                r.deleted_ms = Some(r.updated_ms.max(*survivor_ms));
+                r.deleted_ms = Some(r.body.ms.max(*survivor_ms));
                 r.merged_into = Some(survivor.clone());
             }
             Entry::Vacant(e) => {
-                e.insert((uuid.clone(), r.updated_ms));
+                e.insert((uuid.clone(), r.body.ms));
             }
         }
     }
     for (uuid, r) in &state {
+        let b = &r.body.value;
         match local.get(uuid) {
             Some(old) if old == r => {}
             Some(_) => {
@@ -128,10 +139,10 @@ pub(crate) fn merge_attached(conn: &Connection) -> CoreResult<()> {
                       WHERE uuid = ?1",
                     params![
                         uuid,
-                        r.name,
-                        r.color_hex,
-                        r.sort_order,
-                        r.updated_ms,
+                        b.name,
+                        b.color_hex,
+                        b.sort_order,
+                        r.body.ms,
                         r.deleted_ms,
                         r.merged_into
                     ],
@@ -143,10 +154,10 @@ pub(crate) fn merge_attached(conn: &Connection) -> CoreResult<()> {
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                     params![
                         uuid,
-                        r.name,
-                        r.color_hex,
-                        r.sort_order,
-                        r.updated_ms,
+                        b.name,
+                        b.color_hex,
+                        b.sort_order,
+                        r.body.ms,
                         r.deleted_ms,
                         r.merged_into
                     ],
@@ -557,6 +568,46 @@ impl TagIds {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sync_merge::stamped::assert_semilattice;
+
+    fn sample(
+        name: &str,
+        color: &str,
+        order: i32,
+        updated_ms: i64,
+        deleted_ms: Option<i64>,
+        merged_into: Option<&str>,
+    ) -> Row {
+        Row {
+            body: Stamped::new(
+                TagBody {
+                    name: name.into(),
+                    color_hex: color.into(),
+                    sort_order: order,
+                },
+                updated_ms,
+            ),
+            deleted_ms,
+            merged_into: merged_into.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn tag_row_merge_is_a_semilattice() {
+        let join = |a: &Row, b: &Row| {
+            let mut out = a.clone();
+            out.merge(b);
+            out
+        };
+        let a = sample("Arbeit", "#2563EB", 1, 100, None, None);
+        let b = sample("Steuer", "#059669", 2, 100, Some(200), Some("t0"));
+        let c = sample("Urlaub", "#DC2626", 0, 150, Some(250), None);
+        assert_semilattice(&a, &b, &c, join);
+        let merged = join(&join(&a, &b), &c);
+        assert_eq!(merged.body.value.name, "Urlaub");
+        assert_eq!(merged.deleted_ms, Some(250));
+        assert_eq!(merged.merged_into.as_deref(), Some("t0"));
+    }
 
     fn state(entry: &str, ms: i64, tag: &str) -> EntryTags {
         EntryTags::from([(entry.to_string(), (ms, BTreeSet::from([tag.to_string()])))])

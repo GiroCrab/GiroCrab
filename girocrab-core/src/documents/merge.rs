@@ -18,8 +18,9 @@ use std::collections::{HashMap, HashSet};
 use rusqlite::{Connection, params};
 
 use crate::error::CoreResult;
+use crate::sync_merge::stamped::Stamped;
 
-#[derive(Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Row {
     id: i64,
     uuid: String,
@@ -29,9 +30,8 @@ struct Row {
     booking: Option<i64>,
     account: Option<i64>,
     doc_date: String,
-    seen_at: Option<i64>,
+    seen: Stamped<Option<i64>>,
     updated_ms: i64,
-    seen_ms: i64,
     /// The user took it off its booking: matching must not link it again.
     unlinked: bool,
     /// Its booking or account did not come over: that says nothing about ours.
@@ -64,9 +64,8 @@ fn load(conn: &Connection, schema: &str) -> CoreResult<Vec<Row>> {
                 booking: r.get(5)?,
                 account: r.get(6)?,
                 doc_date: r.get(7)?,
-                seen_at: r.get(8)?,
+                seen: Stamped::new(r.get(8)?, r.get(10)?),
                 updated_ms: r.get(9)?,
-                seen_ms: r.get(10)?,
                 unlinked: r.get(11)?,
                 lost_booking: false,
                 lost_account: false,
@@ -214,14 +213,9 @@ fn combine(mine: &Row, theirs: &Row) -> Row {
             (m, t) => m.or(t),
         };
     }
-    if theirs.seen_ms > mine.seen_ms {
-        out.seen_at = theirs.seen_at;
-        out.seen_ms = theirs.seen_ms;
-    } else if theirs.seen_ms == mine.seen_ms {
-        out.seen_at = mine.seen_at.or(theirs.seen_at);
-    }
-    if out.doc_date.is_empty() {
-        out.doc_date = theirs.doc_date.clone();
+    out.seen.merge(&theirs.seen);
+    if theirs.doc_date > out.doc_date {
+        out.doc_date.clone_from(&theirs.doc_date);
     }
     out
 }
@@ -303,19 +297,20 @@ pub(crate) fn merge_attached(
         let visible = (
             new.booking,
             new.account,
-            new.seen_at.is_some(),
+            new.seen.value.is_some(),
             &new.doc_date,
         ) != (
             mine.booking,
             mine.account,
-            mine.seen_at.is_some(),
+            mine.seen.value.is_some(),
             &mine.doc_date,
         );
         if visible
             || new.uuid != mine.uuid
-            || (new.updated_ms, new.seen_ms) != (mine.updated_ms, mine.seen_ms)
+            || new.updated_ms != mine.updated_ms
+            || new.seen != mine.seen
         {
-            // writing a row rewrites its file: only where something differs
+            // writing a row rewrites its stored file blob: only where something differs
             conn.execute(
                 "UPDATE booking_documents SET uuid = ?2, booking_id = ?3, account_id = ?4,
                         doc_date = ?5, seen_at = ?6, updated_ms = ?7, seen_ms = ?8
@@ -326,9 +321,9 @@ pub(crate) fn merge_attached(
                     new.booking,
                     new.account,
                     new.doc_date,
-                    new.seen_at,
+                    new.seen.value,
                     new.updated_ms,
-                    new.seen_ms
+                    new.seen.ms
                 ],
             )?;
         }
@@ -343,6 +338,77 @@ pub(crate) fn merge_attached(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sync_merge::stamped::assert_semilattice;
+
+    fn sample_doc(
+        uuid: &str,
+        booking: Option<i64>,
+        account: Option<i64>,
+        updated_ms: i64,
+        doc_date: &str,
+        seen_at: Option<i64>,
+        seen_ms: i64,
+    ) -> Row {
+        Row {
+            id: 0,
+            uuid: uuid.into(),
+            hash: "sha256-same".into(),
+            source: "bank:doc:1".into(),
+            created_at: 1000,
+            booking,
+            account,
+            doc_date: doc_date.into(),
+            seen: Stamped::new(seen_at, seen_ms),
+            updated_ms,
+            unlinked: false,
+            lost_booking: false,
+            lost_account: false,
+        }
+    }
+
+    #[test]
+    fn document_combine_is_a_semilattice() {
+        let a = sample_doc("u1", Some(10), Some(1), 100, "2026-01-01", Some(500), 100);
+        let b = sample_doc("u2", Some(20), None, 100, "2026-01-05", Some(600), 100);
+        let c = sample_doc("u3", None, Some(2), 200, "", None, 50);
+        assert_semilattice(&a, &b, &c, combine);
+        // At equal seen_ms, larger seen_at wins symmetrically; later non-empty doc_date wins
+        let ab = combine(&a, &b);
+        assert_eq!(ab.seen.value, Some(600));
+        assert_eq!(ab.doc_date, "2026-01-05");
+        assert_eq!(ab.uuid, "u1");
+    }
+
+    #[test]
+    fn unchanged_document_merge_does_not_rewrite_row() {
+        let dir = crate::test_support::TempDir::new("girocrab-document-noop");
+        let key = vec![6u8; 32];
+        let a =
+            crate::vault::Vault::open(dir.join("a.db").to_string_lossy().to_string(), key.clone())
+                .unwrap();
+        let b =
+            crate::vault::Vault::open(dir.join("b.db").to_string_lossy().to_string(), key.clone())
+                .unwrap();
+        for v in [&a, &b] {
+            v.db()
+                .unwrap()
+                .execute(
+                    "INSERT INTO booking_documents(title, doc_type, mime_type, file_name, pdf_bytes,
+                            source_url, doc_date, created_at, seen_at, uuid, content_sha256,
+                            updated_ms, seen_ms)
+                     VALUES ('Auszug', 'statement', 'application/pdf', 'a.pdf', X'25504446',
+                             'bank:1', '2026-01-10', 1000, 1200, 'doc-uuid-1', 'hash-1', 100, 100)",
+                    [],
+                )
+                .unwrap();
+        }
+        let st = a.merge_other_vault(b.file_path(), key).unwrap();
+        assert_eq!(st.documents_updated, 0);
+        assert_eq!(
+            st.changes, 0,
+            "merging an identical stored document must not UPDATE booking_documents"
+        );
+    }
 
     #[test]
     fn comparing_documents_does_not_read_their_files() {

@@ -5,6 +5,8 @@
 //! FK remapping, category parent cycles, IBAN uniqueness, and receiver-side deletion guards)
 //! stays outside these primitives in explicit lifecycle or post-merge passes.
 
+use std::cmp::Ordering;
+
 /// A value paired with its millisecond edit stamp (`*_ms`).
 ///
 /// Join rule: the strictly larger `ms` wins; on equal `ms`, the value with the strictly larger
@@ -24,35 +26,27 @@ impl<T> Stamped<T> {
 }
 
 impl<T: Clone> Stamped<T> {
-    /// Joins `other` into `self` using an explicit total, version-stable tie-break `rank`.
-    pub(crate) fn merge_by<K: Ord>(&mut self, other: &Self, rank: impl Fn(&T) -> K) {
-        if other.ms > self.ms || (other.ms == self.ms && rank(&other.value) > rank(&self.value)) {
-            self.value.clone_from(&other.value);
-            self.ms = other.ms;
-        }
-    }
-
     /// Joins `other` into `self` using an explicit total, version-stable comparator `cmp`
-    /// (avoids cloning borrowed fields when breaking equal-stamp ties).
-    pub(crate) fn merge_cmp(&mut self, other: &Self, cmp: impl Fn(&T, &T) -> std::cmp::Ordering) {
-        if other.ms > self.ms
-            || (other.ms == self.ms
-                && cmp(&other.value, &self.value) == std::cmp::Ordering::Greater)
-        {
-            self.value.clone_from(&other.value);
-            self.ms = other.ms;
+    /// for equal stamps. The only place that decides which of two stamped values stays.
+    pub(crate) fn merge_cmp(&mut self, other: &Self, cmp: impl Fn(&T, &T) -> Ordering) {
+        let by_stamp = other.ms.cmp(&self.ms);
+        if by_stamp.then_with(|| cmp(&other.value, &self.value)) == Ordering::Greater {
+            self.clone_from(other);
         }
     }
-}
 
-impl<T: Clone + Ord> Stamped<T> {
-    /// Joins `other` into `self` when `T`'s `Ord` is already a total, version-stable order
+    /// [`Self::merge_cmp`] by the larger `rank`.
+    pub(crate) fn merge_by<K: Ord>(&mut self, other: &Self, rank: impl Fn(&T) -> K) {
+        self.merge_cmp(other, |a, b| rank(a).cmp(&rank(b)));
+    }
+
+    /// [`Self::merge_cmp`] by `T`'s own order, if that is total and version-stable
     /// (primitives, strings, tuples of primitives).
-    pub(crate) fn merge(&mut self, other: &Self) {
-        if other.ms > self.ms || (other.ms == self.ms && other.value > self.value) {
-            self.value.clone_from(&other.value);
-            self.ms = other.ms;
-        }
+    pub(crate) fn merge(&mut self, other: &Self)
+    where
+        T: Ord,
+    {
+        self.merge_cmp(other, T::cmp);
     }
 }
 
@@ -79,22 +73,25 @@ impl<T> Edited<T> {
 }
 
 impl<T: Clone> Edited<T> {
-    pub(crate) fn merge_by<K: Ord>(&mut self, other: &Self, rank: impl Fn(&T) -> K) {
+    fn join(&mut self, other: &Self, both: impl FnOnce(&mut Stamped<T>, &Stamped<T>)) {
         match (&mut self.0, &other.0) {
-            (Some(a), Some(b)) => a.merge_by(b, rank),
+            (Some(a), Some(b)) => both(a, b),
             (None, Some(b)) => self.0 = Some(b.clone()),
             (_, None) => {}
         }
     }
-}
 
-impl<T: Clone + Ord> Edited<T> {
-    pub(crate) fn merge(&mut self, other: &Self) {
-        match (&mut self.0, &other.0) {
-            (Some(a), Some(b)) => a.merge(b),
-            (None, Some(b)) => self.0 = Some(b.clone()),
-            (_, None) => {}
-        }
+    /// As [`Stamped::merge_by`]; an edit beats a default.
+    pub(crate) fn merge_by<K: Ord>(&mut self, other: &Self, rank: impl Fn(&T) -> K) {
+        self.join(other, |a, b| a.merge_by(b, rank));
+    }
+
+    /// As [`Stamped::merge`]; an edit beats a default.
+    pub(crate) fn merge(&mut self, other: &Self)
+    where
+        T: Ord,
+    {
+        self.join(other, Stamped::merge);
     }
 }
 
@@ -103,7 +100,6 @@ impl<T: Clone + Ord> Edited<T> {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct LaterDate(pub(crate) Option<String>);
 
-#[allow(dead_code)] // used starting in PR 2.4 (`mandates/merge.rs`)
 impl LaterDate {
     pub(crate) const fn new(date: Option<String>) -> Self {
         Self(date)
