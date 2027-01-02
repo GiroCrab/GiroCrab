@@ -80,9 +80,17 @@ final class DABManualBrowser: NSObject, ObservableObject, WKNavigationDelegate {
         web.loadHTMLString("", baseURL: nil)
     }
 
+    /// Mask the native web view as well as the surrounding SwiftUI content.
+    /// A report capture must not clear, reload or navigate the current page.
+    func setReportMasked(_ masked: Bool) { web.isHidden = masked }
+
+    static func canCapturePage(sessionAllowed: Bool, loading: Bool, url: URL?) -> Bool {
+        sessionAllowed && !loading && DABTable.allowed(url)
+    }
+
     func capture() async throws -> DABManualCapture? {
         try Task.checkCancellation()
-        guard allowed(), ready, DABTable.allowed(web.url), !web.isLoading else { return nil }
+        guard ready, Self.canCapturePage(sessionAllowed: allowed(), loading: web.isLoading, url: web.url) else { return nil }
         let source = web.url
         let revision = navigationRevision
         let result = try await web.callAsyncJavaScript("return " + DABTable.snapshotScript,
@@ -107,7 +115,9 @@ final class DABManualBrowser: NSObject, ObservableObject, WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        ready = false
+        // A rejected download or redirect can leave the prior bank page intact.
+        // Capture will still validate its origin and selected snapshot.
+        ready = webView === web && Self.canCapturePage(sessionAllowed: allowed(), loading: webView.isLoading, url: webView.url)
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
@@ -133,14 +143,19 @@ final class DABManualBrowser: NSObject, ObservableObject, WKNavigationDelegate {
 
 private struct DABManualWebView: NSViewRepresentable {
     let browser: DABManualBrowser
-    func makeNSView(context: Context) -> WKWebView { browser.web }
-    func updateNSView(_ view: WKWebView, context: Context) {}
+    let masked: Bool
+    func makeNSView(context: Context) -> WKWebView {
+        browser.setReportMasked(masked)
+        return browser.web
+    }
+    func updateNSView(_ view: WKWebView, context: Context) { browser.setReportMasked(masked) }
 }
 
 struct DABManualSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @Environment(\.reportRedaction) private var redaction
+    @Environment(\.privacyModeRedaction) private var privacyMode
     let connection: BankConnection
     @StateObject private var browser = DABManualBrowser()
     @State private var pin: VaultPin?
@@ -156,10 +171,12 @@ struct DABManualSheet: View {
         model.isDemo && model.options.demoSheetName == "dab-manual" && AppModel.isMagicDemoLogin(connection.loginName)
     }
 
-    private var permitted: Bool {
-        guard let pin, let revision else { return false }
-        return redaction.isEmpty && model.dabManualSessionCurrent(connection, pin: pin, revision: revision)
+    private var sessionCurrent: Bool {
+        guard privacyMode.isEmpty, let pin, let revision else { return false }
+        return model.dabManualSessionCurrent(connection, pin: pin, revision: revision)
     }
+
+    private var permitted: Bool { redaction.isEmpty && sessionCurrent }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -175,7 +192,8 @@ struct DABManualSheet: View {
                 if busy { ProgressView().controlSize(.small) }
             }.padding(14)
             Divider()
-            DABManualWebView(browser: browser).frame(minWidth: 850, minHeight: 540).sensitive()
+            DABManualWebView(browser: browser, masked: !redaction.isEmpty)
+                .frame(minWidth: 850, minHeight: 540).sensitive([.personal, .amounts, .labels])
             Divider()
             HStack {
                 Button("Schließen", role: .cancel) { close() }.keyboardShortcut(.cancelAction).disabled(busy)
@@ -190,7 +208,7 @@ struct DABManualSheet: View {
                 browser.showDemo()
                 return
             }
-            guard redaction.isEmpty, let pin = model.pinVault() else { return }
+            guard privacyMode.isEmpty, let pin = model.pinVault() else { return }
             let revision = model.vaultRevision
             self.pin = pin
             self.revision = revision
@@ -199,7 +217,7 @@ struct DABManualSheet: View {
             do {
                 let id = connection.id
                 let token = try await pin.run { try $0.dabSyncIncarnation(connectionId: id) }
-                guard !Task.isCancelled, permitted else { return }
+                guard !Task.isCancelled, sessionCurrent else { return }
                 incarnation = token
                 let login = connection
                 browser.start { [weak model] in
@@ -217,10 +235,10 @@ struct DABManualSheet: View {
             Text("Nur das ausgewählte Konto oder Depot wird aktualisiert. Der Bankzugang gilt dadurch nicht als vollständig abgerufen.")
         }
         .onChange(of: redaction) { _, value in
-            if !value.isEmpty { job?.cancel(); browser.stop(); capture = nil }
+            if !value.isEmpty { job?.cancel(); capture = nil; confirming = false }
         }
-        .onChange(of: permitted) { _, value in
-            if !value { job?.cancel(); browser.stop(); capture = nil }
+        .onChange(of: sessionCurrent) { _, value in
+            if !value { job?.cancel(); browser.stop(); capture = nil; confirming = false }
         }
         .onDisappear { job?.cancel(); browser.stop(); capture = nil }
         .interactiveDismissDisabled(busy)
@@ -244,7 +262,7 @@ struct DABManualSheet: View {
     }
 
     private func commitCapture() {
-        guard permitted, !busy, let expected = capture, let pin, let incarnation else { return }
+        guard permitted, !busy, let expected = capture, let pin, let revision, let incarnation else { return }
         capture = nil
         busy = true
         job = Task { @MainActor in
@@ -259,9 +277,10 @@ struct DABManualSheet: View {
                 let id = connection.id, json = expected.json
                 let summary = try await pin.run { try $0.importDabSnapshot(connectionId: id, incarnation: incarnation, snapshotJson: json) }
                 await pin.checkpoint()
+                // The write committed even if the sheet closed or a report/
+                // privacy capture cancelled the job during the checkpoint.
+                guard model.refreshDABManualImport(pin: pin, revision: revision) else { return }
                 guard permitted, !Task.isCancelled else { return }
-                model.syncLogVersion &+= 1
-                model.reloadAll()
                 // In this stage DAB is deliberately not offered in the batch.
                 if summary.accountsUpdated > 0 {
                     model.webLoginImportedInSyncRun(connection, summary)

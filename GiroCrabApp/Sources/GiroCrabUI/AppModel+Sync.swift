@@ -816,6 +816,15 @@ extension AppModel {
             && bankingGate(for: connection) == nil && !orderUsesBankDialog
     }
 
+    /// A committed import refreshes the same vault even if its sheet is gone
+    /// or privacy mode hides its result. A replacement must never receive it.
+    func refreshDABManualImport(pin: VaultPin, revision: Int) -> Bool {
+        guard isCurrent(pin), vaultRevision == revision else { return false }
+        syncLogVersion &+= 1
+        reloadAll()
+        return true
+    }
+
     /// A browser login of the run closed without a sync of its own: the run goes on. Only an
     /// import the window reported (`webLoginImportedInSyncRun`) counts as fetched; any other
     /// close leaves the login out.

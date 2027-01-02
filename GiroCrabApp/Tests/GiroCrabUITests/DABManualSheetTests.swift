@@ -1,6 +1,7 @@
 #if os(macOS)
 import XCTest
 import Foundation
+import WebKit
 import GiroCrabCore
 @testable import GiroCrabUI
 
@@ -71,6 +72,60 @@ final class DABManualSheetTests: XCTestCase {
         XCTAssertEqual(summary.accountsUpdated, 1)
         XCTAssertNil(try vault.listBankConnections().first { $0.id == id }?.lastSyncUnix)
         XCTAssertThrowsError(try vault.importDabSnapshot(connectionId: id, incarnation: token + 1, snapshotJson: product.json))
+    }
+
+    func testCancelledNavigationOnlyRestoresAllowedIdlePage() {
+        let bank = URL(string: "https://b2b.dab-bank.de/Tradingcenter/")
+        XCTAssertTrue(DABManualBrowser.canCapturePage(sessionAllowed: true, loading: false, url: bank))
+        XCTAssertFalse(DABManualBrowser.canCapturePage(sessionAllowed: true, loading: true, url: bank))
+        XCTAssertFalse(DABManualBrowser.canCapturePage(sessionAllowed: false, loading: false, url: bank))
+        XCTAssertFalse(DABManualBrowser.canCapturePage(sessionAllowed: true, loading: false, url: nil))
+        XCTAssertFalse(DABManualBrowser.canCapturePage(sessionAllowed: true, loading: false,
+                                                        url: URL(string: "https://example.invalid/")))
+    }
+
+    func testReportMaskPreservesLocalDemoPage() async throws {
+        let browser = DABManualBrowser()
+        defer { browser.stop() }
+        browser.showDemo()
+        var loaded = false
+        for _ in 0..<200 {
+            if (try? await browser.web.evaluateJavaScript("document.querySelector('h1')?.textContent")) as? String
+                == "DAB Tradingcenter · Demo", !browser.web.isLoading { loaded = true; break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertTrue(loaded)
+        browser.setReportMasked(true)
+        XCTAssertTrue(browser.web.isHidden)
+        browser.setReportMasked(false)
+        XCTAssertFalse(browser.web.isHidden)
+        let text = try await browser.web.evaluateJavaScript("document.querySelector('h1')?.textContent") as? String
+        XCTAssertEqual(text, "DAB Tradingcenter · Demo")
+    }
+
+    func testCommittedImportRefreshesOnlyOriginalVaultAfterCancellation() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let pin = try XCTUnwrap(model.pinVault())
+        let oldRevision = model.vaultRevision
+        let privacy = AppDefaults.store.object(forKey: PrivacyMode.enabledKey)
+        defer { AppDefaults.store.set(privacy, forKey: PrivacyMode.enabledKey) }
+        AppDefaults.store.set(true, forKey: PrivacyMode.enabledKey)
+        let logVersion = model.syncLogVersion
+        let job = Task { @MainActor in model.refreshDABManualImport(pin: pin, revision: oldRevision) }
+        job.cancel()
+        let refreshed = await job.value
+        XCTAssertTrue(refreshed)
+        XCTAssertEqual(model.syncLogVersion, logVersion + 1)
+
+        // Restoring the same handle advances the revision too.
+        model.useVault(try XCTUnwrap(model.vault), demo: true)
+        let afterRestore = model.syncLogVersion
+        XCTAssertFalse(model.refreshDABManualImport(pin: pin, revision: oldRevision))
+        XCTAssertEqual(model.syncLogVersion, afterRestore)
+        let other = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let otherPin = try XCTUnwrap(other.pinVault())
+        XCTAssertFalse(model.refreshDABManualImport(pin: otherPin, revision: model.vaultRevision))
+        XCTAssertEqual(model.syncLogVersion, afterRestore)
     }
 
     func testDABIsManualOnly() throws {
