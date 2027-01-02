@@ -109,6 +109,23 @@ final class FinishedSyncWindowTests: XCTestCase {
         XCTAssertFalse(model.fetchUsesBankDialog)
     }
 
+    func testUnlockFromDemoRetiresFetchBeforeItsTaskStarts() async throws {
+        let hadRealData = AppDefaults.store.object(forKey: "girocrab.hasRealData")
+        defer { AppDefaults.store.set(hadRealData, forKey: "girocrab.hasRealData") }
+        let replacement = try Vault.open(path: folder.appendingPathComponent("replacement.girocrab").path,
+                                         key: Data(repeating: 0x55, count: 32))
+        model.demoActive = true
+        model.startSync(scheduled, secret: "demo")
+        XCTAssertEqual(model.syncingConnectionID, scheduled.id)
+        model.vaultState = .unlocking
+        await model.useOwnVaultAfterUnlock(replacement, hop: Task {})
+        model.stopAutoSync()
+        XCTAssertNil(model.syncingConnectionID)
+        XCTAssertNil(model.activeSession)
+        XCTAssertFalse(model.fetchUsesBankDialog)
+        XCTAssertEqual(model.vaultState, .open)
+    }
+
     func testRestoringSameVaultKeepsAnAlreadyClosingDialogCounted() async throws {
         let session = startScheduledFetch()
         session.bankIsSlow = true

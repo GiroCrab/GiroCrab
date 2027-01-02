@@ -2729,6 +2729,9 @@ public final class AppModel {
         }
         #endif
         demoIsEmptyVaultFallback = false
+        // Unlocking from the demo passes through nil, so the non-nil replacement
+        // observer would not retire a pending or still-running demo fetch.
+        if vault != nil { discardSyncForVaultReplacement() }
         // Without a vault the selection reset loads nothing: its `didSet` would
         // otherwise scan the bookings synchronously, before the load below.
         vault = nil

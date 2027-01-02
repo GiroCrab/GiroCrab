@@ -1110,7 +1110,8 @@ extension AppModel {
         let generation = syncGeneration
         fetchGeneration = generation
         Task {
-            guard syncGeneration == generation, self.vault === vault else { return }  // cancelled or swapped before it began
+            guard syncGeneration == generation else { return }  // cancelled before it began
+            guard self.vault === vault else { dropFetch(generation); return }  // swapped before it began
             var started: SyncSession?
             do {
                 let session: SyncSession
