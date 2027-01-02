@@ -115,7 +115,10 @@ fn hold_stamp_survives_posting_with_removed_split() {
     v.write_snapshot(peer.clone()).unwrap();
     v.db()
         .unwrap()
-        .execute("UPDATE transactions SET tags_ms = 50 WHERE id = ?1", [posted])
+        .execute(
+            "UPDATE transactions SET tags_ms = 50 WHERE id = ?1",
+            [posted],
+        )
         .unwrap();
     let part = |amount_cents| TransactionSplitInput {
         uuid: None,
