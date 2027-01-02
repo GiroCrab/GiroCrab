@@ -2634,7 +2634,7 @@ class AppViewModel(
                     } catch (e: CoreException.WrongKey) {
                         if (!isCurrent(vault)) return@withLock
                         if (locksWereLoaded) {
-                            _state.update { it.copy(collectionLocksLoaded = true) }
+                            _state.update { it.copy(collectionLocksLoaded = mandatesRead == mandatesOutdated) }
                         }
                         _merge.update {
                             it.copy(
@@ -2667,8 +2667,9 @@ class AppViewModel(
                                 reloadSettings(vault)
                             }
                         } else if (isCurrent(vault)) {
+                            // Not if a collection was interrupted meanwhile.
                             if (locksWereLoaded) {
-                                _state.update { it.copy(collectionLocksLoaded = true) }
+                                _state.update { it.copy(collectionLocksLoaded = mandatesRead == mandatesOutdated) }
                             }
                             // A failed retry with the other vault's key must keep the key entry
                             // available; otherwise the next dialog retry runs without a key.

@@ -1362,6 +1362,46 @@ class DebitApprovalExpiryTest {
         assertTrue("the mandate has no marker, only the lock", "1" in vm.state.value.collectionUncertainAccountIds)
     }
 
+    @Test
+    fun aFailedMergeDoesNotReleaseACollectionInterruptedMeanwhile() {
+        val mergeEntered = CountDownLatch(1)
+        val releaseMerge = CountDownLatch(1)
+        val releaseSettings = CountDownLatch(1)
+        val vault = object : FakeDebitVault(
+            current = snapshot(),
+            buildResult = listOf(file),
+            startStep = { push(expiresInSeconds = null) },
+            pollStep = { waiting(expiresInSeconds = null) },
+        ) {
+            override fun mergePeerSnapshot(otherPath: String): CoreMergeStats {
+                mergeEntered.countDown()
+                releaseMerge.await(5, TimeUnit.SECONDS)
+                throw IllegalStateException("Datei beschädigt")
+            }
+            override fun listSettings(): List<uniffi.girocrab_core.SettingEntry> {
+                if (mergeEntered.count == 0L) releaseSettings.await(5, TimeUnit.SECONDS)
+                return super.listSettings()
+            }
+        }
+        val vm = AppViewModel(ioDispatcher = Dispatchers.IO)
+        vm.adoptOwnVault(snapshot(), vault)
+        try {
+            submit(vm, vault)
+            awaitUntil { vm.state.value.transferChallenge != null }
+            stageMerge(vm)
+            vm.confirmMerge()
+            assertTrue("merge is running", mergeEntered.await(3, TimeUnit.SECONDS))
+            vm.togglePrivacy()
+            releaseMerge.countDown()
+            awaitUntil { vm.merge.value.error != null }
+            assertFalse("the interrupted collection waits for fresh mandates", vm.state.value.collectionLocksLoaded)
+        } finally {
+            releaseMerge.countDown()
+            releaseSettings.countDown()
+        }
+        awaitUntil(5_000) { vm.state.value.collectionLocksLoaded }
+    }
+
     /** A bank call that stays open until [release]; only then does the vault hold [noted]. */
     private fun openPollVault(entered: CountDownLatch, release: CountDownLatch, noted: VaultSnapshot) =
         object : FakeDebitVault(
@@ -1390,10 +1430,14 @@ class DebitApprovalExpiryTest {
         }
     }
 
-    private fun mergeWithFailedReload(vm: AppViewModel, vault: FakeDebitVault) {
-        // Choosing the file needs an Android context: start with the staged copy.
+    /** Choosing the file needs an Android context: start with the staged copy. */
+    private fun stageMerge(vm: AppViewModel) {
         val staged = File.createTempFile("girocrab-merge-", ".girocrab").apply { writeText("anderer-tresor") }
         AppViewModel::class.java.getDeclaredField("pendingMergeFile").apply { isAccessible = true }.set(vm, staged)
+    }
+
+    private fun mergeWithFailedReload(vm: AppViewModel, vault: FakeDebitVault) {
+        stageMerge(vm)
         vault.snapshotError = IllegalStateException("Anzeige kaputt")
         vm.confirmMerge()
         awaitUntil { vm.mergeJob?.isCompleted == true }
