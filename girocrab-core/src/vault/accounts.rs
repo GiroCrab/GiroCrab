@@ -215,6 +215,7 @@ impl Vault {
             }
             if *deleted {
                 crate::sync_merge::revive_connection(conn, *id)?;
+                Self::keep_enable_banking_assignments(conn)?;
                 return Ok((*id, true));
             }
             return Ok((*id, false));
@@ -235,6 +236,7 @@ impl Vault {
         )?;
         let id = conn.last_insert_rowid();
         Self::clear_reused_id(conn, id)?;
+        Self::keep_enable_banking_assignments(conn)?;
         Ok((id, true))
     }
 
@@ -242,8 +244,12 @@ impl Vault {
         crate::sync_merge::soft_delete_account(db, account_id)
     }
 
-    fn purge_connection(db: &Connection, connection_id: i64) -> Result<(), CoreError> {
-        crate::sync_merge::soft_delete_connection(db, connection_id)?;
+    fn purge_connection(&self, db: &Connection, connection_id: i64) -> Result<(), CoreError> {
+        self.track_enable_banking_deletions(db, Some(connection_id), || {
+            crate::sync_merge::soft_delete_connection(db, connection_id)
+        })?;
+        // A live twin can still use the same assignment.
+        Self::keep_enable_banking_assignments(db)?;
         crate::loans::refresh_all(db)?;
         Self::purge_connection_secrets(db, connection_id)
     }
@@ -251,6 +257,7 @@ impl Vault {
     /// After a restore or merge: a login that came back keeps its browser data (and password), so
     /// what it uses is no longer to be removed.
     pub(crate) fn keep_stores_in_use(db: &Connection) -> Result<(), CoreError> {
+        Self::keep_enable_banking_assignments(db)?;
         let listed = Self::portal_store_removals_inner(db)?;
         let left = Self::without_stores_in_use(db, &listed)?;
         if left != listed {
@@ -815,7 +822,7 @@ impl Vault {
     pub fn delete_bank_connection(&self, connection_id: i64) -> Result<(), CoreError> {
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
-        Self::purge_connection(&tx, connection_id)?;
+        self.purge_connection(&tx, connection_id)?;
         tx.commit()?;
         // Clear the queue under the same vault lock as deletion. A revived
         // connection may reuse the ID but cannot queue a capture until we unlock.
@@ -859,7 +866,7 @@ impl Vault {
                 |r| r.get(0),
             )?;
             if left == 0 {
-                Self::purge_connection(&tx, c)?;
+                self.purge_connection(&tx, c)?;
             } else {
                 crate::connectors::account_selection::account_deleted(&tx, c, account_id)?;
             }

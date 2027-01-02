@@ -6,18 +6,71 @@ import Security
 // own entry and logic (`EnableBankingKeySync`); this only adds the logins'
 // own applications next to it.
 
+/// The same login can be added again under the same sync key, even with the
+/// same application. A late upload of the old login still has its old creation
+/// stamp. Only older versions of the app leave us just the keychain write date.
+struct EnableBankingLoginEntry: Equatable, Sendable {
+    let applicationID: String
+    var createdMs: Int64?
+    var previousDeletedMs: Int64?
+    var modified: Date?
+
+    /// Two devices may create the same login independently. A later creation
+    /// alone does not supersede the other device. Preserve both high marks.
+    static func sharing(_ applicationID: String, createdMs: Int64, previousDeletedMs: Int64?, replacing old: Self?) -> Self {
+        Self(applicationID: applicationID, createdMs: max(old?.createdMs ?? createdMs, createdMs),
+             previousDeletedMs: [old?.previousDeletedMs, previousDeletedMs].compactMap { $0 }.max())
+    }
+
+    var attribute: Data? {
+        guard let createdMs else { return nil }
+        let suffix = previousDeletedMs.map { ":\($0)" } ?? ""
+        return Data("\(createdMs)\(suffix)".utf8)
+    }
+
+    static func fromKeychain(applicationID: String, modified: Date, attribute: Any?) -> Self? {
+        var entry = Self(applicationID: applicationID, modified: modified)
+        // A missing or empty attribute is a legacy assignment. Fail closed if
+        // another version has written a stamp we do not understand.
+        guard let attribute else { return entry }
+        guard let stamp = attribute as? Data else { return nil }
+        guard !stamp.isEmpty else { return entry }
+        let parts = String(decoding: stamp, as: UTF8.self).split(separator: ":", omittingEmptySubsequences: false)
+        guard let first = parts.first, let ms = Int64(first), ms >= 0 else { return nil }
+        entry.createdMs = ms
+        if parts.count == 2 {
+            guard let deleted = Int64(parts[1]), deleted >= 0, deleted < ms else { return nil }
+            entry.previousDeletedMs = deleted
+        }
+        // The conditional update/delete must match the exact bytes read.
+        guard entry.attribute == stamp else { return nil }
+        return entry
+    }
+
+    func belongsToDeletedLogin(deletedMs: Int64?) -> Bool {
+        // A pending request from an older app has no stamp. Never let it
+        // remove an assignment written by an app that knows the login's age.
+        guard let deletedMs else { return createdMs == nil }
+        if let createdMs { return createdMs <= deletedMs }
+        guard let modified else { return false }
+        return modified.timeIntervalSince1970 * 1000 <= Double(deletedMs)
+    }
+}
+
 /// Where the logins' applications are shared between devices.
 protocol EnableBankingLoginStore {
     /// An application by its ID (with its key), saved by any device.
     func loadApp(id: String) -> EnableBankingApp?
     func saveApp(_ app: EnableBankingApp) throws
+    /// A repair must not overwrite a key that arrived since the last read.
+    func addMissingApp(_ app: EnableBankingApp) throws
     /// Login (`sync_key` from the core) → application ID; `""` = back to the default application.
     /// `nil` when the store could not be read (not the same as no entries).
-    func loadLogins() -> [String: String]?
+    func loadLogins() -> [String: EnableBankingLoginEntry]?
     /// One login's assignment only: never touches what other logins (or devices) wrote.
-    func saveLogin(syncKey: String, applicationID: String) throws
+    func saveLogin(syncKey: String, entry: EnableBankingLoginEntry, replacing: EnableBankingLoginEntry?) throws
     /// The assignment of a login that was deleted here.
-    func deleteLogin(syncKey: String) throws
+    func deleteLogin(syncKey: String, matching: EnableBankingLoginEntry) throws
     /// The stored applications (ID → last written); `nil` when the store could not be read.
     func loadAppEntries() -> [String: Date]?
     /// An application no login refers to any more (`EnableBankingLoginSync.unusedApps`).
@@ -25,7 +78,7 @@ protocol EnableBankingLoginStore {
 }
 
 extension EnableBankingLoginStore {
-    func deleteLogin(syncKey: String) throws {}
+    func deleteLogin(syncKey: String, matching: EnableBankingLoginEntry) throws {}
     func loadAppEntries() -> [String: Date]? { nil }
     func deleteApp(id: String) throws {}
 }
@@ -72,7 +125,18 @@ struct KeychainEnableBankingLoginStore: EnableBankingLoginStore {
         try save(JSONEncoder().encode(app), Self.appAccount(app.applicationID))
     }
 
-    func loadLogins() -> [String: String]? {
+    func addMissingApp(_ app: EnableBankingApp) throws {
+        var q = query(Self.appAccount(app.applicationID))
+        q[kSecValueData as String] = try JSONEncoder().encode(app)
+        q[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlocked
+        let status = SecItemAdd(q as CFDictionary, nil)
+        // A duplicate may be a concurrent write or a failed read. Retry on open.
+        guard status == errSecSuccess else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+        }
+    }
+
+    func loadLogins() -> [String: EnableBankingLoginEntry]? {
         var q = query("")
         q.removeValue(forKey: kSecAttrAccount as String)
         q[kSecReturnAttributes as String] = true
@@ -83,32 +147,82 @@ struct KeychainEnableBankingLoginStore: EnableBankingLoginStore {
         enableBankingKeyLog.info("keychain load (logins): status \(status, privacy: .public)")
         if status == errSecItemNotFound { return [:] }
         guard status == errSecSuccess, let items = out as? [[String: Any]] else { return nil }
-        var logins: [String: String] = [:]
+        var logins: [String: EnableBankingLoginEntry] = [:]
         for item in items {
-            guard let account = item[kSecAttrAccount as String] as? String, account.hasPrefix(Self.loginPrefix),
-                  let data = item[kSecValueData as String] as? Data,
-                  let id = String(data: data, encoding: .utf8) else { continue }
-            logins[String(account.dropFirst(Self.loginPrefix.count))] = id
+            guard let account = item[kSecAttrAccount as String] as? String else { return nil }
+            guard account.hasPrefix(Self.loginPrefix) else { continue }
+            guard let entry = Self.loginEntry(item) else { return nil }
+            logins[String(account.dropFirst(Self.loginPrefix.count))] = entry
         }
         return logins
     }
 
-    func saveLogin(syncKey: String, applicationID: String) throws {
-        let id = applicationID.trimmingCharacters(in: .whitespacesAndNewlines)
-        try save(Data(id.utf8), Self.loginPrefix + syncKey)
+    private static func loginEntry(_ item: [String: Any]) -> EnableBankingLoginEntry? {
+        guard let data = item[kSecValueData as String] as? Data,
+              let id = String(data: data, encoding: .utf8),
+              let modified = item[kSecAttrModificationDate as String] as? Date else { return nil }
+        return EnableBankingLoginEntry.fromKeychain(applicationID: id, modified: modified,
+                                                    attribute: item[kSecAttrGeneric as String])
     }
 
-    private func delete(_ account: String) throws {
-        let status = SecItemDelete(query(account) as CFDictionary)
+    private static func readLogin(_ query: [String: Any]) -> [String: Any]? {
+        var out: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess else { return nil }
+        return out as? [String: Any]
+    }
+
+    /// macOS can drop the modification date from update and delete queries.
+    /// Re-read just this assignment before either operation. The read and
+    /// write are not atomic, so also match the generation in the write itself.
+    func matchingLogin(_ key: String, _ entry: EnableBankingLoginEntry,
+                       read: ([String: Any]) -> [String: Any]? = KeychainEnableBankingLoginStore.readLogin) throws -> [String: Any] {
+        var q = query(Self.loginPrefix + key)
+        var lookup = q
+        lookup[kSecReturnAttributes as String] = true
+        lookup[kSecReturnData as String] = true
+        lookup[kSecMatchLimit as String] = kSecMatchLimitOne
+        guard let item = read(lookup), Self.loginEntry(item) == entry else { throw CocoaError(.fileReadUnknown) }
+        if let stamp = entry.attribute { q[kSecAttrGeneric as String] = stamp }
+        return q
+    }
+
+    func saveLogin(syncKey: String, entry: EnableBankingLoginEntry, replacing: EnableBankingLoginEntry?) throws {
+        // Keep the value readable by older versions and write the stamp in the same operation.
+        guard let stamp = entry.attribute else { throw CocoaError(.fileWriteUnknown) }
+        let attributes: [String: Any] = [
+            kSecValueData as String: Data(entry.applicationID.trimmingCharacters(in: .whitespacesAndNewlines).utf8),
+            kSecAttrGeneric as String: stamp,
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlocked,
+        ]
+        let status: OSStatus
+        if let replacing {
+            let q = try matchingLogin(syncKey, replacing)
+            status = SecItemUpdate(q as CFDictionary, attributes as CFDictionary)
+        } else {
+            let q = query(Self.loginPrefix + syncKey).merging(attributes) { $1 }
+            status = SecItemAdd(q as CFDictionary, nil)
+        }
+        guard status == errSecSuccess else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+        }
+    }
+
+    func deleteLogin(syncKey: String, matching entry: EnableBankingLoginEntry) throws {
+        let q = try matchingLogin(syncKey, entry)
+        let status = SecItemDelete(q as CFDictionary)
+        // Not found can mean a concurrent write. Re-read on the next pass.
+        guard status == errSecSuccess else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+        }
+    }
+
+    func deleteApp(id: String) throws {
+        let status = SecItemDelete(query(Self.appAccount(id)) as CFDictionary)
         enableBankingKeyLog.info("keychain delete (login): status \(status, privacy: .public)")
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
         }
     }
-
-    func deleteLogin(syncKey: String) throws { try delete(Self.loginPrefix + syncKey) }
-
-    func deleteApp(id: String) throws { try delete(Self.appAccount(id)) }
 
     func loadAppEntries() -> [String: Date]? {
         var q = query("")
@@ -239,7 +353,7 @@ enum EnableBankingLoginSync {
         // nil: something could not be read, which is not the same as nothing in use
         func unused() -> [String: Date]? {
             guard let stored = store.loadAppEntries(), let logins = store.loadLogins(), let here = here() else { return nil }
-            return unusedApps(stored: stored, storeLogins: logins, here: here)
+            return unusedApps(stored: stored, storeLogins: logins.mapValues(\.applicationID), here: here)
         }
         func isOld(_ date: Date?) -> Bool { date.map { now.timeIntervalSince($0) >= unusedAppGrace } ?? false }
         guard let first = unused() else { return since }

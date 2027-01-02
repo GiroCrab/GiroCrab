@@ -1,3 +1,4 @@
+import Security
 import XCTest
 @testable import GiroCrabUI
 
@@ -104,14 +105,15 @@ final class EnableBankingLoginSyncTests: XCTestCase {
     func testAnApplicationTakenIntoUseMeanwhileStays() {
         final class Shared: EnableBankingLoginStore {
             var apps: [String: Date] = [:]
-            var logins: [String: String] = [:]
+            var logins: [String: EnableBankingLoginEntry] = [:]
             var reads = 0
             func loadApp(id: String) -> EnableBankingApp? { nil }
             func saveApp(_ app: EnableBankingApp) throws {}
-            func saveLogin(syncKey: String, applicationID: String) throws {}
-            func loadLogins() -> [String: String]? {
+            func addMissingApp(_ app: EnableBankingApp) throws {}
+            func saveLogin(syncKey: String, entry: EnableBankingLoginEntry, replacing: EnableBankingLoginEntry?) throws {}
+            func loadLogins() -> [String: EnableBankingLoginEntry]? {
                 reads += 1
-                if reads == 2 { logins["login-of-another-device"] = "app-a" }
+                if reads == 2 { logins["login-of-another-device"] = .init(applicationID: "app-a") }
                 return logins
             }
             func loadAppEntries() -> [String: Date]? { apps }
@@ -126,37 +128,70 @@ final class EnableBankingLoginSyncTests: XCTestCase {
         XCTAssertEqual(left, [:], "in use again: the wait starts over")
     }
 
-    /// A deleted login is forgotten after an upload that is still running, which would
-    /// otherwise write it back.
-    @MainActor
-    func testADeletedLoginIsForgottenAfterARunningUpload() async throws {
-        final class Shared: EnableBankingLoginStore, @unchecked Sendable {
-            var logins: [String: String] = [:]
-            func loadApp(id: String) -> EnableBankingApp? { nil }
-            func saveApp(_ app: EnableBankingApp) throws {}
-            func loadLogins() -> [String: String]? { logins }
-            func saveLogin(syncKey: String, applicationID: String) throws { logins[syncKey] = applicationID }
-            func deleteLogin(syncKey: String) throws { logins[syncKey] = nil }
+    func testMissingAndEmptyStampsAreLegacyButInvalidStampsStopTheRead() {
+        let written = Date(timeIntervalSince1970: 2)
+        func read(_ stamp: Any?) -> EnableBankingLoginEntry? {
+            EnableBankingLoginEntry.fromKeychain(applicationID: "app-a", modified: written, attribute: stamp)
         }
-        let wasOn = VaultKeyManager.shared.syncViaICloudKeychain
-        VaultKeyManager.shared.syncViaICloudKeychain = true
-        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
-        model.demoActive = false
-        defer {
-            model.demoActive = true
-            VaultKeyManager.shared.syncViaICloudKeychain = wasOn
+        let legacy = EnableBankingLoginEntry(applicationID: "app-a", modified: written)
+        XCTAssertEqual(read(nil), legacy)
+        XCTAssertEqual(read(Data()), legacy)
+        XCTAssertEqual(read(Data("1000".utf8))?.createdMs, 1000)
+        let revived = EnableBankingLoginEntry(applicationID: "app-a", createdMs: 1000, previousDeletedMs: 999, modified: written)
+        XCTAssertEqual(read(revived.attribute), revived)
+        XCTAssertNil(read(Data("1000:1000".utf8)))
+        XCTAssertNil(read(Data("1000:bad".utf8)))
+        XCTAssertNil(read(Data("1000:999:998".utf8)))
+        XCTAssertNil(read(Data("-1".utf8)))
+        XCTAssertNil(read(Data("invalid".utf8)))
+        XCTAssertNil(read("1000"))
+    }
+
+    func testKeychainUpdateAndDeleteRecheckTheObservedAssignment() throws {
+        let store = KeychainEnableBankingLoginStore()
+        let written = Date(timeIntervalSince1970: 42)
+        let stamps: [Int64?] = [nil, 1000]
+        for stamp in stamps {
+            let observed = EnableBankingLoginEntry(applicationID: "app-a", createdMs: stamp, modified: written)
+            var item: [String: Any] = [
+                kSecValueData as String: Data("app-a".utf8),
+                kSecAttrModificationDate as String: written,
+            ]
+            if let attribute = observed.attribute { item[kSecAttrGeneric as String] = attribute }
+            let query = try store.matchingLogin("test", observed) { lookup in
+                XCTAssertEqual(lookup[kSecAttrAccount as String] as? String, "login.test")
+                XCTAssertEqual(lookup[kSecReturnAttributes as String] as? Bool, true)
+                XCTAssertEqual(lookup[kSecReturnData as String] as? Bool, true)
+                return item
+            }
+            XCTAssertEqual(query[kSecAttrGeneric as String] as? Data, observed.attribute)
+            XCTAssertNil(query[kSecReturnData as String])
+            XCTAssertNil(query[kSecReturnAttributes as String])
+            XCTAssertThrowsError(try store.matchingLogin("test", observed, read: { _ in nil }))
+            // Same generation and write date, but the application changed.
+            item[kSecValueData as String] = Data("app-b".utf8)
+            XCTAssertThrowsError(try store.matchingLogin("test", observed, read: { _ in item }))
+            item[kSecValueData as String] = Data("app-a".utf8)
+            item[kSecAttrModificationDate as String] = written.addingTimeInterval(1)
+            XCTAssertThrowsError(try store.matchingLogin("test", observed, read: { _ in item }))
+            item[kSecAttrModificationDate as String] = written
+            item[kSecAttrGeneric as String] = Data("3000:2000".utf8)
+            XCTAssertThrowsError(try store.matchingLogin("test", observed, read: { _ in item }))
         }
-        let store = Shared()
-        model.enableBankingLoginStore = store
-        let upload = Task {
-            try? await Task.sleep(for: .milliseconds(200))
-            try? store.saveLogin(syncKey: "login-1", applicationID: "app-a")
+    }
+
+    func testOldAssignmentsUseTheLastWriteOnlyWhenTheLoginAgeIsUnknown() {
+        let before = Date(timeIntervalSince1970: 1)
+        let after = Date(timeIntervalSince1970: 3)
+        func belongs(_ created: Int64?, _ modified: Date?) -> Bool {
+            EnableBankingLoginEntry(applicationID: "app-a", createdMs: created, modified: modified)
+                .belongsToDeletedLogin(deletedMs: 2000)
         }
-        model.enableBankingLoginTask = upload
-        model.forgetEnableBankingLogin(syncKey: "login-1", applicationIDs: ["app-a"])
-        await model.enableBankingLoginTask?.value
-        await upload.value
-        XCTAssertEqual(store.logins, [:])
+        XCTAssertTrue(belongs(1000, after), "a late upload of the old login")
+        XCTAssertFalse(belongs(3000, before), "a new login with the same application")
+        XCTAssertTrue(belongs(nil, before))
+        XCTAssertFalse(belongs(nil, after))
+        XCTAssertFalse(belongs(nil, nil))
     }
 
     /// The demo vault never shares (or takes over) a login's application.
@@ -167,8 +202,9 @@ final class EnableBankingLoginSyncTests: XCTestCase {
             var saved: [[String: String]] = []
             func loadApp(id: String) -> EnableBankingApp? { nil }
             func saveApp(_ app: EnableBankingApp) throws {}
-            func loadLogins() -> [String: String]? { loads += 1; return [:] }
-            func saveLogin(syncKey: String, applicationID: String) throws { saved.append([syncKey: applicationID]) }
+            func addMissingApp(_ app: EnableBankingApp) throws {}
+            func loadLogins() -> [String: EnableBankingLoginEntry]? { loads += 1; return [:] }
+            func saveLogin(syncKey: String, entry: EnableBankingLoginEntry, replacing: EnableBankingLoginEntry?) throws { saved.append([syncKey: entry.applicationID]) }
         }
         let wasOn = VaultKeyManager.shared.syncViaICloudKeychain
         VaultKeyManager.shared.syncViaICloudKeychain = true

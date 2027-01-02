@@ -43,6 +43,9 @@ const DEVICE_SETTINGS_WHERE: &str = concat!(
     "OR key LIKE 'fints.rah10.%' ESCAPE '!' OR key LIKE 'paypal.%' ESCAPE '!' ",
     "OR key LIKE 'web.secret!_cookies.%' ESCAPE '!' OR key LIKE 'pin.%' ESCAPE '!' ",
     "OR key = 'sync.psd2_auto_hours' OR key = 'local_api.scope' ",
+    // Keep Enable Banking removals and the first observation of an unused key on this device.
+    "OR key GLOB 'enablebanking.removal.*' OR key GLOB 'enablebanking.last_deletion.*' ",
+    "OR key IN ('enablebanking.forgotten_logins', 'enablebanking.unused_apps') ",
     "OR key IN ('web.portal_store.removed', 'web.portal_store.removed_orders')"
 );
 
@@ -67,6 +70,35 @@ const RESTORE_RAH10_RESETUP_NOTICE: &str = "Einige oder alle gerätegebundenen R
 #[cfg(test)]
 static RESTORE_LOCK_HOOK: std::sync::Mutex<Option<Box<dyn Fn(&str) + Send>>> =
     std::sync::Mutex::new(None);
+
+#[cfg(test)]
+#[test]
+fn restoring_a_backup_never_imports_another_devices_login_removals() {
+    let dir = crate::test_support::TempDir::new("eb-removal-restore");
+    let open = |name| Vault::open(dir.join(name).display().to_string(), vec![7; 32]).unwrap();
+    let (a, b) = (open("a.db"), open("b.db"));
+    let key = format!("enablebanking.removal.{}", "a".repeat(64));
+    let stamp = format!("enablebanking.last_deletion.{}", "a".repeat(64));
+    a.set_setting(stamp.clone(), "10".into()).unwrap();
+    a.set_setting(key.clone(), r#"[10,["old"]]"#.into())
+        .unwrap();
+    let legacy = "enablebanking.forgotten_logins".to_string();
+    a.set_setting(legacy.clone(), r#"{"gone":["old"]}"#.into())
+        .unwrap();
+    let dates = "enablebanking.unused_apps".to_string();
+    b.set_setting(dates.clone(), r#"{"here":123}"#.into())
+        .unwrap();
+    let path = dir.join("a.bak").display().to_string();
+    a.write_backup(path.clone(), "password-123".into()).unwrap();
+    b.restore_backup(path, "password-123".into()).unwrap();
+    assert_eq!(b.get_setting(key).unwrap(), None);
+    assert_eq!(b.get_setting(stamp).unwrap(), None);
+    assert_eq!(b.get_setting(legacy).unwrap(), None);
+    assert_eq!(
+        b.get_setting(dates).unwrap().as_deref(),
+        Some(r#"{"here":123}"#)
+    );
+}
 
 #[cfg(test)]
 #[test]

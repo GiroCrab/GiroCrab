@@ -125,6 +125,10 @@ struct SyncFolder: Sendable {
                 // Merge a private copy: opening the vault migrates it in place.
                 try Self.coordinate(reading: url) { try fm.copyItem(at: $0, to: tmp) }
                 step = .mergeSnapshot
+                // Only queue assignments while sharing is enabled. Opting in
+                // later must not retroactively delete another device's login.
+                vault.setEnableBankingLoginCleanup(enabled: VaultKeyManager.shared.syncViaICloudKeychain
+                                                   && !VaultKeyManager.keychainBypassed)
                 do {
                     result.stats.append(try vault.mergePeerSnapshot(otherPath: tmp.path))
                 } catch CoreError.WrongKey {
