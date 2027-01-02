@@ -90,6 +90,72 @@ final class FinishedSyncWindowTests: XCTestCase {
         return session
     }
 
+    func testReplacingVaultRetiresOldFetchAndWaitsForItsBankDialog() async throws {
+        let session = startScheduledFetch()
+        session.bankIsSlow = true
+        defer { session.bankIsSlow = false }
+        let replacement = try Vault.open(path: folder.appendingPathComponent("replacement.girocrab").path,
+                                         key: Data(repeating: 0x55, count: 32))
+        model.useVault(replacement, demo: true)
+        XCTAssertNil(model.activeSession)
+        XCTAssertNil(model.syncingConnectionID)
+        XCTAssertEqual(model.fetchesEnding, 1)
+        XCTAssertTrue(model.fetchUsesBankDialog)
+        try await waitUntil("Retired bank dialog is cancelling") { session.cancelled }
+        XCTAssertEqual(model.fetchesEnding, 1)
+        session.bankIsSlow = false
+        try await waitUntil("Retired bank dialog closed") { self.model.fetchesEnding == 0 }
+        XCTAssertNil(model.syncingConnectionID)
+        XCTAssertFalse(model.fetchUsesBankDialog)
+    }
+
+    func testUnlockFromDemoRetiresFetchBeforeItsTaskStarts() async throws {
+        let hadRealData = AppDefaults.store.object(forKey: "girocrab.hasRealData")
+        defer { AppDefaults.store.set(hadRealData, forKey: "girocrab.hasRealData") }
+        let replacement = try Vault.open(path: folder.appendingPathComponent("replacement.girocrab").path,
+                                         key: Data(repeating: 0x55, count: 32))
+        model.demoActive = true
+        model.startSync(scheduled, secret: "demo")
+        XCTAssertEqual(model.syncingConnectionID, scheduled.id)
+        model.vaultState = .unlocking
+        await model.useOwnVaultAfterUnlock(replacement, hop: Task {})
+        model.stopAutoSync()
+        XCTAssertNil(model.syncingConnectionID)
+        XCTAssertNil(model.activeSession)
+        XCTAssertFalse(model.fetchUsesBankDialog)
+        XCTAssertEqual(model.vaultState, .open)
+    }
+
+    func testRestoringSameVaultKeepsAnAlreadyClosingDialogCounted() async throws {
+        let session = startScheduledFetch()
+        session.bankIsSlow = true
+        defer { session.bankIsSlow = false }
+        let same = try XCTUnwrap(model.vault)
+        model.cancelSync()
+        try await waitUntil("Original bank dialog is cancelling") { session.cancelled }
+        XCTAssertEqual(model.fetchesEnding, 1)
+        model.useVault(same, demo: true)
+        XCTAssertEqual(model.fetchesEnding, 1, "Do not cancel the old session a second time")
+        XCTAssertTrue(model.fetchUsesBankDialog)
+        session.bankIsSlow = false
+        try await waitUntil("Original bank dialog closed") { self.model.fetchesEnding == 0 }
+        XCTAssertFalse(model.fetchUsesBankDialog)
+    }
+
+    func testLockKeepsOldBankDialogCountedUntilClosed() async throws {
+        let session = startScheduledFetch()
+        session.bankIsSlow = true
+        defer { session.bankIsSlow = false }
+        model.releaseVaultState()
+        XCTAssertNil(model.activeSession)
+        XCTAssertEqual(model.fetchesEnding, 1)
+        XCTAssertTrue(model.fetchUsesBankDialog)
+        try await waitUntil("Locked bank dialog is cancelling") { session.cancelled }
+        session.bankIsSlow = false
+        try await waitUntil("Locked bank dialog closed") { self.model.fetchesEnding == 0 }
+    }
+
+
     private func end(_ end: End) {
         switch end {
         case .fetched:

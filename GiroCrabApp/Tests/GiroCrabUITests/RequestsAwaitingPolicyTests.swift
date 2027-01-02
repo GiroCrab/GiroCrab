@@ -225,15 +225,17 @@ final class RequestsAwaitingPolicyTests: XCTestCase {
 
         try await whileThePolicyIsChecked([clicks[0].click, clicks[1].click])
         XCTAssertEqual(model.syncQueue.count, 1)
-        let running = runningFetch
+        XCTAssertNotNil(runningFetch)
         model.useVault(other, demo: true)
         XCTAssertTrue(model.syncQueue.isEmpty)
-        XCTAssertEqual(runningFetch, running, "still needs it for its result")
+        XCTAssertNil(runningFetch)
+        XCTAssertNil(model.statementsAccountID)
+        XCTAssertNil(model.postboxConnectionID)
     }
 
-    /// An open PIN prompt or browser login keeps to its account, also when the vault is replaced (a
-    /// restored backup).
-    func testAPromptKeepsItsAccountInAReplacedVault() throws {
+    /// Restoring a backup discards an open PIN prompt or browser login and its account target.
+    /// A fresh account request still fetches only that account.
+    func testAPromptEndsWithItsReplacedVault() throws {
         XCTAssertTrue(model.setConnectionPin(login.id, nil))
         for browser in [false, true] {
             model.requestSyncAccount(account)
@@ -241,8 +243,13 @@ final class RequestsAwaitingPolicyTests: XCTestCase {
             if browser { (model.pendingLogin, model.webLoginConnection) = (nil, login) }
             model.useVault(try XCTUnwrap(model.vault), demo: true)
             model.demoActive = false
-            model.webLoginConnection = nil
-            model.startSync(login, secret: "12345")  // what the prompt does
+            XCTAssertNil(model.pendingLogin, "browser: \(browser)")
+            XCTAssertNil(model.webLoginConnection, "browser: \(browser)")
+            XCTAssertNil(model.syncAccountID, "browser: \(browser)")
+            XCTAssertNil(runningFetch, "browser: \(browser)")
+            model.requestSyncAccount(account)
+            XCTAssertNotNil(model.pendingLogin)
+            model.startSync(login, secret: "12345")  // what the fresh prompt does
             XCTAssertEqual(runningFetch, Fetch(login: login.id, account: account.id), "browser: \(browser)")
             model.cancelAllSync()
         }
@@ -670,8 +677,8 @@ final class RequestsAwaitingPolicyTests: XCTestCase {
         }
     }
 
-    /// A backup is restored while the next login of a run waits for the policy: the run goes on.
-    func testARunGoesOnInAReplacedVault() async throws {
+    /// A backup restored while the next login waits for policy discards the old run.
+    func testARunEndsWithItsReplacedVault() async throws {
         for c in [login!, postboxLogin!] { XCTAssertTrue(model.setSyncSchedule(c.id, 24)) }
         XCTAssertTrue(model.setSyncAllIncludes(scheduled.id, false))
         model.requestSyncAll()
@@ -681,8 +688,14 @@ final class RequestsAwaitingPolicyTests: XCTestCase {
         try await waitUntil("policy download") { fetcher.calls == 1 }
         model.useVault(try XCTUnwrap(model.vault), demo: true)
         model.demoActive = false
+        XCTAssertNil(model.syncRun)
+        XCTAssertTrue(model.syncQueue.isEmpty)
+        XCTAssertTrue(model.fetchesStarting.isEmpty)
         fetcher.release()
-        try await waitUntil("next login") { model.syncingConnectionID == postboxLogin.id }
+        try await waitUntil("the end of the check") { model.requestsAwaitingPolicy == 0 }
+        XCTAssertNil(model.syncRun)
+        XCTAssertNil(runningFetch)
+        XCTAssertNil(model.pendingLogin)
     }
 
     /// Another login is asked for while a fetch runs. It waits without a PIN prompt and does not take what the running

@@ -24,6 +24,10 @@ public final class AppModel {
     private(set) var vault: Vault? {
         willSet {
             if vault !== newValue { visaPortalWriteGate.close() }
+            // A replacement (including restore of the same handle) invalidates
+            // every outstanding username/PIN prompt and fetch of the old contents.
+            // Locking already takes this path through endBankDialogsForLock.
+            if vault != nil, newValue != nil { discardSyncForVaultReplacement() }
         }
         didSet {
             if vault !== oldValue {
@@ -1316,13 +1320,15 @@ public final class AppModel {
     var orderRefused = false
     /// Cancelled ones outside a run that may still store what the bank sent (`cancelSync`). Observed: see `waitingOrderStart`.
     var fetchesEnding = 0
+    /// On vault replacement even dialogs already closing belong to the old vault.
+    var retiredVaultFetchBarrier = false
     /// A fetch and an order share one bank dialog (`activeChallenge`, `pollTask`), so only one of them runs.
     /// `startOrder` asks the first, `refusesFetch` the second: every start goes through one of the two.
     /// Advanzia has a dialog of its own; it counts all the same. After „Abruf unterbrechen“ so does one cancelled
     /// before that still closes.
     var fetchUsesBankDialog: Bool {
         syncingConnectionID != nil || !fetchesStarting.isEmpty || syncRunActive || advanziaWorkflow?.usesBank == true
-            || (stoppedFetch != nil && fetchesEnding > 0)
+            || ((stoppedFetch != nil || retiredVaultFetchBarrier) && fetchesEnding > 0)
     }
     var orderUsesBankDialog: Bool { activeTransfer != nil || waitingOrderStart != nil || orderEnding }
     var syncQueue: [BankConnection] = []
@@ -2725,6 +2731,9 @@ public final class AppModel {
         }
         #endif
         demoIsEmptyVaultFallback = false
+        // Unlocking from the demo passes through nil, so the non-nil replacement
+        // observer would not retire a pending or still-running demo fetch.
+        if vault != nil { discardSyncForVaultReplacement() }
         // Without a vault the selection reset loads nothing: its `didSet` would
         // otherwise scan the bookings synchronously, before the load below.
         vault = nil
@@ -2969,7 +2978,7 @@ public final class AppModel {
         cancelPsd2Enrollment()
         pollTask?.cancel()
         pollTask = nil
-        let session = activeSession
+        let session = activeChallenge?.session ?? activeSession
         activeSession = nil
         closeOrders(ranIn: vault)
         transferCancelNotice?.leaveVault()
@@ -2981,6 +2990,10 @@ public final class AppModel {
         afterSettingsDismiss = nil
         webLoginConnection = nil
         syncingConnectionID = nil
+        syncingAccountID = nil
+        failedSyncSecret = nil
+        fetchesStarting = []
+        queuedSyncTargets = [:]
         historyIncomplete = [:]
         quietSyncConnectionID = nil
         // the failure text may name a bank: gone with the vault
@@ -2990,7 +3003,7 @@ public final class AppModel {
         resetSyncBatch()
         transferBusy = false
         debitRun = nil
-        Task { await session?.cancel() }
+        closeRetiredBankFetch(session)
     }
 
     /// Ends the running order and closes the order forms. `ranIn`: the vault in which its form may come back.
