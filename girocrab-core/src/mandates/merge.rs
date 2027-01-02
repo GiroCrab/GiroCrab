@@ -17,6 +17,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::error::CoreResult;
 use crate::schema::has_table;
+use crate::sync_merge::stamped::{LaterDate, Stamped};
 
 /// Account, reference, edit stamp and last collection of a mandate.
 pub(super) type Key = (i64, String, i64, Option<String>);
@@ -80,12 +81,12 @@ pub(super) fn unmark_deleted(db: &Connection, account_id: i64, reference: &str) 
     Ok(())
 }
 
-struct Row {
-    account_id: i64,
+/// Editable fields of a mandate replaced as one unit on merge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MandateBody {
     debtor_name: String,
     debtor_iban: String,
     debtor_bic: String,
-    reference: String,
     signed_date: String,
     scheme: String,
     one_off: i64,
@@ -93,41 +94,88 @@ struct Row {
     default_purpose: String,
     note: String,
     active: i64,
-    last_collected: Option<String>,
-    created_ms: i64,
-    updated_ms: i64,
-    content: String,
 }
 
-/// What an edit of a mandate sets, as one comparable value.
-const CONTENT: &str =
-    "json_array(debtor_name, debtor_iban, debtor_bic, signed_date, scheme, one_off,
-    default_amount_cents, default_purpose, note, active)";
-
-/// One side of a mandate that both devices have.
-struct Side {
-    active: bool,
-    last_collected: Option<String>,
-    created_ms: i64,
-    updated_ms: i64,
-}
-
-/// The older edit switched the mandate off and knows a later collection than the newer one: that edit was made
-/// without knowing of the last collection (`FNAL`) and must not switch the mandate on again (#4435). Switching it on
-/// on purpose comes after a merge, then both know the collection. A mandate entered after the switch-off is another one.
-fn stays_off(newer: &Side, older: &Side) -> bool {
-    newer.active
-        && !older.active
-        && older.last_collected > newer.last_collected
-        && newer.created_ms <= older.updated_ms
-}
-
-/// The later of two optional ISO dates.
-fn later(a: Option<String>, b: Option<String>) -> Option<String> {
-    match (a, b) {
-        (Some(a), Some(b)) => Some(a.max(b)),
-        (a, b) => a.or(b),
+impl MandateBody {
+    /// Explicit, total, version-stable tie-break key (never Rust struct field order
+    /// or SQLite `json_array` string formatting).
+    #[allow(clippy::type_complexity)]
+    fn tie_break_key(&self) -> (&str, &str, &str, &str, &str, i64, i64, &str, &str, i64) {
+        (
+            self.debtor_name.as_str(),
+            self.debtor_iban.as_str(),
+            self.debtor_bic.as_str(),
+            self.signed_date.as_str(),
+            self.scheme.as_str(),
+            self.one_off,
+            self.default_amount_cents,
+            self.default_purpose.as_str(),
+            self.note.as_str(),
+            self.active,
+        )
     }
+
+    fn from_row(r: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<Self> {
+        Ok(Self {
+            debtor_name: r.get(at)?,
+            debtor_iban: r.get(at + 1)?,
+            debtor_bic: r.get(at + 2)?,
+            signed_date: r.get(at + 3)?,
+            scheme: r.get(at + 4)?,
+            one_off: r.get(at + 5)?,
+            default_amount_cents: r.get(at + 6)?,
+            default_purpose: r.get(at + 7)?,
+            note: r.get(at + 8)?,
+            active: r.get(at + 9)?,
+        })
+    }
+}
+
+/// Synced state of a live mandate: newest body (`updated_ms`, `created_ms` comes along) +
+/// monotonic [`LaterDate`] for `last_collected`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SyncedMandate {
+    body: Stamped<MandateBody>,
+    created_ms: i64,
+    last_collected: LaterDate,
+}
+
+impl SyncedMandate {
+    fn merge(&mut self, other: &Self) {
+        let mine = self.clone();
+        self.body.merge_cmp(&other.body, |a, b| {
+            a.tie_break_key().cmp(&b.tie_break_key())
+        });
+        let (newer, older) = if self.body == mine.body {
+            (&mine, other)
+        } else {
+            self.created_ms = other.created_ms;
+            (other, &mine)
+        };
+        self.last_collected.merge(&other.last_collected);
+        if newer.stays_off(older) {
+            // one above the edit, the same on both devices: a copy of the edit loses to it, also one that
+            // learned of the collection in another way, and hardly any later edit does
+            self.body.value.active = 0;
+            self.body.ms += 1;
+        }
+    }
+
+    /// The `older` edit switched the mandate off and knows a later collection than this newer one: that edit was made
+    /// without knowing of the last collection (`FNAL`) and must not switch the mandate on again (#4435). Switching it on
+    /// on purpose comes after a merge, then both know the collection. A mandate entered after the switch-off is another one.
+    fn stays_off(&self, older: &Self) -> bool {
+        self.body.value.active != 0
+            && older.body.value.active == 0
+            && older.last_collected.0 > self.last_collected.0
+            && self.created_ms <= older.body.ms
+    }
+}
+
+struct IncomingMandate {
+    account_id: i64,
+    reference: String,
+    synced: SyncedMandate,
 }
 
 /// Vault merge: carries the account-level fallback lock (`collection.uncertain`) written when
@@ -192,31 +240,22 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
     if !has_table(conn, "other", "mandates")? {
         return Ok(());
     }
-    let rows: Vec<Row> = {
-        let mut q = conn.prepare(&format!(
-            "SELECT account_id, debtor_name, debtor_iban, debtor_bic, reference, signed_date,
-                    scheme, one_off, default_amount_cents, default_purpose, note, active,
-                    last_collected, created_ms, updated_ms, {CONTENT}
-             FROM other.mandates"
-        ))?;
+    let rows: Vec<IncomingMandate> = {
+        let mut q = conn.prepare(
+            "SELECT account_id, reference, created_ms, updated_ms, last_collected,
+                    debtor_name, debtor_iban, debtor_bic, signed_date, scheme,
+                    one_off, default_amount_cents, default_purpose, note, active
+             FROM other.mandates",
+        )?;
         let it = q.query_map([], |r| {
-            Ok(Row {
+            Ok(IncomingMandate {
                 account_id: r.get(0)?,
-                debtor_name: r.get(1)?,
-                debtor_iban: r.get(2)?,
-                debtor_bic: r.get(3)?,
-                reference: r.get(4)?,
-                signed_date: r.get(5)?,
-                scheme: r.get(6)?,
-                one_off: r.get(7)?,
-                default_amount_cents: r.get(8)?,
-                default_purpose: r.get(9)?,
-                note: r.get(10)?,
-                active: r.get(11)?,
-                last_collected: r.get(12)?,
-                created_ms: r.get(13)?,
-                updated_ms: r.get(14)?,
-                content: r.get(15)?,
+                reference: r.get(1)?,
+                synced: SyncedMandate {
+                    body: Stamped::new(MandateBody::from_row(r, 5)?, r.get(3)?),
+                    created_ms: r.get(2)?,
+                    last_collected: LaterDate::new(r.get(4)?),
+                },
             })
         })?;
         it.collect::<Result<_, _>>()?
@@ -254,7 +293,7 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
                     conn.execute(
                         "UPDATE mandates SET last_collected = ?3
                          WHERE account_id = ?1 AND reference = ?2",
-                        params![local, reference, later(last, Some(date))],
+                        params![local, reference, last.max(Some(date))],
                     )?;
                 }
             }
@@ -275,44 +314,41 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
             continue;
         };
         if let Some((deleted, collected)) = deletion(conn, local, &r.reference)? {
-            if deleted >= r.updated_ms {
+            if deleted >= r.synced.body.ms {
                 // deleted here, not before the other side's last edit
-                let last = r.last_collected.map(|date| (date, deleted));
+                let last = r.synced.last_collected.0.map(|date| (date, deleted));
                 mark_deleted(conn, local, &r.reference, deleted, last)?;
                 continue;
             }
             if let Some((date, until)) = collected
-                && r.created_ms < until
+                && r.synced.created_ms < until
             {
-                r.last_collected = later(r.last_collected, Some(date));
+                r.synced.last_collected.merge(&LaterDate::new(Some(date)));
             }
         }
-        let theirs = Side {
-            active: r.active != 0,
-            last_collected: r.last_collected.clone(),
-            created_ms: r.created_ms,
-            updated_ms: r.updated_ms,
-        };
-        let mine: Option<(i64, String, Side)> = conn
+        let mine: Option<(i64, SyncedMandate)> = conn
             .query_row(
-                &format!(
-                    "SELECT id, {CONTENT}, active, last_collected, created_ms, updated_ms FROM mandates
-                     WHERE account_id = ?1 AND reference = ?2"
-                ),
+                "SELECT id, updated_ms, last_collected, created_ms,
+                        debtor_name, debtor_iban, debtor_bic, signed_date, scheme,
+                        one_off, default_amount_cents, default_purpose, note, active
+                   FROM mandates
+                  WHERE account_id = ?1 AND reference = ?2",
                 params![local, r.reference],
                 |q| {
-                    let side = Side {
-                        active: q.get(2)?,
-                        last_collected: q.get(3)?,
-                        created_ms: q.get(4)?,
-                        updated_ms: q.get(5)?,
-                    };
-                    Ok((q.get(0)?, q.get(1)?, side))
+                    Ok((
+                        q.get(0)?,
+                        SyncedMandate {
+                            body: Stamped::new(MandateBody::from_row(q, 4)?, q.get(1)?),
+                            created_ms: q.get(3)?,
+                            last_collected: LaterDate::new(q.get(2)?),
+                        },
+                    ))
                 },
             )
             .optional()?;
         match mine {
             None => {
+                let b = &r.synced.body.value;
                 conn.execute(
                     "INSERT INTO mandates(account_id, debtor_name, debtor_iban, debtor_bic,
                         reference, signed_date, scheme, one_off, default_amount_cents,
@@ -320,60 +356,28 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                     params![
                         local,
-                        r.debtor_name,
-                        r.debtor_iban,
-                        r.debtor_bic,
+                        b.debtor_name,
+                        b.debtor_iban,
+                        b.debtor_bic,
                         r.reference,
-                        r.signed_date,
-                        r.scheme,
-                        r.one_off,
-                        r.default_amount_cents,
-                        r.default_purpose,
-                        r.note,
-                        r.active,
-                        r.last_collected,
-                        r.created_ms,
-                        r.updated_ms
+                        b.signed_date,
+                        b.scheme,
+                        b.one_off,
+                        b.default_amount_cents,
+                        b.default_purpose,
+                        b.note,
+                        b.active,
+                        r.synced.last_collected.0,
+                        r.synced.created_ms,
+                        r.synced.body.ms
                     ],
                 )?;
                 unmark_deleted(conn, local, &r.reference)?;
             }
-            Some((id, content, mine)) => {
-                let last = later(mine.last_collected.clone(), r.last_collected);
-                if (r.updated_ms, r.content) > (mine.updated_ms, content) {
-                    // one above the edit, the same on both devices: a copy of the edit loses to it, also one that
-                    // learned of the collection in another way, and hardly any later edit does
-                    let off = stays_off(&theirs, &mine);
-                    conn.execute(
-                        "UPDATE mandates SET debtor_name=?2, debtor_iban=?3, debtor_bic=?4,
-                            signed_date=?5, scheme=?6, one_off=?7, default_amount_cents=?8,
-                            default_purpose=?9, note=?10, active=?11, last_collected=?12,
-                            updated_ms=?13, created_ms=?14 WHERE id = ?1",
-                        params![
-                            id,
-                            r.debtor_name,
-                            r.debtor_iban,
-                            r.debtor_bic,
-                            r.signed_date,
-                            r.scheme,
-                            r.one_off,
-                            r.default_amount_cents,
-                            r.default_purpose,
-                            r.note,
-                            r.active != 0 && !off,
-                            last,
-                            r.updated_ms + i64::from(off),
-                            r.created_ms
-                        ],
-                    )?;
-                } else {
-                    // ours is newer: only a later collection date is taken over, and the end that came with it
-                    conn.execute(
-                        "UPDATE mandates SET last_collected = ?2, active = active AND NOT ?3,
-                            updated_ms = updated_ms + ?3 WHERE id = ?1",
-                        params![id, last, stays_off(&mine, &theirs)],
-                    )?;
-                }
+            Some((id, old)) => {
+                let mut merged = old.clone();
+                merged.merge(&r.synced);
+                write_diff(conn, id, &old, &merged)?;
             }
         }
     }
@@ -399,6 +403,98 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
     }
     super::unclear::merge(conn, acc_map)
 }
+
+fn write_diff(
+    conn: &Connection,
+    id: i64,
+    old: &SyncedMandate,
+    merged: &SyncedMandate,
+) -> CoreResult<()> {
+    if merged == old {
+        return Ok(());
+    }
+    if merged.body != old.body {
+        let b = &merged.body.value;
+        conn.execute(
+            "UPDATE mandates SET debtor_name=?2, debtor_iban=?3, debtor_bic=?4,
+                signed_date=?5, scheme=?6, one_off=?7, default_amount_cents=?8,
+                default_purpose=?9, note=?10, active=?11, last_collected=?12,
+                updated_ms=?13, created_ms=?14 WHERE id = ?1",
+            params![
+                id,
+                b.debtor_name,
+                b.debtor_iban,
+                b.debtor_bic,
+                b.signed_date,
+                b.scheme,
+                b.one_off,
+                b.default_amount_cents,
+                b.default_purpose,
+                b.note,
+                b.active,
+                merged.last_collected.0,
+                merged.body.ms,
+                merged.created_ms
+            ],
+        )?;
+    } else if merged.last_collected != old.last_collected {
+        conn.execute(
+            "UPDATE mandates SET last_collected = ?2 WHERE id = ?1",
+            params![id, merged.last_collected.0],
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sync_merge::stamped::assert_semilattice;
+
+    fn sample(name: &str, amount: i64, updated_ms: i64, last: Option<&str>) -> SyncedMandate {
+        SyncedMandate {
+            body: Stamped::new(
+                MandateBody {
+                    debtor_name: name.into(),
+                    debtor_iban: "DE89370400440532013000".into(),
+                    debtor_bic: String::new(),
+                    signed_date: "2026-01-01".into(),
+                    scheme: "CORE".into(),
+                    one_off: 0,
+                    default_amount_cents: amount,
+                    default_purpose: "Beitrag".into(),
+                    note: String::new(),
+                    active: 1,
+                },
+                updated_ms,
+            ),
+            created_ms: updated_ms - amount,
+            last_collected: LaterDate::new(last.map(Into::into)),
+        }
+    }
+
+    #[test]
+    fn synced_mandate_merge_is_a_semilattice() {
+        let join = |a: &SyncedMandate, b: &SyncedMandate| {
+            let mut out = a.clone();
+            out.merge(b);
+            out
+        };
+        let a = sample("Alice", 1000, 100, Some("2026-02-01"));
+        let b = sample("Bob", 2000, 100, None);
+        let c = sample("Clara", 1500, 200, Some("2026-03-15"));
+        assert_semilattice(&a, &b, &c, join);
+        // Body comes from newest stamp (Clara), last_collected from monotonic LaterDate
+        let ab = join(&a, &b);
+        assert_eq!(ab.body.value.debtor_name, "Bob");
+        assert_eq!(ab.last_collected.0.as_deref(), Some("2026-02-01"));
+        let abc = join(&ab, &c);
+        assert_eq!(abc.body.value.debtor_name, "Clara");
+        assert_eq!(abc.created_ms, c.created_ms);
+        assert_eq!(abc.last_collected.0.as_deref(), Some("2026-03-15"));
+    }
+}
+
 #[cfg(test)]
 mod uncertain_merge_tests {
     use super::*;
