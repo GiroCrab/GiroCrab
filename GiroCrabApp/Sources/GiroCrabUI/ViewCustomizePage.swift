@@ -122,7 +122,7 @@ private struct BookingHeaderCustomizePage: View {
                 }
                 .onMove { store.layout.moveItems(fromOffsets: $0, toOffset: $1) }
             } header: { Text("Schaltflächen").appSectionHeader() } footer: {
-                Text("Zum Sortieren ziehen. Ausgeblendete Schaltflächen stehen im Menü „Filter“ unter „Weitere Filter“, deshalb bleibt „Filter“ immer sichtbar. Ein gesetzter Filter zeigt seine Schaltfläche, solange er wirkt.")
+                Text("Zum Sortieren ziehen. Ausgeblendete Schaltflächen stehen im Menü „Filter“ unter „Weitere Filter“, „Ungeprüft“ als „Neu“ unter „Status“. Deshalb bleibt „Filter“ immer sichtbar. Ein gesetzter Filter bleibt zu sehen, solange er wirkt.")
             }
         }
         .formStyle(.grouped)

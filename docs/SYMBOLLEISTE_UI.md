@@ -48,6 +48,6 @@ Wenn die Suche eine Eingabe interpretiert hat, erscheint im Suchfeld die Aktion 
 
 ### iPhone und iPad
 
-**Ansicht anpassen › Kopfleiste** (`ViewCustomizePage.swift`) blendet die Schaltflächen über den Buchungen ein und aus (#4126). Sortiert wird am Griff oder mit den VoiceOver-Aktionen **Nach oben** und **Nach unten**. Ab Werk sind alle sichtbar. Ein gesetzter Filter zeigt seine Schaltfläche, solange er wirkt.
+**Ansicht anpassen › Kopfleiste** (`ViewCustomizePage.swift`) blendet die Schaltflächen über den Buchungen ein und aus (#4126). Sortiert wird am Griff oder mit den VoiceOver-Aktionen **Nach oben** und **Nach unten**. Ab Werk sind alle sichtbar. Ein gesetzter Filter bleibt zu sehen, solange er wirkt: an seiner eigenen Schaltfläche, „Neu“ an **Filter**.
 
-Ohne Menüleiste ist das Menü **Filter** der einzige Weg zu Ausgeblendetem. Es bleibt deshalb immer sichtbar und führt unter **Weitere Filter** auch Zeitraum, Kategoriesummen, Dokumente und Analyse auf, sofern sie auf der Seite etwas bewirken. „Ungeprüft“ steht dort unter **Status**. Die erkannte Suche und **Filter zurücksetzen** erscheinen von selbst und stehen nicht in der Liste. Trennbalken gibt es nicht.
+Ohne Menüleiste ist das Menü **Filter** der einzige Weg zu Ausgeblendetem. Es bleibt deshalb immer sichtbar und führt unter **Weitere Filter** auch Zeitraum, Kategoriesummen, Dokumente und Analyse auf, sofern sie auf der Seite etwas bewirken. „Ungeprüft“ entspricht dort **Status › Neu**. Die erkannte Suche und **Filter zurücksetzen** erscheinen von selbst und stehen nicht in der Liste. Trennbalken gibt es nicht.
