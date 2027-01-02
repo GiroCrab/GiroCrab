@@ -47,10 +47,17 @@ final class BookingListScrollBarTests: XCTestCase {
             let content = try XCTUnwrap(list.documentView)
             return (try XCTUnwrap(marker(content)).frame.width, content.frame.height > list.contentView.bounds.height)
         }
-        let long = try rows()
+        /// The search takes longer on a busy Mac: the list is measured once it has the expected length, at the latest after 15 s.
+        func rows(needScrolling: Bool) throws -> (width: CGFloat, needScrolling: Bool) {
+            let deadline = Date().addingTimeInterval(15)
+            var measured = try rows()
+            while measured.needScrolling != needScrolling, Date() < deadline { measured = try rows() }
+            return measured
+        }
+        let long = try rows(needScrolling: true)
         XCTAssertTrue(long.needScrolling, "control: a long list")
         model.searchText = "Netflix"
-        let short = try rows()
+        let short = try rows(needScrolling: false)
         XCTAssertFalse(short.needScrolling, "control: a list that fits")
         XCTAssertEqual(short.width, long.width)
         XCTAssertLessThan(long.width, 1000, "room for the scroll bar")
