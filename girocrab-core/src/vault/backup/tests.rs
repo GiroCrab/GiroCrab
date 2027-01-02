@@ -2359,17 +2359,13 @@ fn case_only_duplicate_logins_block_legacy_rah10_adoption() {
     let identity = |login: &str| format!("fints:28040000:rah10|{login}|28040000");
     let here = vec![(1, identity("Max"))];
     let there = vec![(1, identity("max")), (2, identity("Max"))];
-    let device = vec![(
-        "fints.rah10.private.1".to_string(),
-        "SYNTHETIC-LOCAL".to_string(),
-        1,
-    )];
     let legacy = vec![(
         "fints.rah10.private.1".to_string(),
         "SYNTHETIC-LEGACY".to_string(),
         1,
     )];
-    let adoptable = super::legacy_rah10_adoption(&device, &here, &there, &legacy, true);
+    // no key on this device: only the two spellings stand against it
+    let adoptable = super::legacy_rah10_adoption(&[], &here, &there, &legacy, true);
     assert!(
         !adoptable.contains(&1),
         "case-folded duplicate logins must not adopt a legacy bundle: {adoptable:?}"

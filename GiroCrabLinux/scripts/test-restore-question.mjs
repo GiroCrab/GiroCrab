@@ -137,7 +137,7 @@ test("both ways to restore go through the question", () => {
 
 /// BackupModel.qml on its own. `answers`: per core call `{ ok }` or `{ err }`, given by `answer()`.
 function model(answers) {
-    const calls = [], done = [], waiting = [];
+    const calls = [], sent = [], done = [], waiting = [];
     const s = {
         busy: false, locks: 0, legacyRah10Pending: null, noticeAfterUnlock: "", qsTr: t => t,
         AppModel: {
@@ -145,6 +145,7 @@ function model(answers) {
             parseCoreError: e => ({ message: e }),
             coreAsync(method, args, ok, failed) {
                 calls.push(method);
+                sent.push({ ...args });
                 const a = answers.shift();
                 waiting.push(() => "err" in a ? failed(a.err) : ok(a.ok));
             },
@@ -158,7 +159,7 @@ function model(answers) {
     vm.runInContext(functions.join("\n"), s);
     const set = open => { s.AppModel.isUnlocked = s.AppModel.hasOwnVault = open; if (s.onIsUnlockedChanged) s.onIsUnlockedChanged() };
     s.restoreBackup("/b", "pw", "s1", null, (ok, error) => done.push([ok, error]));
-    return { s, calls, done, answer() { waiting.shift()() }, lock() { set(false) },
+    return { s, calls, sent, done, answer() { waiting.shift()() }, lock() { set(false) },
              // AppModel.useVault(false) once the accounts are there
              unlock() { set(true); if (s.showNoticeAfterUnlock) s.showNoticeAfterUnlock() } };
 }
@@ -188,6 +189,22 @@ test("locked while the question about the keys is open: it is cancelled, a late 
     assert.deepEqual(m.done, [[false, ""]]);
     m.s.resolveLegacyRah10Pending(true);
     assert.equal(m.calls.length, 1);
+});
+
+test("both answers to the question about the keys reach the core, and the restore ends", () => {
+    for (const confirm of [true, false]) {
+        const m = model([{ ok: "Schlüssel?" }, { ok: { replaced: true, notice: "" } }]);
+        m.answer();
+        assert.equal(m.s.busy, true, "no other restore while the question is open");
+        m.s.resolveLegacyRah10Pending(confirm);
+        assert.equal(m.s.legacyRah10Pending, null);
+        assert.equal(m.calls[1], "restore_confirmed_backup_with_legacy_rah10_confirmation");
+        assert.deepEqual(m.sent[1], { backup_path: "/b", password: "pw", expected_state: "s1", confirm_legacy_rah10: confirm });
+        assert.deepEqual(m.done, []);
+        m.answer();
+        assert.deepEqual(m.done, [[true, ""]]);
+        assert.equal(m.s.busy, false);
+    }
 });
 
 test("a restore that ends while the vault is locked tells about skipped keys after unlocking, once", () => {
