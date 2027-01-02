@@ -1201,6 +1201,25 @@ fn a_scalable_account_restored_by_its_folded_twin_fetches_older_documents() {
 }
 
 #[test]
+fn a_newly_linked_scalable_account_reopens_the_window() {
+    let (_dir, v) = vault("scalable-relinked");
+    let c = connection(&v, crate::connectors::scalable_postbox::SCALABLE_KEY);
+    let kind = ConnectorKind::ScalableCapital;
+    store_fetch(&v, kind, c, scalable_account("sc:overnight:ov1")).unwrap();
+    v.set_setting(postbox_last_key(c), "2026-12-20".into())
+        .unwrap();
+    // the same accounts: the window stays
+    store_fetch(&v, kind, c, scalable_account("sc:overnight:ov1")).unwrap();
+    assert!(v.get_setting(postbox_last_key(c)).unwrap().is_some());
+    // another account joins (e.g. a deleted one selected again): its older documents come
+    let mut both = scalable_account("sc:overnight:ov1");
+    both.accounts
+        .extend(scalable_account("sc:fixedterm:ft1").accounts);
+    store_fetch(&v, kind, c, both).unwrap();
+    assert_eq!(v.get_setting(postbox_last_key(c)).unwrap(), None);
+}
+
+#[test]
 fn a_rejected_scalable_session_does_not_delete_a_newer_one() {
     let (_dir, v) = vault("scalable-session-replaced");
     let c = connection(&v, crate::connectors::scalable_postbox::SCALABLE_KEY);

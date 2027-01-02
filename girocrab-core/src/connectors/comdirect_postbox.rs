@@ -370,6 +370,8 @@ impl FintsWithPostbox {
                     // Drop the stub of the auth-rejected document so it is not counted as a
                     // per-document retry failure; the expired session is purged on store.
                     got.docs.truncate(docs_before);
+                    // the documents that failed before the rejection still count their try
+                    got.failed = failed_sources(got);
                     got.auth_failed = true;
                     got.partial = true;
                     got.warnings.push(msg);
@@ -399,16 +401,7 @@ impl FintsWithPostbox {
         if missing > 0 {
             // the window must not move past what is missing: storing the result counts the
             // tries per document and gives up after `POSTBOX_TRIES`
-            got.failed = got
-                .docs
-                .iter()
-                .filter(|d| {
-                    d.bytes.is_empty()
-                        && !d.source_url.is_empty()
-                        && !got.stored.contains(&d.source_url)
-                })
-                .map(|d| d.source_url.clone())
-                .collect();
+            got.failed = failed_sources(got);
             got.warnings.push(trf(
                 "{0} von {1} Dokumenten nicht geladen. Nach {2} Fehlversuchen lässt GiroCrab ein Dokument aus, dann bitte im Online-Banking laden.",
                 &[&missing, &entries.len(), &super::persist::POSTBOX_TRIES],
@@ -564,6 +557,17 @@ impl BankConnector for FintsWithPostbox {
     fn postbox_session_rejected(&self) -> bool {
         self.session_rejected
     }
+}
+
+/// `source_url` of the tried documents that neither came nor are stored.
+fn failed_sources(got: &Loaded) -> Vec<String> {
+    got.docs
+        .iter()
+        .filter(|d| {
+            d.bytes.is_empty() && !d.source_url.is_empty() && !got.stored.contains(&d.source_url)
+        })
+        .map(|d| d.source_url.clone())
+        .collect()
 }
 
 /// comdirect's per-document assignment, shared by REST and the FinTS PostBox source.
@@ -956,6 +960,9 @@ mod tests {
         stored_bytes: HashMap<String, Vec<u8>>,
         /// Listing returned entries but was incomplete (one sub-source failed).
         incomplete: bool,
+        /// The web session is rejected at this download index.
+        reject_at: Option<usize>,
+        rejected: bool,
     }
 
     #[async_trait]
@@ -1001,6 +1008,10 @@ mod tests {
             if self.cancel_at == Some(i) {
                 ctx.cancelled.set();
             }
+            if self.reject_at == Some(i) {
+                self.rejected = true;
+                return None;
+            }
             self.docs
                 .as_ref()?
                 .get(i)
@@ -1021,6 +1032,9 @@ mod tests {
         }
         fn listing_incomplete(&self) -> bool {
             self.incomplete
+        }
+        fn auth_error_message(&self) -> Option<String> {
+            self.rejected.then(|| "Sitzung abgelaufen".to_string())
         }
         async fn finish(&mut self, _: &ConnectContext) {
             self.log.lock().unwrap().push("rest finish");
@@ -1065,6 +1079,8 @@ mod tests {
             known: HashSet::new(),
             stored_bytes: HashMap::new(),
             incomplete: false,
+            reject_at: None,
+            rejected: false,
         };
         configure(&mut rest);
         let w = FintsWithPostbox::with_source(
@@ -1601,6 +1617,28 @@ mod tests {
         assert!(out.warnings[0].contains("19 von 45"), "{:?}", out.warnings);
         assert!(out.warnings[1].contains("1 von 45"), "{:?}", out.warnings);
         assert_eq!(out.postbox_failed.len(), 1);
+    }
+
+    /// A document that failed before the web session was rejected still counts its try; the
+    /// rejected one does not.
+    #[tokio::test]
+    async fn a_failure_before_the_session_is_rejected_still_counts() {
+        let docs = vec![
+            doc("Finanzreport", "x"),
+            doc("Fehler Steuermitteilung", "nicht geladen"),
+            doc("Depotauszug", "y"),
+        ];
+        let (mut w, _) = wrapped_with(false, Some(docs), |r| r.reject_at = Some(2));
+        let (out, _) = approved(&mut w, &[]).await;
+        assert!(out.postbox_auth_failed);
+        assert_eq!(
+            out.postbox_failed,
+            ["comdirect:postbox:Fehler Steuermitteilung"]
+        );
+        assert!(
+            out.documents.iter().all(|d| d.title != "Depotauszug"),
+            "the rejected document is no failed try"
+        );
     }
 
     #[tokio::test]

@@ -3185,10 +3185,12 @@ fn store_fetch_inner(
         let postbox_listed =
             data.postbox_fetched || data.postbox_partial || !data.postbox_failed.is_empty();
         let postbox_documents = postbox_listed.then_some(postbox_added);
-        // A newly linked C24 account needs its older statements: forget the window.
-        let widen = c24 && fetched_before && !linked(&tx)?.is_subset(&linked_before);
+        // A newly linked C24 or Scalable account (also a deleted one selected again, #4543) needs
+        // its older documents: forget the window.
+        let scalable = kind == ConnectorKind::ScalableCapital;
+        let widen = (c24 || scalable) && fetched_before && !linked(&tx)?.is_subset(&linked_before);
         if widen {
-            reset_c24_window(&tx, connection_id)?;
+            reset_postbox_window(&tx, connection_id)?;
         }
         if postbox_listed
             && Vault::postbox_done(
