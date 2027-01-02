@@ -99,8 +99,9 @@ struct AssetAccountFrame<Top: View, Header: View, Metrics: View, Analysis: View,
                         Color.clear.contentShape(Rectangle()).onTapGesture(perform: backgroundTap)
                     }
                 }
-                .onGeometryChange(for: Bool.self) { [textScale] in $0.size.width >= 700 * textScale } action: { wide = $0 }
+                .onGeometryChange(for: Bool.self) { [textScale, bar = ScrollPage.barWidth] in $0.steadyPageWidth(barWidth: bar) >= 700 * textScale } action: { wide = $0 }
             }
+            .coordinateSpace(name: ScrollPage.space)
             .scrollBounceBehavior(.basedOnSize)
             .modifier(RowRevealScroll(reveal: reveal))
         }
