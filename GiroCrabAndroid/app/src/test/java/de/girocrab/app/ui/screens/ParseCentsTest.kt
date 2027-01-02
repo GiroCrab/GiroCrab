@@ -66,6 +66,16 @@ class ParseCentsTest {
     }
 
     @Test
+    fun rateReadsDotAndCommaAsDecimalSeparator() {
+        assertEquals(2.5, parseRatePct("2.5")!!, 0.0)
+        assertEquals(2.5, parseRatePct(" 2,5 ")!!, 0.0)
+        assertEquals(4.125, parseRatePct("4.125")!!, 0.0)
+        assertNull(parseRatePct("1.234,5"))
+        assertNull(parseRatePct("NaN"))
+        assertNull(parseRatePct(""))
+    }
+
+    @Test
     fun oversizedAmountsAndExponentsReturnNullInsteadOfWrappingOrThrowing() {
         // `BigDecimal.toLong()` wrapped this to 1 cent and passed the SEPA maximum check.
         assertNull(parseCents("184467440737095516,17"))
