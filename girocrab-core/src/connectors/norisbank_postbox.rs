@@ -203,7 +203,7 @@ impl Vault {
         } else {
             "postbox"
         };
-        let stored = crate::documents::insert_doc(
+        let stored = crate::documents::insert_doc_once(
             &db,
             None,
             account_id,

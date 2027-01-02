@@ -41,6 +41,7 @@ import uniffi.girocrab_core.PeriodGranularity as CorePeriodGranularity
 import uniffi.girocrab_core.TransactionSplit as CoreSplit
 import uniffi.girocrab_core.TransactionSplitInput as CoreSplitInput
 import uniffi.girocrab_core.ManualBookingSetup as CoreManualBookingSetup
+import uniffi.girocrab_core.LoanSetup as CoreLoanSetup
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -115,6 +116,21 @@ private class ManualDispatcher : CoroutineDispatcher() {
 @RunWith(AndroidJUnit4::class)
 class AppViewModelWriteTest {
 
+    /** Keeps draining the manual dispatcher until the bank load finishes, with a finite wait. */
+    private fun awaitBanksLoad(vm: AppViewModel, dispatcher: ManualDispatcher) {
+        val deadline = System.currentTimeMillis() + 5_000
+        while (System.currentTimeMillis() < deadline) {
+            dispatcher.runUntilIdle()
+            val load = vm.banksLoad
+            if (load == null || load.isCompleted) {
+                dispatcher.runUntilIdle()
+                return
+            }
+            Thread.sleep(10)
+        }
+        throw AssertionError("banksLoad did not finish within 5000 ms")
+    }
+
     /** Records the calls, applies [answer] to the stored snapshot and reports a failure on [failOn]. */
     private class RecordingVault(
         private val answer: (String) -> VaultSnapshot = { VaultSnapshot() },
@@ -161,6 +177,20 @@ class AppViewModelWriteTest {
             return true
         }
         override fun createOfflineAccount(name: String, kind: String, currency: String, openingCents: Long) = 0L
+
+        private fun loanSetupText(setup: CoreLoanSetup) =
+            "${setup.name}, ${setup.originalCents}, ${setup.anchorDate}, ${setup.anchorBalanceCents}, " +
+                "${setup.interestRatePpm}, ${setup.matchExpr}"
+
+        override fun createManualLoan(setup: CoreLoanSetup): Long {
+            write("createManualLoan(${loanSetupText(setup)})")
+            return 77L
+        }
+
+        override fun updateManualLoan(accountId: Long, setup: CoreLoanSetup) =
+            write("updateManualLoan($accountId, ${loanSetupText(setup)})")
+
+        override fun deleteAccount(accountId: Long) = write("deleteAccount($accountId)")
         override fun renameAccount(accountId: Long, name: String) = write("renameAccount($accountId, $name)")
         override fun setAccountOwner(accountId: Long, owner: String) = write("setAccountOwner($accountId, $owner)")
         override fun setAccountIban(accountId: Long, iban: String) = write("setAccountIban($accountId, $iban)")
@@ -3271,10 +3301,10 @@ class AppViewModelWriteTest {
             Account(id = "2", groupId = "g", bankName = "Bank", name = "Spar", iban = null, kind = AccountKind.Giro, balanceCents = 0),
         )
         vm.adoptOwnVault(VaultSnapshot(accounts = accounts), vault)
-        // Das Lesen der Bankzugänge läuft auf Dispatchers.IO und hält den Schreib-Halter; erst
-        // danach stellt der Ladevorgang, der darauf wartet, seinen Auftrag ein.
-        runBlocking { vm.banksLoad?.join() }
-        dispatcher.runUntilIdle()
+        // Der Einstellungs-Ladevorgang hält den Schreib-Halter und wartet auf den manuellen
+        // Dispatcher; erst dieser Auftrag gibt den Halter für die Bankabfrage frei. Die Banklesung
+        // kann danach noch einen manuellen Auftrag einstellen — deshalb bis zum Abschluss leeren.
+        awaitBanksLoad(vm, dispatcher)
 
         vm.selectAccount("1")
         dispatcher.runUntilIdle()
@@ -3921,5 +3951,52 @@ class AppViewModelWriteTest {
         assertEquals(FlowTotals(0L, 420L), totals.monthlyFlows[month])
         assertEquals(listOf("3"), totals.topCategories.map { it.id })
         assertEquals(listOf(420L), totals.topCategories.map { it.amountCents })
+    }
+
+    /** 3.2b: own-vault manual loans are written through the core and deleted like iOS. */
+    @Test
+    fun manualLoanWritesThroughTheCoreAndDeletesArchived() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+        val loan = ManualLoan(
+            accountId = "",
+            name = " Autokredit ",
+            originalCents = 1_200_000,
+            anchorDate = LocalDate.of(2026, 1, 15),
+            anchorBalanceCents = 900_000,
+            interestRatePpm = 49_900,
+            matchExpr = " name:\"Bank\" ",
+            remainingCents = 900_000,
+            asOfDate = null,
+            paymentCount = 0,
+            paidCents = 0,
+            principalCents = 0,
+            interestCents = 0,
+            beforeAnchorCount = 0,
+            lastPaymentCents = null,
+            lastPaymentDate = null,
+            monthsLeft = null,
+        )
+
+        vm.upsertLoan(loan)
+        await(vm)
+        assertEquals(
+            listOf("createManualLoan(Autokredit, 1200000, 2026-01-15, 900000, 49900, name:\"Bank\")"),
+            vault.calls,
+        )
+
+        vault.calls.clear()
+        vm.upsertLoan(loan.copy(accountId = "12"))
+        await(vm)
+        assertEquals(
+            listOf("updateManualLoan(12, Autokredit, 1200000, 2026-01-15, 900000, 49900, name:\"Bank\")"),
+            vault.calls,
+        )
+
+        vault.calls.clear()
+        vm.deleteLoan("12")
+        await(vm)
+        assertEquals(listOf("setAccountArchived(12, true)", "deleteAccount(12)"), vault.calls)
     }
 }

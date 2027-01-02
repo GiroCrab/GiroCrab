@@ -151,6 +151,9 @@ struct InspectorLayoutEditor: View {
             }
             hiddenArea
         }
+        // Room for the round buttons, which stick out of the cards by 8 pt and were cut off (#4358).
+        // The content of the cards then starts where it does outside the edit mode.
+        .padding(.horizontal, 8)
     }
 
     private var hiddenArea: some View {

@@ -65,7 +65,12 @@ Sheet {
         add(qsTr("Einstellungen"), action + " · " + Fmt.keys("Strg+,"), "gearshape", () => m.openSettings())
         add(qsTr("Alle Konten"), qsTr("Konten"), "square.grid.2x2", () => m.sidebarSelection = "all")
         add(qsTr("Neue Umsätze"), qsTr("Konten"), "tray.full", () => m.sidebarSelection = "newBookings")
+        // pages whose rows the sidebar can hide (#3933)
+        add(qsTr("Vermögen"), qsTr("Konten"), "chart.pie", () => m.sidebarSelection = "wealth")
+        add(qsTr("Geplant"), qsTr("Konten"), "calendar.badge.clock", () => m.sidebarSelection = "planned")
+        add(qsTr("Lastschriften"), qsTr("Konten"), "arrow.down.left.arrow.up.right.square", () => m.sidebarSelection = "directDebits")
         add(qsTr("Abos & Verträge"), qsTr("Konten"), "repeat.circle", () => m.sidebarSelection = "subscriptions")
+        add(qsTr("Belege & Postbox"), qsTr("Konten"), "doc.on.doc", () => m.sidebarSelection = "documents")
         add(qsTr("Neue Kontogruppe"), action + " · " + Fmt.keys("Strg+Umschalt+N"), "folder.badge.plus", () => m.groupDialog = { kind: "create", movingAccount: null, parent: null })
         add(qsTr("Kontogruppen bearbeiten"), action, "slider.horizontal.3", () => m.openGroupManager())
         add(qsTr("Kategorien bearbeiten"), action, "slider.horizontal.3", () => m.openCategoryManager())
@@ -96,6 +101,8 @@ Sheet {
             add(qsTr("„%1“ nach „%2“ verschieben").arg(sel.name).arg(g.name), action, "folder", () => m.moveAccount(sel.id, g.uuid, null), labels, 0,
                 { moveName: sel.name, moveGroup: g.name })
         for (const a of m.allAccounts) add(a.name, qsTr("Konto · %1").arg(a.bank_name), a.sf_symbol, () => m.sidebarSelection = "account:" + a.id, personal)
+        // under the user's own name for it; every booking, like the sidebar's row and its count
+        add(SidebarModel.uncategorizedLabel, qsTr("Kategorien"), "questionmark.folder", () => { m.scope = "All"; m.sidebarSelection = "uncategorized" }, labels)
         for (const c of m.categories) add(c.name, qsTr("Kategorie · %1").arg(c.path), c.sf_symbol, () => m.sidebarSelection = "category:" + c.id, labels, labels)
         const seen = {}
         let n = 0

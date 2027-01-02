@@ -18,7 +18,7 @@ Rectangle {
         { type: "nav", key: "newBookings", symbol: "tray.full", title: qsTr("Neue Umsätze"), badge: AppModel.newCount },
         // „Vermögen“ (#348): the counterpart of „Alle Konten“
         { type: "nav", key: "wealth", symbol: "chart.pie", title: qsTr("Vermögen"), badge: 0 }
-    ]
+    ].filter(r => SidebarModel.shows(r.key))
     readonly property var rows: {
         const m = AppModel
         const sm = SidebarModel
@@ -55,8 +55,8 @@ Rectangle {
             }
         }
         // payments and documents are used less often: below the accounts, each under its heading
-        out.push({ type: "caption", key: "payments", title: qsTr("Zahlungen"), open: !sm.paymentsCollapsed })
-        if (!sm.paymentsCollapsed) {
+        if (sm.shows("payments")) out.push({ type: "caption", key: "payments", title: qsTr("Zahlungen"), open: !sm.paymentsCollapsed })
+        if (sm.shows("payments") && !sm.paymentsCollapsed) {
             // „Geplant“ (#240): ordered at the bank, not booked yet
             out.push({ type: "nav", key: "planned", symbol: "calendar.badge.clock", title: qsTr("Geplant"), badge: sm.plannedCount })
             // „Lastschriften“ (#143): mandates and collections
@@ -64,14 +64,15 @@ Rectangle {
             // „Abos & Verträge“ (#1787): marked recurring expenses and incomes
             out.push({ type: "nav", key: "subscriptions", symbol: "repeat.circle", title: qsTr("Abos & Verträge"), badge: 0 })
         }
-        out.push({ type: "caption", key: "documents", title: qsTr("Dokumente"), open: !sm.documentsCollapsed })
-        if (!sm.documentsCollapsed)
+        if (sm.shows("documents")) out.push({ type: "caption", key: "documents", title: qsTr("Dokumente"), open: !sm.documentsCollapsed })
+        if (sm.shows("documents") && !sm.documentsCollapsed)
             out.push({ type: "nav", key: "documents", symbol: "doc.on.doc", title: qsTr("Belege & Postbox"), badge: sm.unseenDocumentCount })
         const pending = m.connections.filter(c => !m.allAccounts.some(a => a.connection_id === c.id))
         if (pending.length) {
             out.push({ type: "section", title: qsTr("Neue Bankzugänge") })
             for (const c of pending) out.push({ type: "connection", connection: c })
         }
+        if (!sm.shows("categories")) return out
         // caption style like „Konten“, „Zahlungen“ and „Dokumente“ (#676); „+“ lives in the bottom bar
         out.push({ type: "caption", key: "categories", title: qsTr("Kategorien"), open: !m.categoriesCollapsed })
         // SidebarView.swift › categorySumNote: the sums follow the active filters (#621)
@@ -110,23 +111,52 @@ Rectangle {
         default: return ""
         }
     }
+    /// Rows that open a menu of their own on a right click; everywhere else the sidebar's opens (#3933).
+    function hasOwnMenu(r) {
+        if (r.type === "nav") return r.key === "newBookings" || r.key === "uncategorized" || r.key === "documents"
+        return ["allAccounts", "userGroup", "kindGroup", "account", "connection", "category"].indexOf(r.type) >= 0
+    }
+    /// (x, y) in the list's viewport: free area, a heading, beside a row's content or a row without a menu of its own.
+    function opensOptionsAt(x, y) {
+        const inHeader = y - accountsHeader.y
+        if (inHeader >= 0 && inHeader < accountsHeader.height) {
+            const item = accountsHeader.childAt(x, inHeader)
+            if (item && item.modelData) return !hasOwnMenu(item.modelData) || !item.onContent(x - item.x, inHeader - item.y)
+            return !(item && item.isSearchField && item.isSearchField(accountsHeader.mapToItem(item, x, inHeader)))
+        }
+        const i = list.indexAt(x, y + list.contentY)
+        if (i < 0 || i >= rows.length || !hasOwnMenu(rows[i])) return true
+        // a login's row is no SidebarRow: its menu opens on all of it
+        const row = list.itemAtIndex(i)
+        return !!row && !!row.onContent && !row.onContent(x - row.x, y + list.contentY - row.y)
+    }
     /// ↑/↓: the next selectable row, kept in view.
     function moveSelection(delta) {
         const sel = AppModel.sidebarSelection
         // the pages in the header first, then the list rows
         const all = topRows.concat(rows)
         const top = topRows.length
-        let i = all.findIndex(r => rowKey(r) === sel)
+        // several picked accounts: on from the row last clicked, or the first picked one when that was taken away
+        const from = sel.startsWith("accounts:") ? AccountPicking.startRow(sel, all.map(rowKey), AccountPicking.lead) : sel
+        // "": none of them is on screen (section folded), and captions have that key too
+        let i = from === "" ? -1 : all.findIndex(r => rowKey(r) === from)
         if (i < 0) i = delta > 0 ? -1 : all.length
         for (i += delta; i >= 0 && i < all.length; i += delta) {
             const key = rowKey(all[i])
             if (key === "") continue
-            AppModel.selectFromSidebar(key)
+            AppModel.selectFromSidebar(AccountPicking.clicked(sel, key, [], false, false))
             // a header page or the first row bring the header back into view
             if (i <= top) list.contentY = -list.topMargin
             else list.positionViewAtIndex(i - top, ListView.Contain)
             return
         }
+    }
+    /// Umschalt+↑/↓: picks the next account too, or lets it go again (#3884).
+    function extendSelection(delta) {
+        const next = AccountPicking.extended(AppModel.sidebarSelection, rows.map(rowKey), delta)
+        if (next === null) return
+        AppModel.selectFromSidebar(next)
+        list.positionViewAtIndex(rows.findIndex(r => rowKey(r) === AccountPicking.lead), ListView.Contain)
     }
     /// →/←: expand / collapse the selected disclosure row (Shift+→/← acts recursively on
     /// the entire subtree); ← on a sub-category selects its parent.
@@ -214,7 +244,8 @@ Rectangle {
                 if (!keyNav.activeFocus) return
                 if (e.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return
                 const shift = !!(e.modifiers & Qt.ShiftModifier)
-                if (!shift && e.key === Qt.Key_Down) { sidebar.moveSelection(1); e.accepted = true }
+                if (shift && (e.key === Qt.Key_Down || e.key === Qt.Key_Up)) { sidebar.extendSelection(e.key === Qt.Key_Down ? 1 : -1); e.accepted = true }
+                else if (!shift && e.key === Qt.Key_Down) { sidebar.moveSelection(1); e.accepted = true }
                 else if (!shift && e.key === Qt.Key_Up) { sidebar.moveSelection(-1); e.accepted = true }
                 else if (e.key === Qt.Key_Right || e.key === Qt.Key_Left) e.accepted = sidebar.foldSelection(e.key === Qt.Key_Right, shift)
             }
@@ -227,6 +258,9 @@ Rectangle {
                 list.contentY = Math.max(-list.topMargin, Math.min(max - list.topMargin, list.contentY - e.angleDelta.y / 120 * 48))
             }
             WheelHandler { acceptedDevices: PointerDevice.AllDevices; onWheel: e => keyNav.scrollBy(e) }
+            // one handler for all places without a menu of their own: two never open at once
+            TapHandler { acceptedButtons: Qt.RightButton
+                         onTapped: p => { if (sidebar.opensOptionsAt(p.position.x, p.position.y)) optionsMenu.popup() } }
         ListView {
             id: list
             anchors.fill: parent
@@ -254,6 +288,8 @@ Rectangle {
             interactive: false
             WheelHandler { acceptedDevices: PointerDevice.AllDevices; onWheel: e => keyNav.scrollBy(e) }
             /// A click on a row gives the sidebar the keyboard (SidebarRow).
+            /// The rows from top to bottom, for a range of accounts (AccountPicking.qml).
+            function rowKeys() { return sidebar.rows.map(sidebar.rowKey) }
             function takeKeyFocus() { keyNav.forceActiveFocus(Qt.MouseFocusReason) }
             ScrollBar.vertical: AppScrollBar {}
             delegate: DelegateChooser {
@@ -541,6 +577,7 @@ Rectangle {
             implicitHeight: 34
             color: Theme.withAlpha(Theme.card, 0.6)
             Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: Theme.border }
+            TapHandler { acceptedButtons: Qt.RightButton; enabled: AppModel.isUnlocked; onTapped: optionsMenu.popup() }
             RowLayout {
                 anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 8; spacing: 6
                 // Marketing screenshots (`--screenshot`) look like a real vault: no demo banner.
@@ -553,6 +590,11 @@ Rectangle {
                 }
                 IconButton { visible: parent.demo; text: AppModel.hasOwnVault ? qsTr("Eigener Tresor") : qsTr("Tresor öffnen"); symbol: ""; font.pixelSize: Theme.caption
                              onClicked: AppModel.showOwnVault() }
+                // SidebarOptionsButton (#3933): a full sidebar has no free area to right-click
+                IconButton { id: optionsButton; symbol: "switch.2"; symbolSize: 12; implicitWidth: 24; implicitHeight: 20
+                             ToolTip.text: qsTr("Seitenleiste anpassen"); ToolTip.visible: hovered && !optionsMenu.visible; enabled: AppModel.isUnlocked
+                             Accessible.name: qsTr("Seitenleiste anpassen")
+                             onClicked: optionsMenu.popup(optionsButton, 0, -optionsMenu.implicitHeight) }
                 // the „+“ menu (#680): accounts and groups, then categories
                 IconButton { id: addButton; symbol: "plus"; symbolSize: 12; implicitWidth: 24; implicitHeight: 20
                              ToolTip.text: qsTr("Hinzufügen …"); ToolTip.visible: hovered; enabled: AppModel.isUnlocked
@@ -561,6 +603,7 @@ Rectangle {
             }
         }
     }
+    SidebarOptionsMenu { id: optionsMenu }
     AppMenu {
         id: addMenu
         AppMenuItem { text: qsTr("Neues Konto …"); icon.name: SF.icon("building.columns"); onTriggered: AppModel.showAddBank = true }

@@ -313,6 +313,16 @@ struct WealthView: View {
     @State private var compositionFilter: Set<String>?
     /// Wide enough for the table layouts.
     @State private var wide = false
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    #endif
+    private var compactWidth: Bool {
+        #if os(iOS)
+        sizeClass == .compact
+        #else
+        false
+        #endif
+    }
     @State private var viewportHeight: CGFloat = 0
     @State private var bandHeight: CGFloat = 0
     @State private var filterHeight: CGFloat = 0
@@ -732,7 +742,7 @@ struct WealthView: View {
         }
     }
 
-    /// The history card and the figure tiles of the tab, below the composition and the filters, above the list.
+    /// The history card and the figures of the tab, below the composition and the filters, above the list.
     /// Below the composition the history no longer shares the upper half of the window with the head.
     private static let historyMaxHeight: CGFloat = 220
     private var historyChartHeight: CGFloat {
@@ -741,9 +751,10 @@ struct WealthView: View {
 
     @ViewBuilder
     private func historyAndFigures(_ s: WealthSummary, _ d: Derived) -> some View {
+        if !compactWidth { todaysFigures(d) }
         Group { historyCards(s, d) }
             .environment(\.chartAreaHeight, historyChartHeight)
-        if displayMode.showsBreakdown && sharedHoldingsScope && !isHistorical { figureTiles(d) }
+        if compactWidth { todaysFigures(d) }
     }
 
     @ViewBuilder
@@ -1210,34 +1221,24 @@ struct WealthView: View {
     @ViewBuilder
     private func securitiesHistoryCard(_ d: Derived) -> some View {
         let currencies = d.depotHistory.map(\.currency)
-        #if os(macOS)
-        let showCoverage = !d.coverageDepotIds.isEmpty
-        #else
-        let showCoverage = false
-        #endif
-        if hasDepotChart(d) || showCoverage {
-            VStack(alignment: .leading, spacing: 14) {
-                #if os(macOS)
-                if showCoverage {
-                    Button { coverageShown = true } label: {
-                        Label("Datenlage …", systemImage: "calendar.badge.checkmark").lineLimit(1)
-                    }
-                    .buttonStyle(.borderless)
-                    .help("Zeigt, für welche Tage der Wertverlauf Werte hat und wo Lücken sind")
-                    .appFont(.caption).foregroundStyle(Theme.secondary)
-                }
-                #endif
-                if hasDepotChart(d) {
-                    AssetValueChart(content: depotChartContent, currency: DepotValueHistory.chartCurrency(currencies),
-                                    footnote: DepotValueHistory.footnote,
-                                    excludedNote: DepotValueHistory.excludedNote(currencies),
-                                    selectedDate: selectedDate,
-                                    onSelect: { selectSnapshotDate($0) })
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .card(padding: 18)
+        if hasDepotChart(d) {
+            AssetValueChart(content: depotChartContent, currency: DepotValueHistory.chartCurrency(currencies),
+                            excludedNote: DepotValueHistory.excludedNote(currencies),
+                            showCoverage: offersCoverage(d) ? { coverageShown = true } : nil,
+                            selectedDate: selectedDate,
+                            onSelect: { selectSnapshotDate($0) },
+                            // the two-line figures above it
+                            givesBack: compactWidth ? 0 : 14 * textScale)
         }
+    }
+
+    /// The "Datenlage" exists on the Mac only.
+    private func offersCoverage(_ d: Derived) -> Bool {
+        #if os(macOS)
+        !d.coverageDepotIds.isEmpty
+        #else
+        false
+        #endif
     }
 
     private func bandTotal(_ s: WealthSummary, _ d: Derived) -> Int64? {
@@ -1313,7 +1314,9 @@ struct WealthView: View {
     private func filterStrip(_ s: WealthSummary, _ d: Derived) -> some View {
         let offerPropertySwitch = displayMode.showsBreakdown && !showsDistributions && offersPropertyToggle(d)
         let offerDebtSwitch = displayMode.showsBreakdown && !showsDistributions && s.liabilitiesCents < 0
-        let offerPeriod = scope == .securities && !showsDistributions
+        // with the chart, its card brings the period and the "Datenlage"
+        let withoutChart = scope == .securities && !showsDistributions && !hasDepotChart(d)
+        let offerPeriod = withoutChart
         let offerOwners = displayMode.showsBreakdown && !d.ownerOptions.isEmpty
         // with the diagram, the composition card above brings the grouping; without it, the Sachwerte keep it here
         let offerGrouping = displayMode.showsBreakdown && scope == .tangibles && !showsDiagrams
@@ -1358,6 +1361,9 @@ struct WealthView: View {
                 }
                 if !offerOwners { Spacer(minLength: 0) }
                 if offerPeriod { PeriodMenuButton(forDepot: true) }
+                #if os(macOS)
+                if withoutChart, offersCoverage(d) { coverageButton }
+                #endif
                 if offerGrouping { groupingPicker(compact: true) }
                 if offerDebtSwitch || offerPropertySwitch {
                     VStack(alignment: .leading, spacing: 4) {
@@ -1374,6 +1380,17 @@ struct WealthView: View {
             #endif
         }
     }
+
+    #if os(macOS)
+    private var coverageButton: some View {
+        Button { coverageShown = true } label: {
+            Label("Datenlage …", systemImage: "calendar.badge.checkmark").lineLimit(1)
+        }
+        .buttonStyle(.borderless)
+        .help("Zeigt, für welche Tage der Wertverlauf Werte hat und wo Lücken sind")
+        .appFont(.caption).foregroundStyle(Theme.secondary)
+    }
+    #endif
 
     private func directPropertyCount(_ d: Derived) -> Int {
         switch scope {
@@ -1753,7 +1770,7 @@ struct WealthView: View {
     // MARK: shared holdings parts (securities and Sachwerte tabs)
 
     /// The securities and Sachwerte tabs use the same building blocks as the depot and Sachwerte views:
-    /// the composition card, the figure tiles and the positions table.
+    /// the composition card, the figures and the positions table.
     private var sharedHoldingsScope: Bool { scope == .securities || scope == .tangibles }
 
     /// Grouping and drawing are the card's; its grouping is the wealth grouping ("by position" is the account view).
@@ -1821,22 +1838,39 @@ struct WealthView: View {
         }
     }
 
-    /// The four figures of the tab, the same tiles as in the depot (securities) or for the Sachwerte.
+    /// The same row as in the depot and the Sachwerte account. The figures are today's: on a Stichtag a hint takes their place, at the
+    /// same height, so that the chart below does not move under the pointer that picked the day.
     @ViewBuilder
-    private func figureTiles(_ d: Derived) -> some View {
-        if scope == .securities {
-            let ids = Set(d.summary.depots.map(\.id))
-            let (from, to) = model.depotPeriodRange
-            DepotMetricGrid(
-                tiles: DepotKPIs.securities(assets: heldAssets(d), transactions: securityTransactions.filter { ids.contains($0.accountId) },
-                                            currency: "EUR", periodTitle: model.depotPeriodTitle, from: from, to: to,
-                                            showDistributions: { model.wealthShowsDistributions = true }),
-                wide: wide)
-        } else if scope == .tangibles {
-            DepotMetricGrid(
-                tiles: DepotKPIs.tangibles(items: tangibleRows(d.summary).map(\.item), previousUnits: tangiblePreviousUnit, currency: "EUR"),
-                wide: wide)
+    private func todaysFigures(_ d: Derived) -> some View {
+        if !sharedHoldingsScope {
+            EmptyView()
+        } else if !isHistorical {
+            if displayMode.showsBreakdown { figureRow(d) }
+        } else if !compactWidth, scope == .securities ? hasDepotChart(d) : !d.historyIds.items.isEmpty && showsDiagrams {
+            figureRow(d).hidden()
+                .overlay(alignment: .leading) {
+                    Text("Kennzahlen gibt es nur für heute, nicht für den Stichtag.")
+                        .appFont(.caption).foregroundStyle(Theme.secondary)
+                }
         }
+    }
+
+    @ViewBuilder
+    private func figureRow(_ d: Derived) -> some View {
+        if scope == .securities {
+            securitiesFigureRow(d)
+        } else if scope == .tangibles {
+            DepotFigureRow(figures: DepotKPIs.tangibles(items: tangibleRows(d.summary).map(\.item), previousUnits: tangiblePreviousUnit, currency: "EUR"))
+        }
+    }
+
+    private func securitiesFigureRow(_ d: Derived) -> some View {
+        let ids = Set(d.summary.depots.map(\.id))
+        let (from, to) = model.depotPeriodRange
+        return DepotFigureRow(
+            figures: DepotKPIs.securities(assets: heldAssets(d), transactions: securityTransactions.filter { ids.contains($0.accountId) },
+                                          currency: "EUR", periodTitle: model.depotPeriodTitle, from: from, to: to,
+                                          showDistributions: { model.wealthShowsDistributions = true }))
     }
 
     /// Positions of all shown depots in one table; the same security in several depots is one row.

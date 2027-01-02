@@ -28,6 +28,7 @@ const RESERVED: &str = "-7f3a9c52e1d8";
 const STAGING_SUFFIX: &str = ".compact-7f3a9c52e1d8";
 pub(super) const BACKUP_SUFFIX: &str = ".backup-7f3a9c52e1d8";
 pub(super) const RESTORE_SUFFIX: &str = ".restore-7f3a9c52e1d8";
+pub(super) const LEGACY_CHECK_SUFFIX: &str = ".legacy-check-7f3a9c52e1d8";
 /// Less than this is not worth rewriting the vault (decision in #4113).
 const MIN_UNUSED_BYTES: i64 = 20_000_000;
 /// Stays free on the disk beside the two copies the work needs for a moment.
@@ -73,7 +74,12 @@ pub(super) fn refuse_reserved_name(path: &str) -> CoreResult<()> {
 
 /// What a crash left behind. Called with the vault's file lock held.
 pub(super) fn remove_leftovers(path: &str) {
-    for suffix in [STAGING_SUFFIX, BACKUP_SUFFIX, RESTORE_SUFFIX] {
+    for suffix in [
+        STAGING_SUFFIX,
+        BACKUP_SUFFIX,
+        RESTORE_SUFFIX,
+        LEGACY_CHECK_SUFFIX,
+    ] {
         if let Some(staging) = staging_path(path, suffix) {
             remove_with_sidecars(&staging);
         }

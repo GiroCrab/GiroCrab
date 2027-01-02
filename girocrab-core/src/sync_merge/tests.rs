@@ -5876,6 +5876,91 @@ fn kind_and_owner_on_an_already_folded_twin_reach_the_bank_account() {
     );
 }
 
+/// A twin folded without an IBAN stays with its bank account after another device brought the
+/// bank's IBAN for it, whether the field was empty here or typed in.
+#[test]
+fn an_edit_on_a_folded_twin_reaches_the_bank_account_after_its_iban_arrived() {
+    for typed in [false, true] {
+        let dir = temp_dir("twin-iban-arrives");
+        let [a, b, c] = ["a.db", "b.db", "c.db"].map(|f| open(&dir, f));
+        let [ca, cb, cc] = [&a, &b, &c].map(|v| comdirect(v));
+        giro(&a, ca, MM_GIRO, &["mm-1", "mm-2"]);
+        let bank = giro(&a, ca, "API1", &["mm-1", "mm-2", "b1"]);
+        let twin = giro(&b, cb, MM_GIRO, &["mm-1", "mm-2"]);
+        giro(&c, cc, "API1", &["mm-1", "mm-2", "b1"]);
+        for v in [&a, &b, &c] {
+            exec(v, "UPDATE bank_connections SET created_ms = 1");
+            exec(v, "UPDATE accounts SET created_ms = 1");
+        }
+        for v in [&a, &b] {
+            exec(v, "UPDATE accounts SET iban = ''");
+        }
+        drop(a);
+        let a = open(&dir, "a.db");
+        if typed {
+            a.set_account_iban(bank, "DE89370400440532013000".into())
+                .unwrap();
+        }
+        merge(&a, &c);
+        assert_eq!(
+            text(&a, &format!("SELECT iban FROM accounts WHERE id = {bank}")),
+            GIRO_IBAN,
+            "typed: {typed}"
+        );
+        b.set_account_owner(twin, "Anna".into()).unwrap();
+        merge(&a, &b);
+        assert_eq!(
+            text(&a, &format!("SELECT owner FROM accounts WHERE id = {bank}")),
+            "Anna",
+            "typed: {typed}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// A second login holds an account with the same number: once the folded twin's bank account has
+/// its IBAN too, nothing tells the two apart, and the twin's edit must not reach the other one.
+#[test]
+fn an_edit_on_a_folded_twin_never_reaches_the_account_of_another_login() {
+    let dir = temp_dir("twin-iban-two-logins");
+    let [a, b, c] = ["a.db", "b.db", "c.db"].map(|f| open(&dir, f));
+    let second = a
+        .add_bank_connection(ConnectorKind::Comdirect, String::new(), "second".into())
+        .unwrap();
+    let other = giro(&a, second, "API9", &["mm-1", "mm-2", "b1"]);
+    let [ca, cb, cc] = [&a, &b, &c].map(|v| comdirect(v));
+    giro(&a, ca, MM_GIRO, &["mm-1", "mm-2"]);
+    let bank = giro(&a, ca, "API1", &["mm-1", "mm-2", "b1"]);
+    let twin = giro(&b, cb, MM_GIRO, &["mm-1", "mm-2"]);
+    giro(&c, cc, "API1", &["mm-1", "mm-2", "b1"]);
+    for v in [&a, &b, &c] {
+        exec(v, "UPDATE bank_connections SET created_ms = 1");
+        exec(v, "UPDATE accounts SET created_ms = 1");
+    }
+    exec(
+        &a,
+        &format!("UPDATE accounts SET iban = '' WHERE id <> {other}"),
+    );
+    exec(&b, "UPDATE accounts SET iban = ''");
+    drop(a);
+    let a = open(&dir, "a.db");
+    merge(&a, &c);
+    assert_eq!(
+        text(&a, &format!("SELECT iban FROM accounts WHERE id = {bank}")),
+        GIRO_IBAN
+    );
+    b.set_account_owner(twin, "Anna".into()).unwrap();
+    merge(&a, &b);
+    assert_eq!(
+        text(
+            &a,
+            &format!("SELECT IFNULL(owner, '') FROM accounts WHERE id = {other}")
+        ),
+        ""
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// #2164 review: without an IBAN a twin matches its bank account by kind and
 /// number. After the bank account's kind changed, a later edit of the folded
 /// twin from a device that hadn't folded it yet still reaches it.
@@ -6572,6 +6657,32 @@ fn rule_account_set_merges_across_vaults() {
     assert_eq!(refs, vec!["A1", "A3"]);
     both_ways(&a, &b);
     assert_eq!(a.list_rules().unwrap()[0].account_ids, vec![ids[0], ids[2]]);
+}
+
+#[test]
+fn a_rule_for_two_accounts_that_are_one_here_is_not_added_twice() {
+    let dir = temp_dir("rule-accounts-joined");
+    let (one, two) = (open(&dir, "one.db"), open(&dir, "two.db"));
+    one.create_category("Food".into(), None, "tag".into(), "#111111".into())
+        .unwrap();
+    merge(&two, &one);
+    let (c1, c2) = (comdirect(&one), comdirect(&two));
+    let here = giro(&one, c1, "API1", &[]);
+    // one bank account under two references: both match the account of the first device
+    let there = vec![giro(&two, c2, "API1", &[]), giro(&two, c2, "API2", &[])];
+    for (v, accounts) in [(&one, vec![here]), (&two, there)] {
+        let cat = n(v, "SELECT id FROM categories WHERE name = 'Food'");
+        let mut rule = plain_rule(cat, "lidl");
+        rule.account_ids = accounts;
+        v.save_rule(rule).unwrap();
+    }
+
+    merge(&one, &two);
+
+    assert_eq!(n(&one, "SELECT COUNT(*) FROM accounts"), 1);
+    let rules = one.list_rules().unwrap();
+    assert_eq!(rules.len(), 1, "{rules:?}");
+    assert_eq!(rules[0].account_ids, vec![here]);
 }
 
 #[test]

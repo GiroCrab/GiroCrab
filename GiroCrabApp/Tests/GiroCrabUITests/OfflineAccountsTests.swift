@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 import GiroCrabCore
 @testable import GiroCrabUI
@@ -304,4 +305,38 @@ final class OfflineAccountsTests: XCTestCase {
         }
         XCTAssertTrue(model.otherCurrencyFlows.isEmpty)
     }
+
+    #if os(macOS)
+    /// A menu as wide as its longest entry pushed title, labels and fields of the booking sheet over its
+    /// edges (#4359). Entries a little wider than the fields did it, much longer ones were cut: so try several.
+    func testLongAccountAndCategoryNamesKeepTheMarginsOfTheBookingSheet() throws {
+        let vault = try XCTUnwrap(model.vault)
+        let booking = try XCTUnwrap(try bookings(of: cash.id).first)
+        for length in [0, 36, 40, 44, 90] {
+            if length > 0 {
+                let name = String(String(repeating: "Urlaub und Ferien ", count: 6).prefix(length - 1)) + "x"
+                model.offlineStore.accountIDs.insert(
+                    try vault.createOfflineAccount(name: name, kind: .cash, currency: "EUR", openingCents: 0))
+                _ = try vault.createCategory(name: name, parentId: nil, sfSymbol: "airplane", colorHex: "#336699")
+                model.reloadAccounts()
+                model.reloadCategories()
+                XCTAssertTrue(model.offlineAccounts.contains { $0.name == name })
+                XCTAssertTrue(model.categories.contains { $0.path == name })
+            }
+            for request in [ManualBookingRequest(accountId: cash.id, booking: nil),
+                            ManualBookingRequest(accountId: cash.id, booking: booking)] {
+                for scale: CGFloat in [1, 1.3] {
+                    let label = "\(length) characters, \(request.booking == nil ? "new" : "edit"), scale \(scale)"
+                    let picture = try hostedPicture(ManualBookingSheet(request: request)
+                        .environment(model).appTextSize(scale == 1 ? .standard : .larger))
+                    let margin = 21 // the sheet pads by 22
+                    XCTAssertEqual(picture.width, Int((460 * scale).rounded()), label)
+                    XCTAssertTrue(try drawsColor(in: picture.columns(margin..<120), .opaqueInk), "the title and the labels are drawn: \(label)")
+                    XCTAssertFalse(try drawsColor(in: picture.columns(0..<margin), .opaqueInk), "left margin: \(label)")
+                    XCTAssertFalse(try drawsColor(in: picture.columns((picture.width - margin)..<picture.width), .opaqueInk), "right margin: \(label)")
+                }
+            }
+        }
+    }
+    #endif
 }

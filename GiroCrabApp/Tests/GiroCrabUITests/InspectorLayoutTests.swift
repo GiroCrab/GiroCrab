@@ -188,6 +188,37 @@ final class InspectorLayoutTests: XCTestCase {
         }
     }
 
+    /// „Anpassen“: the round buttons stick out of the cards. They end before the edge of the sidebar
+    /// instead of being cut off there, and the content of a card stays where it was (#4358).
+    @MainActor
+    func testEditModeShowsItsRoundButtonsInFull() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let booking = try XCTUnwrap(model.bookings.first)
+        var someHidden = InspectorLayout.standard
+        someHidden.hide(.note)
+        var allHidden = InspectorLayout.standard
+        InspectorSection.allCases.forEach { allHidden.hide($0) }
+
+        for scale: CGFloat in [1, 1.3] {
+            func sidebar(_ view: some View) -> some View {
+                view.environment(model).environment(\.textScale, scale).frame(width: InspectorWidth.minimum * scale)
+            }
+            func editor(_ layout: InspectorLayout) -> some View {
+                sidebar(InspectorLayoutEditor(booking: booking, layout: layout, update: { _ in })
+                    .environment(\.inspectorGrouped, false))
+            }
+            for layout in [someHidden, allHidden] {
+                let picture = try hostedPicture(editor(layout))
+                XCTAssertTrue(try drawsColor(in: picture.columns(0..<16)), "scale \(scale): the buttons are there")
+                XCTAssertFalse(try drawsColor(in: picture.columns(0..<1)), "scale \(scale): a button reaches over the edge")
+            }
+
+            let title = String(localized: InspectorSection.recurring.title)
+            let usual = try DrawnContent(sidebar(InspectorSectionCard(section: .recurring, booking: booking))).frame(of: title)
+            XCTAssertEqual(try DrawnContent(editor(.standard)).frame(of: title).minX, usual.minX, accuracy: 0.5, "scale \(scale)")
+        }
+    }
+
     @MainActor
     func testSwitchingDemoBookingsKeepsTagAndCategoryPositions() async throws {
         try await assertTagAndCategoryPositionsStay(scale: 1)

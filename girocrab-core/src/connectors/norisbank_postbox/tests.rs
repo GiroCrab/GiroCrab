@@ -145,7 +145,8 @@ fn statement_lands_on_the_account_its_file_name_names_once() {
     assert!(
         vault
             .clone()
-            .import_postbox_download(c, by_number.into(), PDF.to_vec())
+            // another statement: other bytes (the same content is one document, #4111)
+            .import_postbox_download(c, by_number.into(), [PDF, b"\n%43"].concat())
             .unwrap()
     );
     assert_eq!(
@@ -164,6 +165,41 @@ fn statement_lands_on_the_account_its_file_name_names_once() {
                 "2026-11-30".into()
             ),
         ]
+    );
+}
+
+#[test]
+fn a_download_already_in_the_vault_is_not_stored_again() {
+    // #4111: the same PDF came in through a file import, without an account
+    let (vault, c) = vault_with_login("10077777");
+    crate::documents::insert_doc(
+        &vault.db().unwrap(),
+        None,
+        None,
+        "Import",
+        "kontoauszug",
+        "application/pdf",
+        "import.pdf",
+        PDF,
+        "import:1",
+        "",
+    )
+    .unwrap()
+    .unwrap();
+    let name = format!("Kontoauszug_{TOPZINS}EUR_2026-10-30_KK_0000000042.pdf");
+    let download = || {
+        vault
+            .clone()
+            .import_postbox_download(c, name.clone(), PDF.to_vec())
+            .unwrap()
+    };
+    // not counted as stored (#4111), though the copy gets its account below
+    assert!(!download());
+    assert!(!download());
+    // one document, now on the account the file name names
+    assert_eq!(
+        stored(&vault),
+        vec![(Some(2), TOPZINS.into(), "Import".into(), String::new())]
     );
 }
 

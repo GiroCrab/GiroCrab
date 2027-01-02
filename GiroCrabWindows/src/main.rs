@@ -3072,12 +3072,13 @@ fn main() -> Result<(), slint::PlatformError> {
                     show(&win, &v, None);
                     *vault.lock().unwrap() = Some(v.clone());
                     if demo {
-                        refunds_ui::demo(&win, v);
+                        refunds_ui::demo(&win, v.clone());
                     }
                     win.set_message(SharedString::new());
                     if let Some(p) = pending_transfer.lock().unwrap().take() {
                         apply_transfer_prefill(&win, &p);
                     }
+                    settings_import_ui::show_pending_restore_notice(&win, &v);
                 }
                 Err(e) => {
                     // The next unlock must still target the vault we kept.

@@ -4603,6 +4603,17 @@
         }
       }
     },
+    "Abzüge der Ausschüttungen sind bei Gebühren und Steuern mitgezählt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deductions from distributions are also counted under fees and taxes"
+          }
+        }
+      }
+    },
     "Adresse" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -8485,6 +8496,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Selected"
+          }
+        }
+      }
+    },
+    "Ausgewählte Konten abrufen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fetch selected accounts"
           }
         }
       }
@@ -18084,6 +18106,17 @@
         }
       }
     },
+    "Ein Klick öffnet die Ausschüttungen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Click to open the distributions."
+          }
+        }
+      }
+    },
     "Ein Konto dieses Zugangs zeigt in der Seitenleiste einen eigenen Banknamen oder keinen (Kontoeinstellungen)." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -19000,6 +19033,28 @@
         }
       }
     },
+    "Einzelabruf. Ganze Verbindung noch nie." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Single fetch. Whole connection: never."
+          }
+        }
+      }
+    },
+    "Einzelabruf. Ganze Verbindung: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Single fetch. Whole connection: %@"
+          }
+        }
+      }
+    },
     "Einzelbuchungen pro Zahlung" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -19524,6 +19579,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Recognises the merchant of a booking from its counterparty and purpose and shows its name and signet. When off, bookings show their counterparty (without one, the start of the purpose) without a merchant name or logo. What counts as consumption, investment or a recurring payment does not change."
+          }
+        }
+      }
+    },
+    "Erklärung der Kennzahlen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "What the key figures mean"
           }
         }
       }
@@ -21439,6 +21505,17 @@
         }
       }
     },
+    "Für die ausgewählten Konten ist kein Abruf möglich." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The selected accounts cannot be fetched."
+          }
+        }
+      }
+    },
     "Für die gezeigten Depots sind keine Ausschüttungen gespeichert. Nicht jede Bank liefert sie als Wertpapieraktivität." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -21775,6 +21852,17 @@
         }
       }
     },
+    "Gebühren, Steuern und Erklärung der Kennzahlen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fees, taxes and what the key figures mean"
+          }
+        }
+      }
+    },
     "Gefilterte Buchungen als CSV exportieren" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -22074,6 +22162,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Device Passcode"
+          }
+        }
+      }
+    },
+    "Gerätegebundene RAH-10-Schlüssel übernehmen?" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Adopt device-bound RAH-10 keys?"
           }
         }
       }
@@ -27892,6 +27991,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Login: demo, PIN: 12345, any TAN – no real bank, no network."
+          }
+        }
+      }
+    },
+    "Kennzahlen gibt es nur für heute, nicht für den Stichtag." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Key figures are only available for today, not for the selected date."
           }
         }
       }
@@ -35017,28 +35127,6 @@
         }
       }
     },
-    "Nur dieses Konto abgerufen. Ganze Verbindung noch nie." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Fetched this account only. Whole connection: never."
-          }
-        }
-      }
-    },
-    "Nur dieses Konto abgerufen. Ganze Verbindung: %@" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Fetched this account only. Whole connection: %@"
-          }
-        }
-      }
-    },
     "Nur eine Bewertung: %@ · %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -35609,6 +35697,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Without rule"
+          }
+        }
+      }
+    },
+    "Ohne Schlüssel wiederherstellen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Restore Without Keys"
           }
         }
       }
@@ -39058,6 +39157,17 @@
         }
       }
     },
+    "Schlüssel übernehmen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Adopt Keys"
+          }
+        }
+      }
+    },
     "Schlüssel übernommen – Application-ID bitte eintragen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -41278,6 +41388,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sum of positions"
+          }
+        }
+      }
+    },
+    "Summe der erfassten Ausschüttungen nach Abzug ihrer Steuern und Gebühren. Gilt für den gewählten Zeitraum, nicht für den Bestand. Fehlende Einträge bedeuten nicht, dass es keine Ausschüttungen gab." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Total of the recorded distributions after their taxes and fees. Applies to the selected period, not to the holdings. Missing entries do not mean that there were no distributions."
           }
         }
       }
@@ -46330,6 +46451,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Value date"
+          }
+        }
+      }
+    },
+    "Wertverlauf" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Value history"
           }
         }
       }

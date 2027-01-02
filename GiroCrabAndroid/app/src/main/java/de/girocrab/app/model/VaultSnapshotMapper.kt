@@ -474,6 +474,8 @@ object VaultSnapshotMapper {
         active = row.active,
         lastCollected = parseOderNull(row.lastCollected),
         nextSequence = row.nextSequence,
+        unclearDue = parseOderNull(row.unclearDue),
+        unclearDues = row.unclearDues.mapNotNull { parseOderNull(it) },
     )
 
     /**

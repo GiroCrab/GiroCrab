@@ -671,7 +671,7 @@ final class DepotMetricsTests: XCTestCase {
         let tiles = DepotKPIs.tangibles(valueCents: 510_000, count: 2, gains: [nil, gold],
                                         days: [HoldingFigures.Day(cents: 100, previousValueCents: 9_900)], automaticCount: 1, currency: "EUR")
         XCTAssertNotNil(tiles[1].value)
-        XCTAssertTrue(tiles[1].footnote.contains("1") && tiles[1].footnote.contains("2"))
+        XCTAssertEqual(tiles[1].note, String(localized: "für \(1) von \(2) Positionen"))
         XCTAssertNotNil(tiles[0].value)
         XCTAssertNil(tiles[3].value) // no largest position given: nothing invented
         let big = DepotKPIs.tangibles(valueCents: 1_000, count: 2, gains: [nil, nil], days: [], automaticCount: 0,

@@ -251,6 +251,16 @@ fn english(de: &str) -> Option<&'static str> {
         "Tresor-Abgleich: {0} nicht abgeschlossen ({1})" => "Vault sync: {0} not completed ({1})",
         "Tresor nicht geöffnet ({0})" => "Vault not opened ({0})",
         "Sicherung nicht wiederhergestellt ({0})" => "Backup not restored ({0})",
+        "Die Sicherung kann nicht wiederhergestellt werden: zwei Bankzugänge dieses Tresors treffen auf denselben Zugang der Sicherung." => {
+            "This backup cannot be restored: two bank connections in this vault map to the same connection in the backup."
+        }
+        "Diese ältere Sicherung enthält gerätegebundene RAH-10-Schlüssel. Nur für eindeutig passende Bankverbindungen ohne eigenen Schlüssel übernehmen? Vorhandene Schlüssel bleiben unverändert." => {
+            "This older backup contains device-bound RAH-10 keys. Adopt them only for unambiguously matching bank connections without a key of their own? Existing keys remain unchanged."
+        }
+        "Einige oder alle gerätegebundenen RAH-10-Schlüssel aus dieser älteren Sicherung wurden nicht übernommen. Die übrigen Daten sind wiederhergestellt; für betroffene Bankverbindungen kann eine erneute Einrichtung erforderlich sein." => {
+            "Some or all of the device-bound RAH-10 keys from this older backup were not adopted. The remaining data has been restored; affected bank connections may need to be set up again."
+        }
+        "Gerätegebundene RAH-10-Schlüssel übernehmen?" => "Adopt device-bound RAH-10 keys?",
         "Enable-Banking-Schlüssel nicht abgeglichen ({0})" => {
             "Enable Banking key not synced ({0})"
         }
@@ -2873,6 +2883,15 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Die Bank bietet für dieses Konto keine elektronischen Kontoauszüge per FinTS an." => {
             "The bank does not offer electronic statements via FinTS for this account."
+        }
+        "Die Bank meldet für dieses Konto keine abholbaren Kontoauszüge." => {
+            "The bank reports no statements available for this account."
+        }
+        "Die Übersicht der Kontoauszüge konnte nicht vollständig geladen werden." => {
+            "The list of statements could not be loaded completely."
+        }
+        "Ältere Kontoauszüge konnten nicht vollständig geladen werden." => {
+            "Older statements could not be loaded completely."
         }
         "Dokumente aus dem Postfach" => "Documents from the mailbox",
         "Dokument aus dem Postfach" => "Document from the mailbox",

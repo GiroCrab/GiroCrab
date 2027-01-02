@@ -4652,6 +4652,53 @@ async fn the_closing_balance_of_the_bookings_is_the_balance_with_its_date() {
 }
 
 #[tokio::test]
+async fn mt940_nonref_preserves_debits_credits_and_reversals_on_reimport() {
+    // #1834: the placeholder and an empty :86: say nothing about the direction.
+    // All four bookings have the same absolute amount and booking day.
+    let mt940 = ":20:STARTUMSE\r\n:25:52090000/0012345678\r\n:60F:C250101EUR100,00\r\n\
+        :61:2501020102DR7,43NDDTNONREF\r\n\
+        :61:2501020102CR7,43NTRFNONREF\r\n:86:\r\n\
+        :61:2501020102RDR7,43NDDTNONREF\r\n\
+        :61:2501020102RCR7,43NTRFNONREF\r\n:86:105?00TEST\r\n\
+        :62F:C250102EUR100,00\r\n";
+    let (url, _) = mock_bank(vec![reply_with_binary("HIKAZ:3:7:3+", mt940)]);
+    let state = serde_json::json!({
+        "system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "",
+        "versions": {"HKKAZ": [7]}, "tan_required": {}
+    });
+    let mut c = two_step_connector(&url, state);
+    c.upd = vec![upd_acc("0532013000", "", IBAN_A, "Kreditkarte", &["HKKAZ"])];
+    let ctx = ConnectContext {
+        only_account: Some(IBAN_A.into()),
+        ..test_ctx()
+    };
+    let result = c.fetch(&ctx).await.unwrap();
+    assert_eq!(
+        result
+            .transactions
+            .iter()
+            .map(|t| t.amount_cents)
+            .collect::<Vec<_>>(),
+        [-743, 743, 743, -743]
+    );
+    let (_dir, vault) = crate::test_support::open("mt940-nonref");
+    let kind = crate::models::ConnectorKind::FinTsGeneric;
+    let id = vault
+        .add_bank_connection(kind, String::new(), "login".into())
+        .unwrap();
+    for (fetch, expected) in [(result.clone(), 4), (result, 0)] {
+        let summary = crate::connectors::store_fetch(&vault, kind, id, fetch).unwrap();
+        assert_eq!(summary.transactions_imported, expected);
+    }
+    let rows = vault.db().unwrap()
+        .prepare("SELECT amount_cents FROM transactions WHERE booking_date = '2025-01-02' ORDER BY amount_cents")
+        .unwrap()
+        .query_map([], |row| row.get::<_, i64>(0)).unwrap()
+        .collect::<Result<Vec<_>, _>>().unwrap();
+    assert_eq!(rows, [-743, -743, 743, 743]);
+}
+
+#[tokio::test]
 async fn mt940_fallback_does_not_store_a_booking_the_camt_fetch_stored_again() {
     // #2549: camt first, MT940 later (fallback): the camt row stays the only one
     let mt940 = ":20:STARTUMSE\r\n:25:52090000/0012345678\r\n:28C:00000/001\r\n:60F:C250101EUR1000,00\r\n\
@@ -6284,6 +6331,876 @@ async fn sparkasse_postfach_only_quiet_without_trust_cookie_reports_skipped_and_
     assert!(r.documents.is_empty());
     assert!(r.approval_skipped);
     assert!(!r.hints.is_empty());
+}
+
+const STATEMENTS_STATE: &str = r#"{"system_id": "123", "sec_func": "999", "tan_method_name": "", "tan_medium": "", "versions": {"HKEKA": [5], "HKKAU": [2], "HKQTG": [1]}, "tan_required": {}, "eka_by_number": true}"#;
+// #2378: the bank answers HKEKA without a number with 3010 although its overview (HKKAU)
+// lists statements; replies anonymised from the diagnostic build (codes and layout only).
+const EKA_NONE: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+3060::Bitte beachten Sie die enthaltenen Hinweise.'HIRMS:3:2:3+3010::Keine Daten vorhanden.'";
+// HIKAU v2: number + receipt (0/1/2) + collectable J/N + year + creation date
+const KAU: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'HIRMS:3:2:3+0020::Auftrag ausgefuehrt.'HIKAU:4:2:3+00009+1+J+2026+20260930'HIKAU:5:2:3+10+0+J++20261031'HIKAU:6:2:3+8+1+N+2026+20260831'";
+const EKA_10: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'HIEKA:3:5:3+3+20261001:20261031+20261031+2026+10+@8@%PDF-1.7+++++++++@2@ab'";
+const EKA_9: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'HIEKA:3:5:3+3+20260901:20260930+20260930+2026+9+@8@%PDF-1.6+++++++++@2@cd'";
+const REFUSED: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:3+9210::Auszug nicht vorhanden.'";
+
+fn statements_connector(url: &str, state: &str, allowed: &[&str]) -> FinTsConnector {
+    let mut c = two_step_connector(url, serde_json::from_str(state).unwrap());
+    c.upd = vec![upd_acc("0532013000", "", IBAN_A, "Girokonto", allowed)];
+    c
+}
+
+fn statements_ctx() -> ConnectContext {
+    ConnectContext {
+        documents: crate::connectors::Documents::StatementsOnly(IBAN_A.to_string()),
+        ..test_ctx()
+    }
+}
+
+/// Segment id, for HKEKA with the requested number and year.
+fn statement_label(s: &syntax::Segment) -> String {
+    match s.id() {
+        "HKEKA" => format!("HKEKA {}/{}", s.get(3, 0), s.get(4, 0)),
+        id => id.to_string(),
+    }
+}
+
+fn orders(seen: &[Vec<String>]) -> Vec<String> {
+    seen.iter()
+        .flatten()
+        .filter(|i| i.starts_with("HKEKA") || ["HKKAU", "HKQTG"].contains(&i.as_str()))
+        .cloned()
+        .collect()
+}
+
+/// Fix-Proof #2378: without the overview no statement arrives.
+#[tokio::test]
+async fn statements_collected_elsewhere_are_fetched_by_number() {
+    let (url, seen) = mock_bank_with(vec![EKA_NONE, KAU, EKA_10, EKA_9], statement_label);
+    let mut c = statements_connector(&url, STATEMENTS_STATE, &["HKSAL", "HKEKA", "HKKAU"]);
+    let r = c.fetch(&statements_ctx()).await.unwrap();
+    assert_eq!(r.documents.len(), 2);
+    assert_eq!(r.documents[0].date, "2026-10-31");
+    assert!(r.warnings.is_empty() && r.hints.is_empty());
+    // newest first; the one the bank does not hand out is not asked for
+    assert_eq!(
+        orders(&seen.lock().unwrap()),
+        ["HKEKA /", "HKKAU", "HKEKA 10/2026", "HKEKA 9/2026"]
+    );
+    assert!(
+        c.st.pending_receipts.is_empty(),
+        "no receipt for a re-fetch"
+    );
+
+    // the stored state: nothing is asked for twice
+    let state = r.state.unwrap().decode::<serde_json::Value>().unwrap();
+    let (url, seen) = mock_bank_with(vec![EKA_NONE, KAU], statement_label);
+    let mut c = statements_connector(&url, &state.to_string(), &["HKSAL", "HKEKA", "HKKAU"]);
+    let r = c.fetch(&statements_ctx()).await.unwrap();
+    assert!(r.documents.is_empty());
+    assert_eq!(orders(&seen.lock().unwrap()), ["HKEKA /", "HKKAU"]);
+}
+
+#[tokio::test]
+async fn a_statement_the_bank_refuses_does_not_stop_the_others() {
+    let (url, _seen) = mock_bank(vec![EKA_NONE, KAU, REFUSED, EKA_9]);
+    let mut c = statements_connector(&url, STATEMENTS_STATE, &["HKSAL", "HKEKA", "HKKAU"]);
+    let r = c.fetch(&statements_ctx()).await.unwrap();
+    assert_eq!(r.documents.len(), 1);
+    assert_eq!(
+        r.warnings,
+        ["Ältere Kontoauszüge konnten nicht vollständig geladen werden."]
+    );
+    assert!(!c.st.statement_sources[IBAN_A].contains_key("2026/10"));
+}
+
+/// Several wrong TANs in a row can lock the method: no further statement is asked for.
+#[tokio::test]
+async fn a_wrong_or_missing_tan_ends_the_fetch_by_number() {
+    const WRONG: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:3+9941::TAN ungueltig.'";
+    const DEMANDED: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'HIRMS:3:2:3+0030::TAN erforderlich.'";
+    for reply in [WRONG, DEMANDED] {
+        let (url, seen) = mock_bank_with(vec![EKA_NONE, KAU, reply, EKA_9], statement_label);
+        let mut c = statements_connector(&url, STATEMENTS_STATE, &["HKSAL", "HKEKA", "HKKAU"]);
+        let r = c.fetch(&statements_ctx()).await.unwrap();
+        assert!(r.documents.is_empty());
+        assert_eq!(
+            r.warnings,
+            ["Ältere Kontoauszüge konnten nicht vollständig geladen werden."]
+        );
+        assert_eq!(
+            orders(&seen.lock().unwrap()),
+            ["HKEKA /", "HKKAU", "HKEKA 10/2026"]
+        );
+    }
+}
+
+/// An app approval whose status query the bank answers with a new TAN demand (0030) is no
+/// approval: no further statement is asked for.
+#[tokio::test]
+async fn a_tan_still_demanded_after_the_approval_ends_the_fetch_by_number() {
+    const APPROVAL: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+3060::Bitte beachten Sie die enthaltenen Hinweise.'HIRMS:3:2:4+3955::Sicherheitsfreigabe erfolgt ueber anderen Kanal.'HITAN:4:6:4+4++TASK1+Bitte in der App freigeben.'";
+    const STILL_DEMANDED: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'HIRMS:3:2:3+0030::TAN erforderlich.'";
+    let state = STATEMENTS_STATE
+        .replace(r#""sec_func": "999""#, r#""sec_func": "946""#)
+        .replace(r#""HKQTG": [1]"#, r#""HKQTG": [1], "HKTAN": [6]"#)
+        .replace(
+            r#""tan_required": {}"#,
+            r#""tan_required": {"HKEKA": true}"#,
+        );
+    let (url, seen) = mock_bank_with(
+        vec![EKA_NONE, KAU, APPROVAL, STILL_DEMANDED, EKA_9],
+        statement_label,
+    );
+    let mut c = statements_connector(&url, &state, &["HKSAL", "HKEKA", "HKKAU"]);
+    let (prompt, _asked) = answering_prompt(|_| Some(crate::connectors::PromptAnswer::Poll));
+    let ctx = ConnectContext {
+        prompt: Some(prompt),
+        ..statements_ctx()
+    };
+    let r = c.fetch(&ctx).await.unwrap();
+    drop(ctx);
+    assert!(r.documents.is_empty());
+    assert_eq!(
+        r.warnings,
+        ["Ältere Kontoauszüge konnten nicht vollständig geladen werden."]
+    );
+    assert_eq!(
+        orders(&seen.lock().unwrap()),
+        ["HKEKA /", "HKKAU", "HKEKA 10/2026"]
+    );
+}
+
+const APPROVAL_3955: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+3060::Bitte beachten Sie die enthaltenen Hinweise.'HIRMS:3:2:4+3955::Sicherheitsfreigabe erfolgt ueber anderen Kanal.'HITAN:4:6:4+4++TASK1+Bitte in der App freigeben.'";
+const STILL_0030: &str =
+    "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'HIRMS:3:2:3+0030::TAN erforderlich.'";
+
+/// [`STATEMENTS_STATE`] with a two-step method and a TAN for `tx`, the user polling an app approval.
+async fn fetch_with_approval_for(
+    tx: &str,
+    replies: Vec<&'static str>,
+) -> (crate::connectors::FetchResult, Vec<String>) {
+    let state = STATEMENTS_STATE
+        .replace(r#""sec_func": "999""#, r#""sec_func": "946""#)
+        .replace(r#""HKQTG": [1]"#, r#""HKQTG": [1], "HKTAN": [6]"#)
+        .replace(
+            r#""tan_required": {}"#,
+            &format!(r#""tan_required": {{"{tx}": true}}"#),
+        );
+    let (url, seen) = mock_bank_with(replies, statement_label);
+    let mut c = statements_connector(&url, &state, &["HKSAL", "HKEKA", "HKKAU"]);
+    let (prompt, _asked) = answering_prompt(|_| Some(crate::connectors::PromptAnswer::Poll));
+    let ctx = ConnectContext {
+        prompt: Some(prompt),
+        ..statements_ctx()
+    };
+    let r = c.fetch(&ctx).await.unwrap();
+    drop(ctx);
+    let orders = orders(&seen.lock().unwrap());
+    (r, orders)
+}
+
+/// The plain request still demands a TAN after the approval: the overview is not asked for.
+#[tokio::test]
+async fn a_tan_still_demanded_for_the_plain_request_leaves_out_the_overview() {
+    let (r, orders) =
+        fetch_with_approval_for("HKEKA", vec![APPROVAL_3955, STILL_0030, KAU, EKA_10]).await;
+    assert!(r.documents.is_empty());
+    assert_eq!(orders, ["HKEKA /"]);
+    assert_eq!(
+        r.warnings,
+        ["Ältere Kontoauszüge konnten nicht vollständig geladen werden."]
+    );
+}
+
+/// A later page of the overview still demands a TAN after the approval: no statement is asked for.
+#[tokio::test]
+async fn a_tan_still_demanded_for_the_overview_asks_for_no_statement() {
+    const KAU_MORE: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'HIRMS:3:2:3+3040::Fortsetzung:next'HIKAU:4:2:3+10+0+J+2026+20261031'";
+    let (r, orders) = fetch_with_approval_for(
+        "HKKAU",
+        vec![EKA_NONE, KAU_MORE, APPROVAL_3955, STILL_0030, EKA_10],
+    )
+    .await;
+    assert!(r.documents.is_empty());
+    assert_eq!(orders, ["HKEKA /", "HKKAU", "HKKAU"]);
+    assert_eq!(
+        r.warnings,
+        ["Die Übersicht der Kontoauszüge konnte nicht vollständig geladen werden."]
+    );
+}
+
+/// An overview with pages left after the page limit is reported, not taken as empty.
+#[tokio::test]
+async fn an_overview_left_at_its_page_limit_is_reported() {
+    const MORE: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'HIRMS:3:2:3+3040::Fortsetzung:next'";
+    let mut replies = vec![EKA_NONE];
+    replies.extend([MORE; 12]);
+    let (url, seen) = mock_bank_with(replies, statement_label);
+    let mut c = statements_connector(&url, STATEMENTS_STATE, &["HKSAL", "HKEKA", "HKKAU"]);
+    let r = c.fetch(&statements_ctx()).await.unwrap();
+    assert_eq!(orders(&seen.lock().unwrap()).len(), 13, "the limit stays");
+    assert!(r.hints.is_empty(), "{:?}", r.hints);
+    assert_eq!(
+        r.warnings,
+        ["Die Übersicht der Kontoauszüge konnte nicht vollständig geladen werden."]
+    );
+}
+
+/// Statements the bank keeps refusing (9210, no TAN) do not keep the older ones out: the next
+/// fetch asks for the ones not tried yet first.
+#[tokio::test]
+async fn refused_statements_are_asked_for_after_the_others_next_time() {
+    const KAU_4: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'HIKAU:4:2:3+12+0+J+2026+20261231'HIKAU:5:2:3+11+0+J+2026+20261130'HIKAU:6:2:3+10+0+J+2026+20261031'HIKAU:7:2:3+9+0+J+2026+20260930'";
+    let (url, seen) = mock_bank_with(
+        vec![EKA_NONE, KAU_4, REFUSED, REFUSED, REFUSED],
+        statement_label,
+    );
+    let mut c = statements_connector(&url, STATEMENTS_STATE, &["HKSAL", "HKEKA", "HKKAU"]);
+    let r = c.fetch(&statements_ctx()).await.unwrap();
+    assert_eq!(
+        orders(&seen.lock().unwrap())[2..],
+        ["HKEKA 12/2026", "HKEKA 11/2026", "HKEKA 10/2026"]
+    );
+
+    let state = r.state.unwrap().decode::<serde_json::Value>().unwrap();
+    let (url, seen) = mock_bank_with(vec![EKA_NONE, KAU_4, EKA_9, REFUSED], statement_label);
+    let mut c = statements_connector(&url, &state.to_string(), &["HKSAL", "HKEKA", "HKKAU"]);
+    let r = c.fetch(&statements_ctx()).await.unwrap();
+    assert_eq!(r.documents.len(), 1);
+    assert_eq!(
+        orders(&seen.lock().unwrap())[2..4],
+        ["HKEKA 9/2026", "HKEKA 12/2026"]
+    );
+}
+
+/// Refused ones take turns: one refused only once is asked for again although three newer ones are
+/// refused every time.
+#[tokio::test]
+async fn a_statement_refused_once_is_not_blocked_by_ones_always_refused() {
+    const KAU_4: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'HIKAU:4:2:3+12+0+J+2026+20261231'HIKAU:5:2:3+11+0+J+2026+20261130'HIKAU:6:2:3+10+0+J+2026+20261031'HIKAU:7:2:3+9+0+J+2026+20260930'";
+    let mut state = STATEMENTS_STATE.to_string();
+    for replies in [[REFUSED, REFUSED, REFUSED], [REFUSED, REFUSED, REFUSED]] {
+        let mut all = vec![EKA_NONE, KAU_4];
+        all.extend(replies);
+        let (url, _seen) = mock_bank_with(all, statement_label);
+        let mut c = statements_connector(&url, &state, &["HKSAL", "HKEKA", "HKKAU"]);
+        let r = c.fetch(&statements_ctx()).await.unwrap();
+        state = r
+            .state
+            .unwrap()
+            .decode::<serde_json::Value>()
+            .unwrap()
+            .to_string();
+    }
+    let (url, seen) = mock_bank_with(
+        vec![EKA_NONE, KAU_4, REFUSED, EKA_9, REFUSED, REFUSED],
+        statement_label,
+    );
+    let mut c = statements_connector(&url, &state, &["HKSAL", "HKEKA", "HKKAU"]);
+    let r = c.fetch(&statements_ctx()).await.unwrap();
+    assert_eq!(r.documents.len(), 1);
+    assert_eq!(
+        orders(&seen.lock().unwrap())[2..4],
+        ["HKEKA 10/2026", "HKEKA 9/2026"]
+    );
+}
+
+/// With the debug log on, a refusal of the overview or of a statement by number goes in with its
+/// code only: the bank's text may name the account.
+#[test]
+fn refusals_of_statements_by_number_log_no_bank_text() {
+    const NAMED: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:3+9210::Konto 0532013000 Max Mustermann nicht freigeschaltet.'";
+    let lines = crate::depot_debug::captured(|| {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let (url, _seen) = mock_bank(vec![EKA_NONE, KAU, NAMED, NAMED, NAMED]);
+            let mut c = statements_connector(&url, STATEMENTS_STATE, &["HKSAL", "HKEKA", "HKKAU"]);
+            c.fetch(&statements_ctx()).await.unwrap();
+        });
+    });
+    assert!(lines.iter().any(|l| l.contains("9210")), "{lines:?}");
+    for private in ["0532013000", "Mustermann"] {
+        assert!(!lines.iter().any(|l| l.contains(private)), "{lines:?}");
+    }
+}
+
+/// The lookups of a statement's stored documents use the source indexes, not a scan of the table.
+#[test]
+fn statement_lookups_use_the_source_indexes() {
+    let (_dir, v) = crate::test_support::open("girocrab-eka-plan");
+    let db = v.db().unwrap();
+    let plan = crate::test_support::query_plan(
+        &db,
+        super::mailbox::STATEMENT_CANDIDATES_SQL,
+        rusqlite::params!["fints:hkeka:a:b", "00", 1i64, "t"],
+    );
+    assert!(plan.contains("booking_documents_source"), "{plan}");
+    assert!(!plan.contains("SCAN "), "{plan}");
+}
+
+/// A statement asked for by number that comes without a PDF is reported and asked for again.
+#[tokio::test]
+async fn a_statement_by_number_without_a_pdf_is_reported() {
+    let (url, seen) = mock_bank_with(vec![EKA_NONE, KAU, EKA_NONE, EKA_9], statement_label);
+    let mut c = statements_connector(&url, STATEMENTS_STATE, &["HKSAL", "HKEKA", "HKKAU"]);
+    let r = c.fetch(&statements_ctx()).await.unwrap();
+    assert_eq!(r.documents.len(), 1);
+    assert_eq!(
+        r.warnings,
+        ["Ältere Kontoauszüge konnten nicht vollständig geladen werden."]
+    );
+    assert_eq!(
+        orders(&seen.lock().unwrap()),
+        ["HKEKA /", "HKKAU", "HKEKA 10/2026", "HKEKA 9/2026"]
+    );
+    let known = &c.st.statement_sources[IBAN_A];
+    assert!(!known.contains_key("2026/10") && known.contains_key("2026/9"));
+}
+
+/// A statement by number on two pages (3040): the second page is read before the number counts
+/// as fetched.
+#[tokio::test]
+async fn a_statement_by_number_is_read_to_its_last_page() {
+    const PAGE_1: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'HIRMS:3:2:3+3040::Fortsetzung:next'HIEKA:4:5:3+3+20261001:20261031+20261031+2026+10+@8@%PDF-1.7+++++++++@2@ab'";
+    const PAGE_2: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'HIEKA:3:5:3+3+20261001:20261031+20261031+2026+10+@9@%PDF-1.7x+++++++++@2@ac'";
+    let (url, seen) = mock_bank_with(vec![EKA_NONE, KAU, PAGE_1, PAGE_2, EKA_9], |s| {
+        match (s.id(), s.get(6, 0)) {
+            ("HKEKA", "next") => format!("{} next", statement_label(s)),
+            _ => statement_label(s),
+        }
+    });
+    let mut c = statements_connector(&url, STATEMENTS_STATE, &["HKSAL", "HKEKA", "HKKAU"]);
+    let r = c.fetch(&statements_ctx()).await.unwrap();
+    assert_eq!(r.documents.len(), 3);
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert_eq!(
+        orders(&seen.lock().unwrap()),
+        [
+            "HKEKA /",
+            "HKKAU",
+            "HKEKA 10/2026",
+            "HKEKA 10/2026 next",
+            "HKEKA 9/2026"
+        ]
+    );
+    assert_eq!(c.st.statement_sources[IBAN_A]["2026/10"].len(), 2);
+}
+
+/// A bank may name a wrong TAN with a general code (9210): after a TAN any refusal ends it.
+#[tokio::test]
+async fn a_refusal_after_a_tan_ends_the_fetch_by_number() {
+    let (url, seen) = mock_bank_with(vec![EKA_NONE, KAU, REFUSED, EKA_9], statement_label);
+    let mut c = statements_connector(&url, STATEMENTS_STATE, &["HKSAL", "HKEKA", "HKKAU"]);
+    c.sca_asked.insert("HKEKA".into());
+    // the TAN for the plain request was given
+    c.sca_approved.insert("HKEKA".into());
+    assert!(
+        c.fetch(&statements_ctx())
+            .await
+            .unwrap()
+            .documents
+            .is_empty()
+    );
+    assert_eq!(
+        orders(&seen.lock().unwrap()),
+        ["HKEKA /", "HKKAU", "HKEKA 10/2026"]
+    );
+}
+
+/// Sparda-Bank (#2378): two closings of accounts and the statement carry the same period, the
+/// closings also the same number. All three are kept, and none is stored twice.
+#[tokio::test]
+async fn documents_of_the_same_period_are_all_kept() {
+    const THREE: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'HIEKA:3:5:3+3+20261231:20261231++2026+90001+@9@%PDF-1.7a'HIEKA:4:5:3+3+20261231:20261231++2026+90001+@10@%PDF-1.7bb'HIEKA:5:5:3+3+20261231:20261231++2026+12+@11@%PDF-1.7ccc'";
+    const KAU_12: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'HIKAU:4:2:3+12+0+J+2026+20261231'HIKAU:5:2:3+90001+0+N+2026+20261231'";
+    const EKA_12: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'HIEKA:3:5:3+3+20261231:20261231++2026+12+@11@%PDF-1.7ccc'";
+    let dir = crate::test_support::TempDir::new("girocrab-eka-period");
+    let path = dir.join("v.db").to_string_lossy().to_string();
+    let v = crate::vault::Vault::open(path, vec![7u8; 32]).unwrap();
+    let conn = v
+        .add_fints_connection(
+            "50010517".into(),
+            "https://bank.example/fints".into(),
+            "Musterbank".into(),
+            "kennung".into(),
+            String::new(),
+        )
+        .unwrap();
+    let titles = || -> Vec<String> {
+        let db = v.db().unwrap();
+        let mut st = db
+            .prepare("SELECT title FROM booking_documents ORDER BY title")
+            .unwrap();
+        let rows = st.query_map([], |r| r.get(0)).unwrap();
+        rows.collect::<Result<_, _>>().unwrap()
+    };
+    let all = [
+        "Kontoauszug 12/2026 (20261231–20261231)",
+        "Kontoauszug 90001/2026 (20261231–20261231)",
+        "Kontoauszug 90001/2026 (20261231–20261231)",
+    ];
+    // the second round fetches everything again, as after an update: nothing is added
+    for imported in [3, 0] {
+        let (url, _seen) = mock_bank(vec![THREE, KAU_12, EKA_12]);
+        let mut c = statements_connector(&url, STATEMENTS_STATE, &["HKSAL", "HKEKA", "HKKAU"]);
+        let r = c.fetch(&statements_ctx()).await.unwrap();
+        assert_eq!(r.documents.len(), 4, "the statement also comes by number");
+        let s = crate::connectors::store_fetch(&v, crate::ConnectorKind::FinTsGeneric, conn, r)
+            .unwrap();
+        assert_eq!(s.documents_imported, imported);
+        assert_eq!(titles(), all);
+    }
+
+    // stored under the period with its content added, a deleted one is forgotten all the same
+    let (id, source): (i64, String) = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT id, source_url FROM booking_documents WHERE title LIKE '%12/2026 %'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert!(source.starts_with(&format!("fints:hkeka:{IBAN_A}:20261231–20261231:")));
+    let state = || -> String {
+        let db = v.db().unwrap();
+        db.query_row("SELECT state_json FROM bank_connections", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert!(state().contains("2026/12"));
+    v.delete_document(id).unwrap();
+    assert!(!state().contains("2026/12"));
+}
+
+/// #3020: a deleted statement comes again with the next fetch, the others do not.
+#[tokio::test]
+async fn a_deleted_statement_is_fetched_by_number_again() {
+    let (url, _seen) = mock_bank(vec![EKA_NONE, KAU, EKA_10, EKA_9]);
+    let mut c = statements_connector(&url, STATEMENTS_STATE, &["HKSAL", "HKEKA", "HKKAU"]);
+    let r = c.fetch(&statements_ctx()).await.unwrap();
+
+    let dir = crate::test_support::TempDir::new("girocrab-eka-deleted");
+    let path = dir.join("v.db").to_string_lossy().to_string();
+    let v = crate::vault::Vault::open(path, vec![7u8; 32]).unwrap();
+    let conn = v
+        .add_fints_connection(
+            "50010517".into(),
+            "https://bank.example/fints".into(),
+            "Musterbank".into(),
+            "kennung".into(),
+            String::new(),
+        )
+        .unwrap();
+    let id: i64 = {
+        let db = v.db().unwrap();
+        crate::vault::connections::store_state(&db, conn, r.state.as_ref().unwrap()).unwrap();
+        db.execute_batch(
+            "INSERT INTO account_groups(name) VALUES ('G');
+             INSERT INTO accounts(group_id, name, kind)
+             VALUES ((SELECT id FROM account_groups LIMIT 1), 'Giro', 'checking');",
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO booking_documents(account_id, title, pdf_bytes, source_url)
+             VALUES ((SELECT id FROM accounts LIMIT 1), 'Auszug', x'25', ?1)",
+            [&r.documents[0].source_url],
+        )
+        .unwrap();
+        db.last_insert_rowid()
+    };
+    v.delete_document(id).unwrap();
+    let state: String = v
+        .db()
+        .unwrap()
+        .query_row("SELECT state_json FROM bank_connections", [], |r| r.get(0))
+        .unwrap();
+
+    let (url, seen) = mock_bank_with(vec![EKA_NONE, KAU, EKA_10], statement_label);
+    let mut c = statements_connector(&url, &state, &["HKSAL", "HKEKA", "HKKAU"]);
+    let r = c.fetch(&statements_ctx()).await.unwrap();
+    assert_eq!(r.documents.len(), 1);
+    assert_eq!(
+        orders(&seen.lock().unwrap()),
+        ["HKEKA /", "HKKAU", "HKEKA 10/2026"]
+    );
+}
+
+/// #3020: a statement deleted while a fetch runs is not remembered again when that fetch is stored.
+#[tokio::test]
+async fn a_statement_deleted_during_a_fetch_stays_forgotten() {
+    let dir = crate::test_support::TempDir::new("girocrab-eka-deleted-meanwhile");
+    let path = dir.join("v.db").to_string_lossy().to_string();
+    let v = crate::vault::Vault::open(path, vec![7u8; 32]).unwrap();
+    let conn = v
+        .add_fints_connection(
+            "50010517".into(),
+            "https://bank.example/fints".into(),
+            "Musterbank".into(),
+            "kennung".into(),
+            String::new(),
+        )
+        .unwrap();
+    let (url, _seen) = mock_bank(vec![EKA_NONE, KAU, EKA_10, EKA_9]);
+    let mut c = statements_connector(&url, STATEMENTS_STATE, &["HKSAL", "HKEKA", "HKKAU"]);
+    let r = c.fetch(&statements_ctx()).await.unwrap();
+    let state = r
+        .state
+        .as_ref()
+        .unwrap()
+        .decode::<serde_json::Value>()
+        .unwrap();
+    crate::connectors::store_fetch(&v, crate::ConnectorKind::FinTsGeneric, conn, r).unwrap();
+
+    // the next fetch starts from that state; statement 10 is deleted before it is stored
+    let (url, _seen) = mock_bank(vec![EKA_NONE, KAU]);
+    let mut c = statements_connector(&url, &state.to_string(), &["HKSAL", "HKEKA", "HKKAU"]);
+    let r = c.fetch(&statements_ctx()).await.unwrap();
+    let id: i64 = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT id FROM booking_documents WHERE source_url LIKE '%20261001%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    v.delete_document(id).unwrap();
+    crate::connectors::store_fetch(&v, crate::ConnectorKind::FinTsGeneric, conn, r).unwrap();
+    let stored: String = v
+        .db()
+        .unwrap()
+        .query_row("SELECT state_json FROM bank_connections", [], |r| r.get(0))
+        .unwrap();
+    assert!(!stored.contains("2026/10"), "{stored}");
+    assert!(stored.contains("2026/9"), "{stored}");
+}
+
+/// #4111: a statement whose content is already in the vault (imported before) is noted as a further
+/// name of that document, so it stays remembered and is not fetched again.
+#[tokio::test]
+async fn a_statement_found_as_a_copy_stays_remembered() {
+    let dir = crate::test_support::TempDir::new("girocrab-eka-copy");
+    let path = dir.join("v.db").to_string_lossy().to_string();
+    let v = crate::vault::Vault::open(path, vec![7u8; 32]).unwrap();
+    let conn = v
+        .add_fints_connection(
+            "50010517".into(),
+            "https://bank.example/fints".into(),
+            "Musterbank".into(),
+            "kennung".into(),
+            String::new(),
+        )
+        .unwrap();
+    crate::documents::insert_doc(
+        &v.db().unwrap(),
+        None,
+        None,
+        "Import",
+        "statement",
+        "application/pdf",
+        "import.pdf",
+        b"%PDF-1.7",
+        "import:1",
+        "2026-10-31",
+    )
+    .unwrap();
+    let (url, _seen) = mock_bank(vec![EKA_NONE, KAU, EKA_10, EKA_9]);
+    let mut c = statements_connector(&url, STATEMENTS_STATE, &["HKSAL", "HKEKA", "HKKAU"]);
+    let r = c.fetch(&statements_ctx()).await.unwrap();
+    crate::connectors::store_fetch(&v, crate::ConnectorKind::FinTsGeneric, conn, r).unwrap();
+    let stored: String = v
+        .db()
+        .unwrap()
+        .query_row("SELECT state_json FROM bank_connections", [], |r| r.get(0))
+        .unwrap();
+    assert!(stored.contains("2026/10"), "{stored}");
+}
+
+/// Two statements of the same period (#2378): the second one is stored with its content hash added
+/// to the source. Each number stays remembered only while its own document is in the vault.
+mod same_period {
+    use super::*;
+
+    const KAU_2: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'HIKAU:4:2:3+12+0+J+2026+20261231'HIKAU:5:2:3+11+0+J+2026+20261231'";
+    const EKA_12: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'HIEKA:3:5:3+3+20261231:20261231++2026+12+@9@%PDF-1.7a'";
+    const EKA_11: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'HIEKA:3:5:3+3+20261231:20261231++2026+11+@10@%PDF-1.7bb'";
+
+    struct Vaulted {
+        v: std::sync::Arc<crate::vault::Vault>,
+        conn: i64,
+        _dir: crate::test_support::TempDir,
+    }
+
+    fn vault() -> Vaulted {
+        let dir = crate::test_support::TempDir::new("girocrab-eka-same-period");
+        let path = dir.join("v.db").to_string_lossy().to_string();
+        let v = crate::vault::Vault::open(path, vec![7u8; 32]).unwrap();
+        let conn = v
+            .add_fints_connection(
+                "50010517".into(),
+                "https://bank.example/fints".into(),
+                "Musterbank".into(),
+                "kennung".into(),
+                String::new(),
+            )
+            .unwrap();
+        Vaulted { v, conn, _dir: dir }
+    }
+
+    impl Vaulted {
+        fn store(&self, r: crate::connectors::FetchResult) {
+            crate::connectors::store_fetch(
+                &self.v,
+                crate::ConnectorKind::FinTsGeneric,
+                self.conn,
+                r,
+            )
+            .unwrap();
+        }
+        fn state(&self) -> String {
+            let db = self.v.db().unwrap();
+            db.query_row("SELECT state_json FROM bank_connections", [], |r| r.get(0))
+                .unwrap()
+        }
+        /// Deletes the document stored with the hash added to its source.
+        fn delete_suffixed(&self) {
+            let id: i64 = self
+                .v
+                .db()
+                .unwrap()
+                .query_row(
+                    "SELECT id FROM booking_documents WHERE source_url LIKE '%20261231:%'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            self.v.delete_document(id).unwrap();
+        }
+    }
+
+    async fn fetch(
+        replies: Vec<&'static str>,
+        state: &str,
+    ) -> (FinTsConnector, crate::connectors::FetchResult) {
+        let (url, _seen) = mock_bank(replies);
+        let mut c = statements_connector(&url, state, &["HKSAL", "HKEKA", "HKKAU"]);
+        let r = c.fetch(&statements_ctx()).await.unwrap();
+        (c, r)
+    }
+
+    fn remembered(state: &str) -> Vec<String> {
+        let st: FinTsState = serde_json::from_str(state).unwrap();
+        let known = st.statement_sources.get(IBAN_A);
+        known.into_iter().flat_map(|k| k.keys().cloned()).collect()
+    }
+
+    #[tokio::test]
+    async fn the_deleted_one_is_forgotten_after_a_fetch_and_after_a_failed_one() {
+        let x = vault();
+        let (_, r) = fetch(vec![EKA_NONE, KAU_2, EKA_12, EKA_11], STATEMENTS_STATE).await;
+        x.store(r);
+        assert_eq!(remembered(&x.state()), ["2026/11", "2026/12"]);
+
+        // the next fetch starts from that state; the suffixed document goes while it runs
+        let start = x.state();
+        let (_, r) = fetch(vec![EKA_NONE, KAU_2], &start).await;
+        x.delete_suffixed();
+        x.store(r);
+        assert_eq!(remembered(&x.state()), ["2026/12"]);
+
+        // a failed fetch writes back the remembered statements it started with
+        // (`state_after_failed_fetch`): they are checked the same way
+        let mut failed = crate::secret::SecretJson::from_text(start);
+        let db = x.v.db().unwrap();
+        keep_statements_in_vault(&db, &mut failed).unwrap();
+        let failed: serde_json::Value = failed.decode().unwrap();
+        assert_eq!(remembered(&failed.to_string()), ["2026/12"]);
+    }
+
+    /// Two statements of one period with PDFs of the same length are both kept and remembered.
+    #[tokio::test]
+    async fn the_same_length_is_not_the_same_statement() {
+        const EKA_11_SAME_LENGTH: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'HIEKA:3:5:3+3+20261231:20261231++2026+11+@9@%PDF-1.7b'";
+        let x = vault();
+        let (_, r) = fetch(
+            vec![EKA_NONE, KAU_2, EKA_12, EKA_11_SAME_LENGTH],
+            STATEMENTS_STATE,
+        )
+        .await;
+        x.store(r);
+        let stored: i64 =
+            x.v.db()
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM booking_documents", [], |r| r.get(0))
+                .unwrap();
+        assert_eq!(stored, 2);
+        assert_eq!(remembered(&x.state()), ["2026/11", "2026/12"]);
+
+        // fetched anew with other bytes of the same length, the same statement is not stored twice
+        let (_, r) = fetch(
+            vec![
+                EKA_NONE,
+                KAU_2,
+                EKA_12.replace("7a'", "7z'").leak(),
+                EKA_11_SAME_LENGTH,
+            ],
+            STATEMENTS_STATE,
+        )
+        .await;
+        x.store(r);
+        let stored: i64 =
+            x.v.db()
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM booking_documents", [], |r| r.get(0))
+                .unwrap();
+        assert_eq!(stored, 2);
+    }
+
+    /// The same with the bank's own file name, the same for both (#2378): the title still tells
+    /// the numbers apart.
+    #[tokio::test]
+    async fn the_same_file_name_and_length_is_not_the_same_statement() {
+        let named = |reply: &str| -> &'static str {
+            let body = reply.strip_suffix('\'').unwrap();
+            format!("{body}+Kontoauszug.pdf'").leak()
+        };
+        const EKA_11_SAME_LENGTH: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'HIEKA:3:5:3+3+20261231:20261231++2026+11+@9@%PDF-1.7b'";
+        let x = vault();
+        let (_, r) = fetch(
+            vec![EKA_NONE, KAU_2, named(EKA_12), named(EKA_11_SAME_LENGTH)],
+            STATEMENTS_STATE,
+        )
+        .await;
+        assert_eq!(r.documents.len(), 2);
+        assert_eq!(r.documents[0].file_name, r.documents[1].file_name);
+        x.store(r);
+        let db = x.v.db().unwrap();
+        let mut st = db
+            .prepare("SELECT title FROM booking_documents ORDER BY title")
+            .unwrap();
+        let titles: Vec<String> = st
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(titles, ["Kontoauszug (11/2026)", "Kontoauszug (12/2026)"]);
+        drop(st);
+        drop(db);
+        assert_eq!(remembered(&x.state()), ["2026/11", "2026/12"]);
+    }
+
+    /// HIEKA before v5 names no number: the one asked for goes into the title, so two statements
+    /// of one period and length stay apart (#2378).
+    #[tokio::test]
+    async fn statements_by_number_without_a_number_in_the_reply_stay_apart() {
+        const V4_12: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'HIEKA:3:4:3+3+20261231:20261231+@9@%PDF-1.7a'";
+        const V4_11: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'HIEKA:3:4:3+3+20261231:20261231+@9@%PDF-1.7b'";
+        let x = vault();
+        let (_, r) = fetch(vec![EKA_NONE, KAU_2, V4_12, V4_11], STATEMENTS_STATE).await;
+        assert_ne!(r.documents[0].title, r.documents[1].title);
+        x.store(r);
+        let stored: i64 =
+            x.v.db()
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM booking_documents", [], |r| r.get(0))
+                .unwrap();
+        assert_eq!(stored, 2);
+        assert_eq!(remembered(&x.state()), ["2026/11", "2026/12"]);
+    }
+
+    /// Both PDFs were imported before (#4111): each statement becomes a further name of its own
+    /// copy, and both stay remembered.
+    #[tokio::test]
+    async fn two_imported_statements_of_one_period_stay_remembered() {
+        let x = vault();
+        for (i, bytes) in [&b"%PDF-1.7a"[..], b"%PDF-1.7bb"].into_iter().enumerate() {
+            crate::documents::insert_doc(
+                &x.v.db().unwrap(),
+                None,
+                None,
+                "Import",
+                "statement",
+                "application/pdf",
+                "import.pdf",
+                bytes,
+                &format!("import:{i}"),
+                "2026-12-31",
+            )
+            .unwrap();
+        }
+        let (_, r) = fetch(vec![EKA_NONE, KAU_2, EKA_12, EKA_11], STATEMENTS_STATE).await;
+        x.store(r);
+        assert_eq!(remembered(&x.state()), ["2026/11", "2026/12"]);
+        // and stay so when the next fetch is stored
+        let (_, r) = fetch(vec![EKA_NONE, KAU_2], &x.state()).await;
+        x.store(r);
+        assert_eq!(remembered(&x.state()), ["2026/11", "2026/12"]);
+    }
+
+    /// Deleting the document with the hash added forgets its statement only, not the other one of
+    /// the period (#3020).
+    #[tokio::test]
+    async fn deleting_one_of_a_period_forgets_only_its_statement() {
+        let x = vault();
+        let (_, r) = fetch(vec![EKA_NONE, KAU_2, EKA_12, EKA_11], STATEMENTS_STATE).await;
+        x.store(r);
+        x.delete_suffixed();
+        assert_eq!(remembered(&x.state()), ["2026/12"]);
+    }
+
+    #[tokio::test]
+    async fn one_not_stored_is_not_remembered() {
+        let x = vault();
+        let (_, mut r) = fetch(vec![EKA_NONE, KAU_2, EKA_12, EKA_11], STATEMENTS_STATE).await;
+        // dropped before it was stored, e.g. documents switched off meanwhile
+        r.documents.retain(|d| d.bytes != b"%PDF-1.7bb");
+        x.store(r);
+        assert_eq!(remembered(&x.state()), ["2026/12"]);
+    }
+}
+
+#[tokio::test]
+async fn the_overview_is_asked_for_only_where_it_can_be_used() {
+    let no_number =
+        STATEMENTS_STATE.replace(r#""eka_by_number": true"#, r#""eka_by_number": false"#);
+    for (state, allowed) in [
+        (no_number.as_str(), &["HKSAL", "HKEKA", "HKKAU"][..]),
+        (STATEMENTS_STATE, &["HKSAL", "HKEKA"][..]),
+    ] {
+        let (url, seen) = mock_bank_with(vec![EKA_NONE], statement_label);
+        let mut c = statements_connector(&url, state, allowed);
+        assert!(
+            c.fetch(&statements_ctx())
+                .await
+                .unwrap()
+                .documents
+                .is_empty()
+        );
+        assert_eq!(orders(&seen.lock().unwrap()), ["HKEKA /"]);
+    }
+}
+
+#[tokio::test]
+async fn an_empty_overview_says_so() {
+    let (url, _seen) = mock_bank(vec![EKA_NONE]);
+    let mut c = statements_connector(&url, STATEMENTS_STATE, &["HKSAL", "HKEKA", "HKKAU"]);
+    let r = c.fetch(&statements_ctx()).await.unwrap();
+    assert_eq!(
+        r.hints,
+        ["Die Bank meldet für dieses Konto keine abholbaren Kontoauszüge."]
+    );
+}
+
+#[test]
+fn the_bank_parameters_say_whether_a_number_may_be_given() {
+    let mut c = FinTsConnector::new("12345678");
+    c.learn_bpd(&reply(b"HIEKAS:32:5:3+1+1+0+J:J:N:3'"));
+    assert!(c.st.eka_by_number);
+    c.learn_bpd(&reply(b"HIEKAS:32:5:3+1+1+0+N:J:N:3'"));
+    assert!(!c.st.eka_by_number);
 }
 
 // --- name check (VoP) for scheduled transfers and standing orders ---

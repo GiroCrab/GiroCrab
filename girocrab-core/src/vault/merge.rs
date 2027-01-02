@@ -94,6 +94,7 @@ impl Vault {
         crate::standing_orders::unclear::merge_attached(&tx, &acc_map)?;
         crate::asset_classification::store::merge_attached(&tx)?;
         crate::mandates::merge_attached(&tx, &acc_map)?;
+        crate::mandates::merge_collection_uncertain(&tx, &acc_map)?;
         crate::mandates::merge_ack(&tx, &acc_map)?;
         crate::recipients::merge_attached(&tx)?;
         crate::security_symbols::merge_attached(&tx)?;

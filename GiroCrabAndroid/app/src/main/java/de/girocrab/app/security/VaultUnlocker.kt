@@ -207,6 +207,7 @@ class VaultUnlocker(
      */
     fun setup(onResult: (UnlockResult) -> Unit) {
         if (prompting) return
+        if (VaultImporter.isRunning) return onResult(UnlockResult.Refused("Es läuft bereits ein Import."))
         val delivered = AtomicBoolean(false)
         val deliver: (UnlockResult) -> Unit = { result ->
             if (delivered.compareAndSet(false, true)) onResult(result)
@@ -322,6 +323,7 @@ class VaultUnlocker(
      */
     fun importKey(keyBase64: String, onResult: (UnlockResult) -> Unit) {
         if (prompting) return
+        if (VaultImporter.isRunning) return onResult(UnlockResult.Refused("Es läuft bereits ein Import."))
         val delivered = AtomicBoolean(false)
         val deliver: (UnlockResult) -> Unit = { result ->
             if (delivered.compareAndSet(false, true)) onResult(result)

@@ -50,7 +50,9 @@ WebLoginFlow {
         // one channel per download, unique for the app's lifetime: no file supersedes another
         AppModel.loadOffMain("postbox-" + (++AppModel.postboxImports), () => [["import_postbox_file", args]], r => {
             pending = Math.max(0, pending - 1)
-            if (r[0]) { imported++; AppModel.documentsVersion++ } else known++
+            if (r[0]) imported++; else known++
+            // also for a known one: a stored copy may have got its account (#4111)
+            AppModel.documentsVersion++
             notice = ""
         }, err => {
             pending = Math.max(0, pending - 1)

@@ -183,9 +183,11 @@ impl Vault {
             "SELECT source_url FROM booking_documents
             WHERE account_id=?1 AND source_url LIKE ?2 || '%'",
         )?;
-        let known = query
+        let mut known = query
             .query_map(params![account, prefix], |r| r.get::<_, String>(0))?
             .collect::<Result<HashSet<_>, _>>()?;
+        // a statement whose content was stored already, under its bank name (#4111)
+        known.extend(crate::documents::sources_with_prefix(&db, prefix)?);
         items.retain(|item| !known.contains(&format!("{prefix}{}", item.key)));
         Ok(items)
     }
@@ -354,7 +356,9 @@ mod tests {
                 )
                 .unwrap()
         };
-        let save = |statement| {
+        let save = |statement: AdvanziaStatement| {
+            // own bytes per statement: the same content is one document (#4111)
+            let pdf = format!("%PDF-1.7 fictional {}", statement.id);
             assert!(
                 vault
                     .import_advanzia_statement(
@@ -363,7 +367,7 @@ mod tests {
                         profile.clone(),
                         None,
                         statement,
-                        STANDARD.encode(b"%PDF-1.7 fictional"),
+                        STANDARD.encode(pdf),
                     )
                     .unwrap()
             );
@@ -464,8 +468,10 @@ mod tests {
                 )
             };
             assert!(save(b"HTML login").is_err());
-            assert!(save(b"%PDF-1.7 fake").unwrap());
-            assert!(!save(b"%PDF-1.7 fake").unwrap());
+            // own bytes per statement: the same content is one document (#4111)
+            let pdf = format!("%PDF-1.7 fake {}", statement.id);
+            assert!(save(pdf.as_bytes()).unwrap());
+            assert!(!save(pdf.as_bytes()).unwrap());
         }
         assert!(pending(Some(account)).unwrap().is_empty());
         assert_eq!(vault.list_accounts().unwrap()[0].balance_cents, -4200);
