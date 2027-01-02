@@ -442,6 +442,23 @@ pub fn build(input: &SidebarInput, money: &dyn Fn(i64, &str) -> String) -> Vec<S
     build_with(input, &offline_accounts(), money)
 }
 
+/// Whether the group and its subgroups hold nothing but order accounts (and at least one).
+fn only_orders(input: &SidebarInput, group: &UserGroup) -> bool {
+    let mut uuids = vec![group.uuid.as_str()];
+    // parents come before their subgroups
+    for g in input.user_groups {
+        if g.parent_uuid.as_deref().is_some_and(|p| uuids.contains(&p)) {
+            uuids.push(&g.uuid);
+        }
+    }
+    let mut members = input
+        .accounts
+        .iter()
+        .filter(|a| uuids.contains(&a.user_group_uuid.as_deref().unwrap_or_default()))
+        .peekable();
+    members.peek().is_some() && members.all(|a| a.kind == AccountKind::Order)
+}
+
 /// `build` with an explicit set of offline account ids: those rows are marked "Offline-Konto"
 /// and, in private mode, show the mask instead of their name (the key stays `acct:<id>`).
 fn build_with(
@@ -556,14 +573,12 @@ fn build_with(
             let core = group.filter(|_| !searching);
             // no currency counts as EUR, codes upper case, like the core (#2154)
             let mut subtree_members: Vec<&Account> = members.to_vec();
-            let mut all_subtree_members: Vec<&Account> = members.to_vec();
             let mut skip_below: Option<i32> = None;
             for (sub_label, sub_group, sub_members) in &grouped_rows[gi + 1..] {
                 let sub_depth = 1 + (sub_label.len() - sub_label.trim_start().len()) as i32 / 2;
                 if sub_depth <= depth {
                     break;
                 }
-                all_subtree_members.extend(sub_members.iter().copied());
                 if let Some(skip_depth) = skip_below {
                     if sub_depth > skip_depth {
                         continue;
@@ -579,12 +594,9 @@ fn build_with(
                 subtree_members.extend(sub_members.iter().copied());
             }
             // A subtree of only order accounts shows evidence balances in the core,
-            // even while those accounts are outside the general money totals.
-            let evidence_orders = core.is_some()
-                && !all_subtree_members.is_empty()
-                && all_subtree_members
-                    .iter()
-                    .all(|a| a.kind == AccountKind::Order);
+            // even while those accounts are outside the general money totals. Decided by all
+            // its accounts: a search may show just the orders of a mixed group.
+            let evidence_orders = group.is_some_and(|g| only_orders(input, g));
             let counts = |a: &Account| {
                 if evidence_orders && a.kind == AccountKind::Order {
                     return a.archived_unix.is_none();
@@ -1819,6 +1831,27 @@ mod tests {
         assert_eq!(
             group_amount(&rows, "Bestellgruppen").as_deref(),
             Some("500 EUR (unvollständig)")
+        );
+
+        // a search that finds all of them shows the same sum
+        let mut inp = input(&accounts, &[], &folded, GroupMode::Groups, "Bestellung");
+        inp.user_groups = &groups;
+        let rows = build_with(&inp, &HashSet::new(), &money);
+        assert_eq!(
+            group_amount(&rows, "Bestellgruppen").as_deref(),
+            Some("500 EUR (unvollständig)")
+        );
+
+        // the orders of a mixed group stay outside its sum, also as the only hits
+        let mut giro = account(3, "Giro", "A", AccountKind::Checking, 100);
+        giro.user_group_uuid = Some("p".into());
+        let accounts = [accounts[0].clone(), accounts[1].clone(), giro];
+        let mut inp = input(&accounts, &[], &folded, GroupMode::Groups, "Bestellung");
+        inp.user_groups = &groups;
+        let rows = build_with(&inp, &HashSet::new(), &money);
+        assert_eq!(
+            group_amount(&rows, "Bestellgruppen").as_deref(),
+            Some("0 EUR")
         );
     }
 }
