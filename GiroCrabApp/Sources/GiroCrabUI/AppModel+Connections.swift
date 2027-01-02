@@ -207,7 +207,7 @@ extension AppModel {
         if !hadDefaultKey { enableBankingSettingSaved("enablebanking.private_key_pem") }
         reloadAccounts()
         if let connection = connections.first(where: { $0.id == id }) {
-            syncEnableBankingLogins(.force(id))
+            syncEnableBankingLogins(.enrolled(id))
             requestSync(connection, by: .app)
         }
     }

@@ -10,6 +10,8 @@ extension AppModel {
         case open
         /// Something was saved here: only share, never take over (the store still holds the old state).
         case shareOnly
+        /// Enrollment finished. Its initial choice must not override a newer re-add.
+        case enrolled(Int64)
         /// The user saved this login's application: share it even over a change from another device.
         case force(Int64)
     }
@@ -60,22 +62,31 @@ extension AppModel {
         var complete = true
         for login in logins {
             let entry = stored[login.syncKey]
-            // Independent setups can have different creation times. Only a
-            // witnessed deletion shows that this device's login is obsolete.
-            if let deleted = entry?.previousDeletedMs, login.createdMs <= deleted {
-                complete = false
-                continue
-            }
             func shared(_ app: String) -> EnableBankingLoginEntry {
                 .sharing(app, createdMs: login.createdMs, previousDeletedMs: login.previousDeletedMs, replacing: entry)
             }
             let refreshStamp = shared(login.applicationId).attribute != entry?.attribute
+            let predatesDeletion = entry?.previousDeletedMs.map { login.createdMs <= $0 } ?? false
             let forced: Bool
-            if case .force(let id) = mode { forced = id == login.connectionId } else { forced = false }
+            switch mode {
+            case .force(let id): forced = id == login.connectionId
+            case .enrolled(let id): forced = id == login.connectionId && !predatesDeletion
+            case .open, .shareOnly: forced = false
+            }
             var adopting = false
             if case .open = mode { adopting = true }
             var raw = EnableBankingLoginSync.reconcile(here: login.applicationId, synced: login.syncedApplicationId,
                                                        store: entry?.applicationID)
+            // This may be a stale copy or an independent vault that never
+            // merges. Never write back automatically across a peer's deletion.
+            // A different choice needs an explicit save for this login.
+            if predatesDeletion, let entry {
+                if entry.applicationID == login.applicationId {
+                    enableBankingLoginConflicts.remove(login.connectionId)
+                    continue
+                }
+                raw = .conflict
+            }
             // Do not silently adopt a former login's application into its replacement.
             if let deleted = login.previousDeletedMs, let entry,
                entry.belongsToDeletedLogin(deletedMs: deleted), case .adopt = raw { raw = .conflict }

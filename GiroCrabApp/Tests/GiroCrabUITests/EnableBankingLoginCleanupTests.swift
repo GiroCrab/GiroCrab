@@ -146,9 +146,13 @@ final class EnableBankingLoginCleanupTests: XCTestCase {
         try await open()
         let gone = try syncKey(first)
         let created = try XCTUnwrap(store.logins.removeValue(forKey: gone)?.createdMs)
-        let upload = Task {
+        let upload = Task<Void, Never> {
             try? await Task.sleep(for: .milliseconds(200))
-            XCTAssertNoThrow(try self.store.saveLogin(syncKey: gone, entry: .init(applicationID: "app-a", createdMs: created)))
+            do {
+                try self.store.saveLogin(syncKey: gone, entry: .init(applicationID: "app-a", createdMs: created))
+            } catch {
+                XCTFail("Simulated upload failed: \(error)")
+            }
         }
         model.enableBankingLoginTask = upload
         model.removeConnection(first)
@@ -399,6 +403,55 @@ final class EnableBankingLoginCleanupTests: XCTestCase {
         XCTAssertEqual(store.logins[key]?.applicationID, "app-d")
         XCTAssertEqual(store.logins[key]?.createdMs, adopted.createdMs)
         XCTAssertNil(store.logins[key]?.previousDeletedMs)
+    }
+
+    func testIndependentVaultCanResolveAConflictAfterPeerRecreatesLogin() async throws {
+        try await open()
+        let a = try XCTUnwrap(vault)
+        let key = try syncKey(first)
+        let b = try AppModel.openSeededDemoVault(at: dir.appendingPathComponent("independent.girocrab"),
+                                                 key: Data(repeating: 8, count: 32))
+        let second = try b.addBankConnection(connector: .enableBanking, displayName: "eins", loginName: "eins")
+        vault = b
+        try await open()
+        let original = try XCTUnwrap(b.listEnableBankingLogins().first { $0.connectionId == second })
+        XCTAssertEqual(original.syncKey, key)
+        XCTAssertEqual(original.applicationId, "app-a")
+
+        vault = a
+        try await open()
+        model.removeConnection(first)
+        await model.enableBankingLoginTask?.value
+        XCTAssertNil(store.logins[key])
+        _ = try addLogin("eins", app: "app-c")
+        try await open()
+        let renewed = try XCTUnwrap(store.logins[key])
+        XCTAssertEqual(renewed.applicationID, "app-c")
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(renewed.previousDeletedMs), original.createdMs)
+
+        // B never merges with A. Opening or sharing alone must not undo A's choice.
+        vault = b
+        try await open()
+        XCTAssertTrue(model.enableBankingLoginHasConflict(second))
+        XCTAssertEqual(try b.listEnableBankingLogins().first { $0.connectionId == second }?.applicationId, "app-a")
+        let automatic: [AppModel.EnableBankingLoginShare] = [.shareOnly, .enrolled(second), .force(second + 1)]
+        for mode in automatic {
+            model.syncEnableBankingLogins(mode)
+            await model.enableBankingLoginTask?.value
+            XCTAssertEqual(store.logins[key], renewed)
+            XCTAssertTrue(model.enableBankingLoginHasConflict(second))
+        }
+        model.keepEnableBankingLoginApp(second)
+        await model.enableBankingLoginTask?.value
+        XCTAssertFalse(model.enableBankingLoginHasConflict(second))
+        XCTAssertEqual(store.logins[key]?.applicationID, "app-a")
+        XCTAssertEqual(store.logins[key]?.createdMs, renewed.createdMs)
+        XCTAssertEqual(store.logins[key]?.previousDeletedMs, renewed.previousDeletedMs)
+
+        try addUnusedApp()
+        try await open()
+        XCTAssertFalse(model.enableBankingLoginHasConflict(second))
+        XCTAssertNil(store.apps["app-old"], "matching assignments must not block cleanup")
     }
 
     func testOldDeletionOnBLeavesTheLoginRecreatedOnAWithTheSameApplication() async throws {
