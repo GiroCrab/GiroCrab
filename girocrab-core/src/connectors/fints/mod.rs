@@ -55,6 +55,7 @@ pub(crate) mod mailbox;
 pub mod mt535;
 pub mod mt940;
 pub mod pain008;
+mod pending_diagnostic;
 pub mod product_id;
 pub(crate) mod rah10;
 mod scheduled;

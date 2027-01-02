@@ -259,6 +259,7 @@ impl FinTsConnector {
         let since = stored_since(start, &today(), self.st.caz_storage_days);
         self.asked_since.clone_from(&since);
         let (from, to) = request_period(&since);
+        super::pending_diagnostic::request(label, self.version("HKCAZ"), &format, &from, &to);
         let mut touchdown: Option<String> = None;
         let mut txs = Vec::new();
         let mut closing = None;
@@ -276,6 +277,7 @@ impl FinTsConnector {
             let r = self.request(ctx, "HKCAZ", seg).await?;
             self.partial_statements |= r.has("3997");
             for s in r.all("HICAZ") {
+                super::pending_diagnostic::reply_segment(label, &s.elements);
                 // element 3: booked camt documents (one or more binaries)
                 for v in s.element(3) {
                     log_camt("booked", v);
@@ -283,6 +285,12 @@ impl FinTsConnector {
                         // raw @len@ slice, decoded as the XML's own encoding (UTF-8) – never via the Latin-1 envelope
                         let (t, rep) = camt::parse(&crate::text::decode_xml_bytes(xml), label);
                         self.unreadable_statements |= rep.unreadable;
+                        super::pending_diagnostic::document(
+                            label,
+                            "Buchungsteil (Element 3)",
+                            t.len(),
+                            rep.pending.len(),
+                        );
                         txs.extend(t);
                         add_pending(rep.pending);
                         if let Some(cents) = rep.closing_balance_cents {
@@ -298,10 +306,14 @@ impl FinTsConnector {
                 for v in s.element(4) {
                     log_camt("not booked", v);
                     if let syntax::Value::Binary(xml) = v {
-                        add_pending(camt::parse_notbooked(
-                            &crate::text::decode_xml_bytes(xml),
+                        let p = camt::parse_notbooked(&crate::text::decode_xml_bytes(xml), label);
+                        super::pending_diagnostic::document(
                             label,
-                        ));
+                            "Vormerkungsteil (Element 4)",
+                            0,
+                            p.len(),
+                        );
+                        add_pending(p);
                     }
                 }
             }
@@ -312,7 +324,73 @@ impl FinTsConnector {
         }
         self.truncated_statements |= touchdown.is_some();
         txs.extend(pending);
+        if super::pending_diagnostic::enabled() && ctx.prompt.is_some() {
+            self.diagnose_future_end(ctx, acc, label, &format, &from)
+                .await;
+        }
         Ok((txs, closing))
+    }
+
+    /// Diagnostic only (#2800): the same HKCAZ request once more, now with an end date in the
+    /// future. The reply is only counted and logged; nothing of it is stored, a refusal does not
+    /// fail the fetch, and what the connector learned about TANs from it is dropped again.
+    async fn diagnose_future_end(
+        &mut self,
+        ctx: &ConnectContext,
+        acc: &SepaAccount,
+        label: &str,
+        format: &str,
+        from: &str,
+    ) {
+        let Some(to) = super::pending_diagnostic::future_end(&today()) else {
+            return;
+        };
+        let (sca_seen, approval_skipped) = (self.st.sca_seen.clone(), self.approval_skipped);
+        super::pending_diagnostic::second_request(label);
+        super::pending_diagnostic::request(label, self.version("HKCAZ"), format, from, &to);
+        let mut touchdown: Option<String> = None;
+        for _page in 0..50 {
+            let seg = self.hkcaz(acc, format, from, &to, touchdown.as_deref());
+            let r = match self.request(ctx, "HKCAZ", seg).await {
+                Ok(r) => r,
+                Err(e) => {
+                    super::pending_diagnostic::refused(label, &e);
+                    break;
+                }
+            };
+            super::pending_diagnostic::codes(label, r.codes.iter().map(|c| c.0.as_str()));
+            for s in r.all("HICAZ") {
+                super::pending_diagnostic::reply_segment(label, &s.elements);
+                for v in s.element(3) {
+                    if let syntax::Value::Binary(xml) = v {
+                        let (t, rep) = camt::parse(&crate::text::decode_xml_bytes(xml), label);
+                        super::pending_diagnostic::document(
+                            label,
+                            "Buchungsteil (Element 3)",
+                            t.len(),
+                            rep.pending.len(),
+                        );
+                    }
+                }
+                for v in s.element(4) {
+                    if let syntax::Value::Binary(xml) = v {
+                        let p = camt::parse_notbooked(&crate::text::decode_xml_bytes(xml), label);
+                        super::pending_diagnostic::document(
+                            label,
+                            "Vormerkungsteil (Element 4)",
+                            0,
+                            p.len(),
+                        );
+                    }
+                }
+            }
+            touchdown = r.code("3040").and_then(|c| c.3.first().cloned());
+            if touchdown.is_none() {
+                break;
+            }
+        }
+        self.st.sca_seen = sca_seen;
+        self.approval_skipped = approval_skipped;
     }
 
     /// The card-bookings transaction a card account can be fetched with: HKKKU, or
