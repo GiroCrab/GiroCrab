@@ -341,8 +341,11 @@ pub(crate) fn merge_accounts(
                     now.insert(id, joined);
                     // The other device reported a real, dated balance while this one
                     // still holds the unknown placeholder: reconcile the flag and
-                    // balance so both devices show the same figure.
-                    if o_unknown == 0 && !o_date.is_empty() {
+                    // balance so both devices show the same figure. Not a 0: an
+                    // older build stored an unread balance as a dated 0 too. A zero the
+                    // bank reported comes with its observation
+                    // (`bank_balance::merge_attached`).
+                    if o_unknown == 0 && o_cents != 0 && !o_date.is_empty() {
                         conn.execute(
                             "UPDATE accounts SET balance_unknown = 0, balance_cents = ?2,
                                     balance_date = ?3
