@@ -3,6 +3,7 @@ import GiroCrabCore
 
 /// Terminüberweisung ändern oder löschen: a form, then a read-only review, then the bank's TAN
 /// request (`TwoFactorSheet`). A deletion starts at the review.
+/// Design page: `docs/TERMINUEBERWEISUNG_UI.md`.
 struct ScheduledTransferSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -18,6 +19,8 @@ struct ScheduledTransferSheet: View {
 
     private var draft: ScheduledDraft { model.scheduledDraft }
     private var isDelete: Bool { draft.action == .delete }
+    /// The exact optional BIC sent as `recipientBic` by `ScheduledDraft.request()`.
+    private var bicText: String { draft.bic.trimmingCharacters(in: .whitespaces) }
     private var account: Account? { model.allAccounts.first { $0.id == draft.accountID } }
     private var pinStored: Bool {
         guard let id = account?.connectionId else { return false }
@@ -193,6 +196,7 @@ struct ScheduledTransferSheet: View {
                 line("Von Konto", account.map { "\($0.name) · \(formatIBAN($0.iban))" } ?? "")
                 line("Empfänger", draft.name)
                 line("IBAN", draft.iban, mono: true)
+                if !bicText.isEmpty { line("BIC", bicText, mono: true) }
                 if !draft.purpose.isEmpty { line("Verwendungszweck", draft.purpose) }
                 line("Ausführung", DateText.medium(DateText.iso(draft.date)), sensitive: false)
             }
