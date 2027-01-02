@@ -22133,6 +22133,17 @@
         }
       }
     },
+    "Gemeldete Probleme (GitHub)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reported Issues (GitHub)"
+          }
+        }
+      }
+    },
     "Geplant" : {
       "extractionState" : "manual",
       "localizations" : {

@@ -196,7 +196,7 @@ struct AppCommands: Commands {
                     .disabled(model.isReportOpen)
                 Divider()
                 Link("Webseite & Dokumentation (girocrab.de)", destination: HelpLinks.website)
-                Link("Fehler melden / Issue erstellen (GitHub)", destination: HelpLinks.issues)
+                Link("Gemeldete Probleme (GitHub)", destination: HelpLinks.issues)
                 Link("Community & Diskussionen (GitHub)", destination: HelpLinks.discussions)
             }
             // Bearbeiten › Suchen …: focuses the toolbar search field.

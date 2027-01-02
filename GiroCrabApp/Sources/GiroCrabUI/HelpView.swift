@@ -298,7 +298,7 @@ struct HelpView: View {
                         Label("Webseite & Dokumentation (girocrab.de)", systemImage: "globe")
                     }
                     Link(destination: HelpLinks.issues) {
-                        Label("Fehler melden / Issue erstellen (GitHub)", systemImage: "ladybug")
+                        Label("Gemeldete Probleme (GitHub)", systemImage: "list.bullet")
                     }
                     Link(destination: HelpLinks.discussions) {
                         Label("Community & Diskussionen (GitHub)", systemImage: "bubble.left.and.bubble.right")
