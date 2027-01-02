@@ -30,26 +30,54 @@ final class DirectDebitTests: XCTestCase {
         XCTAssertEqual(model.mandates.filter(\.active).count, 3)
     }
 
+    #if os(macOS)
+    /// What assistive programs set in the running app; without it SwiftUI builds no tree. Not stored anywhere.
+    private func assistive(_ on: NSNumber) {
+        NSApplication.shared.perform(NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: on, with: "AXEnhancedUserInterface")
+    }
+
+    /// What the page tells assistive programs, once `text` is in it: `DrawnContent` shows no content of a scroll view.
+    private func said(until text: String) -> String {
+        assistive(true)
+        defer { assistive(false) }
+        let host = NSHostingView(rootView: DirectDebitsView().environment(model))
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        func texts(_ element: NSObject) -> [String] {
+            ["accessibilityLabel", "accessibilityValue"].compactMap { element.value(forKey: $0) as? String }
+                + (element.value(forKey: "accessibilityChildren") as? [NSObject] ?? []).flatMap(texts)
+        }
+        var all = ""
+        for _ in 0..<60 where !all.contains(text) {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            all = texts(host).joined(separator: "\n")
+        }
+        return all
+    }
+
     /// Heading and navigation share one name; without mandates the page says whose money it is about (#1542).
     func testEmptyPageExplainsItself() async throws {
         model.sidebarSelection = .directDebits
         await model.reloadMandates()
         let why = "Lastschriften, die von deinem Konto abgehen"
-        let page = { try DrawnContent(DirectDebitsView().environment(self.model).frame(width: 900, height: 700)) }
-        let filled = try page()
-        XCTAssertTrue(filled.contains(model.title), filled.text)
+        let filled = said(until: "Jan Muster")
+        XCTAssertTrue(filled.contains("Jan Muster"), filled)
+        XCTAssertTrue(filled.contains(model.title), filled)
         XCTAssertFalse(filled.contains(why))
         for mandate in model.mandates { model.deleteMandate(mandate) }
         for _ in 0..<100 where !model.mandates.isEmpty {
             try await Task.sleep(for: .milliseconds(20))
             await model.reloadMandates()
         }
-        let empty = try page()
-        XCTAssertTrue(empty.contains(model.title), empty.text)
+        let empty = said(until: "Lege ein Mandat an")
+        XCTAssertTrue(empty.contains(model.title), empty)
         for text in ["Keine Mandate", "Hier ziehst du selbst Geld per Lastschrift ein", why, "Lege ein Mandat an"] {
-            XCTAssertTrue(empty.contains(text), "\(text) fehlt in \(empty.text)")
+            XCTAssertTrue(empty.contains(text), "\(text) fehlt in \(empty)")
         }
     }
+    #endif
 
     /// Typing the page's former name still finds it.
     func testPaletteFindsThePageByItsFormerName() {
