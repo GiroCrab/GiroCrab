@@ -97,7 +97,8 @@ type FetchRun = Pin<Box<dyn Future<Output = FetchEnd> + Send>>;
 
 /// How a fetch ended: its result, and for a failed one the connector state worth keeping
 /// (`BankConnector::state_after_failed_fetch`, #1828).
-type FetchEnd = (CoreResult<FetchResult>, Option<SecretJson>);
+/// Also whether the PostBox web session was rejected (`BankConnector::postbox_session_rejected`).
+type FetchEnd = (CoreResult<FetchResult>, Option<SecretJson>, bool);
 
 /// A fetch in progress. It runs only while a session call drives it, and
 /// stops at the connector's questions until the user answers (no task of its
@@ -148,6 +149,8 @@ pub struct SyncSession {
     history: Option<String>,
     /// See [`FetchResult::c24_window_generation`].
     pub(super) c24_window_generation: Option<String>,
+    /// See [`FetchResult::scalable_session`].
+    pub(super) scalable_session: Option<u64>,
     /// Set once the fetch is stored, see [`SyncSession::stored`].
     stored: std::sync::OnceLock<SyncSummary>,
 }
@@ -169,6 +172,7 @@ impl SyncSession {
             state: AsyncMutex::new(Some(State::Login(Box::new(Active { connector, ctx })))),
             history,
             c24_window_generation: None,
+            scalable_session: None,
             stored: std::sync::OnceLock::new(),
         }
     }
@@ -286,8 +290,9 @@ impl SyncSession {
                 .is_err()
                 .then(|| connector.state_after_failed_fetch())
                 .flatten();
+            let rejected = fetched.is_err() && connector.postbox_session_rejected();
             connector.finish(&ctx).await;
-            (fetched, kept)
+            (fetched, kept, rejected)
         });
         Fetching {
             run,
@@ -335,7 +340,7 @@ impl SyncSession {
                     if self.is_cancelled() {
                         return Err(CoreError::SessionClosed);
                     }
-                    let (fetched, kept_state) = *fetched;
+                    let (fetched, kept_state, session_rejected) = *fetched;
                     let mut data = match fetched {
                         Ok(data) => data,
                         Err(e) => {
@@ -359,6 +364,17 @@ impl SyncSession {
                                     rusqlite::params![state, f.connection_id],
                                 );
                             }
+                            // the bookings error is reported, the rejected web session still goes
+                            if session_rejected
+                                && self.kind == ConnectorKind::ScalableCapital
+                                && let Ok(db) = self.vault.db()
+                            {
+                                let _ = super::persist::drop_rejected_scalable_session(
+                                    &db,
+                                    f.connection_id,
+                                    self.scalable_session,
+                                );
+                            }
                             return Err(e);
                         }
                     };
@@ -369,6 +385,7 @@ impl SyncSession {
                     let documents_only = data.documents_only;
                     data.statements_account = f.statements_account;
                     data.c24_window_generation = self.c24_window_generation.clone();
+                    data.scalable_session = self.scalable_session;
                     data.quiet = !self.interactive.load(Ordering::SeqCst);
                     let summary = store_fetch(&self.vault, self.kind, f.connection_id, data)?;
                     let _ = self.stored.set(summary.clone());

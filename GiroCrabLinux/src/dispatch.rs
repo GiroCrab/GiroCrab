@@ -2520,6 +2520,10 @@ vault_methods! {
     list_connection_enable_banking_apps()
     set_connection_enable_banking_app(connection_id, application_id, private_key_pem)
     set_comdirect_postbox(connection_id, enabled) comdirect_postbox_enabled(connection_id)
+    // Scalable-Postfach (ConnectionsUI.swift › „Postfach“, #4543): ex-ante cost information and
+    // the web session (stored by web_login.rs › apply_scalable_web_session)
+    set_scalable_cost_info(connection_id, enabled) scalable_cost_info_enabled(connection_id)
+    has_scalable_web_session(connection_id) clear_scalable_web_session(connection_id)
     // Dokumentenabruf je Bankzugang (ConnectionsUI.swift › „Dokumente abrufen“, #954)
     documents_fetch_supported(connection_id) documents_fetch_enabled(connection_id)
     set_documents_fetch(connection_id, enabled)
@@ -3162,6 +3166,7 @@ mod tests {
             "import_equateplus_snapshot",
             "pending_equateplus_documents",
             "import_equateplus_document",
+            "apply_scalable_web_session",
         ] {
             let call = |args: Value| crate::web_login::call(method, &args, vault).unwrap_err();
             assert!(call(json!({})).contains("argument `vault_identity`"));

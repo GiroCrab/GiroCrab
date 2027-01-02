@@ -2437,6 +2437,17 @@
         }
       }
     },
+    "%lld neue Dokumente aus dem Scalable-Postfach" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld new documents from the Scalable mailbox"
+          }
+        }
+      }
+    },
     "%lld neue Dokumente aus der Post-Box" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7075,6 +7086,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Couldn’t Use Sign-In"
+          }
+        }
+      }
+    },
+    "Anmeldung nicht übernommen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sign-in not taken over"
           }
         }
       }
@@ -14729,6 +14751,17 @@
         }
       }
     },
+    "Der Tresor wurde gewechselt, während das Anmeldefenster offen war." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The vault was switched while the sign-in window was open."
+          }
+        }
+      }
+    },
     "Der Tresor wurde während des Abrufs gewechselt – es wurde nichts übernommen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -16103,6 +16136,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The backup contains all accounts, transactions, categories, rules and settings of the vault, encrypted with a password of your choice. It can be restored on any device, even without this keychain – but not without the password."
+          }
+        }
+      }
+    },
+    "Die Sitzung ist nicht mehr gültig. Bitte melden Sie sich erneut bei Scalable Capital an." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The session is no longer valid. Please sign in to Scalable Capital again."
           }
         }
       }
@@ -24786,6 +24830,17 @@
         }
       }
     },
+    "Im Browser-Fenster neu anmelden …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sign in again in browser window…"
+          }
+        }
+      }
+    },
     "Im Demo- und Entwicklermodus ändert GiroCrab den Schlüsselbund nicht." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -29013,6 +29068,17 @@
         }
       }
     },
+    "Kontoauszüge, Depotauszüge, Wertpapierabrechnungen und Steuerdokumente aus dem Scalable-Web-Postfach für das neue Scalable-Depot. Nach der Anmeldung und Freigabe im Browser-Fenster schließt es sich automatisch und GiroCrab lädt neue Dokumente im Hintergrund. Die Web-Sitzung bleibt verschlüsselt im Tresor gespeichert, bis Scalable sie bei einem Abruf ablehnt oder Sie sie löschen. Die Schnittstelle ist inoffiziell." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Account statements, portfolio statements, trade confirmations and tax documents from the Scalable web mailbox for the new Scalable depot. After signing in and approving in the browser window, it closes automatically and GiroCrab fetches new documents in the background. The web session stays encrypted in the vault until Scalable rejects it during a fetch or you clear it. This interface is unofficial."
+          }
+        }
+      }
+    },
     "Kontoauszüge, Finanzreport und Wertpapierabrechnungen aus der comdirect-Postbox, höchstens einmal pro Woche beim Abruf. Dafür sind Client-ID und Client-Secret der comdirect-API nötig und eine eigene Freigabe in der photoTAN-App. Wertpapierdokumente kommen ans Depot, die übrigen auf das erste Girokonto. Über das Kontextmenü in „Belege & Postbox“ lässt sich ein Dokument einem anderen Konto zuordnen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -31370,6 +31436,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sign in as usual (phone number, PIN, code from the app)."
+          }
+        }
+      }
+    },
+    "Melden Sie sich wie gewohnt bei Scalable Capital an und bestätigen Sie die Freigabe in der Scalable-App. Danach schließt sich das Fenster automatisch." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sign in to Scalable Capital as usual and approve the request in the Scalable app. The window will close automatically afterwards."
           }
         }
       }
@@ -35833,6 +35910,17 @@
         }
       }
     },
+    "Order-Kosteninformationen (Ex-ante) mit abrufen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Also fetch ex-ante order cost disclosures"
+          }
+        }
+      }
+    },
     "Ordner" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -37081,6 +37169,28 @@
         }
       }
     },
+    "Postfach" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mailbox"
+          }
+        }
+      }
+    },
+    "Postfach abrufen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fetch mailbox"
+          }
+        }
+      }
+    },
     "Postfach auflisten …" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -37088,6 +37198,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Listing the mailbox …"
+          }
+        }
+      }
+    },
+    "Postfach im Browser-Fenster abrufen …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fetch mailbox in browser window…"
+          }
+        }
+      }
+    },
+    "Postfach jetzt abrufen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fetch mailbox now"
           }
         }
       }
@@ -38933,6 +39065,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Collection"
+          }
+        }
+      }
+    },
+    "Scalable Capital – Anmeldung für das Postfach" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scalable Capital – Sign in for Mailbox"
+          }
+        }
+      }
+    },
+    "Scalable-Postfach nicht abgerufen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scalable mailbox not fetched."
           }
         }
       }
@@ -45805,6 +45959,17 @@
         }
       }
     },
+    "Web-Sitzung löschen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delete web session"
+          }
+        }
+      }
+    },
     "Webseite & Dokumentation (girocrab.de)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -49151,6 +49316,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "no new documents from the online archive"
+          }
+        }
+      }
+    },
+    "keine neuen Dokumente aus dem Scalable-Postfach" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "no new documents from the Scalable mailbox"
           }
         }
       }

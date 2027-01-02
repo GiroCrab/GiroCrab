@@ -14,6 +14,9 @@ Sheet {
     sheetWidth: preview ? 760 : 560
     readonly property var docs: account ? AppModel.accountDocuments(account.id) : []
     readonly property bool advanzia: account !== null && account.connector === "Advanzia"
+    /// Scalable Capital (#4543): the statements come from its web mailbox (browser login), not with
+    /// every sync, so there is no „automatisch beim Sync“.
+    readonly property bool scalable: account !== null && account.connector === "ScalableCapital"
     /// Online banking whose Postfach holds this account's statements (norisbank, #2379):
     /// then „Aus dem Postfach abrufen“ instead of „Kontoauszüge abrufen“.
     readonly property string postboxURL: account ? AppModel.postboxWebURL(account.connection_id) : ""
@@ -65,6 +68,7 @@ Sheet {
             }
             Button { visible: !sheet.advanzia && sheet.canFetch && sheet.preview === null; text: qsTr("Kontoauszüge abrufen"); icon.name: SF.icon("arrow.down.doc")
                      enabled: AppModel.statementsAccountID !== (sheet.account ? sheet.account.id : -1) && AppModel.syncingConnectionID === null
+                              && (!sheet.scalable || (AppModel.webLoginConnection === null && AppModel.syncBatchTotal <= 1))
                      onClicked: { AppModel.fetchStatements(sheet.account); sheet.close() } }
             Button {
                 visible: sheet.postboxURL !== "" && sheet.preview === null
@@ -76,7 +80,7 @@ Sheet {
             Button { visible: sheet.preview === null; text: qsTr("Fertig"); highlighted: true; onClicked: sheet.close() }
         }
         ColumnLayout {
-            visible: !sheet.advanzia && sheet.canFetch && sheet.preview === null
+            visible: !sheet.advanzia && !sheet.scalable && sheet.canFetch && sheet.preview === null
             spacing: 3; Layout.fillWidth: true
             Switch { id: auto; text: qsTr("Kontoauszüge automatisch beim Sync abrufen")
                      checked: sheet.account ? AppModel.autoStatements(sheet.account) : false

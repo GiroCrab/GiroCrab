@@ -25,6 +25,10 @@ Sheet {
     property bool showAdvanced: false
     /// comdirect via FinTS: Postbox through the bank's API as well (#838).
     property bool postbox: false
+    /// Scalable Capital (#4543): ex-ante cost information in the Postfach, and whether a fresh web
+    /// session is stored.
+    property bool scalableCostInfo: false
+    property bool scalableSession: false
     /// Document retrieval of this connection (#954, only for banks that deliver documents).
     property bool documentsSupported: false
     property bool documentsFetch: true
@@ -80,6 +84,8 @@ Sheet {
         || (kind === "FinTsGeneric" && ["20041111", "20041133", "20041144", "20041155"].indexOf(connection.bank_code) >= 0)
     /// Consorsbank via FinTS: documents from the Online-Archiv as well (#1024).
     readonly property bool isConsorsbankFinTS: kind === "FinTsGeneric" && connection.bank_code === "76030080"
+    /// Scalable Capital: optional web mailbox and broker PDFs (#4543).
+    readonly property bool isScalable: kind === "ScalableCapital"
     readonly property bool usesPin: ["VolksbankKasselGoettingen", "Direkt1822", "FinTsGeneric", "Comdirect", "TradeRepublic", "Trading212", "Bunq", "Ibkr", "Easybank", "AlteLeipziger", "VolkswagenBank", "Uberspace", "Ffb", "FordMoney", "OpelDirektbank", "Bhw", "Kontist", "Monefit", "GoAndGrow", "AyvensBank", "BwBankCard", "LbsSued", "Bitpanda"].indexOf(kind) >= 0
     /// ConnectionsUI.swift › ConnectionEditSheet: these portals take a password, not a PIN
     readonly property bool usesPassword: ["Easybank", "AlteLeipziger", "Uberspace", "FordMoney", "OpelDirektbank", "Bhw", "Kontist", "Monefit", "GoAndGrow", "AyvensBank"].indexOf(kind) >= 0
@@ -152,7 +158,9 @@ Sheet {
         pin = ""
         status = AppModel.connectionStatus(connection.id)
         storePin = status ? status.has_pin : false
-        postbox = (isComdirect || isConsorsbankFinTS) && kind === "FinTsGeneric" ? AppModel.comdirectPostbox(connection.id) : false
+        postbox = ((isComdirect || isConsorsbankFinTS) && kind === "FinTsGeneric") || isScalable ? AppModel.comdirectPostbox(connection.id) : false
+        scalableCostInfo = isScalable ? AppModel.scalableCostInfo(connection.id) : false
+        scalableSession = isScalable ? AppModel.scalableWebSessionActive(connection.id) : false
         documentsSupported = AppModel.documentsFetchSupported(connection.id)
         documentsFetch = AppModel.documentsFetchEnabled(connection.id)
         initialDocumentsFetch = documentsFetch
@@ -665,6 +673,74 @@ Sheet {
                         icon.name: SF.icon("tray.and.arrow.down")
                         enabled: AppModel.syncingConnectionID === null && !sheet.documentsBlocked
                         onClicked: sheet.saveThen(c => AppModel.fetchComdirectPostbox(c), true)
+                    }
+                }
+                // ConnectionsUI.swift › Section „Postfach“ (Scalable Capital, #4543): web mailbox and
+                // broker PDFs; signing in happens in the browser window (ScalableWebLoginFlow.qml)
+                SettingsFormSection {
+                    id: scalablePostbox
+                    visible: sheet.isScalable
+                    title: qsTr("Postfach")
+                    footer: qsTr("Kontoauszüge, Depotauszüge, Wertpapierabrechnungen und Steuerdokumente aus dem Scalable-Web-Postfach für das neue Scalable-Depot. Nach der Anmeldung und Freigabe im Browser-Fenster schließt es sich automatisch und GiroCrab lädt neue Dokumente im Hintergrund. Die Web-Sitzung bleibt verschlüsselt im Tresor gespeichert, bis Scalable sie bei einem Abruf ablehnt oder Sie sie löschen. Die Schnittstelle ist inoffiziell.")
+                    /// The Postfach buttons start a fetch: not while one runs, the demo or a blocked document retrieval.
+                    readonly property bool canFetch: AppModel.syncingConnectionID === null && AppModel.webLoginConnection === null
+                        && AppModel.syncBatchTotal <= 1 && !AppModel.isDemo && !sheet.documentsBlocked
+                    CheckBox {
+                        text: qsTr("Postfach abrufen")
+                        checked: sheet.postbox
+                        enabled: !sheet.documentsBlocked
+                        onToggled: {
+                            AppModel.setComdirectPostbox(sheet.connection.id, checked)
+                            sheet.postbox = AppModel.comdirectPostbox(sheet.connection.id)
+                            // switching it off drops the stored web session in the core
+                            sheet.scalableSession = AppModel.scalableWebSessionActive(sheet.connection.id)
+                            checked = Qt.binding(() => sheet.postbox)
+                        }
+                    }
+                    RowLayout {
+                        visible: sheet.documentsBlocked
+                        Layout.fillWidth: true
+                        spacing: 4
+                        SFIcon { symbol: "info.circle"; size: 11; color: Theme.secondary; Layout.alignment: Qt.AlignTop }
+                        Text { text: qsTr("Wird nicht abgerufen, solange „Dokumente abrufen“ oben ausgeschaltet ist.")
+                               font.pixelSize: Theme.caption; color: Theme.secondary; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+                    }
+                    CheckBox {
+                        visible: sheet.postbox
+                        text: qsTr("Order-Kosteninformationen (Ex-ante) mit abrufen")
+                        checked: sheet.scalableCostInfo
+                        enabled: !sheet.documentsBlocked
+                        onToggled: {
+                            AppModel.setScalableCostInfo(sheet.connection.id, checked)
+                            sheet.scalableCostInfo = AppModel.scalableCostInfo(sheet.connection.id)
+                            checked = Qt.binding(() => sheet.scalableCostInfo)
+                        }
+                    }
+                    SettingsFormRow {
+                        visible: sheet.postbox
+                        label: qsTr("Sitzung")
+                        value: sheet.scalableSession ? qsTr("gespeichert") : qsTr("nicht angemeldet")
+                    }
+                    IconButton {
+                        visible: sheet.postbox && sheet.scalableSession
+                        symbol: "tray.and.arrow.down"; text: qsTr("Postfach jetzt abrufen"); tint: Theme.accent
+                        enabled: scalablePostbox.canFetch
+                        onClicked: sheet.saveThen(c => AppModel.fetchScalablePostbox(c, false), true)
+                    }
+                    IconButton {
+                        visible: sheet.postbox
+                        symbol: sheet.scalableSession ? "safari" : "tray.and.arrow.down"; tint: Theme.accent
+                        text: sheet.scalableSession ? qsTr("Im Browser-Fenster neu anmelden …") : qsTr("Postfach im Browser-Fenster abrufen …")
+                        enabled: scalablePostbox.canFetch
+                        onClicked: sheet.saveThen(c => AppModel.fetchScalablePostbox(c, true), true)
+                    }
+                    Button {
+                        visible: sheet.postbox && sheet.scalableSession
+                        text: qsTr("Web-Sitzung löschen"); palette.buttonText: Theme.negative
+                        onClicked: {
+                            AppModel.clearScalableWebSession(sheet.connection.id)
+                            sheet.scalableSession = AppModel.scalableWebSessionActive(sheet.connection.id)
+                        }
                     }
                 }
                 // ConnectionsUI.swift › Section "Umsätze" (#1043)

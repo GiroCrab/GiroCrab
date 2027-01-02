@@ -405,5 +405,10 @@
   "Im Privatmodus sind vorgeschlagene Passwörter verdeckt. Schalten Sie ihn aus, um eines zu sehen und zu verwenden, oder geben Sie ein eigenes ein.": "In privacy mode, suggested passwords are hidden. Turn it off to see and use one, or enter your own.",
   "Die Kunden-ID ließ sich keinem Bankzugang eindeutig zuordnen. Bitte tragen Sie sie im passenden Bankzugang erneut ein.": "The customer ID could not be matched to one bank login. Please enter it again in the right bank login.",
   "Die Angaben haben sich während der Prüfung geändert. Es wurde nichts gesendet. Bitte prüfen und erneut freigeben.": "The details changed during the check. Nothing was sent. Please review them and approve again.",
-  "Dieser Auftrag wurde nicht gesendet, weil der vorige, abgebrochene Auftrag vielleicht noch ausgeführt wird. Bitte zuerst dessen Status prüfen.": "This order was not sent because the previous, cancelled order may still be carried out. Please check its status first."
+  "Dieser Auftrag wurde nicht gesendet, weil der vorige, abgebrochene Auftrag vielleicht noch ausgeführt wird. Bitte zuerst dessen Status prüfen.": "This order was not sent because the previous, cancelled order may still be carried out. Please check its status first.",
+  "Scalable-Postfach nicht abgerufen.": "Scalable mailbox not fetched.",
+  "keine neuen Dokumente aus dem Scalable-Postfach": "no new documents from the Scalable mailbox",
+  "%1 neue Dokumente aus dem Scalable-Postfach": "%1 new documents from the Scalable mailbox",
+  "Scalable-Sitzung übernommen": "Scalable session taken over",
+  "Keine Scalable-Sitzung im Browser-Fenster gefunden. Bitte melden Sie sich erneut an.": "No Scalable session found in the browser window. Please sign in again."
 }

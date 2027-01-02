@@ -573,6 +573,18 @@ pub(crate) fn pass_archive_on(conn: &Connection, from: i64, to: i64) -> CoreResu
     let mut merged = mine.clone();
     merged.merge_by(&theirs, ArchiveState::rank);
     if merged != mine {
+        // read before the update: the lookups ask for an account archived right now
+        let restored = merged.value.archived_unix.is_none() && mine.value.archived_unix.is_some();
+        let c24 = if restored {
+            archived_c24_connection(conn, to)?
+        } else {
+            None
+        };
+        let scalable = if restored {
+            archived_scalable_connection(conn, to)?
+        } else {
+            None
+        };
         conn.execute(
             "UPDATE accounts SET archived_unix = ?2, archived_ms = ?3, archive_unknown = ?4
               WHERE id = ?1",
@@ -583,6 +595,13 @@ pub(crate) fn pass_archive_on(conn: &Connection, from: i64, to: i64) -> CoreResu
                 merged.value.unknown
             ],
         )?;
+        // a bank account restored by its folded twin fetches its older documents again
+        if let Some(connection) = c24 {
+            crate::connectors::reset_c24_window(conn, connection)?;
+        }
+        if let Some(connection) = scalable {
+            crate::connectors::reset_postbox_window(conn, connection)?;
+        }
     }
     Ok(())
 }
@@ -841,10 +860,13 @@ pub(crate) fn merge_attached(
             } else {
                 (local_raw.sf_symbol.clone(), local_raw.symbol_ms)
             };
-            let reopened_c24 = if arch_changed && out_arch.is_none() {
-                archived_c24_connection(tx, id)?
+            let (reopened_c24, reopened_scalable) = if arch_changed && out_arch.is_none() {
+                (
+                    archived_c24_connection(tx, id)?,
+                    archived_scalable_connection(tx, id)?,
+                )
             } else {
-                None
+                (None, None)
             };
             tx.execute(
                 "UPDATE accounts SET
@@ -884,6 +906,10 @@ pub(crate) fn merge_attached(
             }
             if let Some(connection) = reopened_c24 {
                 crate::connectors::reset_c24_window(tx, connection)?;
+            }
+            // a restored Scalable account fetches its older Postfach documents again (#4543)
+            if let Some(connection) = reopened_scalable {
+                crate::connectors::reset_postbox_window(tx, connection)?;
             }
             if label_changed && let Some(bank) = crate::sync_merge::twins::folded_into(tx, id)? {
                 pass_bank_label_on(tx, id, bank)?;
@@ -1859,6 +1885,21 @@ fn archived_c24_connection(conn: &Connection, account_id: i64) -> CoreResult<Opt
         .optional()?)
 }
 
+/// The Scalable Capital connection of an account that is archived right now (#4543).
+fn archived_scalable_connection(conn: &Connection, account_id: i64) -> CoreResult<Option<i64>> {
+    Ok(conn
+        .query_row(
+            "SELECT c.id FROM accounts a JOIN bank_connections c ON c.id = a.connection_id
+             WHERE a.id = ?1 AND c.connector = ?2 AND a.archived_unix IS NOT NULL",
+            params![
+                account_id,
+                crate::connectors::scalable_postbox::SCALABLE_KEY
+            ],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
 /// The user-facing archive check on an already held connection or transaction.
 pub(crate) fn set_account_archived_checked(
     conn: &Connection,
@@ -1867,9 +1908,11 @@ pub(crate) fn set_account_archived_checked(
 ) -> CoreResult<()> {
     if !archived {
         crate::connectors::dab::check_archived_restore(conn, account_id)?;
-        let c24 = archived_c24_connection(conn, account_id)?;
-        if let Some(id) = c24 {
+        if let Some(id) = archived_c24_connection(conn, account_id)? {
             crate::connectors::reset_c24_window(conn, id)?;
+        }
+        if let Some(id) = archived_scalable_connection(conn, account_id)? {
+            crate::connectors::reset_postbox_window(conn, id)?;
         }
     }
     if set_archived_inner(conn, account_id, archived)? == 0 {

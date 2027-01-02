@@ -69,6 +69,14 @@ pub(crate) trait PostboxSource: Send {
     fn listing_incomplete(&self) -> bool {
         false
     }
+    /// Set when an authentication rejection happened after `begin` (during `list` or `download`).
+    /// Propagated to `FetchResult::postbox_auth_failed` so stored web cookies are purged immediately.
+    fn auth_error_message(&self) -> Option<String> {
+        None
+    }
+    /// Called before `load_postbox` when the inner connector had partial product failures so the
+    /// postbox keeps its cutoff open instead of advancing past temporarily absent accounts.
+    fn set_products_partial(&mut self) {}
     async fn finish(&mut self, ctx: &ConnectContext);
     /// The connection's active accounts, told before `list`; `complete` =
     /// the fetch read all of them.
@@ -138,6 +146,8 @@ pub(crate) struct FintsWithPostbox {
     fallback_accounts: Vec<RemoteAccount>,
     /// The bookings failed: the approval must not say they are fetched.
     bookings_failed: bool,
+    /// The PostBox web session was rejected, also in a fetch that then failed.
+    session_rejected: bool,
 }
 
 /// What the PostBox part brought.
@@ -155,6 +165,8 @@ struct Loaded {
     failed: Vec<String>,
     /// Why the PostBox part did not (fully) work, for the sync's warnings.
     warnings: Vec<String>,
+    /// The PostBox login failed with `CoreError::Authentication` (e.g. expired web session).
+    auth_failed: bool,
 }
 
 impl FintsWithPostbox {
@@ -185,6 +197,7 @@ impl FintsWithPostbox {
             fints_ended: false,
             fallback_accounts: Vec::new(),
             bookings_failed: false,
+            session_rejected: false,
         }
     }
 
@@ -212,6 +225,7 @@ impl FintsWithPostbox {
                 return got;
             }
             Err(e) => {
+                got.auth_failed = matches!(e, CoreError::Authentication { .. });
                 crate::depot_debug::log(&format!(
                     "postbox: login failed ({})",
                     e.to_string().chars().take(60).collect::<String>()
@@ -224,11 +238,22 @@ impl FintsWithPostbox {
             return got;
         }
         let Some(entries) = self.rest.list(&self.since).await else {
+            if let Some(msg) = self.rest.auth_error_message() {
+                got.auth_failed = true;
+                got.warnings.push(msg);
+                return got;
+            }
             crate::depot_debug::log("postbox: listing failed");
             got.warnings
                 .push(tr("Die Liste der Dokumente konnte nicht gelesen werden.").into());
             return got;
         };
+        if let Some(msg) = self.rest.auth_error_message() {
+            got.auth_failed = true;
+            got.partial = true;
+            got.warnings.push(msg);
+            return got;
+        }
         crate::depot_debug::log(&format!(
             "postbox: {} documents since '{}'",
             entries.len(),
@@ -339,7 +364,19 @@ impl FintsWithPostbox {
                     crate::depot_debug::log("postbox: cancelled, no further download");
                     return false;
                 }
+                let docs_before = got.docs.len();
                 self.load_document(ctx, &entries[next], got).await;
+                if let Some(msg) = self.rest.auth_error_message() {
+                    // Drop the stub of the auth-rejected document so it is not counted as a
+                    // per-document retry failure; the expired session is purged on store.
+                    got.docs.truncate(docs_before);
+                    // the documents that failed before the rejection still count their try
+                    got.failed = failed_sources(got);
+                    got.auth_failed = true;
+                    got.partial = true;
+                    got.warnings.push(msg);
+                    return false;
+                }
                 next += 1;
             }
         }
@@ -364,16 +401,7 @@ impl FintsWithPostbox {
         if missing > 0 {
             // the window must not move past what is missing: storing the result counts the
             // tries per document and gives up after `POSTBOX_TRIES`
-            got.failed = got
-                .docs
-                .iter()
-                .filter(|d| {
-                    d.bytes.is_empty()
-                        && !d.source_url.is_empty()
-                        && !got.stored.contains(&d.source_url)
-                })
-                .map(|d| d.source_url.clone())
-                .collect();
+            got.failed = failed_sources(got);
             got.warnings.push(trf(
                 "{0} von {1} Dokumenten nicht geladen. Nach {2} Fehlversuchen lässt GiroCrab ein Dokument aus, dann bitte im Online-Banking laden.",
                 &[&missing, &entries.len(), &super::persist::POSTBOX_TRIES],
@@ -461,7 +489,19 @@ impl BankConnector for FintsWithPostbox {
             .filter(|a| !ctx.skipped_accounts.contains(&a.external_ref))
             .collect();
         self.rest.set_accounts(&accounts, out.accounts_complete);
-        let mut got = self.load_postbox(ctx).await;
+        if out.partial_products {
+            self.rest.set_products_partial();
+        }
+        // Pass the updated state returned by the inner connector (e.g. `person_id` learned on a
+        // first Scalable CLI sync) into the postbox login.
+        let postbox_ctx = if let Some(ref state) = out.state {
+            let mut updated = ctx.clone();
+            updated.state = state.clone();
+            updated
+        } else {
+            ctx.clone()
+        };
+        let mut got = self.load_postbox(&postbox_ctx).await;
         let mut matched = 0usize;
         for d in &mut got.docs {
             if let Some(a) = self.rest.assign(d, &accounts) {
@@ -482,6 +522,8 @@ impl BankConnector for FintsWithPostbox {
         out.postbox_fetched = got.fetched;
         out.postbox_partial = got.partial;
         out.postbox_failed = got.failed;
+        out.postbox_auth_failed = got.auth_failed;
+        self.session_rejected = got.auth_failed;
         let label = self.rest.label();
         out.warnings.extend(
             got.warnings
@@ -511,6 +553,21 @@ impl BankConnector for FintsWithPostbox {
     fn state_after_failed_fetch(&self) -> Option<SecretJson> {
         self.fints.state_after_failed_fetch()
     }
+
+    fn postbox_session_rejected(&self) -> bool {
+        self.session_rejected
+    }
+}
+
+/// `source_url` of the tried documents that neither came nor are stored.
+fn failed_sources(got: &Loaded) -> Vec<String> {
+    got.docs
+        .iter()
+        .filter(|d| {
+            d.bytes.is_empty() && !d.source_url.is_empty() && !got.stored.contains(&d.source_url)
+        })
+        .map(|d| d.source_url.clone())
+        .collect()
 }
 
 /// comdirect's per-document assignment, shared by REST and the FinTS PostBox source.
@@ -826,6 +883,7 @@ mod tests {
 
     use crate::connectors::{FetchPrompt, PromptAnswer, SyncSession, SyncStep};
     use crate::error::CoreError;
+    use crate::models::ConnectorKind;
     use crate::secret::SecretString;
     use std::sync::{Arc, Mutex};
 
@@ -902,6 +960,9 @@ mod tests {
         stored_bytes: HashMap<String, Vec<u8>>,
         /// Listing returned entries but was incomplete (one sub-source failed).
         incomplete: bool,
+        /// The web session is rejected at this download index.
+        reject_at: Option<usize>,
+        rejected: bool,
     }
 
     #[async_trait]
@@ -947,6 +1008,10 @@ mod tests {
             if self.cancel_at == Some(i) {
                 ctx.cancelled.set();
             }
+            if self.reject_at == Some(i) {
+                self.rejected = true;
+                return None;
+            }
             self.docs
                 .as_ref()?
                 .get(i)
@@ -967,6 +1032,9 @@ mod tests {
         }
         fn listing_incomplete(&self) -> bool {
             self.incomplete
+        }
+        fn auth_error_message(&self) -> Option<String> {
+            self.rejected.then(|| "Sitzung abgelaufen".to_string())
         }
         async fn finish(&mut self, _: &ConnectContext) {
             self.log.lock().unwrap().push("rest finish");
@@ -1011,6 +1079,8 @@ mod tests {
             known: HashSet::new(),
             stored_bytes: HashMap::new(),
             incomplete: false,
+            reject_at: None,
+            rejected: false,
         };
         configure(&mut rest);
         let w = FintsWithPostbox::with_source(
@@ -1199,6 +1269,80 @@ mod tests {
             )
             .unwrap();
         assert_eq!(assigned, 1);
+    }
+
+    /// A Scalable login with a saved web session, whose bookings are refused while the web
+    /// login rejects that session. The session fetched with is the one `used` names.
+    async fn rejected_session_after_refused_bookings(
+        replace_meanwhile: bool,
+    ) -> (Vault2, i64, CoreError) {
+        let dir = crate::test_support::thread_temp_path("gc-scalable-rejected");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("v.db").to_string_lossy().into();
+        let vault = crate::vault::Vault::open(path, vec![7u8; 32]).unwrap();
+        let connection_id = {
+            let db = vault.db().unwrap();
+            db.execute(
+                "INSERT INTO bank_connections(connector, display_name, login_name)
+                 VALUES (?1, 'Scalable', 'x')",
+                [crate::connectors::scalable_postbox::SCALABLE_KEY],
+            )
+            .unwrap();
+            db.last_insert_rowid()
+        };
+        vault
+            .set_scalable_web_session(connection_id, "session=old".into())
+            .unwrap();
+        let used =
+            crate::connectors::scalable_session_fingerprint(&vault.db().unwrap(), connection_id)
+                .unwrap();
+        let (mut w, _) = wrapped_with(true, None, |_| {});
+        w.fints = Box::new(Refusing(rate_limit));
+        let w = w.with_fallback_accounts(accounts());
+        let ctx = ConnectContext {
+            connection_id,
+            ..ctx(&[])
+        };
+        let mut session = SyncSession::new(
+            vault.clone(),
+            ConnectorKind::ScalableCapital,
+            Box::new(w),
+            ctx,
+            None,
+        );
+        session.scalable_session = used;
+        if replace_meanwhile {
+            vault
+                .set_scalable_web_session(connection_id, "session=new".into())
+                .unwrap();
+        }
+        let mut step = session.start().await;
+        for _ in 0..10 {
+            match step {
+                Ok(SyncStep::Finished { .. }) => panic!("the bookings were refused"),
+                Ok(SyncStep::NeedsChallenge { .. }) => step = session.skip().await,
+                Ok(_) => step = session.poll().await,
+                Err(e) => return (vault, connection_id, e),
+            }
+        }
+        panic!("the sync did not end");
+    }
+
+    type Vault2 = Arc<crate::vault::Vault>;
+
+    #[tokio::test]
+    async fn a_session_rejected_while_the_bookings_fail_is_deleted() {
+        let (vault, connection_id, error) = rejected_session_after_refused_bookings(false).await;
+        // the bookings error is the one reported
+        assert!(matches!(error, CoreError::Bank { .. }), "{error:?}");
+        assert!(!vault.has_scalable_web_session(connection_id).unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_newer_session_survives_the_rejection_of_the_old_one() {
+        let (vault, connection_id, error) = rejected_session_after_refused_bookings(true).await;
+        assert!(matches!(error, CoreError::Bank { .. }), "{error:?}");
+        assert!(vault.has_scalable_web_session(connection_id).unwrap());
     }
 
     #[tokio::test]
@@ -1473,6 +1617,28 @@ mod tests {
         assert!(out.warnings[0].contains("19 von 45"), "{:?}", out.warnings);
         assert!(out.warnings[1].contains("1 von 45"), "{:?}", out.warnings);
         assert_eq!(out.postbox_failed.len(), 1);
+    }
+
+    /// A document that failed before the web session was rejected still counts its try; the
+    /// rejected one does not.
+    #[tokio::test]
+    async fn a_failure_before_the_session_is_rejected_still_counts() {
+        let docs = vec![
+            doc("Finanzreport", "x"),
+            doc("Fehler Steuermitteilung", "nicht geladen"),
+            doc("Depotauszug", "y"),
+        ];
+        let (mut w, _) = wrapped_with(false, Some(docs), |r| r.reject_at = Some(2));
+        let (out, _) = approved(&mut w, &[]).await;
+        assert!(out.postbox_auth_failed);
+        assert_eq!(
+            out.postbox_failed,
+            ["comdirect:postbox:Fehler Steuermitteilung"]
+        );
+        assert!(
+            out.documents.iter().all(|d| d.title != "Depotauszug"),
+            "the rejected document is no failed try"
+        );
     }
 
     #[tokio::test]

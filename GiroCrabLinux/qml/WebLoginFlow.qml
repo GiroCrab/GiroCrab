@@ -7,7 +7,7 @@ import QtQuick.Layouts
 // FnzWebLoginFlow (FnzUI.swift), QuirionWebLoginFlow (QuirionUI.swift),
 // SchwaebischHallWebLoginFlow (SchwaebischHallUI.swift), EquatePlusWebLoginFlow (EquatePlusUI.swift),
 // AdvanziaWebLoginFlow (AdvanziaWorkflow.swift, AdvanziaUI.swift),
-// PostboxWebLoginFlow (PostboxDownloadUI.swift).
+// PostboxWebLoginFlow (PostboxDownloadUI.swift), ScalableWebLoginFlow (ScalablePostboxUI.swift).
 RowLayout {
     /// The sheet (browser API: load, evaluate, runAsync, currentURL, onPortal, …).
     property var browser
@@ -34,6 +34,9 @@ RowLayout {
     property string userScript: ""
     /// PortalNavigationGuard: main frame https only.
     property bool navigationGuard: true
+    /// With `navigationGuard`: an https page the main frame may open (all of them unless a flow
+    /// keeps to its own hosts, ScalableWebLoginSheet.allowsMainFrame).
+    function allowsMainFrame(url) { return true }
     /// AccountSelectionPanel over the browser (FNZ, #346); `endAccountChoice` when done.
     property bool choosingAccounts: false
     function endAccountChoice() { choosingAccounts = false }
