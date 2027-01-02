@@ -1081,6 +1081,7 @@ private fun AssetEditorDialog(
     var value by remember { mutableStateOf(initial?.let { plainCents(it.valueCents) } ?: "") }
     var date by remember { mutableStateOf((initial?.acquiredDate ?: LocalDate.now()).toString()) }
     var note by remember { mutableStateOf(initial?.note ?: "") }
+    var confirmDelete by remember { mutableStateOf(false) }
 
     val valueC = parsePortfolioCents(value)
     val dateD = parseDate(date)
@@ -1129,13 +1130,22 @@ private fun AssetEditorDialog(
         },
         dismissButton = {
             Row {
-                onDelete?.let { d ->
-                    IconButton(onClick = d, enabled = !saving) { Icon(Icons.Filled.Delete, contentDescription = "Löschen", tint = MaterialTheme.colorScheme.error) }
+                if (onDelete != null) {
+                    IconButton(onClick = { confirmDelete = true }, enabled = !saving) { Icon(Icons.Filled.Delete, contentDescription = "Löschen", tint = MaterialTheme.colorScheme.error) }
                 }
                 TextButton(onClick = onDismiss, enabled = !saving) { Text("Abbrechen") }
             }
         },
     )
+    if (confirmDelete && onDelete != null) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("„${initial?.name.orEmpty()}“ löschen?") },
+            text = { Text("Der Sachwert und sein Verlauf werden entfernt.") },
+            confirmButton = { TextButton(onClick = { confirmDelete = false; onDelete() }) { Text("Löschen") } },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Abbrechen") } },
+        )
+    }
 }
 
 @Composable
