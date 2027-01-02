@@ -65,7 +65,8 @@ private fun keep(file: File, vaultPath: File): Boolean {
  *
  * - No key stored: the import was not committed, the old vault comes back.
  * - A usable key with its vault: it was committed, the old vault goes.
- * - Anything else is unclear and stays as it is.
+ * - Anything else is unclear: the old vault is kept under a name no import uses, so that a later
+ *   one does not take it for its own.
  */
 internal fun settleInterruptedImport(vaultPath: File, state: VaultKeyStore.State) {
     deleteQuestionVault(vaultPath)
@@ -77,5 +78,7 @@ internal fun settleInterruptedImport(vaultPath: File, state: VaultKeyStore.State
         // not even begun: nothing in it
         if (vaultPath.exists() && vaultPath.length() == 0L) deleteVaultFile(vaultPath)
         if (!vaultPath.exists() || keep(vaultPath, vaultPath)) moveVaultBack(vaultPath)
+    } else {
+        keep(replaced, vaultPath)
     }
 }

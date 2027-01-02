@@ -126,10 +126,13 @@ class VaultReplacementTest {
         for ((state, active) in listOf(VaultKeyStore.State.Invalidated to "neu", VaultKeyStore.State.Ready to "")) {
             put("vault" to active, "vault.replaced" to "alt")
             settleInterruptedImport(vault, state)
-            assertEquals(mapOf("vault" to active, "vault.replaced" to "alt"), files())
+            // later, with a usable key: still there
+            settleInterruptedImport(vault.apply { writeText("neu") }, VaultKeyStore.State.Ready)
+            assertEquals(mapOf("vault" to "neu", "vault.kept-1" to "alt"), files())
+            File(dir, "vault.kept-1").delete()
         }
-        // the next import needs the name: the earlier vault stays under another one
-        put("vault" to "neu")
+        // should the name be taken after all, the earlier vault stays under another one
+        put("vault" to "neu", "vault.replaced" to "alt")
         assertTrue(moveVaultAside(vault))
         assertEquals(mapOf("vault.replaced" to "neu", "vault.kept-1" to "alt"), files())
     }
