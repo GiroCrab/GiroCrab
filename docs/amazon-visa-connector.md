@@ -108,6 +108,9 @@ Wird dieselbe Bank-ID später tatsächlich gebucht, wird die Vormerkung erst
 nach Speicherung der Buchung und innerhalb derselben Transaktion abgeglichen.
 Abweichende Bankbeträge und Buchungsdaten sind zulässig, soweit keine
 manuellen Änderungen oder betroffenen Verknüpfungen entgegenstehen.
+Tags der Vormerkung werden nach der Regelauswertung mit den Tags der
+gebuchten Transaktion vereinigt. Wurden die Tags der gebuchten Transaktion
+bewusst vollständig entfernt, bleibt sie ohne Tags.
 Vormerkungen mit anderer oder fehlender Bank-ID werden nicht anhand eines
 ähnlichen Betrags automatisch gelöscht.
 
