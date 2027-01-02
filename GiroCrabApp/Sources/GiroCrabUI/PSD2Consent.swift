@@ -123,6 +123,9 @@ extension AppModel {
         // missing PIN; the hint would only mislead there.
         let needsSecret = !(bankCatalog().first { $0.kind == connection.connector }?.secretLabel.hasPrefix("(") ?? false)
         if needsSecret, let status = connectionStatus(connection.id), !status.hasPin, !status.hasSession {
+            if [.bunq, .bitpanda, .stripe].contains(connection.connector) {
+                return String(localized: "Der automatische Abruf braucht den gespeicherten API-Schlüssel. Ohne ihn ruft GiroCrab diese Verbindung nur manuell ab.")
+            }
             return String(localized: "Der automatische Abruf braucht die gespeicherte PIN. Ohne sie ruft GiroCrab diese Verbindung nur manuell ab.")
         }
         if AutoSync.scaBackOffActive(connectionID: connection.id, defaults: AppDefaults.store, now: now) {

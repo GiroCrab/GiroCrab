@@ -14421,6 +14421,39 @@
         }
       }
     },
+    "Der API-Schlüssel wird nur für diesen Abruf verwendet und nie gespeichert." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The API key is only used for this fetch and never stored."
+          }
+        }
+      }
+    },
+    "Der API-Schlüssel wird verschlüsselt im Tresor gespeichert." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The API key is stored encrypted in the vault."
+          }
+        }
+      }
+    },
+    "Der automatische Abruf braucht den gespeicherten API-Schlüssel. Ohne ihn ruft GiroCrab diese Verbindung nur manuell ab." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The automatic fetch needs the stored API key. Without it GiroCrab fetches this connection manually only."
+          }
+        }
+      }
+    },
     "Der automatische Abruf braucht die gespeicherte PIN. Ohne sie ruft GiroCrab diese Verbindung nur manuell ab." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -45474,6 +45507,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Like %1$lld of %2$lld bookings with similar text; more similar and closer in time count more"
+          }
+        }
+      }
+    },
+    "Wie GiroCrab die Umsätze abruft. Den API-Schlüssel fragt GiroCrab erst beim ersten Abruf ab." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "How GiroCrab retrieves the transactions. GiroCrab asks for the API key only on the first retrieval."
           }
         }
       }

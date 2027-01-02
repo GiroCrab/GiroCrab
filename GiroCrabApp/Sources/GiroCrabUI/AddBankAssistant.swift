@@ -144,6 +144,9 @@ struct AddBankSheet: View {
             if isGenericPsd2 {
                 return String(localized: "Schlüssel wählen und den Kontozugriff bei der Bank freigeben.")
             }
+            if let kind = selected?.connector, [.bunq, .bitpanda, .stripe].contains(kind) {
+                return String(localized: "Wie GiroCrab die Umsätze abruft. Den API-Schlüssel fragt GiroCrab erst beim ersten Abruf ab.")
+            }
             return String(localized: "Wie GiroCrab die Umsätze abruft. PIN und TAN fragt GiroCrab erst beim ersten Abruf ab.")
         case .setup:
             return String(localized: "Diese Angaben braucht GiroCrab einmalig, danach gelten sie für alle Banken dieser Art.")

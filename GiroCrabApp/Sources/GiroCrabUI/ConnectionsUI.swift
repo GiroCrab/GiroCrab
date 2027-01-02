@@ -24,6 +24,8 @@ struct PinSheet: View {
     private var isTR: Bool { connection.connector == .tradeRepublic }
     /// BHW: the secret is first name, date of birth and postcode, not a PIN.
     private var isBhw: Bool { connection.connector == .bhw }
+    /// Logins whose secret is an API key: the wording says so instead of "PIN".
+    private var isApiKey: Bool { [.bunq, .bitpanda, .stripe].contains(connection.connector) }
 
     var body: some View {
         let d = bankCatalog().first { $0.kind == connection.connector }
@@ -59,7 +61,7 @@ struct PinSheet: View {
                 SecureField(secretLabel, text: $secret)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit(start)
-                Toggle(isRah10 ? "Passwort im Tresor speichern" : isBhw ? "Anmeldedaten im Tresor speichern" : "PIN im Tresor speichern", isOn: $savePin)
+                Toggle(isRah10 ? "Passwort im Tresor speichern" : isBhw ? "Anmeldedaten im Tresor speichern" : isApiKey ? "API-Schlüssel im Tresor speichern" : "PIN im Tresor speichern", isOn: $savePin)
                     .appFont(.caption)
                     .help("Verschlüsselt in der SQLCipher-Datenbank; beim nächsten Abruf wird nicht mehr gefragt.")
             }
@@ -67,6 +69,8 @@ struct PinSheet: View {
                  ? (savePin ? "Das Passwort wird verschlüsselt im Tresor gespeichert." : "Das Passwort wird nur für diesen Abruf verwendet.")
                  : isBhw
                  ? (savePin ? "Die Anmeldedaten werden verschlüsselt im Tresor gespeichert." : "Die Anmeldedaten werden nur für diesen Abruf verwendet und nie gespeichert.")
+                 : isApiKey
+                 ? (savePin ? "Der API-Schlüssel wird verschlüsselt im Tresor gespeichert." : "Der API-Schlüssel wird nur für diesen Abruf verwendet und nie gespeichert.")
                  : (savePin ? "Die PIN wird verschlüsselt im Tresor gespeichert." : "Die PIN wird nur für diesen Abruf verwendet und nie gespeichert."))
                 .appFont(.caption).foregroundStyle(Theme.secondary)
             if isTR {

@@ -138,6 +138,7 @@ Sheet {
                            : (sheet.selected && sheet.selected.id === sheet.manualFinTs.id ? qsTr("Andere FinTS-Bank") : (sheet.selected ? sheet.displayName(sheet.selected) : "")) }
                 Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: Theme.callout + 1; color: Theme.secondary
                        text: sheet.step === "bank" ? qsTr("Suchen Sie Ihre Bank nach Name, Bankleitzahl oder IBAN.")
+                           : sheet.step === "access" && sheet.selected && ["Bunq", "Bitpanda", "Stripe"].indexOf(sheet.selected.connector) >= 0 ? qsTr("Wie GiroCrab die Umsätze abruft. Den API-Schlüssel fragt GiroCrab erst beim ersten Abruf ab.")
                            : sheet.step === "access" ? qsTr("Wie GiroCrab die Umsätze abruft. PIN und TAN fragt GiroCrab erst beim ersten Abruf ab.")
                            : qsTr("Diese Angaben braucht GiroCrab einmalig, danach gelten sie für alle Banken dieser Art.") }
             }
