@@ -40,7 +40,7 @@ class VaultReplacementTest {
             prompt = { _, _, _, _ -> error("not asked here") },
             filesDir = dir,
         )
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        val cipher = Cipher.getInstance(VaultKeyStore.TRANSFORMATION)
             .apply { init(Cipher.ENCRYPT_MODE, KeyGenerator.getInstance("AES").generateKey()) }
         var result: ImportResult? = null
         importer.restore(

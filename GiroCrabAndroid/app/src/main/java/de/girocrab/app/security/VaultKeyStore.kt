@@ -256,7 +256,7 @@ class VaultKeyStore(
         const val GCM_IV_BYTES = 12
         private const val TAG_BITS = 128
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
-        private const val TRANSFORMATION = "AES/GCM/NoPadding"
+        internal const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val FORMAT_VERSION: Byte = 1
         private const val HEADER_BYTES = 2
 
