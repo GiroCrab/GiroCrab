@@ -61,6 +61,35 @@ final class DirectDebitTests: XCTestCase {
         XCTAssertEqual(model.sidebarSelection, .directDebits)
     }
 
+    #if os(macOS)
+    /// Without mandates nothing of the page is out of reach: it scrolls where it is too tall, and only there.
+    func testEmptyPageScrollsWhereItDoesNotFit() async throws {
+        await model.reloadMandates()
+        for mandate in model.mandates { model.deleteMandate(mandate) }
+        for _ in 0..<100 where !model.mandates.isEmpty {
+            try await Task.sleep(for: .milliseconds(20))
+            await model.reloadMandates()
+        }
+        /// How far the page scrolls; nil: not at all, whatever its height.
+        func scrollWay(_ size: CGSize) throws -> CGFloat? {
+            let host = NSHostingView(rootView: DirectDebitsView().environment(model))
+            let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            defer { window.close() }
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+            func scroll(in view: NSView) -> NSScrollView? {
+                (view as? NSScrollView) ?? view.subviews.lazy.compactMap(scroll).first
+            }
+            guard let view = scroll(in: host) else { return nil }
+            return try XCTUnwrap(view.documentView).frame.height - view.contentView.bounds.height
+        }
+        XCTAssertGreaterThan(try XCTUnwrap(scrollWay(CGSize(width: 390, height: 380)), "does not scroll"), 50)
+        XCTAssertEqual(try XCTUnwrap(scrollWay(CGSize(width: 900, height: 700))), 0, accuracy: 1)
+    }
+    #endif
+
     /// The demo vault holds one open return, found at Jan Muster's mandate.
     func testDemoReturnIsFoundAtItsMandate() async throws {
         await model.reloadMandates()

@@ -41,18 +41,22 @@ struct DirectDebitsView: View {
                     systemImage: "building.columns",
                     description: Text("Lastschriften ziehst du von einem Girokonto mit IBAN ein."))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if model.mandates.isEmpty, typeSize.isAccessibilitySize {
-                ScrollView {
-                    overview
-                    emptyMandates
+            } else if model.mandates.isEmpty {
+                // the explanation in the middle of the free space; where there is not enough (small iPhone, large text)
+                // the page scrolls
+                GeometryReader { page in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 12) {
+                            overview
+                            emptyMandates.frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
+                        .frame(minHeight: page.size.height)
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
                 }
             } else {
                 if !typeSize.isAccessibilitySize { overview }
-                if model.mandates.isEmpty {
-                    emptyMandates.frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    list
-                }
+                list
             }
         }
         .padding(.top, 16)
@@ -137,6 +141,7 @@ struct DirectDebitsView: View {
             Button("Mandat hinzufügen") { model.newMandate() }
             Button("Importieren …") { showImporter = true }
         }
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     // MARK: controls
