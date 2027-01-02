@@ -1316,7 +1316,6 @@ struct SidebarValueRow<Title: View, Amount: View, Count: View>: View {
     @Environment(\.sidebarValueColumns) private var columns
     let hasAmount: Bool
     let hasCount: Bool
-    var reservesCount = true
     @ViewBuilder let title: Title
     @ViewBuilder let amount: Amount
     @ViewBuilder let count: Count
@@ -1335,7 +1334,7 @@ struct SidebarValueRow<Title: View, Amount: View, Count: View>: View {
                 amount
                 if hasCount {
                     count.frame(width: columns.countWidth)
-                } else if reservesCount, hasAmount, let width = columns.countWidth {
+                } else if hasAmount, let width = columns.countWidth {
                     Color.clear.frame(width: width, height: 0)
                         .accessibilityHidden(true).allowsHitTesting(false)
                 }
@@ -1346,10 +1345,163 @@ struct SidebarValueRow<Title: View, Amount: View, Count: View>: View {
 }
 
 extension SidebarValueRow where Count == EmptyView {
-    init(hasAmount: Bool = true, reservesCount: Bool = true,
+    init(hasAmount: Bool = true,
          @ViewBuilder title: () -> Title, @ViewBuilder amount: () -> Amount) {
-        self.init(hasAmount: hasAmount, hasCount: false, reservesCount: reservesCount,
+        self.init(hasAmount: hasAmount, hasCount: false,
                   title: title, amount: amount, count: { EmptyView() })
+    }
+}
+
+/// Name and sum of a category or tag, and what the sum leaves out because it is in another currency (#569):
+/// before the sum („10,63 $ · 26.573,53 €“), or at the left of its line where the sum is below the name.
+/// Shortened to symbols where there is no room; the row is as high as with the sum alone.
+struct SidebarSumRow<Title: View>: View {
+    @Environment(\.sidebarValueColumns) private var columns
+    @Environment(\.reportRedaction) private var redaction
+    let cents: Int64
+    let currency: String
+    let others: [CurrencyAmount]
+    @ViewBuilder let title: Title
+
+    private var stacked: Bool { columns.stacked && (cents != 0 || !others.isEmpty) }
+
+    /// How the other currencies are written, longest first. Beside the name only a single amount is written out.
+    private func steps(_ amounts: String) -> [String] {
+        let symbols = others.map { Money.symbol($0.currency) }
+        return (stacked || others.count == 1 ? [amounts] : [])
+            + (stacked || others.count < 3 ? [symbols.joined(separator: " ")] : [])
+            + (others.count < 3 ? [] : [symbols.prefix(2).joined(separator: " ") + " …"])
+    }
+
+    /// For VoiceOver and the tooltip: hidden together with the drawn amounts.
+    private func masked(_ amounts: String) -> String { redaction.masking(amounts, .amounts) }
+
+    var body: some View {
+        let sum = Money.format(cents, currency: currency)
+        let amounts = others.map { Money.format($0.cents, currency: $0.currency) }.joined(separator: " · ")
+        let additional = others.isEmpty ? nil : String(localized: "Zusätzlich: \(masked(amounts))")
+        let spoken = [cents == 0 ? nil : masked(sum), additional].compactMap { $0 }.joined(separator: ", ")
+        SidebarSumLayout(stacked: stacked) {
+            title
+            if cents != 0 {
+                part(.sum, additional: additional, spoken: spoken) { Text(sum) }
+            }
+            if !others.isEmpty {
+                part(.others, additional: additional, spoken: cents == 0 ? spoken : nil) {
+                    ViewThatFits(in: .horizontal) {
+                        ForEach(steps(amounts), id: \.self) { step in
+                            // no-break spaces: an ordinary one at the end has no width
+                            Text(verbatim: cents == 0 || stacked ? step : step + "\u{a0}·\u{a0}").fixedSize()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The sum or the other currencies. What is drawn never reaches the accessibility tree, hidden or not:
+    /// VoiceOver gets only `spoken`, which is masked. nil: the other part reads it.
+    private func part(_ part: SidebarSumLayout.Part, additional: String?, spoken: String?,
+                      @ViewBuilder drawn: () -> some View) -> some View {
+        let explanation = String(localized: "Weitere Währungen werden nicht umgerechnet und nicht in die Summe einbezogen.")
+        return drawn()
+            .sensitive(.amounts)
+            .appFont(.caption, monospacedDigit: true)
+            .foregroundStyle(SidebarInk.secondary)
+            .background { if let additional { tooltip(additional + "\n" + explanation) } }
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isStaticText)
+            .accessibilityLabel(Text(verbatim: spoken ?? ""))
+            .accessibilityHint(Text(verbatim: additional == nil ? "" : explanation))
+            .accessibilityHidden(spoken == nil)
+            .layoutValue(key: SidebarSumLayout.Part.self, value: part)
+    }
+
+    /// Not `.help`: it never shows in a category row, whose drop zones lie on top of the row (`DropSlot`).
+    private func tooltip(_ text: String) -> some View {
+        Color.clear.toolbarHelp(text)
+    }
+}
+
+/// The height comes from name and sum alone, or from the other currencies in place of the sum, so the row stays where it is when other currencies appear.
+private struct SidebarSumLayout: Layout {
+    enum Part: LayoutValueKey {
+        case title, sum, others
+        static let defaultValue = Part.title
+    }
+    /// Least room between the other currencies and the sum below the name, where no dot separates them.
+    private static let stackedGap: CGFloat = 12
+    let stacked: Bool
+
+    private struct Arrangement {
+        var size = CGSize.zero
+        var titleCenter: CGFloat = 0, lineCenter: CGFloat = 0
+        var titleProposal = ProposedViewSize.unspecified
+        var sumWidth: CGFloat = 0, othersRoom: CGFloat = 0
+    }
+
+    private func arrange(_ width: CGFloat?, _ subviews: Subviews) -> Arrangement {
+        let title = subviews[0], others = subviews.first { $0[Part.self] == .others }
+        let sum = subviews.first { $0[Part.self] == .sum }?.sizeThatFits(.unspecified)
+        let gap = SidebarValueColumns.spacing, stackedGap = sum == nil ? 0 : Self.stackedGap
+        let sumWidth = sum?.width ?? 0
+        var width = width ?? .infinity
+        if !width.isFinite {
+            let amounts = sumWidth + (others.map { $0.sizeThatFits(.unspecified).width + (stacked ? stackedGap : 0) } ?? 0), name = title.sizeThatFits(.unspecified).width
+            width = stacked ? max(name, amounts) : name + (amounts > 0 ? gap + amounts : 0)
+        }
+        width = max(width, sumWidth)
+        // the name as it is without other currencies
+        let nameWidth = stacked || sum == nil ? width : max(0, width - gap - sumWidth)
+        let name = title.sizeThatFits(ProposedViewSize(width: nameWidth, height: nil))
+        var result = Arrangement()
+        result.sumWidth = sumWidth
+        result.titleProposal = ProposedViewSize(width: nameWidth, height: name.height)
+        if stacked {
+            result.othersRoom = max(0, width - sumWidth - stackedGap)
+            let line = sum?.height ?? others?.sizeThatFits(ProposedViewSize(width: result.othersRoom, height: nil)).height ?? 0
+            result.size = CGSize(width: width, height: name.height + 2 + line)
+            result.titleCenter = name.height / 2
+            result.lineCenter = result.size.height - line / 2
+        } else {
+            result.size = CGSize(width: width, height: max(name.height, sum?.height ?? 0))
+            result.titleCenter = result.size.height / 2
+            result.lineCenter = result.titleCenter
+            let ownGap = sum == nil ? gap : 0
+            result.othersRoom = max(0, nameWidth - name.width - ownGap)
+            if let others {
+                // even the shortest form can need more: then the name is cut off
+                let taken = others.sizeThatFits(ProposedViewSize(width: result.othersRoom, height: nil)).width + ownGap
+                result.titleProposal.width = max(0, nameWidth - taken)
+            }
+        }
+        return result
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrange(proposal.width, subviews).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let layout = arrange(bounds.width, subviews)
+        for view in subviews {
+            switch view[Part.self] {
+            case .title:
+                view.place(at: CGPoint(x: bounds.minX, y: bounds.minY + layout.titleCenter), anchor: .leading, proposal: layout.titleProposal)
+            case .sum:
+                view.place(at: CGPoint(x: bounds.maxX, y: bounds.minY + layout.lineCenter), anchor: .trailing, proposal: .unspecified)
+            case .others:
+                view.place(at: CGPoint(x: stacked ? bounds.minX : bounds.maxX - layout.sumWidth, y: bounds.minY + layout.lineCenter),
+                           anchor: stacked ? .leading : .trailing,
+                           proposal: ProposedViewSize(width: layout.othersRoom, height: nil))
+            }
+        }
+    }
+
+    func explicitAlignment(of guide: VerticalAlignment, in bounds: CGRect, proposal: ProposedViewSize,
+                           subviews: Subviews, cache: inout ()) -> CGFloat? {
+        // icons and disclosure buttons follow the name even when the sum is below it
+        guide == .sidebarTitleCenter ? bounds.minY + arrange(bounds.width, subviews).titleCenter : nil
     }
 }
 #endif
@@ -1897,39 +2049,21 @@ struct CategoryRow: View {
     let category: GiroCrabCore.Category
 
     var body: some View {
-        let other = (model.categoryOtherTotals[category.id] ?? [])
-            .map { Money.format($0.cents, currency: $0.currency) }.joined(separator: " · ")
+        let others = model.categoryOtherTotals[category.id] ?? []
         HStack(alignment: .sidebarTreeTitle, spacing: Self.symbolGap) {
             Image(systemName: category.sfSymbol)
                 .foregroundStyle(selection?.readable(hex: category.colorHex)
                                  ?? Color.readable(hex: category.colorHex).opacity(0.85))
                 .modifier(SidebarIconColumn())
             #if os(macOS)
-            VStack(alignment: .trailing, spacing: 2) {
-                if category.totalCents != 0 {
-                    SidebarValueRow(reservesCount: false) {
-                        categoryTitle
-                    } amount: {
-                        categoryAmount
-                    }
-                } else {
-                    categoryTitle
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .alignmentGuide(.sidebarTitleCenter) { $0[VerticalAlignment.center] }
-                }
-                if !other.isEmpty {
-                    otherAmounts(other)
-                        .multilineTextAlignment(.trailing)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
+            SidebarSumRow(cents: category.totalCents, currency: model.categorySumCurrency, others: others) { categoryTitle }
             #else
             categoryTitle
             Spacer(minLength: 4)
-            if category.totalCents != 0 || !other.isEmpty {
+            if category.totalCents != 0 || !others.isEmpty {
                 VStack(alignment: .trailing, spacing: 1) {
                     if category.totalCents != 0 { categoryAmount }
-                    if !other.isEmpty { otherAmounts(other).fixedSize() }
+                    if !others.isEmpty { otherAmounts(others).fixedSize() }
                 }
             }
             #endif
@@ -1942,7 +2076,6 @@ struct CategoryRow: View {
             Text(category.name)
                 #if os(macOS)
                 .lineLimit(density.nameLineLimit)
-                .fixedSize(horizontal: false, vertical: true)
                 #else
                 .lineLimit(1)
                 #endif
@@ -1952,6 +2085,7 @@ struct CategoryRow: View {
         .help(pinned ? model.pinnedFilterSummary(forKey: "c\(category.id)") : "")
     }
 
+    #if os(iOS)
     private var categoryAmount: some View {
         Text(Money.format(category.totalCents, currency: model.categorySumCurrency))
             .sensitive(.amounts)
@@ -1960,20 +2094,15 @@ struct CategoryRow: View {
             .foregroundStyle(SidebarInk.secondary)
     }
 
-    private func otherAmounts(_ text: String) -> some View { OtherSidebarAmounts(text: text) }
-}
-
-/// What a sum leaves out because it is in another currency (#569).
-private struct OtherSidebarAmounts: View {
-    let text: String
-
-    var body: some View {
-        Text("Zusätzlich: \(text)")
+    /// What the sum leaves out because it is in another currency (#569); a line of its own, as there is no tooltip here.
+    private func otherAmounts(_ others: [CurrencyAmount]) -> some View {
+        Text("Zusätzlich: \(others.map { Money.format($0.cents, currency: $0.currency) }.joined(separator: " · "))")
             .sensitive(.amounts)
             .appFont(.caption2, monospacedDigit: true)
             .foregroundStyle(SidebarInk.secondary)
-            .help("Weitere Währungen werden nicht umgerechnet und nicht in die Summe einbezogen.")
+            .help("Weitere Währungen werden nicht umgerechnet und nicht in die Summe einbezogen.") // the VoiceOver hint
     }
+    #endif
 }
 
 private extension View {
@@ -2229,15 +2358,14 @@ private struct SidebarLeadingSlot: View {
 
 #if os(macOS)
 /// A tag in the sidebar: its colour and name, and the sum of its bookings.
-private struct SidebarTagRow: View {
+struct SidebarTagRow: View {
     @Environment(AppModel.self) private var model
     @AppStorage(SidebarDensity.defaultsKey) private var density: SidebarDensity = .defaultValue
     @Environment(\.selectedSidebarPalette) private var selection
     let tag: GiroCrabCore.Tag
 
     var body: some View {
-        let total = model.tagSums[tag.id], sum = total?.netCents ?? 0
-        let other = (total?.netOtherCurrencies ?? []).map { Money.format($0.cents, currency: $0.currency) }.joined(separator: " · ")
+        let total = model.tagSums[tag.id]
         HStack(alignment: .sidebarTreeTitle, spacing: DisclosureChevron.gap) {
             SidebarLeadingSlot()
             HStack(alignment: .sidebarTreeTitle, spacing: CategoryRow.symbolGap) {
@@ -2246,19 +2374,7 @@ private struct SidebarTagRow: View {
                                      : AnyShapeStyle(selection?.readable(hex: tag.colorHex)
                                                      ?? Color.readable(hex: tag.colorHex).opacity(0.85)))
                     .modifier(SidebarIconColumn())
-                VStack(alignment: .trailing, spacing: 2) {
-                    if sum != 0 {
-                        SidebarValueRow(reservesCount: false) { name } amount: { amount(sum) }
-                    } else {
-                        name.frame(maxWidth: .infinity, alignment: .leading)
-                            .alignmentGuide(.sidebarTitleCenter) { $0[VerticalAlignment.center] }
-                    }
-                    if !other.isEmpty {
-                        OtherSidebarAmounts(text: other)
-                            .multilineTextAlignment(.trailing)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
+                SidebarSumRow(cents: total?.netCents ?? 0, currency: model.tagSumsCurrency, others: total?.netOtherCurrencies ?? []) { name }
             }
         }
     }
@@ -2266,16 +2382,7 @@ private struct SidebarTagRow: View {
     private var name: some View {
         Text(tag.name)
             .lineLimit(density.nameLineLimit)
-            .fixedSize(horizontal: false, vertical: true)
             .appDefaultFont().sensitive(.tagNames)
-    }
-
-    private func amount(_ cents: Int64) -> some View {
-        Text(Money.format(cents, currency: model.tagSumsCurrency))
-            .sensitive(.amounts)
-            .appFont(.caption, monospacedDigit: true)
-            .fixedSize()
-            .foregroundStyle(SidebarInk.secondary)
     }
 }
 

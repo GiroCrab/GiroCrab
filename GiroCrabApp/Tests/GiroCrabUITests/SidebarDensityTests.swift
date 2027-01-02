@@ -115,10 +115,10 @@ final class SidebarValueColumnsTests: XCTestCase {
 
     func testCompactBalancesAlignWithAndWithoutBadgeAndLeaveCategoriesAlone() throws {
         // Where the amount ends must match even when the count changes.
-        func amountFrame(_ row: some View, maxCount: Int) throws -> CGRect {
+        func amountFrame(_ row: some View, maxCount: Int, of text: String = "Betrag") throws -> CGRect {
             let columns = SidebarValueColumns(compactMaxCount: maxCount, textScale: 1)
             let drawn = try DrawnContent(row.environment(\.sidebarValueColumns, columns).frame(width: 240, height: 24))
-            return try drawn.frame(of: "Betrag")
+            return try drawn.frame(of: text)
         }
         func check(_ actual: CGRect, _ expected: CGRect, line: UInt = #line) {
             XCTAssertEqual(actual.minX, expected.minX, accuracy: 0.5, line: line)
@@ -128,11 +128,11 @@ final class SidebarValueColumnsTests: XCTestCase {
         }
         let amount = Text(verbatim: "Betrag").font(.caption).fixedSize().frame(width: 66, height: 12)
         let total = SidebarValueRow { Color.clear } amount: { amount }
-        let category = SidebarValueRow(reservesCount: false) { Color.clear } amount: { amount }
+        let category = SidebarSumRow(cents: 1_00, currency: "EUR", others: []) { Color.clear }
         try check(amountFrame(total, maxCount: 0), amountFrame(total, maxCount: 99))
         for largest in [0, 99, 100, 1_000] {
             let expected = try amountFrame(total, maxCount: largest)
-            XCTAssertLessThan(expected.maxX, try amountFrame(category, maxCount: largest).maxX)
+            XCTAssertLessThan(expected.maxX, try amountFrame(category, maxCount: largest, of: Money.format(1_00)).maxX)
             for count in [0, 1, 13, 99, 100, 1_000] where count <= largest {
                 let row = SidebarValueRow(hasAmount: true, hasCount: count > 0) {
                     Color.clear
