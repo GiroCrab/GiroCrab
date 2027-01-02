@@ -2714,7 +2714,7 @@ class AppViewModel(
                     } catch (e: CoreException.WrongKey) {
                         if (!isCurrent(vault)) return@withLock
                         if (locksWereLoaded) {
-                            _state.update { it.copy(collectionLocksLoaded = true) }
+                            _state.update { it.copy(collectionLocksLoaded = mandatesRead == mandatesOutdated) }
                         }
                         _merge.update {
                             it.copy(
@@ -2747,8 +2747,9 @@ class AppViewModel(
                                 reloadSettings(vault)
                             }
                         } else if (isCurrent(vault)) {
+                            // Not if a collection was interrupted meanwhile.
                             if (locksWereLoaded) {
-                                _state.update { it.copy(collectionLocksLoaded = true) }
+                                _state.update { it.copy(collectionLocksLoaded = mandatesRead == mandatesOutdated) }
                             }
                             // A failed retry with the other vault's key must keep the key entry
                             // available; otherwise the next dialog retry runs without a key.
@@ -5501,7 +5502,9 @@ class AppViewModel(
                     },
                     onFailure = { e ->
                         if (committed) {
-                            _state.update { it.copy(error = staleText(what, e)) }
+                            // The vault may know of a collection that these mandates do not show.
+                            ++mandatesOutdated
+                            _state.update { it.copy(error = staleText(what, e), collectionLocksLoaded = false) }
                             WriteOutcome.WrittenStaleSnapshot
                         } else {
                             // Ein späterer Setter kann scheitern, nachdem ein früherer schon
@@ -6963,9 +6966,9 @@ class AppViewModel(
         "Der letzte Einzug wird noch mit dem Tresor abgeglichen. Bitte gleich erneut versuchen."
 
     /**
-     * The error line of the collection sheet once the persisted locks have loaded: the stale
-     * "locks are still loading" placeholder gives way to the selected account's current state
-     * (reconciling or uncertain) — or to nothing. Any other message stays untouched.
+     * The error line of the collection sheet once the persisted locks have loaded or a result has
+     * been reconciled: the stale "still loading"/"still reconciling" placeholder gives way to the
+     * selected account's current state — or to nothing. Any other message stays untouched.
      */
     private fun collectionErrorAfterLocksLoaded(s: AppUiState): String? {
         val accountId = s.collectionAccountId ?: return null
@@ -6974,7 +6977,8 @@ class AppViewModel(
             accountId in s.collectionUncertainAccountIds -> collectionUncertainMessage()
             else -> null
         }
-        return if (s.collectionError == collectionLocksPendingMessage()) current else s.collectionError
+        val placeholders = listOf(collectionLocksPendingMessage(), collectionReconcilingMessage())
+        return if (s.collectionError in placeholders) current else s.collectionError
     }
 
     /** Blocks new builds/submissions until the just-finished run has published its result. */
@@ -6992,7 +6996,9 @@ class AppViewModel(
         synchronized(recipientLock) {
             if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) return
             _state.update {
-                it.copy(collectionReconcilingAccountIds = it.collectionReconcilingAccountIds - accountId)
+                val ended = it.copy(collectionReconcilingAccountIds = it.collectionReconcilingAccountIds - accountId)
+                if (ended.collectionAccountId == null || !ended.collectionLocksLoaded) ended
+                else ended.copy(collectionError = collectionErrorAfterLocksLoaded(ended))
             }
         }
     }
@@ -7170,10 +7176,12 @@ class AppViewModel(
         }
         // If the settings load exhausted its attempts earlier, the fail-closed locks guard
         // would keep the sheet unusable forever: retry once per reopen while no load runs.
-        if (!_state.value.collectionLocksLoaded && settingsLoad?.isActive != true) {
-            ownVault?.let { reloadSettings(it) }
-        }
+        if (!_state.value.collectionLocksLoaded) retryCollectionLocks()
         loadCreditorId(chosenId, gen)
+    }
+
+    private fun retryCollectionLocks() {
+        if (settingsLoad?.isActive != true) ownVault?.let { reloadSettings(it) }
     }
 
     /** Stores the lines the user is editing in the open collection sheet (ViewModel memory only). */
@@ -7459,6 +7467,7 @@ class AppViewModel(
         }
         if (!_state.value.collectionLocksLoaded) {
             _state.update { it.copy(collectionOpen = true, collectionError = collectionLocksPendingMessage()) }
+            retryCollectionLocks()
             return
         }
         if (accountId.toString() in _state.value.collectionReconcilingAccountIds) {
@@ -7563,6 +7572,7 @@ class AppViewModel(
         }
         if (!_state.value.collectionLocksLoaded) {
             _state.update { it.copy(collectionOpen = true, collectionError = collectionLocksPendingMessage()) }
+            retryCollectionLocks()
             return
         }
         if (accountId.toString() in _state.value.collectionReconcilingAccountIds) {
@@ -7952,7 +7962,8 @@ class AppViewModel(
         // account safeguard: reopening the sheet while the reload runs still locks the account.
         var locked = false
         synchronized(recipientLock) {
-            if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) return
+            // Also behind the demo: the lock survives the visit, and nothing else would set it later.
+            if (!isCurrent(vault)) return
             val markerLost = expectedUnclear != null && ownSnapshot?.let {
                 debitUnclearMarkerMissing(it, expectedUnclear.first, expectedUnclear.second)
             } == true
@@ -7965,7 +7976,8 @@ class AppViewModel(
                         // Keep the account lock independent of the sheet, but only warn the
                         // sheet that is actually showing this account (#4098 review).
                         collectionError = if (it.collectionAccountId == accountId) {
-                            listOfNotNull(it.collectionError, collectionUncertainMessage()).joinToString(" ")
+                            val shown = it.collectionError?.takeIf { text -> text != collectionReconcilingMessage() }
+                            listOfNotNull(shown, collectionUncertainMessage()).joinToString(" ")
                         } else it.collectionError,
                     )
                 }
@@ -7976,7 +7988,10 @@ class AppViewModel(
         if (locked) updatePersistedUncertain(vault, accountId, add = true)
     }
 
-    /** On a refusal that may have been executed the core only logs a failed `unclear_due` save. */
+    /**
+     * On a refusal that may have been executed the core only logs a failed `unclear_due` save. It
+     * saves the whole file or nothing: one unmarked mandate is enough, others may be marked from before.
+     */
     private fun debitUnclearMarkerMissing(
         snapshot: VaultSnapshot,
         due: LocalDate,
@@ -7984,9 +7999,9 @@ class AppViewModel(
     ): Boolean {
         if (due < LocalDate.now() || mandateIds.isEmpty()) return false
         val affected = snapshot.mandates.filter { it.id.toLongOrNull() in mandateIds }
-        return affected.isNotEmpty() && affected.none {
-            it.unclearDue == due || due in it.unclearDues ||
-                (it.lastCollected != null && it.lastCollected!! >= due)
+        return affected.any {
+            it.unclearDue != due && due !in it.unclearDues &&
+                (it.lastCollected == null || it.lastCollected < due)
         }
     }
 
@@ -8079,7 +8094,8 @@ class AppViewModel(
             )
             }
         }
-        if (vault != null) {
+        // Also when privacy mode retires the payment driver meanwhile, as in [reloadDebitMandates].
+        if (vault != null) withContext(NonCancellable) {
             if (accountId != null) updatePersistedUncertain(vault, accountId, add = true)
             runWrite("Lastschriften laden", vault) { }
         }

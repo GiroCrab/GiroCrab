@@ -1191,6 +1191,217 @@ class DebitApprovalExpiryTest {
         assertTrue("the own vault shows fresh mandates", vm.state.value.data === noted)
     }
 
+    @Test
+    fun refusedFileWithOneUnmarkedMandateLocksTheAccount() {
+        val items = listOf(item, CollectionItem(12L, 2_000, "Beitrag", false))
+        val both = DebitFile("pain008.xml", MandateScheme.Core, "FRST", 2, 3_250, "<pain/>", listOf(11L, 12L))
+        val all = snapshot(mandateIds = listOf("11", "12"))
+        // 11 was unclear before and ticked again on purpose; the core could not save the marker for 12.
+        val onlyOld = all.copy(
+            mandates = all.mandates.map {
+                if (it.id == "11") it.copy(unclearDue = due, unclearDues = listOf(due)) else it
+            },
+        )
+        val vault = FakeDebitVault(
+            current = onlyOld,
+            buildResult = listOf(both),
+            startStep = {
+                throw IllegalStateException("Abgelehnt. Die Bank kann den Einzug trotzdem angenommen haben.")
+            },
+        )
+        val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+        vm.adoptOwnVault(onlyOld, vault)
+        submit(vm, vault, items = items, files = listOf(both))
+        runBlocking { vm.lastTransfer?.join() }
+
+        assertTrue("mandate 12 would be preselected again", "1" in vm.state.value.collectionUncertainAccountIds)
+    }
+
+    @Test
+    fun reconcilingHintGivesWayToTheCurrentStateAndOtherErrorsStay() {
+        val notSaved = "GiroCrab konnte sich diesen Einzug nicht merken."
+        // reason of the unconfirmed cancellation, creditor id readable, what the sheet says in the end
+        listOf(
+            Triple(unclearReason, true, null),
+            Triple(notSaved, true, "noch ungeklärt"),
+            Triple(unclearReason, false, "Gläubiger-ID nicht lesbar"),
+        ).forEach { (reason, creditorReadable, expected) ->
+            val enteredSnapshot = CountDownLatch(1)
+            val releaseSnapshot = CountDownLatch(1)
+            val vault = object : FakeDebitVault(
+                current = snapshot(),
+                buildResult = listOf(file),
+                startStep = { push(expiresInSeconds = 0) },
+                pollStep = { waiting(expiresInSeconds = 0) },
+                cancelOutcome = TransferCancel.Unknown(reason),
+            ) {
+                override fun snapshot(): VaultSnapshot {
+                    enteredSnapshot.countDown()
+                    releaseSnapshot.await(5, TimeUnit.SECONDS)
+                    return super.snapshot()
+                }
+                override fun creditorId(accountId: Long): String =
+                    if (creditorReadable || enteredSnapshot.count > 0) super.creditorId(accountId)
+                    else throw IllegalStateException("Gläubiger-ID nicht lesbar")
+            }
+            val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+            vm.adoptOwnVault(snapshot(), vault)
+            try {
+                submit(vm, vault)
+                assertTrue("reload reached snapshot()", enteredSnapshot.await(3, TimeUnit.SECONDS))
+                vm.openCollection("1")
+                if (creditorReadable) {
+                    assertTrue(vm.state.value.collectionError?.contains("wird noch mit dem Tresor abgeglichen") == true)
+                }
+            } finally {
+                releaseSnapshot.countDown()
+            }
+            runBlocking { vm.lastTransfer?.join() }
+            val shown = vm.state.value.collectionError
+            assertFalse("the hint is gone: $shown", shown?.contains("abgeglichen") == true)
+            if (expected == null) assertNull(shown) else assertTrue("$expected: $shown", shown?.contains(expected) == true)
+        }
+    }
+
+    @Test
+    fun privacyModeDoesNotStopTheReloadAfterAnUnknownOutcome() {
+        val enteredSnapshot = CountDownLatch(1)
+        val releaseSnapshot = CountDownLatch(1)
+        val noted = snapshot(unclearDue = due)
+        val vault = object : FakeDebitVault(
+            current = snapshot(),
+            buildResult = listOf(file),
+            startStep = { TransferStep.OutcomeUnknown("Keine Antwort der Bank.", "GC1") },
+        ) {
+            override fun snapshot(): VaultSnapshot {
+                enteredSnapshot.countDown()
+                releaseSnapshot.await(5, TimeUnit.SECONDS)
+                current = noted
+                return super.snapshot()
+            }
+        }
+        val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+        vm.adoptOwnVault(snapshot(), vault)
+        try {
+            submit(vm, vault)
+            assertTrue("reload reached snapshot()", enteredSnapshot.await(3, TimeUnit.SECONDS))
+            val driver = vm.lastTransfer
+            vm.togglePrivacy()
+            releaseSnapshot.countDown()
+            runBlocking { driver?.join() }
+        } finally {
+            releaseSnapshot.countDown()
+        }
+        assertTrue("the unclear mandate is shown", vm.state.value.data === noted)
+        assertTrue("1" in vm.state.value.collectionUncertainAccountIds)
+    }
+
+    @Test
+    fun afterAFailedReloadAReleasedAccountStillWaitsForFreshMandates() {
+        val vault = FakeDebitVault(
+            current = snapshot(),
+            buildResult = listOf(file),
+            startStep = { push(expiresInSeconds = 0) },
+            pollStep = { waiting(expiresInSeconds = 0) },
+            cancelOutcome = TransferCancel.Unknown(unclearReason),
+            snapshotError = IllegalStateException("Tresor konnte nicht gelesen werden"),
+        )
+        val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+        vm.adoptOwnVault(snapshot(), vault)
+        submit(vm, vault)
+        runBlocking { vm.lastTransfer?.join() }
+        vault.current = snapshot(unclearDue = due)
+        vm.acknowledgeCollectionUnknown()
+        awaitUntil { "1" !in vm.state.value.collectionUncertainAccountIds }
+
+        vm.buildCollectionFiles(1L, listOf(item), due.toString())
+        runBlocking { vm.lastCollectionBuild?.join() }
+        assertEquals("no files from the outdated mandates", 1, vault.buildCalls.size)
+
+        // The refused attempt has started a new read: it succeeds without reopening the sheet.
+        vault.snapshotError = null
+        awaitUntil(10_000) { vm.state.value.collectionLocksLoaded }
+        assertFalse(collectionLines(vm.state.value.data.mandates, "1", today).single().included)
+        vm.buildCollectionFiles(1L, listOf(item), due.toString())
+        runBlocking { vm.lastCollectionBuild?.join() }
+        assertEquals("a deliberate collection is possible again", 2, vault.buildCalls.size)
+    }
+
+    @Test
+    fun fallbackLockIsKeptWhenTheReloadEndsBehindTheDemo() {
+        val enteredSnapshot = CountDownLatch(1)
+        val releaseSnapshot = CountDownLatch(1)
+        val vault = object : FakeDebitVault(
+            current = snapshot(),
+            buildResult = listOf(file),
+            startStep = { push(expiresInSeconds = 0) },
+            pollStep = { waiting(expiresInSeconds = 0) },
+            cancelOutcome = TransferCancel.Unknown("GiroCrab konnte sich diesen Einzug nicht merken."),
+        ) {
+            override fun snapshot(): VaultSnapshot {
+                enteredSnapshot.countDown()
+                releaseSnapshot.await(5, TimeUnit.SECONDS)
+                return super.snapshot()
+            }
+        }
+        val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+        vm.adoptOwnVault(snapshot(), vault)
+        try {
+            submit(vm, vault)
+            assertTrue("reload reached snapshot()", enteredSnapshot.await(3, TimeUnit.SECONDS))
+            val driver = vm.lastTransfer
+            vm.showDemo()
+            awaitUntil { vm.state.value.vaultState == VaultState.Demo }
+            releaseSnapshot.countDown()
+            runBlocking { driver?.join() }
+        } finally {
+            releaseSnapshot.countDown()
+        }
+        vm.showOwnVault()
+        awaitUntil(5_000) { vm.state.value.collectionLocksLoaded }
+        assertTrue("the mandate has no marker, only the lock", "1" in vm.state.value.collectionUncertainAccountIds)
+    }
+
+    @Test
+    fun aFailedMergeDoesNotReleaseACollectionInterruptedMeanwhile() {
+        val mergeEntered = CountDownLatch(1)
+        val releaseMerge = CountDownLatch(1)
+        val releaseSettings = CountDownLatch(1)
+        val vault = object : FakeDebitVault(
+            current = snapshot(),
+            buildResult = listOf(file),
+            startStep = { push(expiresInSeconds = null) },
+            pollStep = { waiting(expiresInSeconds = null) },
+        ) {
+            override fun mergePeerSnapshot(otherPath: String): CoreMergeStats {
+                mergeEntered.countDown()
+                releaseMerge.await(5, TimeUnit.SECONDS)
+                throw IllegalStateException("Datei beschädigt")
+            }
+            override fun listSettings(): List<uniffi.girocrab_core.SettingEntry> {
+                if (mergeEntered.count == 0L) releaseSettings.await(5, TimeUnit.SECONDS)
+                return super.listSettings()
+            }
+        }
+        val vm = AppViewModel(ioDispatcher = Dispatchers.IO)
+        vm.adoptOwnVault(snapshot(), vault)
+        try {
+            submit(vm, vault)
+            awaitUntil { vm.state.value.transferChallenge != null }
+            stageMerge(vm)
+            vm.confirmMerge()
+            assertTrue("merge is running", mergeEntered.await(3, TimeUnit.SECONDS))
+            vm.togglePrivacy()
+            releaseMerge.countDown()
+            awaitUntil { vm.merge.value.error != null }
+            assertFalse("the interrupted collection waits for fresh mandates", vm.state.value.collectionLocksLoaded)
+        } finally {
+            releaseMerge.countDown()
+            releaseSettings.countDown()
+        }
+        awaitUntil(5_000) { vm.state.value.collectionLocksLoaded }
+    }
+
     /** A bank call that stays open until [release]; only then does the vault hold [noted]. */
     private fun openPollVault(entered: CountDownLatch, release: CountDownLatch, noted: VaultSnapshot) =
         object : FakeDebitVault(
@@ -1219,10 +1430,14 @@ class DebitApprovalExpiryTest {
         }
     }
 
-    private fun mergeWithFailedReload(vm: AppViewModel, vault: FakeDebitVault) {
-        // Choosing the file needs an Android context: start with the staged copy.
+    /** Choosing the file needs an Android context: start with the staged copy. */
+    private fun stageMerge(vm: AppViewModel) {
         val staged = File.createTempFile("girocrab-merge-", ".girocrab").apply { writeText("anderer-tresor") }
         AppViewModel::class.java.getDeclaredField("pendingMergeFile").apply { isAccessible = true }.set(vm, staged)
+    }
+
+    private fun mergeWithFailedReload(vm: AppViewModel, vault: FakeDebitVault) {
+        stageMerge(vm)
         vault.snapshotError = IllegalStateException("Anzeige kaputt")
         vm.confirmMerge()
         awaitUntil { vm.mergeJob?.isCompleted == true }
