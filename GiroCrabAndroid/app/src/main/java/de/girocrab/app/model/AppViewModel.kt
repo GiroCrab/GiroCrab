@@ -8889,7 +8889,8 @@ class AppViewModel(
             if (itemId == null) {
                 accountId = accountId
                     ?: v.listTangibleAccountIds().firstOrNull { id ->
-                        _state.value.data.accounts.any { it.id == id.toString() && !it.archived }
+                        // not yet in the list: created just now, and reading it again failed
+                        _state.value.data.accounts.none { it.id == id.toString() && it.archived }
                     }
                     ?: v.createTangibleAccount("Sachwerte")
             }

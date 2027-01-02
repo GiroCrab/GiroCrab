@@ -102,6 +102,19 @@ class TangibleAssetWriteTest {
         assertEquals(listOf("save(neu, 5, Kamera, 1.0, 2025-03-01, 120050)"), vault.writes)
     }
 
+    /** Nach dem ersten Sachwert kann das Neuladen scheitern: Das Konto gibt es dann schon, nur die Liste kennt es nicht. */
+    @Test
+    fun anAccountMissingFromTheListIsUsedAndAnArchivedOneIsNot() {
+        val new = TangibleAsset("a_1", "Kamera", 120_050, bought)
+        val unlisted = AssetVault(VaultSnapshot())
+        assertNull(save(own(unlisted), new))
+        assertEquals(listOf("save(neu, 5, Kamera, 1.0, 2025-03-01, 120050)"), unlisted.writes)
+
+        val archived = AssetVault(VaultSnapshot(accounts = listOf(account("5").copy(archived = true))))
+        assertNull(save(own(archived), new))
+        assertEquals("account(Sachwerte)", archived.writes.first())
+    }
+
     @Test
     fun firstAssetCreatesTheTangibleAccount() {
         val vault = AssetVault(VaultSnapshot(), tangibleAccounts = emptyList())
