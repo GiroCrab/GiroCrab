@@ -27,6 +27,11 @@ extension AppModel {
             return BandFigure(value: Money.format(dashboard.totalMonthlyCents), caption: String(localized: "Monatlich investiert"),
                               extra: String(localized: "\(active) aktive Sparpläne"))
         }
+        // an order selection shows the sum of its bookings, not a balance
+        let accountUnknown = if case .account(let id) = shownSelection, !isOrderSelection { account(for: id)?.balanceUnknown == true } else { false }
+        if accountUnknown || headerUnknownCurrencies.contains(headerCurrency) {
+            return BandFigure(value: "—", caption: String(localized: "Saldo unbekannt"))
+        }
         if let balance = displayHeaderBalance(showUsedCredit: showUsedCredit) {
             if case .account(let id) = shownSelection,
                let a = account(for: id),

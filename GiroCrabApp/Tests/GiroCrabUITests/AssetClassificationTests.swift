@@ -25,6 +25,37 @@ import GiroCrabCore
             XCTAssertEqual(selected.liabilitiesCents, 0)
         }
     }
+    func testClassRowsCarryAnUnknownBalanceInsteadOfAZeroOrANegativeRest() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        func unknown(_ kind: AccountKind) throws -> Account {
+            var a = try XCTUnwrap(model.allAccounts.first { $0.kind == kind && !model.isTangible($0.id) })
+            a.balanceCents = 0; a.balanceUnknown = true; a.currency = "EUR"; a.inTotal = true; a.archivedUnix = nil
+            return a
+        }
+        func asset(_ name: String, price: Int64) -> ClassifiedAsset {
+            let h = Holding(isin: "", wkn: "", name: name, quantity: 1, currentPriceCents: price, purchasePriceCents: 0, valueCents: price)
+            let none = ClassificationValues(assetClass: nil, instrument: nil)
+            return ClassifiedAsset(holding: h, classification: classifyAsset(holding: h, imported: none, user: none, confirmedDirectCrypto: false), assetItemId: nil)
+        }
+        let giro = try unknown(.checking), card = try unknown(.creditCard), loan = try unknown(.loan), depot = try unknown(.brokerage)
+        let rows = WealthClassRow.make(WealthSummary(accounts: [giro, card, loan, depot]),
+                                       assets: [depot.id: [asset("Mit Kurs", price: 2000), asset("Ohne Kurs", price: 0)]])
+        XCTAssertEqual(Set(rows.filter(\.balanceUnknown).map(\.id)),
+                       ["cash:\(giro.id)", "credit:\(card.id)", "asset:\(depot.id):1", "rest:\(depot.id)"])
+        XCTAssertEqual(rows.reduce(0) { $0 + $1.cents }, 2000, "no negative rest takes the known positions away again")
+    }
+    func testHiddenPropertyIsNotTakenOffAnUnknownBalance() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        var depot = try XCTUnwrap(model.allAccounts.first { $0.kind == .brokerage && !model.isTangible($0.id) })
+        depot.balanceCents = 0; depot.balanceUnknown = true; depot.currency = "EUR"; depot.inTotal = true; depot.archivedUnix = nil
+        let house = ClassifiedAsset(holding: Holding(isin: "", wkn: "", name: "Haus", quantity: 1, currentPriceCents: 10_000, purchasePriceCents: 0, valueCents: 10_000),
+                                    classification: AssetClassification(securityKey: nil, assetClass: .realEstate, assetClassSource: .rule,
+                                                                        instrument: .directHolding, instrumentSource: .unknown), assetItemId: nil)
+        let hidden = WealthAssetSelection(summary: WealthSummary(accounts: [depot]), assets: [depot.id: [house]], hideDirectProperty: true)
+        XCTAssertEqual(hidden.assets[depot.id]?.count, 0)
+        XCTAssertEqual(hidden.summary.depots.map(\.balanceCents), [0])
+        XCTAssertTrue(hidden.summary.unknownGross, "the depot is still there and still unread")
+    }
     func testPositionsAndRemainderAreNotDoubleCounted() throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         var depot = try XCTUnwrap(model.allAccounts.first { $0.kind == .brokerage && !model.isTangible($0.id) })

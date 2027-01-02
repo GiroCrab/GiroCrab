@@ -1990,7 +1990,7 @@ fn store_fetch_inner(
                         } else {
                             tx.execute(
                                 "UPDATE accounts SET balance_cents = ?1, balance_date = ?2, currency = ?3,
-                                        card_balance_derived = 0 WHERE id = ?4",
+                                        card_balance_derived = 0, balance_unknown = 0 WHERE id = ?4",
                                 params![acc.balance_cents, acc.balance_date, acc.currency, id],
                             )?;
                         }
@@ -2048,6 +2048,14 @@ fn store_fetch_inner(
                 None => {
                     let (group, sym, order) = group_for(acc.kind);
                     let gid = Vault::ensure_group(&tx, group, sym, order)?;
+                    // An unknown balance on a new account is stored as an explicit
+                    // state, not as a dated 0 that would look like real money.
+                    let balance_unknown = data.balances_unknown.contains(&acc.external_ref);
+                    let balance_date = if balance_unknown {
+                        ""
+                    } else {
+                        &acc.balance_date
+                    };
                     // Order accounts (Amazon) are proof accounts: they start
                     // outside the overall money totals (#337); the user can
                     // switch each one back on. Stamp 0, so any explicit choice
@@ -2057,11 +2065,11 @@ fn store_fetch_inner(
                         kind != ConnectorKind::AmazonOrders && acc.kind != AccountKind::Order;
                     tx.execute(
                         "INSERT INTO accounts(connection_id, group_id, external_ref, name, bank_name, owner, iban, account_number, currency, kind,
-                                              balance_cents, balance_date, sf_symbol, sort_order, created_ms, include_in_total, total_ms)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, IFNULL(NULLIF(?9, ''), 'EUR'), ?10, ?11, ?12, ?13, (SELECT IFNULL(MAX(sort_order),0)+1 FROM accounts), ?14, ?15, 0)",
+                                              balance_cents, balance_date, sf_symbol, sort_order, created_ms, include_in_total, total_ms, balance_unknown)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, IFNULL(NULLIF(?9, ''), 'EUR'), ?10, ?11, ?12, ?13, (SELECT IFNULL(MAX(sort_order),0)+1 FROM accounts), ?14, ?15, 0, ?16)",
                         params![connection_id, gid, acc.external_ref, acc.name, bank_name, acc.owner, acc.iban, acc.account_number,
-                                acc.currency, acc.kind.as_str(), acc.balance_cents, acc.balance_date, acc.kind.sf_symbol(),
-                                crate::dates::next_version_stamp(retired_after), include_in_total],
+                                acc.currency, acc.kind.as_str(), acc.balance_cents, balance_date, acc.kind.sf_symbol(),
+                                crate::dates::next_version_stamp(retired_after), include_in_total, balance_unknown],
                     )?;
                     let id = tx.last_insert_rowid();
                     crate::user_groups::place_new_account(&tx, id)?;
@@ -2239,11 +2247,9 @@ fn store_fetch_inner(
         // `card_balance_derived` flag: a card stored with 0 or with a previously derived balance,
         // never a balance the bank reported (even if its value happens to match the open sum).
         let mut open_cards: Vec<(i64, bool)> = Vec::new();
-        if !visa && !data.adjust_balances {
+        if !visa && !data.adjust_balances && !crate::vault::accounts::issuer_balance_only(kind) {
             for acc in data.accounts.iter().filter(|a| {
-                a.balance_cents == 0
-                    && !data.balances_reported.contains(&a.external_ref)
-                    && !data.balances_unknown.contains(&a.external_ref)
+                a.balance_cents == 0 && !data.balances_reported.contains(&a.external_ref)
             }) {
                 let Some(&id) = account_ids.get(&acc.external_ref) else {
                     continue;
@@ -2251,12 +2257,18 @@ fn store_fetch_inner(
                 if reported_card_zeros.contains(&id) {
                     continue;
                 }
-                let (stored, derived): (i64, bool) = tx.query_row(
-                    "SELECT balance_cents, card_balance_derived FROM accounts WHERE id = ?1",
+                let (stored, derived, never_reported): (i64, bool, bool) = tx.query_row(
+                    "SELECT balance_cents, card_balance_derived, balance_unknown
+                       FROM accounts WHERE id = ?1",
                     [id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )?;
                 if stored != 0 && !derived {
+                    continue;
+                }
+                // Not read this time: a 0 stored from an earlier fetch stays.
+                if data.balances_unknown.contains(&acc.external_ref) && !derived && !never_reported
+                {
                     continue;
                 }
                 let is_card = kept_kind(&tx, id, acc.kind)? == AccountKind::CreditCard
@@ -2613,7 +2625,11 @@ fn store_fetch_inner(
                             }
                             if !visa && data.adjust_balances {
                                 tx.prepare_cached(
-                                    "UPDATE accounts SET balance_cents = balance_cents + ?1, balance_date = ?2 WHERE id = ?3",
+                                    // Ein unbekannter Saldo bleibt unbekannt: die Summe der in
+                                    // diesem Abruf importierten Buchungen ist kein gemeldener
+                                    // Kontostand und darf kein Datum erfinden (Kodus-Review).
+                                    "UPDATE accounts SET balance_cents = balance_cents + ?1, balance_date = ?2
+                                     WHERE id = ?3 AND balance_unknown = 0",
                                 )?
                                 .execute(params![t.amount_cents, t.booking_date, acc_id])?;
                             }
@@ -2916,7 +2932,7 @@ fn store_fetch_inner(
                 Some(open) => {
                     tx.execute(
                         "UPDATE accounts SET balance_cents = ?1, balance_date = ?2,
-                                card_balance_derived = 1 WHERE id = ?3",
+                                card_balance_derived = 1, balance_unknown = 0 WHERE id = ?3",
                         params![open, today_iso, id],
                     )?;
                 }
@@ -2924,7 +2940,7 @@ fn store_fetch_inner(
                     // All open holds/bookings disappeared since the last derived sync (#2155).
                     tx.execute(
                         "UPDATE accounts SET balance_cents = 0, balance_date = ?1,
-                                card_balance_derived = 1 WHERE id = ?2",
+                                card_balance_derived = 1, balance_unknown = 0 WHERE id = ?2",
                         params![today_iso, id],
                     )?;
                 }
@@ -6195,5 +6211,296 @@ mod simulated_dab_tests {
         )
         .unwrap();
         assert!(store_fetch(&v, ConnectorKind::Dab, conn, FetchResult::default()).is_err());
+    }
+}
+
+#[cfg(test)]
+mod balance_unknown_tests {
+    use super::*;
+    use crate::models::{AccountKind, ConnectorKind};
+
+    fn account(external_ref: &str, balance_cents: i64, balance_date: &str) -> RemoteAccount {
+        RemoteAccount {
+            external_ref: external_ref.into(),
+            name: external_ref.into(),
+            owner: String::new(),
+            iban: String::new(),
+            account_number: String::new(),
+            currency: "EUR".into(),
+            kind: AccountKind::Checking,
+            balance_cents,
+            balance_date: balance_date.into(),
+        }
+    }
+
+    #[test]
+    fn unknown_balance_is_marked_on_new_accounts_and_cleared_when_reported() {
+        let dir = crate::test_support::TempDir::new("unknown-balance");
+        let v = crate::vault::Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![7u8; 32],
+        )
+        .unwrap();
+        let conn = v
+            .add_bank_connection(ConnectorKind::Easybank, "Karte".into(), "max".into())
+            .unwrap();
+        let of = |ext: &str| {
+            v.list_accounts()
+                .unwrap()
+                .into_iter()
+                .find(|a| a.name == ext)
+                .unwrap()
+        };
+        let unknown_fetch = |missing_date: &str| FetchResult {
+            accounts: vec![
+                account("known", 4200, "2026-12-24"),
+                account("missing", 0, missing_date),
+            ],
+            balances_reported: vec!["known".into()],
+            balances_unknown: vec!["missing".into()],
+            ..Default::default()
+        };
+
+        store_fetch(&v, ConnectorKind::Easybank, conn, unknown_fetch("")).unwrap();
+        let known = of("known");
+        assert!(!known.balance_unknown);
+        assert_eq!(
+            (known.balance_cents, known.balance_date.as_str()),
+            (4200, "2026-12-24")
+        );
+        let missing = of("missing");
+        assert!(missing.balance_unknown);
+        assert_eq!(
+            (missing.balance_cents, missing.balance_date.as_str()),
+            (0, "")
+        );
+        let db = v.db().unwrap();
+        let observations: i64 = db
+            .query_row(
+                "SELECT count(*) FROM bank_balance_observations b JOIN accounts a ON a.id = b.account_id
+                 WHERE a.external_ref = 'missing'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(observations, 0);
+        drop(db);
+
+        // A real reported balance clears the unknown state, including a zero.
+        store_fetch(
+            &v,
+            ConnectorKind::Easybank,
+            conn,
+            FetchResult {
+                accounts: vec![
+                    account("known", 4200, "2026-12-24"),
+                    account("missing", 0, "2026-12-25"),
+                ],
+                balances_reported: vec!["known".into(), "missing".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let reported = of("missing");
+        assert!(!reported.balance_unknown);
+        assert_eq!(
+            (reported.balance_cents, reported.balance_date.as_str()),
+            (0, "2026-12-25")
+        );
+
+        // A later unknown fetch preserves the previously reported balance.
+        store_fetch(
+            &v,
+            ConnectorKind::Easybank,
+            conn,
+            unknown_fetch("2026-12-25"),
+        )
+        .unwrap();
+        let preserved = of("missing");
+        assert!(!preserved.balance_unknown);
+        assert_eq!(
+            (preserved.balance_cents, preserved.balance_date.as_str()),
+            (0, "2026-12-25")
+        );
+    }
+
+    #[test]
+    fn partial_booking_adjustment_does_not_clear_unknown_balance() {
+        let dir = crate::test_support::TempDir::new("unknown-adjust");
+        let v = crate::vault::Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![7u8; 32],
+        )
+        .unwrap();
+        let conn = v
+            .add_bank_connection(ConnectorKind::Easybank, "Karte".into(), "max".into())
+            .unwrap();
+        store_fetch(
+            &v,
+            ConnectorKind::Easybank,
+            conn,
+            FetchResult {
+                accounts: vec![account("missing", 0, "")],
+                balances_unknown: vec!["missing".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        store_fetch(
+            &v,
+            ConnectorKind::Easybank,
+            conn,
+            FetchResult {
+                accounts: vec![account("missing", 0, "")],
+                balances_unknown: vec!["missing".into()],
+                adjust_balances: true,
+                transactions: vec![RemoteTransaction {
+                    account_ref: "missing".into(),
+                    booking_date: "2026-12-25".into(),
+                    amount_cents: 500,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let missing = v
+            .list_accounts()
+            .unwrap()
+            .into_iter()
+            .find(|a| a.name == "missing")
+            .unwrap();
+        assert!(missing.balance_unknown);
+        assert_eq!(
+            (missing.balance_cents, missing.balance_date.as_str()),
+            (0, "")
+        );
+    }
+
+    #[test]
+    fn unknown_new_card_is_derived_by_the_fetch_before_list_accounts() {
+        let dir = crate::test_support::TempDir::new("unknown-card-derive");
+        let v = crate::vault::Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![7u8; 32],
+        )
+        .unwrap();
+        let conn = v
+            .add_bank_connection(ConnectorKind::Easybank, "Karte".into(), "max".into())
+            .unwrap();
+        let mut card = account("card", 0, "");
+        card.kind = AccountKind::CreditCard;
+        let today = crate::dates::today_iso();
+        store_fetch(
+            &v,
+            ConnectorKind::Easybank,
+            conn,
+            FetchResult {
+                accounts: vec![card],
+                balances_unknown: vec!["card".into()],
+                transactions: vec![RemoteTransaction {
+                    account_ref: "card".into(),
+                    booking_date: today.clone(),
+                    amount_cents: -2_015,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let db = v.db().unwrap();
+        let (id, unknown, cents): (i64, bool, i64) = db
+            .query_row(
+                "SELECT id, balance_unknown, balance_cents FROM accounts WHERE external_ref = 'card'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert!(!unknown, "the derived open amount clears the unknown state");
+        assert_eq!(cents, -2_015);
+        drop(db);
+        let page = v
+            .list_transactions(crate::models::BookingFilter {
+                account_ids: vec![id],
+                with_balances: true,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(page.running_balances.len(), 1);
+        assert_eq!(page.running_balances[0].balance_cents, -2_015);
+    }
+
+    /// One card, one booking per fetch; `reported` = the bank's balance, if it sent one.
+    fn card_fetch(tx: &str, cents: i64, date: &str, reported: Option<i64>) -> FetchResult {
+        let mut card = account("card", reported.unwrap_or(0), date);
+        card.kind = AccountKind::CreditCard;
+        let refs = vec!["card".to_string()];
+        let (balances_reported, balances_unknown) = match reported {
+            Some(_) => (refs, vec![]),
+            None => (vec![], refs),
+        };
+        FetchResult {
+            accounts: vec![card],
+            balances_reported,
+            balances_unknown,
+            transactions: vec![RemoteTransaction {
+                account_ref: "card".into(),
+                external_id: tx.into(),
+                booking_date: date.into(),
+                amount_cents: cents,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn stored_card(v: &crate::vault::Vault) -> (i64, String, bool) {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT balance_cents, balance_date, balance_unknown FROM accounts
+                  WHERE external_ref = 'card'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn a_reported_card_zero_survives_a_later_unread_balance() {
+        let dir = crate::test_support::TempDir::new("reported-zero-unread");
+        let v = crate::vault::Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![7u8; 32],
+        )
+        .unwrap();
+        let conn = v
+            .add_bank_connection(ConnectorKind::Easybank, "Karte".into(), "max".into())
+            .unwrap();
+        let today = crate::dates::today_iso();
+        let day = crate::dates::iso(crate::dates::today() - crate::dates::days(3));
+        let fetch = |f| store_fetch(&v, ConnectorKind::Easybank, conn, f).unwrap();
+        fetch(card_fetch("t1", -2_015, &day, Some(0)));
+        fetch(card_fetch("t2", -500, &today, None));
+        assert_eq!(stored_card(&v), (0, day, false));
+    }
+
+    #[test]
+    fn a_derived_card_balance_follows_new_bookings_while_the_bank_reports_none() {
+        let dir = crate::test_support::TempDir::new("derived-card-unread");
+        let v = crate::vault::Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![7u8; 32],
+        )
+        .unwrap();
+        let conn = v
+            .add_bank_connection(ConnectorKind::Easybank, "Karte".into(), "max".into())
+            .unwrap();
+        let today = crate::dates::today_iso();
+        let fetch = |f| store_fetch(&v, ConnectorKind::Easybank, conn, f).unwrap();
+        fetch(card_fetch("t1", -2_015, &today, None));
+        assert_eq!(stored_card(&v).0, -2_015);
+        fetch(card_fetch("t2", -500, &today, None));
+        assert_eq!(stored_card(&v), (-2_515, today, false));
     }
 }

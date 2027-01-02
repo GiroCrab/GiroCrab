@@ -2130,6 +2130,10 @@ extension AppModel {
         return headerTotalAccounts ?? []
     }
 
+    /// Currencies whose header sum misses a balance no bank has reported yet. None for an order
+    /// selection: its figures are the sums of its bookings.
+    var headerUnknownCurrencies: Set<String> { isOrderSelection ? [] : Self.unknownCodes(displayHeaderAccounts) }
+
     func displayHeaderTotalSplit(showUsedCredit: Set<Int64>) -> HeaderTotal.Split? {
         guard var split = headerTotalSplit else { return nil }
         let accounts = displayHeaderAccounts
@@ -2154,7 +2158,8 @@ extension AppModel {
         }
         guard !isOrderSelection, let hb = displayHeaderBalance(showUsedCredit: showUsedCredit) else { return nil }
         let split = HeaderTotal.split(AllAccountsTotal.totals(of: allAccounts, showUsedCredit: showUsedCredit))
-        guard split.currency != headerCurrency || split.cents != hb.cents else { return nil }
+        guard split.currency != headerCurrency || split.cents != hb.cents,
+              !AllAccountsTotal.unknownCurrencies(of: allAccounts).contains(split.currency) else { return nil }
         return (split.cents, split.currency)
     }
 
@@ -2173,7 +2178,8 @@ extension AppModel {
         }
         switch shownSelection {
         case .account(let id):
-            return allAccounts.first { $0.id == id }.map { account in
+            return allAccounts.first { $0.id == id }.flatMap { account in
+                if account.balanceUnknown { return nil }
                 if account.kind == .loan, isOffline(id), account.balanceCents <= 0 {
                     return (String(localized: "Restschuld"), -max(account.balanceCents, -Int64.max))
                 }

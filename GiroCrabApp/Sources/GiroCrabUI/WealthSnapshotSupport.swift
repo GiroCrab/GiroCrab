@@ -100,6 +100,7 @@ struct WealthSnapshotViewData {
             var copy = live
             copy.balanceCents = snap.balanceCents
             copy.balanceDate = snap.valuationDate
+            copy.balanceUnknown = false // the day's value is known, whatever the bank reported since
             resolvedAccounts.append(copy)
 
             if unitemizedSet.contains(live.id) {

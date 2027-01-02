@@ -173,7 +173,7 @@ struct OpeningBalanceSheet: View {
     @ViewBuilder
     private var previewRows: some View {
         if let account {
-            LabeledContent("Kontostand bisher") { Text(Money.format(account.balanceCents, currency: currency)).sensitive(.amounts) }
+            LabeledContent("Kontostand bisher") { Text(account.balanceUnknown ? "—" : Money.format(account.balanceCents, currency: currency)).sensitive(.amounts) }
         }
         if let preview, let amount {
             LabeledContent("Kontostand danach") { Text(Money.format(amount + preview.sumCents, currency: currency)).sensitive(.amounts) }
@@ -225,7 +225,7 @@ struct OpeningBalanceSheet: View {
             hasDate = true
             date = d
         }
-        targetText = Money.plain(account.balanceCents)
+        targetText = account.balanceUnknown ? "" : Money.plain(account.balanceCents)
         focus = .amount
     }
 

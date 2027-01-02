@@ -33,6 +33,44 @@ final class WealthSummaryTests: XCTestCase {
         XCTAssertEqual(s.netCents(includingLiabilities: true), s.netCents)
     }
 
+    func testUnknownBalancesMarkOnlyTheSumsTheyBelongTo() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        func summary(unknown kind: AccountKind?) -> WealthSummary {
+            WealthSummary(accounts: model.allAccounts.map { account in
+                var a = account
+                a.balanceUnknown = a.kind == kind
+                return a
+            })
+        }
+        XCTAssertTrue(model.allAccounts.contains { $0.kind == .loan && $0.inTotal && $0.currency == "EUR" })
+        let known = summary(unknown: nil)
+        XCTAssertFalse(known.unknownNet(includingLiabilities: true))
+
+        let cash = summary(unknown: .checking)
+        XCTAssertTrue(cash.unknownGross)
+        XCTAssertFalse(cash.unknownLiabilities)
+        XCTAssertTrue(cash.unknownNet(includingLiabilities: false))
+        XCTAssertFalse(cash.scoped(to: .securities).unknownNet(includingLiabilities: true))
+
+        let debts = summary(unknown: .loan)
+        XCTAssertFalse(debts.unknownGross)
+        XCTAssertTrue(debts.unknownNet(includingLiabilities: true))
+        XCTAssertFalse(debts.unknownNet(includingLiabilities: false), "debts left out cannot make the total incomplete")
+
+        // the debt list and its switch keep a loan whose 0 is only a placeholder
+        XCTAssertTrue(debts.debtAccounts.contains { $0.kind == .loan })
+        let zero = WealthSummary(accounts: model.allAccounts.map { var a = $0; a.balanceCents = 0; return a })
+        XCTAssertTrue(zero.debtAccounts.isEmpty)
+        let open = WealthSummary(accounts: model.allAccounts.map { var a = $0; a.balanceCents = 0; a.balanceUnknown = a.kind == .loan; return a })
+        XCTAssertEqual(Set(open.debtAccounts.map(\.kind)), [.loan])
+
+        // a card can hold credit, which counts as an asset also while the debts are left out
+        XCTAssertTrue(model.allAccounts.contains { $0.kind == .creditCard && $0.inTotal && $0.currency == "EUR" })
+        let card = summary(unknown: .creditCard)
+        XCTAssertTrue(card.unknownGross)
+        XCTAssertTrue(card.unknownNet(includingLiabilities: false))
+    }
+
     func testOverallTotalLabelRespondsToBothSwitches() {
         let scope = WealthScope.all
         XCTAssertEqual(scope.totalLabel(includingLiabilities: true, propertyHidden: false), "Nettovermögen")
@@ -595,6 +633,24 @@ final class WealthSummaryTests: XCTestCase {
         XCTAssertTrue(positions.allSatisfy { $0.dayChangeCents == nil }, "historical snapshot must never fabricate today's day change")
         XCTAssertEqual(viewData.unknownQuantityKeys, [20: ["IE00BKM4GZ66"]])
         XCTAssertEqual(viewData.unknownPriceKeys, [20: ["IE00BKM4GZ66"]])
+    }
+
+    func testSnapshotValueIsKnownAlsoWhileTheLiveBalanceIsNot() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        var live = try XCTUnwrap(model.allAccounts.first { $0.kind == .brokerage && !model.isTangible($0.id) })
+        live.balanceCents = 0; live.balanceUnknown = true; live.currency = "EUR"; live.inTotal = true; live.archivedUnix = nil
+        func day(hasData: Bool) -> WealthSnapshotViewData {
+            WealthSnapshotViewData(snapshot: WealthSnapshot(
+                date: "2026-06-01",
+                accounts: [WealthAccountSnapshot(accountId: live.id, currency: "EUR", balanceCents: hasData ? 50_000 : 0, hasData: hasData,
+                                                 valuationDate: hasData ? "2026-05-31" : "", positionsItemized: false, positionsComplete: false,
+                                                 positions: [], tangibleItems: [])],
+                missingAccountIds: hasData ? [] : [live.id], unitemizedDepotIds: [], partiallyItemizedDepotIds: []), liveAccounts: [live])
+        }
+        let known = WealthSummary(accounts: day(hasData: true).accounts)
+        XCTAssertEqual(known.netCents, 50_000)
+        XCTAssertFalse(known.unknownNet(includingLiabilities: true))
+        XCTAssertEqual(day(hasData: false).missingAccounts.map(\.balanceUnknown), [true])
     }
 
     func testSnapshotQuantityAndPriceGapsStayWithTheirDepotAndHideMergedFigures() throws {

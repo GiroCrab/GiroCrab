@@ -393,11 +393,12 @@ extension DepotDetailView {
     // MARK: header
 
     private var header: some View {
-        let value = DepotValue.resolve(reportedCents: account.balanceCents, holdings: data?.holdings ?? [])
+        let value = DepotValue.resolve(reportedCents: account.balanceCents, balanceUnknown: account.balanceUnknown, holdings: data?.holdings ?? [])
         return AssetHeaderCard(
             account: account,
             title: account.name,
             valueCents: value.cents,
+            valueUnknown: value.isUnknown,
             valueLabel: value.source == .positionSum ? String(localized: "Summe der Positionen") : String(localized: "Depotwert"),
             bandExtra: positionCountText.isEmpty ? nil : positionCountText,
             showsIdentity: true,

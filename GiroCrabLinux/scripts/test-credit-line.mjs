@@ -356,7 +356,7 @@ test("only Visa-adjusted header amounts acquire the new copy restriction", () =>
         vm.runInNewContext(bodyAfter("onTriggered:", menu), bindings);
         return [tapEnabled, itemEnabled, copied];
     };
-    const booked = {usesVisaHeader: false, selectedItem: null, isOfflineLoan: false,
+    const booked = {usesVisaHeader: false, selectedItem: null, isOfflineLoan: false, balanceUnknown: false,
         balance: {cents: -70000}, headerBalance: {cents: -70000}};
     const visa = {...booked, usesVisaHeader: true, balance: {cents: 75000}};
     const aggregate = {...booked, balance: {cents: 125000}, headerBalance: {cents: 130000}};
@@ -369,6 +369,8 @@ test("only Visa-adjusted header amounts acquire the new copy restriction", () =>
     assert.deepEqual(evaluate(booked, true, false), [true, true, [-70000]]);
     assert.deepEqual(evaluate({...booked, selectedItem: {}, balance: {cents: 12345}}, true, false),
         [true, true, [12345]]);
+    // "—" is nothing to copy
+    assert.deepEqual(evaluate({...booked, balanceUnknown: true}, true, true), [false, false, []]);
     assert.deepEqual(evaluate({...booked, isOfflineLoan: true, balance: {cents: 70000}}, true, false),
         [true, true, [70000]]);
     assert.deepEqual(evaluate({...booked, balance: null}, false, false), [false, false, []]);

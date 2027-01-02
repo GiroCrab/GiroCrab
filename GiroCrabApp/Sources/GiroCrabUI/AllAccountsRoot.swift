@@ -24,6 +24,12 @@ enum AllAccountsTotal {
             .map { (currency: $0.key, cents: UsedCreditDisplay.adjust($0.value, currency: $0.key, accounts: accounts.filter(\.inTotal), enabled: showUsedCredit)) }
             .sorted { ($0.currency == "EUR" ? 1 : 0, $0.currency) < ($1.currency == "EUR" ? 1 : 0, $1.currency) }
     }
+
+    /// Currency totals that contain at least one unknown balance and are therefore incomplete.
+    static func unknownCurrencies(of accounts: [Account]) -> Set<String> {
+        Set(accounts.filter { $0.inTotal && $0.balanceUnknown }
+            .map { $0.currency.isEmpty ? "EUR" : $0.currency.uppercased() })
+    }
 }
 
 /// Header total of the stream: one primary amount in the base currency, the
@@ -84,13 +90,14 @@ struct AllAccountsRow: View {
             SidebarNavigationIcon(systemName: "square.grid.2x2")
             #if os(macOS)
             let totals = AllAccountsTotal.totals(of: model.allAccounts, showUsedCredit: usedCreditIDs)
+            let unknown = AllAccountsTotal.unknownCurrencies(of: model.allAccounts)
             SidebarValueRow(hasAmount: !totals.isEmpty) {
                 Text("Alle Konten").fontWeight(.semibold).appDefaultFont()
                     .lineLimit(density.nameLineLimit).fixedSize(horizontal: false, vertical: true)
             } amount: {
                 VStack(alignment: .trailing, spacing: 1) {
                     ForEach(totals, id: \.currency) { total in
-                        totalAmount(total)
+                        totalAmount(total, unknown: unknown.contains(total.currency))
                     }
                 }
             }
@@ -108,7 +115,7 @@ struct AllAccountsRow: View {
                     Spacer(minLength: 2)
                 }
                 ForEach(AllAccountsTotal.totals(of: model.allAccounts, showUsedCredit: usedCreditIDs), id: \.currency) { total in
-                    totalAmount(total)
+                    totalAmount(total, unknown: AllAccountsTotal.unknownCurrencies(of: model.allAccounts).contains(total.currency))
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -121,8 +128,10 @@ struct AllAccountsRow: View {
         selection?.primary ?? (cents < 0 ? Theme.negative : Theme.secondary)
     }
 
-    private func totalAmount(_ total: (currency: String, cents: Int64)) -> some View {
-        Text(Money.format(total.cents, currency: total.currency))
+    private func totalAmount(_ total: (currency: String, cents: Int64), unknown: Bool = false) -> some View {
+        let shown = unknown ? "—" : Money.format(total.cents, currency: total.currency)
+        return Text(shown)
+            .accessibilityLabel(Text(verbatim: unknown ? String(localized: "Saldo unbekannt") : shown))
             .sensitive(.amounts)
             .appFont(.footnote, weight: .semibold, monospacedDigit: true)
             .foregroundStyle(Self.totalColor(cents: total.cents, selection: selection))

@@ -578,6 +578,7 @@ struct SidebarView: View {
             // restore its own saved collapse state for sidebar sections.
             SectionHeader(
                 name: group.name, sfSymbol: group.sfSymbol, balances: AppModel.displaySectionBalances(group.accounts, enabled: usedCreditIDs),
+                unknownCurrencies: AppModel.unknownCurrencyCodes(in: group.accounts),
                 item: .group(group.id),
                 isLoanGroup: !group.accounts.isEmpty && group.accounts.allSatisfy { $0.kind == .loan },
                 isOrderSection: !group.accounts.isEmpty && group.accounts.allSatisfy { $0.kind == .order },
@@ -616,6 +617,7 @@ struct SidebarView: View {
                 }
                 SectionHeader(
                     name: group.name, sfSymbol: group.sfSymbol, balances: AppModel.displaySectionBalances(group.accounts, enabled: usedCreditIDs),
+                    unknownCurrencies: AppModel.unknownCurrencyCodes(in: group.accounts),
                     item: .bank(group.id),
                     isLoanGroup: !group.accounts.isEmpty && group.accounts.allSatisfy { $0.kind == .loan },
                     isOrderSection: !group.accounts.isEmpty && group.accounts.allSatisfy { $0.kind == .order },
@@ -1360,6 +1362,8 @@ struct SectionHeader: View {
     let name: String
     let sfSymbol: String
     let balances: [CurrencyAmount]
+    /// Currency codes with a counted unknown balance; their sum is shown as "—".
+    var unknownCurrencies: Set<String> = []
     /// The header's own sidebar item. Its selection flag (`sidebarRowSelection(for:)`) is read
     /// here, so a selection change re-runs only the old and the new header, not
     /// `SidebarView.body` (the whole outline).
@@ -1441,7 +1445,10 @@ struct SectionHeader: View {
     private var groupAmount: some View {
         VStack(alignment: .trailing, spacing: 1) {
             ForEach(balances, id: \.currency) { balance in
-                Text(Money.format(displayCents(balance.cents), currency: balance.currency))
+                let isUnknown = unknownCurrencies.contains(balance.currency)
+                let shown = isUnknown ? "—" : Money.format(displayCents(balance.cents), currency: balance.currency)
+                Text(shown)
+                    .accessibilityLabel(Text(verbatim: isUnknown ? String(localized: "Saldo unbekannt") : shown))
                     .sensitive(.amounts)
                     .appFont(.footnote, weight: .semibold, monospacedDigit: true)
                     .fixedSize()
@@ -1549,7 +1556,8 @@ struct AccountRow: View {
     var syncing: Bool = false
 
     private var repaid: Double? {
-        guard account.kind == .loan, let p = account.initialBalanceCents, p > 0 else { return nil }
+        guard !account.balanceUnknown, account.kind == .loan,
+              let p = account.initialBalanceCents, p > 0 else { return nil }
         return max(0, min(1, 1 - -Double(account.balanceCents) / Double(p)))
     }
 
@@ -1819,10 +1827,14 @@ struct AccountRow: View {
     }
 
     private func balance(_ style: Font.TextStyle) -> some View {
-        let amount = Money.format(account.sidebarBalanceCents(showUsedCredit: usedCreditIDs), currency: account.currency)
+        let unknown = account.balanceUnknown
         let used = account.usedCreditForDisplay(enabled: usedCreditIDs) != nil
+        let amount = unknown ? "—" : Money.format(
+            account.sidebarBalanceCents(showUsedCredit: usedCreditIDs), currency: account.currency)
         return Text(amount)
-            .accessibilityLabel(Text(verbatim: used ? "\(String(localized: "Verbraucht")): \(amount)" : amount))
+            .accessibilityLabel(Text(verbatim: unknown
+                ? String(localized: "Saldo unbekannt")
+                : (used ? "\(String(localized: "Verbraucht")): \(amount)" : amount)))
             .sensitive(.amounts)
             .appFont(style, monospacedDigit: true)
             .fixedSize() // the name / subtitle truncates, never the balance (#343)

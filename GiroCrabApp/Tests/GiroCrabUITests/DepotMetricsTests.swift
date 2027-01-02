@@ -344,6 +344,19 @@ final class DepotMetricsTests: XCTestCase {
 
     // MARK: value and composition
 
+    func testUnreadDepotHasAValueOnlyWhenEveryPositionHasOne() {
+        func h(_ name: String, _ cents: Int64) -> Holding {
+            Holding(isin: "", wkn: "", name: name, quantity: 1, currentPriceCents: cents, purchasePriceCents: 0, valueCents: cents)
+        }
+        let valued = [h("A", 1_000), h("B", 2_000)], gap = valued + [h("C", 0)]
+        XCTAssertTrue(DepotValue.resolve(reportedCents: 0, balanceUnknown: true, holdings: []).isUnknown)
+        XCTAssertTrue(DepotValue.resolve(reportedCents: 0, balanceUnknown: true, holdings: gap).isUnknown)
+        let sum = DepotValue.resolve(reportedCents: 0, balanceUnknown: true, holdings: valued)
+        XCTAssertFalse(sum.isUnknown)
+        XCTAssertEqual(sum.cents, 3_000)
+        XCTAssertFalse(DepotValue.resolve(reportedCents: 5_000, holdings: gap).isUnknown, "the bank's total covers it")
+    }
+
     func testDepotValueFlagsDifferenceAndNeverAddsCash() {
         let hs = [holding("A", qty: 1, price: 100_000), holding("B", qty: 1, price: 50_000)]
         XCTAssertNil(DepotValue.resolve(reportedCents: 150_000, holdings: hs).differenceCents)

@@ -191,8 +191,15 @@ Rectangle {
         /// A positive card balance (credit) is an asset.
         s.creditCents = s.liabilities.reduce((t, a) => t + Math.max(a.balance_cents, 0), 0)
         s.grossCents = s.cashCents + s.assetsCents + s.creditCents
+        /// Sums with an account whose balance no bank has reported yet are incomplete.
+        s.unknownGross = [s.cash, s.securities, s.tangibles, s.liabilities.filter(mayHoldCredit)].some(list => Fmt.hasUnknown(list, "EUR"))
+        s.unknownLiabilities = Fmt.hasUnknown(s.liabilities, "EUR")
+        /// The accounts that owe something, or may: nobody has reported their balance yet.
+        s.debtAccounts = s.liabilities.filter(a => a.balance_cents < 0 || a.balance_unknown)
         return s
     }
+    /// A card can hold credit, an asset (`creditCents`); a loan only owes.
+    function mayHoldCredit(a) { return a.kind === "CreditCard" }
     /// WealthSummary.scoped(to:): only the bucket of the selected tab.
     function scoped(s, sc) {
         if (sc === "all") return s
@@ -209,6 +216,7 @@ Rectangle {
         }
     }
     function netCents(s) { return s.grossCents + (prefs.includeLiabilities ? s.liabilitiesCents : 0) }
+    function netText(s) { return s.unknownGross || (prefs.includeLiabilities && s.unknownLiabilities) ? "—" : Fmt.money(netCents(s)) }
 
     // MARK: WealthOwnerFilter
     function ownerName(a) { return (a.owner || "").trim() }
@@ -314,6 +322,7 @@ Rectangle {
         if (!transactionsKnown(depots.map(d => d.id), archivedSnapshotDepotIds, archivedTransactions)) return []
         const incomplete = {}
         for (const d of activeSnapshot ? activeSnapshot.partiallyItemizedDepots : []) incomplete[d.id] = true
+        for (const d of depots) if (d.balance_unknown) incomplete[d.id] = true
         if (!DistributionMetrics.positionsCover(depots, effectiveClassified, distributionTransactions, distributionsUntil, incomplete)) return []
         return [].concat(...depots.map(d => effectiveClassified[d.id] || []))
     }
@@ -334,6 +343,8 @@ Rectangle {
                 const kept = items.filter(x => !AssetClassification.isDirectProperty(x))
                 out.assets[account.id] = kept
                 const adjusted = Object.assign({}, account, { balance_cents: account.balance_cents - properties.reduce((t, p) => t + p.holding.value_cents, 0) })
+                // the 0 of an unread balance does not contain them, and it stays unread without them
+                if (account.balance_unknown) return account
                 return kept.length === 0 && adjusted.balance_cents === 0 ? null : adjusted
             }).filter(a => a !== null)
         }
@@ -360,9 +371,10 @@ Rectangle {
     /// `unvalued` (optional, item id → true): Sachwerte without a valuation on the shown past day.
     function makeRows(s, assets, unvalued) {
         const accountRow = (prefix, a) => ({ id: prefix + a.id, name: a.name, accountName: a.bank_name, cents: a.balance_cents, scope: "cash",
-                                             classification: rowClassification("cash"), quantity: null, identifier: "", kind: a.kind })
+                                             classification: rowClassification("cash"), quantity: null, identifier: "", kind: a.kind,
+                                             balanceUnknown: !!a.balance_unknown })
         const rows = s.cash.map(a => accountRow("cash:", a))
-            .concat(s.liabilities.filter(a => a.balance_cents > 0).map(a => accountRow("credit:", a)))
+            .concat(s.liabilities.filter(a => a.balance_cents > 0 || (a.balance_unknown && mayHoldCredit(a))).map(a => accountRow("credit:", a)))
         for (const [list, sc] of [[s.securities, "securities"], [s.tangibles, "tangibles"]]) {
             for (const account of list) {
                 const items = assets[account.id] || []
@@ -370,11 +382,14 @@ Rectangle {
                     id: "asset:" + account.id + ":" + i, name: item.holding.name, accountName: account.name, cents: item.holding.value_cents,
                     scope: sc, classification: item.classification, quantity: item.holding.quantity,
                     identifier: item.holding.isin || item.holding.wkn,
-                    valueUnknown: !!unvalued && DepotMetrics.has(item.asset_item_id) && !!unvalued[item.asset_item_id] }))
-                const remainder = account.balance_cents - items.reduce((t, x) => t + x.holding.value_cents, 0)
-                if (remainder !== 0)
+                    valueUnknown: !!unvalued && DepotMetrics.has(item.asset_item_id) && !!unvalued[item.asset_item_id],
+                    balanceUnknown: !!account.balance_unknown && item.holding.value_cents === 0 && item.holding.current_price_cents === 0 }))
+                // without the depot's total there is no difference to its positions, only an open rest
+                const remainder = account.balance_unknown ? 0 : account.balance_cents - items.reduce((t, x) => t + x.holding.value_cents, 0)
+                if (remainder !== 0 || account.balance_unknown)
                     rows.push({ id: "rest:" + account.id, name: qsTr("Ohne Positionsdaten / Bewertungsdifferenz"), accountName: account.name,
-                                cents: remainder, scope: sc, classification: rowClassification("unclassified", "Unknown"), quantity: null, identifier: "" })
+                                cents: remainder, scope: sc, classification: rowClassification("unclassified", "Unknown"), quantity: null, identifier: "",
+                                balanceUnknown: !!account.balance_unknown })
             }
         }
         return rows
@@ -606,7 +621,7 @@ Rectangle {
             const live = account.archived_unix !== null && account.in_history
                        ? Object.assign({}, account, { archived_unix: null, in_total: true }) : account
             if (!s.has_data) { missingAccounts.push(live); continue }
-            const copy = Object.assign({}, live, { balance_cents: s.balance_cents, balance_date: s.valuation_date })
+            const copy = Object.assign({}, live, { balance_cents: s.balance_cents, balance_date: s.valuation_date, balance_unknown: false })
             accounts.push(copy)
             if (unitemizedSet[live.id]) unitemizedDepots.push(copy)
             else if (partialSet[live.id]) partiallyItemizedDepots.push(copy)
@@ -796,6 +811,8 @@ Rectangle {
         return rows.length === 0 || rows.some(r => !r.valueUnknown) ? rows.reduce((t, r) => t + r.cents, 0) : null
     }
     function totalText(cents) { return cents === null ? qsTr("Keine Daten") : Fmt.money(cents) }
+    /// The total of class rows: "—" while a balance behind them has not been reported yet.
+    function rowsText(rows, allMissing) { return rows.some(r => r.balanceUnknown) ? "—" : totalText(knownCents(rows, allMissing)) }
     /// WealthSnapshotViewData.lacksAllData: the Stichtag knows no value of `s` (a tab of one owner)
     /// but misses some (`missing`): its total is unknown, not 0. `assets`: the shown positions per
     /// account (direct property may be hidden), `unvalued`: item id → true. A Sachwerte account
@@ -949,7 +966,7 @@ Rectangle {
     readonly property var cashAccounts: scope === "cash" ? summary.cash.filter(a => keeps(String(a.id))) : summary.cash
     readonly property bool showSecurities: !classMode && (scope === "all" || scope === "securities") && section("securities")
     readonly property var shownPositions: scope === "securities" ? positions.filter(p => keeps(p.id)) : positions
-    readonly property var debtAccounts: classMode ? summary.liabilities.filter(a => a.balance_cents < 0) : summary.liabilities
+    readonly property var debtAccounts: classMode ? summary.debtAccounts : summary.liabilities
 
     // MARK: shared holdings parts (securities and Sachwerte tabs, #564)
     /// The securities and Sachwerte tabs use the same building blocks as the depot and Sachwerte views:
@@ -1130,7 +1147,7 @@ Rectangle {
                                : wv.grouping === "liquidity" ? qsTr("Liquiditätsgrade · Vermögenswerte (brutto)") : qsTr("Anlageklassen · Vermögenswerte (brutto)")
                            font.pixelSize: Theme.subheadline + 1; font.weight: Font.DemiBold; color: Theme.text; Layout.fillWidth: true; elide: Text.ElideRight }
                     Text { readonly property var cents: wv.knownCents(wv.classRows, wv.lacksAllData)
-                           text: wv.totalText(cents); font.pixelSize: Theme.body; font.features: { "tnum": 1 }
+                           text: wv.rowsText(wv.classRows, wv.lacksAllData); font.pixelSize: Theme.body; font.features: { "tnum": 1 }
                            color: cents === null ? Theme.secondary : Theme.text; Sensitive { amounts: true } }
                 }
                 ClassCards { visible: wv.classMode; Layout.fillWidth: true }
@@ -1450,7 +1467,6 @@ Rectangle {
                         return wv.select(wv.makeSummary(wv.effectiveAccountsOf(modelData)), wv.effectiveClassified, prefs.hideDirectProperty)
                     }
                     readonly property var shown: wv.scoped(owned.summary, wv.scope)
-                    readonly property real net: wv.netCents(shown)
                     /// Nothing of this owner has a value on the Stichtag: no figure, not 0,00 €.
                     readonly property bool noData: wv.lacksAll(shown, wv.filterMissingAccounts(wv.activeSnapshot, wv.scope, "", modelData),
                                                                owned.assets, wv.unvaluedItems, prefs.includeLiabilities)
@@ -1468,7 +1484,7 @@ Rectangle {
                             font.pixelSize: Theme.callout + 1; font.weight: Font.DemiBold; color: Theme.text
                             Sensitive { when: chip.modelData.startsWith("owner:") }
                         }
-                        Text { text: chip.noData ? qsTr("Keine Daten") : Fmt.money(chip.net); font.pixelSize: Theme.caption; font.features: { "tnum": 1 }; color: Theme.secondary; Sensitive { amounts: true } }
+                        Text { text: chip.noData ? qsTr("Keine Daten") : wv.netText(chip.shown); font.pixelSize: Theme.caption; font.features: { "tnum": 1 }; color: Theme.secondary; Sensitive { amounts: true } }
                     }
                     TapHandler { cursorShape: Qt.PointingHandCursor; onTapped: wv.ownerFilter = chip.modelData }
                     Accessible.role: Accessible.Button
@@ -1527,7 +1543,7 @@ Rectangle {
                     spacing: 2
                     Text {
                         Layout.alignment: Qt.AlignRight
-                        text: wv.lacksAllData ? qsTr("Keine Daten") : Fmt.money(wv.netCents(sc.s))
+                        text: wv.lacksAllData ? qsTr("Keine Daten") : wv.netText(sc.s)
                         font.pixelSize: Theme.largeTitle + 4; font.weight: Font.DemiBold; font.features: { "tnum": 1 }
                         color: Theme.text
                         Sensitive { amounts: true }
@@ -1562,11 +1578,11 @@ Rectangle {
                 selectable: true
                 onSelectDay: day => wv.selectSnapshotDate(day)
             }
-            Bar { visible: wv.showMainContent && wv.scope === "all"; title: qsTr("Vermögenswerte"); cents: sc.assets; fraction: sc.assets / sc.maxCents; tint: Theme.accent }
-            Bar { visible: wv.showMainContent && wv.scope === "all"; title: qsTr("Verbindlichkeiten"); cents: -sc.debts; fraction: sc.debts / sc.maxCents; tint: Theme.negative
+            Bar { visible: wv.showMainContent && wv.scope === "all"; title: qsTr("Vermögenswerte"); cents: sc.assets; unknown: sc.s.unknownGross; fraction: sc.assets / sc.maxCents; tint: Theme.accent }
+            Bar { visible: wv.showMainContent && wv.scope === "all"; title: qsTr("Verbindlichkeiten"); cents: -sc.debts; unknown: sc.s.unknownLiabilities; fraction: sc.debts / sc.maxCents; tint: Theme.negative
                   opacity: prefs.includeLiabilities ? 1 : 0.45 }
             CheckBox {
-                visible: wv.showMainContent && sc.debts > 0
+                visible: wv.showMainContent && sc.s.debtAccounts.length > 0
                 text: qsTr("Kredite und Karten abziehen")
                 font.pixelSize: Theme.callout + 1
                 checked: prefs.includeLiabilities
@@ -1614,6 +1630,7 @@ Rectangle {
         id: bar
         property string title
         property real cents
+        property bool unknown: false
         property real fraction
         property color tint
         Layout.fillWidth: true
@@ -1621,7 +1638,7 @@ Rectangle {
         RowLayout {
             Layout.fillWidth: true
             Text { text: bar.title; font.pixelSize: Theme.subheadline + 1; font.weight: Font.Medium; color: Theme.text; Layout.fillWidth: true }
-            Text { text: Fmt.money(bar.cents); font.pixelSize: Theme.subheadline + 1; font.features: { "tnum": 1 }; color: Theme.text; Sensitive { amounts: true } }
+            Text { text: bar.unknown ? "—" : Fmt.money(bar.cents); font.pixelSize: Theme.subheadline + 1; font.features: { "tnum": 1 }; color: Theme.text; Sensitive { amounts: true } }
         }
         Item {
             Layout.fillWidth: true; implicitHeight: 6
@@ -1647,7 +1664,9 @@ Rectangle {
         onFilterRequested: keys => wv.classFilter = keys ? keys[0] : "all"
         expandedKey: "wealth." + wv.scope + "CompositionExpanded"
         displayKey: "wealth." + wv.scope + "CompositionDisplay"
-        note: wv.classMode || wv.scope === "all" ? "" : wv.composition.title
+        // the ring adds up what it draws: say what its total and shares leave out
+        note: [wv.classMode || wv.scope === "all" ? "" : wv.composition.title, wv.summary.unknownGross && (AppModel.effectiveRedaction & AppModel.redactAmounts) === 0 ? qsTr("Ohne Konten mit unbekanntem Saldo") : ""]
+              .filter(t => t !== "").join(" · ")
         emptyText: qsTr("Keine Daten")
         // always names the active grouping; one more grouping is one more entry
         grouping: Segmented {
@@ -1703,7 +1722,7 @@ Rectangle {
                         Layout.fillWidth: true
                         Text { text: groupCard.modelData.group.title; font.pixelSize: Theme.subheadline + 2; font.weight: Font.DemiBold; color: Theme.text; Layout.fillWidth: true }
                         Text { readonly property var cents: wv.knownCents(groupCard.modelData.rows)
-                               text: wv.totalText(cents); font.pixelSize: Theme.body; font.features: { "tnum": 1 }
+                               text: wv.rowsText(groupCard.modelData.rows); font.pixelSize: Theme.body; font.features: { "tnum": 1 }
                                color: cents === null ? Theme.secondary : Theme.text; Sensitive { amounts: true } }
                     }
                     Divider {}
@@ -1733,7 +1752,7 @@ Rectangle {
                                        ToolTip.visible: subtitleHover.hovered; ToolTip.delay: 600; ToolTip.text: AssetClassification.sourceDescription(classRow.modelData.classification)
                                        HoverHandler { id: subtitleHover }
                                        Sensitive {} } }
-                            Text { text: classRow.modelData.valueUnknown ? "–" : Fmt.money(classRow.modelData.cents); font.pixelSize: Theme.body; font.features: { "tnum": 1 }
+                            Text { text: classRow.modelData.balanceUnknown ? "—" : classRow.modelData.valueUnknown ? "–" : Fmt.money(classRow.modelData.cents); font.pixelSize: Theme.body; font.features: { "tnum": 1 }
                                    color: classRow.modelData.valueUnknown ? Theme.tertiary : Theme.text; Sensitive { amounts: true } }
                             IconButton {
                                 visible: !!classRow.modelData.classification.security_key
@@ -1753,9 +1772,10 @@ Rectangle {
     component CardTitle: RowLayout {
         property string title
         property var total: null
+        property bool unknown: false
         Layout.fillWidth: true
         Text { text: parent.title; font.pixelSize: Theme.subheadline + 2; font.weight: Font.DemiBold; color: Theme.text; Layout.fillWidth: true }
-        Text { visible: parent.total !== null; text: parent.total !== null ? Fmt.money(parent.total) : ""
+        Text { visible: parent.total !== null; text: parent.total === null ? "" : parent.unknown ? "—" : Fmt.money(parent.total)
                font.pixelSize: Theme.subheadline + 2; font.weight: Font.DemiBold; font.features: { "tnum": 1 }; color: Theme.text; Sensitive { amounts: true } }
     }
     component Divider: Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
@@ -1772,7 +1792,7 @@ Rectangle {
         visible: shown && (accounts.length > 0 || missingAccounts.length > 0)
         ColumnLayout {
             width: parent.width; spacing: 8
-            CardTitle { title: lc.title; total: lc.accounts.length > 0 ? lc.total : null }
+            CardTitle { title: lc.title; total: lc.accounts.length > 0 ? lc.total : null; unknown: Fmt.hasUnknown(lc.accounts, "EUR") }
             Divider {}
             Repeater {
                 model: lc.accounts.slice().sort((a, b) => Math.abs(b.balance_cents) - Math.abs(a.balance_cents))
@@ -1794,7 +1814,7 @@ Rectangle {
                             Text { visible: modelData.owner !== ""; text: modelData.owner; font.pixelSize: Theme.caption2; color: Theme.secondary
                                    elide: Text.ElideRight; Layout.fillWidth: true; Layout.minimumWidth: 0; Sensitive {} }
                         } }
-                    Text { text: Fmt.money(modelData.balance_cents); font.pixelSize: Theme.body; font.features: { "tnum": 1 }; color: Theme.text; Sensitive { amounts: true } }
+                    Text { text: Fmt.balance(modelData); font.pixelSize: Theme.body; font.features: { "tnum": 1 }; color: Theme.text; Sensitive { amounts: true } }
                     SFIcon { symbol: "chevron.right"; size: 10; color: Theme.tertiary }
                     TapHandler { cursorShape: Qt.PointingHandCursor; onTapped: AppModel.sidebarSelection = "account:" + modelData.id }
                 }

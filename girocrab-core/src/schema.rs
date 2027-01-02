@@ -170,6 +170,8 @@
 //! - 86: investment roles (#3667): categories nobody gave a role whose bookings all count as
 //!   investments, and those known by name as securities categories, get `role = 'investment'`
 //!   with stamp 0 (`Vault::seed_investment_roles`, run by [`migrate_transaction`]).
+//! - 87: explicit unknown balance on newly created accounts: `accounts.balance_unknown`
+//!   (0 = a balance is known or preserved from before, 1 = no balance was ever reported).
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -272,7 +274,17 @@ const STEPS: &[Step] = &[
     Step::Hook(crate::mandates::deletions_keep_the_collection), // 84
     Step::Sql(crate::documents::SOURCES_SCHEMA), // 85 (#4111)
     Step::Sql(""), // 86: investment roles (#3667), see `migrate_transaction`
+    Step::Hook(account_balance_unknown), // 87: unknown balance on new accounts
 ];
+
+fn account_balance_unknown(conn: &Connection) -> CoreResult<()> {
+    if !has_column(conn, "main", "accounts", "balance_unknown")? {
+        conn.execute_batch(
+            "ALTER TABLE accounts ADD COLUMN balance_unknown INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    Ok(())
+}
 
 fn advanzia_category_provenance(conn: &Connection) -> CoreResult<()> {
     // Pre-merge Advanzia test vaults used versions 77–79 without the upstream price table.
@@ -1799,7 +1811,7 @@ pub(crate) mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 86);
+        assert_eq!(SCHEMA_VERSION, 87);
     }
 
     /// A vault written by schema 55 with a pair from the switch to camt whose

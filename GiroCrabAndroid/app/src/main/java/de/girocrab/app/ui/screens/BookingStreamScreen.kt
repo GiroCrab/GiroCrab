@@ -482,6 +482,15 @@ fun BookingStreamScreen(
     }
 }
 
+/** Die Konten hinter dem Betrag im Kopf der Buchungsliste; „Verfügbar“ zählt nur Girokonten. */
+internal fun headerBalanceAccounts(state: AppUiState, liquidOnly: Boolean): List<Account> =
+    state.data.accounts.filter {
+        it.id in state.scopedAccountIds && (!liquidOnly || it.kind == AccountKind.Giro)
+    }
+
+/** Ohne gemeldeten Saldo eines dieser Konten gibt es keinen Betrag: „—“ statt des 0-Platzhalters. */
+internal fun headerBalanceUnknown(accounts: List<Account>): Boolean = accounts.any { it.balanceUnknown }
+
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun BalanceHeaderCard(
@@ -513,9 +522,7 @@ fun BalanceHeaderCard(
     val fetchableInScope = scopeHasFetchableAccount(state.scope, data.accounts, state.bankConnections.isNotEmpty())
     val canFetch = !state.demoActive && fetchableInScope
     val showLiquid = liquid && state.scope == Scope.All
-    val shownCents = if (showLiquid) {
-        data.accounts.filter { it.id in state.scopedAccountIds && it.kind == AccountKind.Giro }.sumOf { it.balanceCents }
-    } else state.totalBalanceCents
+    val shownAccounts = headerBalanceAccounts(state, showLiquid)
     Column(modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (state.scope != Scope.All && onBackToAccounts != null) {
@@ -580,7 +587,7 @@ fun BalanceHeaderCard(
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                formatMoney(shownCents, masked = masked),
+                balanceText(shownAccounts.sumOf { it.balanceCents }, "EUR", masked, headerBalanceUnknown(shownAccounts)),
                 style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
                 fontFamily = tabular,
                 fontWeight = FontWeight.Bold,

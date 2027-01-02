@@ -17,7 +17,8 @@ extension StreamHeaderCard {
                     .foregroundStyle(account?.kind == .loan ? BandText.loan : BandText.text)
                     .help(amountHelp)
                     .contextMenu {
-                        if model.exportAllowed, redaction.allowsWholeBookingCopy {
+                        if model.exportAllowed, redaction.allowsWholeBookingCopy,
+                           figure.value != "—" {
                             Button("\(figure.caption) kopieren", systemImage: "doc.on.doc") {
                                 if model.exportAllowed, redaction.allowsWholeBookingCopy { copyToPasteboard(figure.value) }
                             }
@@ -25,7 +26,7 @@ extension StreamHeaderCard {
                     }
             }
         } caption: {
-            if let figure { Text(figure.caption).help(amountHelp) }
+            if let figure { Text(figure.caption).help(amountHelp).sensitive(figure.value == "—" ? .amounts : []) }
         } extra: {
             if let credit {
                 if usedCreditAmount != nil {
@@ -65,7 +66,9 @@ extension StreamHeaderCard {
     /// The credit line the issuer reports (#1143): available of the whole line; the bank's own figure
     /// when it gave one, as it also deducts pending payments (#2626).
     private var creditLine: Text? {
-        guard let account, let credit = CardAvailability(available: account.availableCreditCents,
+        // without a balance only the issuer's own figure says what is left, not the whole line
+        guard let account, !account.balanceUnknown || account.availableCreditCents != nil,
+              let credit = CardAvailability(available: account.availableCreditCents,
                                                         limit: account.creditLimitCents,
                                                         balance: account.balanceCents) else { return nil }
         let available = Money.format(credit.available, currency: account.currency)
@@ -131,7 +134,7 @@ extension StreamHeaderCard {
                         .frame(maxWidth: .infinity, alignment: .trailing)
                 }
                 if !others.values.isEmpty {
-                    Text("Zusätzlich: \(others.values.map { Money.format($0.cents, currency: $0.currency) }.joined(separator: " · "))")
+                    Text("Zusätzlich: \(others.values.map { model.headerUnknownCurrencies.contains($0.currency) ? "—" : Money.format($0.cents, currency: $0.currency) }.joined(separator: " · "))")
                         .sensitive(others.orders ? .personal : .amounts)
                         .monospacedDigit()
                         .help("Weitere Währungen werden nicht umgerechnet und nicht in die Summe einbezogen.")

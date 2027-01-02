@@ -105,6 +105,10 @@ data class AccountsBadges(
     val documentsByAccount: Map<String, Int> = emptyMap(),
 )
 
+/** [formatMoney], or [marker] while the balance is unknown. Privacy mode hides both alike. */
+fun balanceText(cents: Long, currency: String, masked: Boolean, unknown: Boolean, marker: String = "—"): String =
+    if (unknown && !masked) marker else formatMoney(cents, currency, masked)
+
 fun formatMoney(cents: Long, currency: String = "EUR", masked: Boolean = false): String {
     if (masked) return "••••"
     val nf = NumberFormat.getCurrencyInstance(Locale.GERMANY)
@@ -149,11 +153,20 @@ data class WealthBreakdown(
     val currency: String = "EUR",
     /** Currencies that hold money too, but are not converted — the screen has to say so. */
     val foreignCurrencies: Set<String> = emptySet(),
+    /** At least one included asset balance is unknown, so the asset sums above are incomplete. */
+    val hasUnknownAssets: Boolean = false,
+    /** At least one included liability balance is unknown, so the liability sums above are incomplete. */
+    val hasUnknownLiabilities: Boolean = false,
 ) {
+    val hasUnknownBalances get() = hasUnknownAssets || hasUnknownLiabilities
     val assets get() = cash + depot + tangibles
     val liabilities get() = loans + creditCards
     val net get() = assets - liabilities
 }
+
+/** No complete value: the bank reported none and the positions do not stand in for it (none, or one without a price). */
+fun depotValueUnknown(account: Account, holdings: List<Holding>): Boolean =
+    account.balanceUnknown && (holdings.isEmpty() || holdings.any { it.priceCents == 0L })
 
 fun wealthBreakdown(s: AppUiState): WealthBreakdown {
     val d = s.data
@@ -174,18 +187,42 @@ fun wealthBreakdown(s: AppUiState): WealthBreakdown {
     val tangibleAccountIds = d.assets.map { it.accountId }.filter { it.isNotBlank() }.toSet()
     val plain = counted.filter { it.id !in tangibleAccountIds }
     val plainIds = plain.map { it.id }.toSet()
+    val depotAccountsById = plain.filter { it.kind == AccountKind.Depot }.associateBy { it.id }
+    val holdingsByAccount = d.holdings.filter { it.accountId in plainIds }
+        .groupBy { it.accountId }
+    // A holding without a price has no usable position valuation. Use the bank's
+    // reported depot balance in that case instead of summing the zero placeholders;
+    // when every position is valued, keep the signed sum (negative positions included).
+    fun valueOf(accountId: String, holdings: List<Holding>): Long {
+        val account = depotAccountsById[accountId]
+        return if (account != null && holdings.any { it.priceCents == 0L }) account.balanceCents
+        else holdings.sumOf { it.valueCents }
+    }
+    val depotFromHoldings = holdingsByAccount.entries.sumOf { (accountId, holdings) ->
+        valueOf(accountId, holdings)
+    }
+    val depotFallbackUnknown = holdingsByAccount.entries.any { (accountId, holdings) ->
+        val account = depotAccountsById[accountId]
+        account != null && account.balanceUnknown && holdings.any { it.priceCents == 0L }
+    }
+    // Only the accounts whose balance actually enters one of the sums below can make
+    // that side incomplete; foreign-currency, tangible and holdings-covered depots
+    // are not summed from balanceCents at all. A depot without holdings still counts.
+    val summed = plain.filter { it.kind != AccountKind.Depot || it.id !in holdingsByAccount }
     fun sumOf(vararg kinds: AccountKind) =
         plain.filter { it.kind in kinds }.sumOf { it.balanceCents }
-    val depotFromHoldings = d.holdings.filter { it.accountId in plainIds }.sumOf { it.valueCents }
-    val depotAccounts = plain.filter { it.kind == AccountKind.Depot }.sumOf { it.balanceCents }
+    // A depot without positions counts with its balance, also next to depots that have some.
+    val depotAccounts = summed.filter { it.kind == AccountKind.Depot }.sumOf { it.balanceCents }
     val cards = sumOf(AccountKind.CreditCard)
     val loanAccounts = sumOf(AccountKind.Loan)
+    val liabilityKinds = setOf(AccountKind.Loan, AccountKind.CreditCard)
+    val unknownSummed = summed.filter { it.balanceUnknown }
     return WealthBreakdown(
         cash = sumOf(
             AccountKind.Giro, AccountKind.Savings, AccountKind.TimeDeposit,
             AccountKind.BuildingSavings, AccountKind.Wallet, AccountKind.Cash, AccountKind.Order,
         ),
-        depot = if (depotFromHoldings > 0) depotFromHoldings else depotAccounts,
+        depot = depotFromHoldings + depotAccounts,
         tangibles = d.assets
             .filter { it.accountId.isBlank() || it.accountId in countedIds }
             .sumOf { it.valueCents },
@@ -193,6 +230,8 @@ fun wealthBreakdown(s: AppUiState): WealthBreakdown {
         creditCards = if (cards < 0) -cards else 0L,
         currency = currency,
         foreignCurrencies = visible.map { it.currency.ifBlank { "EUR" } }.toSet() - currency,
+        hasUnknownAssets = depotFallbackUnknown || unknownSummed.any { it.kind !in liabilityKinds },
+        hasUnknownLiabilities = unknownSummed.any { it.kind in liabilityKinds },
     )
 }
 
@@ -233,6 +272,10 @@ fun partitionVisibleAccounts(
 /** Group header balance total: archived accounts never contribute (matching iOS). */
 fun groupBalanceCents(accounts: List<Account>): Long =
     accounts.filterNot { it.archived }.sumOf { it.balanceCents }
+
+/** A group total is incomplete when any active balance in it is unknown. */
+fun groupBalanceUnknown(accounts: List<Account>): Boolean =
+    accounts.any { !it.archived && it.balanceUnknown }
 
 /** Currency of a group header total, or null when active accounts mix currencies (no fake EUR sum). */
 fun groupBalanceCurrency(accounts: List<Account>): String? {
@@ -293,7 +336,7 @@ fun AccountsAndWealthScreen(
                 Column(Modifier.weight(1f)) {
                     Text("Vermögen", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
                     Text(
-                        formatMoney(wealth.net, wealth.currency, masked),
+                        balanceText(wealth.net, wealth.currency, masked, wealth.hasUnknownBalances, "— (unvollständig)"),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -495,7 +538,8 @@ private fun AccountGroupSection(
                     modifier = Modifier.weight(1f).clickable(onClick = onSelectGroup), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val totalCurrency = groupBalanceCurrency(accounts)
                 if (totalCurrency != null) {
-                    Text(formatMoney(groupBalanceCents(accounts), currency = totalCurrency, masked = masked),
+                    Text(
+                        balanceText(groupBalanceCents(accounts), totalCurrency, masked, groupBalanceUnknown(accounts)),
                         style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Icon(if (open) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
@@ -575,7 +619,7 @@ private fun AccountRow(
         if (!isArchived) {
             val negative = account.balanceCents < 0
             Text(
-                formatMoney(account.balanceCents, account.currency, masked),
+                balanceText(account.balanceCents, account.currency, masked, account.balanceUnknown),
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
                 color = if (negative) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
@@ -593,24 +637,29 @@ fun WealthOverview(w: WealthBreakdown, masked: Boolean, modifier: Modifier = Mod
     Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SectionTitle("Vermögen")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            WealthCard("Vermögenswerte", w.assets, GiroColors.Assets, masked, w.currency, Modifier.weight(1f))
-            WealthCard("Verbindlichkeiten", w.liabilities, GiroColors.Liabilities, masked, w.currency, Modifier.weight(1f))
+            WealthCard("Vermögenswerte", w.assets, GiroColors.Assets, masked, w.currency,
+                Modifier.weight(1f), w.hasUnknownAssets)
+            WealthCard("Verbindlichkeiten", w.liabilities, GiroColors.Liabilities, masked, w.currency,
+                Modifier.weight(1f), w.hasUnknownLiabilities)
         }
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
             Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("Nettovermögen", fontWeight = FontWeight.SemiBold)
-                Text(formatMoney(w.net, w.currency, masked), fontWeight = FontWeight.Bold)
+                Text(
+                    balanceText(w.net, w.currency, masked, w.hasUnknownBalances, "— (unvollständig)"),
+                    fontWeight = FontWeight.Bold,
+                )
             }
         }
         CompositionBar("Zusammensetzung Vermögen", w.assets, masked, listOf(
             Triple("Konten", w.cash, GiroColors.WealthCash),
             Triple("Depot", w.depot, GiroColors.WealthDepot),
             Triple("Sachwerte", w.tangibles, GiroColors.WealthTangible),
-        ), w.currency)
+        ), w.currency, w.hasUnknownAssets)
         CompositionBar("Zusammensetzung Verbindlichkeiten", w.liabilities, masked, listOf(
             Triple("Kredite", w.loans, GiroColors.Liabilities),
             Triple("Kreditkarten", w.creditCards, GiroColors.WealthCreditCard),
-        ), w.currency)
+        ), w.currency, w.hasUnknownLiabilities)
         // Silently dropping money in another currency would look like a complete total.
         if (w.foreignCurrencies.isNotEmpty() && !masked) {
             Text(
@@ -631,12 +680,16 @@ private fun WealthCard(
     masked: Boolean,
     currency: String,
     modifier: Modifier,
+    incomplete: Boolean = false,
 ) {
     Card(modifier, colors = CardDefaults.cardColors(containerColor = color.copy(alpha = 0.12f))) {
         Column(Modifier.padding(12.dp)) {
             Text(title, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(formatMoney(cents, currency, masked), style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold, color = color)
+            Text(
+                balanceText(cents, currency, masked, incomplete, "— (unvollständig)"),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold, color = color,
+            )
         }
     }
 }
@@ -648,6 +701,7 @@ private fun CompositionBar(
     masked: Boolean,
     parts: List<Triple<String, Long, Color>>,
     currency: String = "EUR",
+    incomplete: Boolean = false,
 ) {
     val shown = parts.filter { it.second > 0 }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -666,8 +720,9 @@ private fun CompositionBar(
                 Box(Modifier.size(8.dp).clip(CircleShape).background(c))
                 Spacer(Modifier.size(8.dp))
                 Text(label, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                val pct = if (masked) "" else " · ${(v * 100.0 / total).toInt()} %"
-                Text(formatMoney(v, currency, masked) + pct, style = MaterialTheme.typography.bodySmall)
+                val pct = if (masked || incomplete) "" else " · ${(v * 100.0 / total).toInt()} %"
+                val amount = balanceText(v, currency, masked, incomplete, "— (unvollständig)")
+                Text(amount + pct, style = MaterialTheme.typography.bodySmall)
             }
         }
     }

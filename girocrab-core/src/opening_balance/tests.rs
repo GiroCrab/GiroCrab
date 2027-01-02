@@ -315,3 +315,44 @@ fn simulated_bank_sync_does_not_mark_accounts_derived() {
     store_fetch(&v, ConnectorKind::Comdirect, c, fetch(false)).unwrap();
     assert!(v.list_accounts().unwrap()[0].balance_derived);
 }
+
+#[test]
+fn recompute_clears_unknown_balance_of_derived_accounts() {
+    let v = vault("ob-unknown-recompute");
+    let id = imported(&v, "A", &[("2026-01-15", -1_000), ("2026-02-01", 500)]);
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE accounts SET balance_unknown = 1, balance_date = '' WHERE id = ?1",
+            [id],
+        )
+        .unwrap();
+    assert!(account(&v, id).balance_unknown);
+
+    // refresh() (opening balance set): the computed balance is known.
+    v.set_account_opening_balance(id, Some(10_000), String::new())
+        .unwrap();
+    let a = account(&v, id);
+    assert!(!a.balance_unknown);
+    assert_eq!(a.balance_cents, 9_500);
+
+    // reset_to_sum() (opening balance removed): the booking sum is known too.
+    v.set_account_opening_balance(id, None, String::new())
+        .unwrap();
+    let a = account(&v, id);
+    assert!(!a.balance_unknown);
+    assert_eq!(a.balance_cents, -500);
+
+    // The visa_derived recompute path calls recompute() directly.
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE accounts SET balance_unknown = 1, balance_date = '' WHERE id = ?1",
+            [id],
+        )
+        .unwrap();
+    super::recompute(&v.db().unwrap(), id).unwrap();
+    let a = account(&v, id);
+    assert!(!a.balance_unknown);
+    assert_eq!(a.balance_cents, -500);
+}

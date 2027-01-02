@@ -326,6 +326,25 @@ pub(crate) fn merge_accounts(
                 Some(id) => {
                     let joined = join_life(now[&id], (created, deleted), None);
                     now.insert(id, joined);
+                    // The other device knows a dated balance while this one still holds the
+                    // unknown placeholder: take it over as a whole, so both devices show the
+                    // same figure and go on with it alike. Not a plain 0: an older build
+                    // stored an unread balance as a dated 0 too. A 0 derived from the
+                    // bookings says so itself, one the bank reported has its observation.
+                    conn.execute(
+                        "UPDATE accounts SET balance_unknown = 0, balance_cents = o.balance_cents,
+                                balance_date = o.balance_date, currency = o.currency,
+                                card_balance_derived = o.card_balance_derived
+                           FROM other.accounts o
+                          WHERE o.id = ?2 AND o.balance_unknown = 0 AND o.balance_date <> ''
+                            AND (o.balance_cents <> 0 OR o.card_balance_derived <> 0
+                                 OR EXISTS (SELECT 1 FROM other.bank_balance_observations b
+                                     WHERE b.account_id = o.id AND (b.balance_date, b.balance_cents, b.currency)
+                                         = (o.balance_date, o.balance_cents, o.currency)))
+                            AND accounts.id = ?1 AND accounts.balance_unknown = 1
+                            AND accounts.deleted_ms IS NULL",
+                        params![id, oid],
+                    )?;
                     id
                 }
                 None => {
@@ -338,11 +357,11 @@ pub(crate) fn merge_accounts(
                     conn.execute(
                         "INSERT INTO accounts(connection_id, group_id, external_ref, name, bank_name, owner,
                              iban, account_number, currency, kind, balance_cents, balance_date, sf_symbol,
-                             sort_order, initial_balance_cents, balance_derived, include_in_total, total_ms,
-                             kind_ms, owner_ms, initial_balance_ms, iban_ms, created_ms, deleted_ms)
+                             sort_order, initial_balance_cents, balance_derived, balance_unknown, card_balance_derived,
+                             include_in_total, total_ms, kind_ms, owner_ms, initial_balance_ms, iban_ms, created_ms, deleted_ms)
                          SELECT ?2, ?3, external_ref, name, bank_name, owner, iban, account_number, currency,
                              kind, balance_cents, balance_date, sf_symbol, sort_order, initial_balance_cents,
-                             balance_derived, include_in_total, total_ms, kind_ms, owner_ms, initial_balance_ms,
+                             balance_derived, balance_unknown, card_balance_derived, include_in_total, total_ms, kind_ms, owner_ms, initial_balance_ms,
                              iban_ms, created_ms, deleted_ms
                            FROM other.accounts WHERE id = ?1",
                         params![oid, con, grp],

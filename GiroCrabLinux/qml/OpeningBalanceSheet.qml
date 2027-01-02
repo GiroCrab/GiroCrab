@@ -42,7 +42,7 @@ Sheet {
         amountText = a.opening_balance_cents !== null ? Fmt.plain(a.opening_balance_cents) : ""
         const d = Fmt.date(a.opening_balance_date)
         if (d) { hasDate = true; date = d }
-        targetText = Fmt.plain(a.balance_cents)
+        targetText = a.balance_unknown ? "" : Fmt.plain(a.balance_cents)
         refreshPreview()
         Qt.callLater(() => amountField.forceActiveFocus())
     }
@@ -160,7 +160,7 @@ Sheet {
                 FormSection {
                     title: qsTr("Vorschau")
                     FormRow { visible: sheet.account !== null; label: qsTr("Kontostand bisher"); amounts: true
-                              value: sheet.account ? Fmt.money(sheet.account.balance_cents, sheet.currency) : "" }
+                              value: sheet.account ? Fmt.balance(sheet.account) : "" }
                     RowLayout {
                         visible: sheet.preview !== null && sheet.amount !== null
                         Layout.fillWidth: true

@@ -95,7 +95,7 @@ AssetAccountFrame {
     /// SoldPosition.matches: every word in the name or the key (ISIN), like the held positions.
     function matchesSold(v, query) { return DepotMetrics.matches(query, [v.name, v.position]) }
 
-    readonly property var value: DepotMetrics.resolveValue(account ? account.balance_cents : 0, holdings)
+    readonly property var value: DepotMetrics.resolveValue(account ? account.balance_cents : 0, holdings, !!account && account.balance_unknown)
     readonly property var periodRange: DepotState.depotPeriodRange
     readonly property bool distributionsTab: DepotState.depotTab === "distributions"
 
@@ -138,6 +138,7 @@ AssetAccountFrame {
         title: dv.account ? dv.account.name : ""
         currency: dv.currency
         valueCents: dv.value.cents
+        valueUnknown: dv.value.unknown
         valueLabel: dv.value.source === "positionSum" ? qsTr("Summe der Positionen") : qsTr("Depotwert")
         periodForDepot: true
         // the distributions tab has its own period and figures: name, bank and value only

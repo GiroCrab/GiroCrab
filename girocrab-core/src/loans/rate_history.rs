@@ -555,18 +555,24 @@ impl Vault {
         require_loan(&db, account_id)?;
         // a manual loan stores its anchor balance as opening balance when no loan amount was
         // entered (stamp 0): no loan amount then
-        let (balance, initial, balance_date, manual): (i64, Option<i64>, String, bool) = db
-            .query_row(
-                "SELECT balance_cents,
+        let (balance, initial, balance_date, manual, unknown): (
+            i64,
+            Option<i64>,
+            String,
+            bool,
+            bool,
+        ) = db.query_row(
+            "SELECT balance_cents,
                     CASE WHEN initial_balance_ms = 0
                           AND EXISTS (SELECT 1 FROM loan_terms l WHERE l.account_id = accounts.id)
                          THEN NULL ELSE initial_balance_cents END,
                     balance_date,
-                    EXISTS (SELECT 1 FROM loan_terms l WHERE l.account_id = accounts.id)
+                    EXISTS (SELECT 1 FROM loan_terms l WHERE l.account_id = accounts.id),
+                    balance_unknown
                FROM accounts WHERE id = ?1",
-                [account_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )?;
+            [account_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )?;
         // a bank loan's own bookings come from the bank; a manual loan's may be mirrored rates
         let start_date: String = if manual {
             String::new()
@@ -586,7 +592,7 @@ impl Vault {
             Some(r) => Some(r),
             None => rate_from_texts(&db, account_id)?,
         };
-        Ok(history_from(HistoryInput {
+        let mut h = history_from(HistoryInput {
             payments: linked_payments(&db, account_id)?,
             original: initial.map(i64::abs),
             remaining: -balance,
@@ -596,7 +602,12 @@ impl Vault {
                 .unwrap_or_default(),
             balance_date,
             start_date,
-        }))
+        });
+        if unknown {
+            // measured against the bank's balance, and there is none yet
+            h.extra_principal_cents = None;
+        }
+        Ok(h)
     }
 
     /// The extra repayments entered for a loan, oldest first.

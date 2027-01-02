@@ -60,6 +60,65 @@ final class BandTests: XCTestCase {
         XCTAssertEqual(figure.value, Money.format(chosen[0].balanceCents + chosen[1].balanceCents, currency: "EUR"))
     }
 
+    func testEmptyAccountFilterStillMarksScopeWithUnknownBalanceIncomplete() throws {
+        let model = demoModel()
+        model.sidebarSelection = .allAccounts
+        XCTAssertTrue(model.categoryAccountIDs.isEmpty)
+        let known = Money.format(model.liquidBalance, currency: "EUR")
+        var unknown = try XCTUnwrap(model.liquidAccounts.first { $0.currency == "EUR" })
+        let group = try XCTUnwrap(model.groups.firstIndex { $0.accounts.contains { $0.id == unknown.id } })
+        let index = try XCTUnwrap(model.groups[group].accounts.firstIndex { $0.id == unknown.id })
+        unknown.balanceUnknown = true
+        unknown.balanceCents = 0
+        model.groups[group].accounts[index] = unknown
+        model.accountsByID[unknown.id] = unknown
+        XCTAssertEqual(model.bookingBandFigure?.value, "—")
+        XCTAssertEqual(model.bookingBandFigure?.caption, String(localized: "Saldo unbekannt"))
+
+        // An explicitly reported zero is a known balance, not an unknown one.
+        let before = try XCTUnwrap(demoModel().account(for: unknown.id)).balanceCents
+        XCTAssertNotEqual(before, 0)
+        unknown.balanceUnknown = false
+        model.groups[group].accounts[index] = unknown
+        model.accountsByID[unknown.id] = unknown
+        let value = try XCTUnwrap(model.bookingBandFigure).value
+        XCTAssertEqual(value, Money.format(eurSum(model.liquidAccounts), currency: "EUR"))
+        XCTAssertNotEqual(value, known, "the account counts with its 0 now")
+    }
+
+    private func eurSum(_ accounts: [Account]) -> Int64 {
+        accounts.filter { $0.currency == "EUR" }.reduce(0) { $0 + $1.balanceCents }
+    }
+
+    func testUnknownBalanceIsNoFigureInAnyLineOfTheHeader() throws {
+        let model = demoModel()
+        func mark(_ account: Account, currency: String? = nil) throws {
+            let g = try XCTUnwrap(model.groups.firstIndex { $0.accounts.contains { $0.id == account.id } })
+            let i = try XCTUnwrap(model.groups[g].accounts.firstIndex { $0.id == account.id })
+            model.groups[g].accounts[i].balanceUnknown = true
+            model.groups[g].accounts[i].balanceCents = 0
+            if let currency { model.groups[g].accounts[i].currency = currency }
+            model.accountsByID[account.id] = model.groups[g].accounts[i]
+        }
+        model.sidebarSelection = .allAccounts
+        XCTAssertNotNil(model.headerOverallTotal)
+        // outside „Verfügbar“: its figure stays, the total of all accounts below it is incomplete
+        let liquid = Set(model.liquidAccounts.map(\.id))
+        try mark(try XCTUnwrap(model.allAccounts.first { $0.inTotal && $0.currency == "EUR" && !liquid.contains($0.id) }))
+        XCTAssertEqual(try XCTUnwrap(model.bookingBandFigure).value, Money.format(eurSum(model.liquidAccounts), currency: "EUR"))
+        XCTAssertNil(model.headerOverallTotal)
+
+        // a foreign account only marks its own currency
+        try mark(try XCTUnwrap(model.liquidAccounts.first { $0.currency == "EUR" }), currency: "USD")
+        XCTAssertEqual(model.headerUnknownCurrencies, ["USD"])
+        XCTAssertEqual(try XCTUnwrap(model.bookingBandFigure).value, Money.format(eurSum(model.liquidAccounts), currency: "EUR"))
+
+        // without a selection the header sums the same accounts
+        try mark(try XCTUnwrap(model.liquidAccounts.first { $0.currency == "EUR" }))
+        model.sidebarSelection = nil
+        XCTAssertEqual(model.bookingBandFigure?.value, "—")
+    }
+
     func testFoldedChartStaysHiddenAfterTheUpdate() {
         let defaults = UserDefaults(suiteName: testDefaultsSuite("BandTests"))!
         defaults.set(true, forKey: ViewLayout.headerChartCollapsedKey)

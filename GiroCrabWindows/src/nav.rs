@@ -442,6 +442,23 @@ pub fn build(input: &SidebarInput, money: &dyn Fn(i64, &str) -> String) -> Vec<S
     build_with(input, &offline_accounts(), money)
 }
 
+/// Whether the group and its subgroups hold nothing but order accounts (and at least one).
+fn only_orders(input: &SidebarInput, group: &UserGroup) -> bool {
+    let mut uuids = vec![group.uuid.as_str()];
+    // parents come before their subgroups
+    for g in input.user_groups {
+        if g.parent_uuid.as_deref().is_some_and(|p| uuids.contains(&p)) {
+            uuids.push(&g.uuid);
+        }
+    }
+    let mut members = input
+        .accounts
+        .iter()
+        .filter(|a| uuids.contains(&a.user_group_uuid.as_deref().unwrap_or_default()))
+        .peekable();
+    members.peek().is_some() && members.all(|a| a.kind == AccountKind::Order)
+}
+
 /// `build` with an explicit set of offline account ids: those rows are marked "Offline-Konto"
 /// and, in private mode, show the mask instead of their name (the key stays `acct:<id>`).
 fn build_with(
@@ -474,7 +491,15 @@ fn build_with(
         .filter(|a| a.in_total && a.currency == "EUR" && a.archived_unix.is_none())
         .map(|a| a.balance_cents)
         .sum();
-    wealth.amount = hide(money(total, "EUR"));
+    let total_unknown = input.accounts.iter().any(|a| {
+        a.in_total && a.currency == "EUR" && a.archived_unix.is_none() && a.balance_unknown
+    });
+    let total_text = if total_unknown {
+        format!("{} (unvollständig)", money(total, "EUR"))
+    } else {
+        money(total, "EUR")
+    };
+    wealth.amount = hide(total_text.clone());
     wealth.icon = "pie".into();
     rows.push(wealth);
 
@@ -503,7 +528,7 @@ fn build_with(
         rows.push(controls);
         let mut all = SideRow::new(kind::ITEM, Target::AllAccounts.key(), "Alle Konten");
         all.depth = 1;
-        all.amount = hide(money(total, "EUR"));
+        all.amount = hide(total_text.clone());
         all.icon = "grid".into();
         rows.push(all);
         let visible: Vec<&Account> = input
@@ -541,18 +566,51 @@ fn build_with(
             // an excluded user group keeps its own sum: its accounts count by
             // their own switch, like the core's `sum_own` (#1100, #1844)
             let own_rule = group.is_some_and(|g| !g.in_total);
+            // user groups without a search take the core's balances, which
+            // include the counted subgroups; a search sums matching accounts
+            // across this group and its visible subgroups; bank and account-type
+            // headers always sum their members.
+            let core = group.filter(|_| !searching);
+            // no currency counts as EUR, codes upper case, like the core (#2154)
+            let mut subtree_members: Vec<&Account> = members.to_vec();
+            let mut skip_below: Option<i32> = None;
+            for (sub_label, sub_group, sub_members) in &grouped_rows[gi + 1..] {
+                let sub_depth = 1 + (sub_label.len() - sub_label.trim_start().len()) as i32 / 2;
+                if sub_depth <= depth {
+                    break;
+                }
+                if let Some(skip_depth) = skip_below {
+                    if sub_depth > skip_depth {
+                        continue;
+                    }
+                    skip_below = None;
+                }
+                // An independently excluded child subtree must not mark the core's
+                // displayed amount incomplete merely because one of its accounts is unknown.
+                if sub_group.is_some_and(|g| !g.include_in_total) {
+                    skip_below = Some(sub_depth);
+                    continue;
+                }
+                subtree_members.extend(sub_members.iter().copied());
+            }
+            // A subtree of only order accounts shows evidence balances in the core,
+            // even while those accounts are outside the general money totals. Decided by all
+            // its accounts: a search may show just the orders of a mixed group.
+            let evidence_orders = group.is_some_and(|g| only_orders(input, g));
             let counts = |a: &Account| {
+                if evidence_orders && a.kind == AccountKind::Order {
+                    return a.archived_unix.is_none();
+                }
                 if own_rule {
                     a.include_in_total && a.archived_unix.is_none()
                 } else {
                     a.in_total
                 }
             };
-            // user groups without a search take the core's balances, which
-            // include the counted subgroups; a search sums matching accounts
-            // across this group and its visible subgroups; bank and account-type
-            // headers always sum their members.
-            let core = group.filter(|_| !searching);
+            let counted: Vec<&Account> =
+                subtree_members.into_iter().filter(|a| counts(a)).collect();
+            // A never-reported member makes this sum incomplete, like main.rs (#3873).
+            let subtree_unknown = counted.iter().any(|a| a.balance_unknown);
             let mut totals: Vec<(String, i64)> = if let Some(g) = core {
                 g.balances
                     .iter()
@@ -561,18 +619,7 @@ fn build_with(
             } else {
                 let mut sums: std::collections::BTreeMap<String, i64> =
                     std::collections::BTreeMap::new();
-                // no currency counts as EUR, codes upper case, like the core (#2154)
-                let subtree_members = members.iter().copied().chain(
-                    grouped_rows[gi + 1..]
-                        .iter()
-                        .take_while(|(sub_label, _, _)| {
-                            let sub_depth =
-                                1 + (sub_label.len() - sub_label.trim_start().len()) as i32 / 2;
-                            sub_depth > depth
-                        })
-                        .flat_map(|(_, _, sub_members)| sub_members.iter().copied()),
-                );
-                for a in subtree_members.filter(|a| counts(a)) {
+                for a in &counted {
                     let code = if a.currency.is_empty() {
                         "EUR".to_string()
                     } else {
@@ -595,6 +642,11 @@ fn build_with(
                 .map(|(currency, cents)| money(*cents, currency))
                 .collect::<Vec<_>>()
                 .join(" · ");
+            let text = if subtree_unknown {
+                format!("{text} (unvollständig)")
+            } else {
+                text
+            };
             // masked in privacy mode, the fallback too
             head.amount = hide(text);
             // red only when every sum is negative, never in privacy mode
@@ -619,7 +671,11 @@ fn build_with(
                 } else {
                     a.bank_name.clone()
                 };
-                r.amount = hide(money(a.balance_cents, &a.currency));
+                r.amount = hide(if a.balance_unknown {
+                    "—".to_string()
+                } else {
+                    money(a.balance_cents, &a.currency)
+                });
                 r.negative = a.balance_cents < 0 && !input.privacy;
                 r.color_hex = a.color_hex.clone();
                 r.icon = account_icon(a.kind).into();
@@ -627,6 +683,7 @@ fn build_with(
                     r.badge = a.new_count.to_string();
                 }
                 if a.kind == AccountKind::Loan
+                    && !a.balance_unknown
                     && let Some(p) = loan_progress(a.initial_balance_cents, a.balance_cents)
                 {
                     r.progress = p;
@@ -905,6 +962,7 @@ pub(crate) mod testing {
             note: String::new(),
             bank_label: None,
             last_fetch_unix: None,
+            balance_unknown: false,
         }
     }
 }
@@ -1405,6 +1463,56 @@ mod tests {
     }
 
     #[test]
+    fn excluded_child_subtree_does_not_mark_parent_total_incomplete() {
+        let mut known = account(1, "Bekannt", "A", AccountKind::Checking, 500);
+        known.user_group_uuid = Some("p".into());
+        let mut unknown = account(2, "Unbekannt", "A", AccountKind::Checking, 0);
+        unknown.user_group_uuid = Some("c".into());
+        unknown.balance_unknown = true;
+        let groups = [
+            user_group("p", "Parent", None, 0, false, &[("EUR", 500)]),
+            user_group("c", "Child", Some("p"), 1, false, &[("EUR", 0)]),
+        ];
+        let accounts = [known, unknown];
+        let folded = HashSet::new();
+        let mut inp = input(&accounts, &[], &folded, GroupMode::Groups, "");
+        inp.user_groups = &groups;
+        let rows = build_with(&inp, &HashSet::new(), &money);
+        assert_eq!(group_amount(&rows, "Parent").as_deref(), Some("500 EUR"));
+    }
+
+    #[test]
+    fn included_child_of_excluded_parent_stays_in_parent_sum() {
+        let mut alpha = account(1, "Alpha", "A", AccountKind::Checking, 500);
+        alpha.user_group_uuid = Some("p".into());
+        let mut beta = account(2, "Beta", "A", AccountKind::Checking, 200);
+        beta.user_group_uuid = Some("c".into());
+        beta.balance_unknown = true;
+        let mut child = user_group("c", "Child", Some("p"), 1, false, &[("EUR", 200)]);
+        child.include_in_total = true; // own switch on, but effective via excluded parent off
+        let groups = [
+            user_group("p", "Parent", None, 0, false, &[("EUR", 700)]),
+            child,
+        ];
+        let accounts = [alpha, beta];
+        let folded = HashSet::new();
+        let mut inp = input(&accounts, &[], &folded, GroupMode::Groups, "");
+        inp.user_groups = &groups;
+        let rows = build_with(&inp, &HashSet::new(), &money);
+        assert_eq!(
+            group_amount(&rows, "Parent").as_deref(),
+            Some("700 EUR (unvollständig)")
+        );
+        let mut inp = input(&accounts, &[], &folded, GroupMode::Groups, "a");
+        inp.user_groups = &groups;
+        let rows = build_with(&inp, &HashSet::new(), &money);
+        assert_eq!(
+            group_amount(&rows, "Parent").as_deref(),
+            Some("700 EUR (unvollständig)")
+        );
+    }
+
+    #[test]
     fn currency_less_account_reads_the_same_with_and_without_search() {
         let mut cash = account(1, "Kasse", "A", AccountKind::Cash, 100);
         cash.currency = String::new();
@@ -1655,5 +1763,95 @@ mod tests {
             .expect("normalized bank scope");
         assert_eq!(scope.label, "Bank");
         assert_eq!(scope.ids, vec![1, 2]);
+    }
+
+    #[test]
+    fn group_and_overall_sums_mark_unknown_balances_incomplete() {
+        let known = account(1, "Giro", "Bank A", AccountKind::Checking, 10_000);
+        let mut card = account(2, "Karte", "Bank A", AccountKind::CreditCard, 0);
+        card.balance_unknown = true;
+        let folded = HashSet::new();
+        let rows = build(
+            &input(
+                &[known.clone(), card.clone()],
+                &[],
+                &folded,
+                GroupMode::Banks,
+                "",
+            ),
+            &money,
+        );
+        let head = rows
+            .iter()
+            .find(|r| r.kind == kind::GROUP && r.label == "Bank A")
+            .unwrap();
+        assert_eq!(head.amount, "10000 EUR (unvollständig)");
+        let wealth = rows.iter().find(|r| r.key == "wealth").unwrap();
+        assert_eq!(wealth.amount, "10000 EUR (unvollständig)");
+        let all = rows.iter().find(|r| r.key == "all").unwrap();
+        assert_eq!(all.amount, "10000 EUR (unvollständig)");
+        let card_row = rows.iter().find(|r| r.key == "acct:2").unwrap();
+        assert_eq!(card_row.amount, "—");
+
+        // A reported zero is a known balance: no incomplete marker.
+        card.balance_unknown = false;
+        let rows = build(
+            &input(&[known, card], &[], &folded, GroupMode::Banks, ""),
+            &money,
+        );
+        let head = rows
+            .iter()
+            .find(|r| r.kind == kind::GROUP && r.label == "Bank A")
+            .unwrap();
+        assert_eq!(head.amount, "10000 EUR");
+        assert_eq!(
+            rows.iter().find(|r| r.key == "wealth").unwrap().amount,
+            "10000 EUR"
+        );
+    }
+
+    #[test]
+    fn order_only_group_marks_unknown_evidence_balance_incomplete() {
+        let mut known = account(1, "Bestellung", "A", AccountKind::Order, 500);
+        known.user_group_uuid = Some("p".into());
+        known.in_total = false;
+        let mut unknown = account(2, "Bestellung offen", "A", AccountKind::Order, 0);
+        unknown.user_group_uuid = Some("c".into());
+        unknown.in_total = false;
+        unknown.balance_unknown = true;
+        let groups = [
+            user_group("p", "Bestellgruppen", None, 0, true, &[("EUR", 500)]),
+            user_group("c", "Untergruppe", Some("p"), 1, true, &[("EUR", 0)]),
+        ];
+        let accounts = [known, unknown];
+        let folded = HashSet::new();
+        let mut inp = input(&accounts, &[], &folded, GroupMode::Groups, "");
+        inp.user_groups = &groups;
+        let rows = build_with(&inp, &HashSet::new(), &money);
+        assert_eq!(
+            group_amount(&rows, "Bestellgruppen").as_deref(),
+            Some("500 EUR (unvollständig)")
+        );
+
+        // a search that finds all of them shows the same sum
+        let mut inp = input(&accounts, &[], &folded, GroupMode::Groups, "Bestellung");
+        inp.user_groups = &groups;
+        let rows = build_with(&inp, &HashSet::new(), &money);
+        assert_eq!(
+            group_amount(&rows, "Bestellgruppen").as_deref(),
+            Some("500 EUR (unvollständig)")
+        );
+
+        // the orders of a mixed group stay outside its sum, also as the only hits
+        let mut giro = account(3, "Giro", "A", AccountKind::Checking, 100);
+        giro.user_group_uuid = Some("p".into());
+        let accounts = [accounts[0].clone(), accounts[1].clone(), giro];
+        let mut inp = input(&accounts, &[], &folded, GroupMode::Groups, "Bestellung");
+        inp.user_groups = &groups;
+        let rows = build_with(&inp, &HashSet::new(), &money);
+        assert_eq!(
+            group_amount(&rows, "Bestellgruppen").as_deref(),
+            Some("0 EUR")
+        );
     }
 }

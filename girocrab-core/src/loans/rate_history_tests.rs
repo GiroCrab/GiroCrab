@@ -245,6 +245,19 @@ fn the_plan_of_a_bank_loan_takes_the_last_rate_and_the_rate_in_its_texts() {
     );
     assert_eq!(h.payments[0].booking_date, "2026-10-01");
     assert_eq!(h.payments[0].account_name, "Giro");
+    // without a balance from the bank the open debt is unknown, not repaid in extra payments
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE accounts SET balance_cents = 0, balance_date = '', balance_unknown = 1
+              WHERE id = ?1",
+            [loan],
+        )
+        .unwrap();
+    let h = v.loan_rate_history(loan).unwrap();
+    assert_eq!(h.paid_cents, 900_00);
+    assert_eq!(h.extra_principal_cents, None);
+    assert!(v.loan_schedule(loan).unwrap().months.is_empty());
 }
 
 #[test]

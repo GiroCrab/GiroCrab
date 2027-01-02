@@ -622,16 +622,25 @@ extension AppModel {
         // an excluded selection sums its own accounts (review point 1 on
         // #1100): the chart follows the header's own-sum rule, not the
         // effective flag that the group's exclusion has switched off
-        let ownSum = userGroups.first(where: { $0.uuid == uuid })?.inTotal == false
-        for (n, g) in userGroupSubtree(uuid).enumerated() {
+        let subtree = userGroupSubtree(uuid)
+        let ownSum = subtree.first?.inTotal == false
+        let evidence = !subtree.flatMap(\.accounts).isEmpty
+            && subtree.flatMap(\.accounts).allSatisfy { $0.kind == .order }
+        for (n, g) in subtree.enumerated() {
             if let d = skipBelow {
                 if g.depth > d { continue }
                 skipBelow = nil
             }
             if n > 0 && !g.includeInTotal { skipBelow = g.depth; continue }
-            accounts += ownSum
-                ? g.accounts.filter { $0.includeInTotal && !$0.isArchived }
-                : g.accounts.filter(\.inTotal)
+            if evidence {
+                // Like the core, an order-only subtree shows its evidence value:
+                // active order accounts count even when they are outside the total.
+                accounts += g.accounts.filter { $0.kind == .order && !$0.isArchived }
+            } else {
+                accounts += ownSum
+                    ? g.accounts.filter { $0.includeInTotal && !$0.isArchived }
+                    : g.accounts.filter(\.inTotal)
+            }
         }
         return accounts
     }
@@ -648,6 +657,23 @@ extension AppModel {
         let accounts = userGroupBalanceAccounts(group.uuid)
         return totals.map { CurrencyAmount(currency: $0.currency,
             cents: UsedCreditDisplay.adjust($0.cents, currency: $0.currency, accounts: accounts, enabled: enabled)) }
+    }
+
+    /// Currency codes whose displayed sum is incomplete because a counted account's
+    /// balance has not been reported yet.
+    static func unknownCurrencyCodes(in accounts: [Account]) -> Set<String> {
+        let evidence = accounts.allSatisfy { $0.kind == .order }
+        return unknownCodes(accounts.filter { $0.inTotal || (evidence && !$0.isArchived) })
+    }
+
+    /// The same for a user group's own sum: an excluded group still sums its accounts, which are
+    /// not `inTotal` then (review point 1 on #1100).
+    func userGroupUnknownCurrencies(_ uuid: String) -> Set<String> {
+        Self.unknownCodes(userGroupBalanceAccounts(uuid))
+    }
+
+    static func unknownCodes(_ counted: [Account]) -> Set<String> {
+        Set(counted.filter(\.balanceUnknown).map { $0.currency.isEmpty ? "EUR" : $0.currency.uppercased() })
     }
 
     /// The sums of a section by kind or bank, one per currency, EUR last like the group sums. The accounts in the

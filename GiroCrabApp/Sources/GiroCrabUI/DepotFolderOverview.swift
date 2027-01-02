@@ -25,7 +25,8 @@ struct DepotFolderOverview: View {
     /// The depots' sum where they share one currency (nil otherwise: no sum across currencies).
     private var total: (cents: Int64, currency: String)? {
         let currencies = Set(depots.map(\.currency))
-        guard depots.count > 1, currencies.count == 1, let currency = currencies.first else { return nil }
+        guard depots.count > 1, !depots.contains(where: \.balanceUnknown),
+              currencies.count == 1, let currency = currencies.first else { return nil }
         return (depots.reduce(0) { $0 + $1.balanceCents }, currency)
     }
 
@@ -115,7 +116,7 @@ private struct DepotFolderCard: View {
                     Spacer(minLength: 4)
                     Image(systemName: "chevron.right").appFont(.caption).foregroundStyle(Theme.tertiary)
                 }
-                Text(Money.format(depot.balanceCents, currency: depot.currency))
+                Text(depot.balanceUnknown ? "—" : Money.format(depot.balanceCents, currency: depot.currency))
                     .appFont(.title3, weight: .semibold, monospacedDigit: true)
                     .fixedSize()
                     .sensitive(.amounts)

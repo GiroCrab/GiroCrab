@@ -167,6 +167,9 @@ struct Contract {
 }
 
 impl Contract {
+    /// A contract without a reported balance gets a 0 placeholder only so
+    /// `RemoteAccount` can carry it; `FetchResult::balances_unknown` marks it as
+    /// unknown, and no balance date is invented for it.
     fn account(&self, balance_date: &str) -> RemoteAccount {
         RemoteAccount {
             external_ref: self.account_ref(),
@@ -177,7 +180,11 @@ impl Contract {
             currency: "EUR".into(),
             kind: self.kind,
             balance_cents: self.balance_cents.unwrap_or(0),
-            balance_date: balance_date.into(),
+            balance_date: if self.balance_cents.is_some() {
+                balance_date.into()
+            } else {
+                String::new()
+            },
         }
     }
 
@@ -255,6 +262,16 @@ fn balance_date(page: &str) -> Option<String> {
 static BOOKINGS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?is)<h1\b[^>]*>(.*?)(<table\b.*?</table\s*>)").unwrap());
 
+/// The first cell of a booking row tries to name a date, even when the calendar
+/// day is impossible (e.g. `31.02.2026`). A title, column header or summary row
+/// has no such leading date.
+static DATE_CELL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*\d{1,4}[./-]\d{1,2}[./-]\d{1,4}").unwrap());
+/// A date-like fragment anywhere in a cell (weekday prefix, truncated date, date in a later
+/// cell), but not a thousands amount such as `1.234` or a number with a leading digit run.
+static DATE_FRAGMENT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?:^|[^\d.])(\d{1,4}[./-]\d{1,2})(?:[^\d]|$)").unwrap());
+
 /// The bookings of `contract` from `since` (`YYYY-MM-DD`) on. The page names
 /// its contract between title and table: bookings of another one are never taken over,
 /// even if one of their texts mentions this contract.
@@ -273,8 +290,30 @@ fn parse_bookings(
     let mut out = Vec::new();
     for row in html::table_texts(&found[2]) {
         let first = row.first().map(String::as_str).unwrap_or_default();
-        // a title or column names; an unreadable date is no reason to leave a booking out
-        if !first.contains(|c: char| c.is_ascii_digit()) {
+        // Title, column names or a summary row carry at most a bare year. A row
+        // with a date fragment (weekday prefix, truncated date, date in a later
+        // cell) claims to be a booking and must fail loudly instead of silently
+        // losing bookings (Kodus-Review).
+        if !DATE_CELL.is_match(first) {
+            // A booking-shaped row whose numeric date has no separators (`17112026`) or
+            // spaces (`17. 11. 2026`) must fail loudly, not be skipped as a header.
+            let date_like = {
+                let t = first.trim();
+                let digits = t.chars().filter(|c| c.is_ascii_digit()).count();
+                digits >= 6
+                    && t.chars()
+                        .all(|c| c.is_ascii_digit() || matches!(c, '.' | '/' | '-' | ' '))
+            };
+            // A date fragment in any cell (not just the first) means a booking row whose
+            // date moved; skipping it would silently drop bookings.
+            // A four-cell row with a parseable amount is booking-shaped even when its
+            // first cell uses a month name or an en dash (`17. November 2026`, `17–11–2026`).
+            if date_like
+                || row.iter().any(|cell| DATE_FRAGMENT.is_match(cell))
+                || (row.len() == 4 && html::parse_amount(&row[2]).is_some())
+            {
+                return Err(page_changed());
+            }
             continue;
         }
         let parsed = match row.as_slice() {

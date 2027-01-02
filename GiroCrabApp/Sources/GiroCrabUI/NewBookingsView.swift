@@ -125,11 +125,15 @@ private struct NewBookingsCardHeader: View {
                     if !stacked { Spacer() }
                     VStack(alignment: stacked ? .leading : .trailing, spacing: 2) {
                         if let a = section.account {
-                            Text(Money.format(a.balanceCents, currency: a.currency))
+                            Text(a.balanceUnknown ? "—" : Money.format(a.balanceCents, currency: a.currency))
                                 .appFont(.headline, monospacedDigit: true)
                                 .fixedSize() // keep the balance and currency together (#343)
+                                .accessibilityLabel(Text(verbatim: a.balanceUnknown
+                                    ? String(localized: "Saldo unbekannt")
+                                    : Money.format(a.balanceCents, currency: a.currency)))
                                 .sensitive(.amounts)
-                                .foregroundStyle(a.balanceCents < 0 ? Theme.negative : Theme.text)
+                                .foregroundStyle(a.balanceUnknown ? Theme.secondary
+                                                 : (a.balanceCents < 0 ? Theme.negative : Theme.text))
                         }
                         if section.pendingCents != 0 {
                             Text("Vorgemerkt: \(Money.format(section.pendingCents, currency: section.account?.currency ?? "EUR"))")

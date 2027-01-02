@@ -595,6 +595,20 @@ fn build_snapshot(
                 positions: Vec::new(),
                 tangible_items: Vec::new(),
             });
+        } else if a.balance_unknown {
+            // No balance was ever fetched: keep the zero placeholder out of totals and coverage.
+            missing_account_ids.push(a.id);
+            accounts.push(WealthAccountSnapshot {
+                account_id: a.id,
+                currency: a.currency.clone(),
+                balance_cents: 0,
+                has_data: false,
+                valuation_date: String::new(),
+                positions_itemized: false,
+                positions_complete: false,
+                positions: Vec::new(),
+                tangible_items: Vec::new(),
+            });
         } else {
             // Cash, credit card or bank loan: exact backward walk matching `balance_history`.
             let mut bal = if a.balance_derived {
@@ -2320,5 +2334,43 @@ mod tests {
         assert!(v.wealth_snapshot_on("2026-1-1".into(), vec![]).is_err());
         assert!(v.wealth_snapshot_on("2026-02-30".into(), vec![]).is_err());
         assert!(v.wealth_snapshot_on("+026-01-05".into(), vec![]).is_err());
+    }
+
+    #[test]
+    fn unknown_balance_keeps_non_depot_out_of_wealth_snapshot() {
+        let (_dir, v) = open("ws-unknown-balance");
+        let conn = v
+            .add_bank_connection(ConnectorKind::Comdirect, String::new(), "u".into())
+            .unwrap();
+        store_fetch(
+            &v,
+            ConnectorKind::Comdirect,
+            conn,
+            FetchResult {
+                accounts: vec![RemoteAccount {
+                    external_ref: "save-unknown".into(),
+                    name: "Sparkonto".into(),
+                    owner: String::new(),
+                    iban: String::new(),
+                    account_number: "save-unknown".into(),
+                    currency: "EUR".into(),
+                    kind: AccountKind::Savings,
+                    balance_cents: 0,
+                    balance_date: String::new(),
+                }],
+                balances_unknown: vec!["save-unknown".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let snap = v.wealth_snapshot_on(day_ago(0), vec![]).unwrap();
+        assert_eq!(snap.accounts.len(), 1);
+        assert!(
+            !snap.accounts[0].has_data,
+            "unknown balance must not claim data"
+        );
+        assert_eq!(snap.accounts[0].balance_cents, 0);
+        assert!(snap.accounts[0].valuation_date.is_empty());
+        assert_eq!(snap.missing_account_ids, vec![snap.accounts[0].account_id]);
     }
 }

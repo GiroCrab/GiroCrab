@@ -29,6 +29,27 @@ final class OrderGroupTests: XCTestCase {
         }
     }
 
+    /// An account whose balance was never reported and that became an order account since.
+    func testOrderFiguresFromBookingsStayVisibleWithoutABalance() throws {
+        let amazon = try amazon
+        for selection in [SidebarItem.account(amazon.id), .userGroup(try orderGroupUUID)] {
+            model.sidebarSelection = selection
+            XCTAssertTrue(model.isOrderSelection)
+            let figure = try XCTUnwrap(model.bookingBandFigure)
+            XCTAssertNotEqual(figure.value, "—")
+
+            let g = try XCTUnwrap(model.groups.firstIndex { $0.accounts.contains { $0.id == amazon.id } })
+            let u = try XCTUnwrap(model.userGroups.firstIndex { $0.accounts.contains { $0.id == amazon.id } })
+            for known in [false, true] {
+                for i in model.groups[g].accounts.indices where model.groups[g].accounts[i].id == amazon.id { model.groups[g].accounts[i].balanceUnknown = !known }
+                for i in model.userGroups[u].accounts.indices where model.userGroups[u].accounts[i].id == amazon.id { model.userGroups[u].accounts[i].balanceUnknown = !known }
+                model.accountsByID[amazon.id]?.balanceUnknown = !known
+                XCTAssertEqual(model.bookingBandFigure?.value, figure.value)
+                XCTAssertEqual(model.headerUnknownCurrencies, [])
+            }
+        }
+    }
+
     /// The sidebar group sum shows the evidence value (not 0,00 €), although
     /// the account stays out of Verfügbar and every overall money figure.
     func testSidebarGroupSumShowsTheEvidenceValue() throws {

@@ -166,6 +166,8 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
     let account: Account
     let title: String
     let valueCents: Int64
+    /// No complete value yet (`DepotValue.isUnknown`): „—“, and nothing to copy.
+    var valueUnknown = false
     let valueLabel: String
     /// The band's one more line (macOS): item count.
     var bandExtra: String?
@@ -190,6 +192,7 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
         account: Account,
         title: String,
         valueCents: Int64,
+        valueUnknown: Bool = false,
         valueLabel: String,
         bandExtra: String? = nil,
         showsIdentity: Bool = false,
@@ -205,6 +208,7 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
         self.account = account
         self.title = title
         self.valueCents = valueCents
+        self.valueUnknown = valueUnknown
         self.valueLabel = valueLabel
         self.bandExtra = bandExtra
         self.showsIdentity = showsIdentity
@@ -246,9 +250,9 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
                     if allowsCopy { AccountCopyMenu(account: account) }
                 }
             } value: {
-                Text(Money.format(valueCents, currency: currency)).sensitive(.amounts)
+                Text(valueUnknown ? "—" : Money.format(valueCents, currency: currency)).sensitive(.amounts)
                     .contextMenu {
-                        if allowsCopy {
+                        if allowsCopy, !valueUnknown {
                             Button("\(valueLabel) kopieren", systemImage: "doc.on.doc") {
                                 model.copyHoldings(Money.clipboard(valueCents))
                             }

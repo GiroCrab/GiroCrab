@@ -76,6 +76,17 @@ struct WealthSummary: Equatable {
     func netCents(includingLiabilities: Bool) -> Int64 {
         grossCents + (includingLiabilities ? liabilitiesCents : 0)
     }
+    /// No bank has reported a balance for one of the accounts behind these sums: they are incomplete.
+    var unknownGross: Bool {
+        buckets.contains { $0.key != .liabilities && $0.value.contains(where: \.balanceUnknown) } || liabilities.contains(where: Self.mayHoldUnknownCredit)
+    }
+    /// A card can hold credit, an asset (`creditCents`); a loan only owes.
+    static func mayHoldUnknownCredit(_ account: Account) -> Bool { account.balanceUnknown && account.kind == .creditCard }
+    var unknownLiabilities: Bool { liabilities.contains(where: \.balanceUnknown) }
+    /// The accounts that owe something, or may: nobody has reported their balance yet.
+    var debtAccounts: [Account] { liabilities.filter { $0.balanceCents < 0 || $0.balanceUnknown } }
+    func unknownNet(includingLiabilities: Bool) -> Bool { unknownGross || (includingLiabilities && unknownLiabilities) }
+
     func scoped(to scope: WealthScope) -> Self {
         guard scope != .all else { return self }
         let bucket: WealthBucket = switch scope {
@@ -354,6 +365,7 @@ struct WealthView: View {
     private var classMode: Bool { grouping != .account && scope != .cash }
     /// Credit cards and loans reduce the net worth (on by default).
     @AppStorage("wealth.includeLiabilities") private var includeLiabilities = true
+    @Environment(\.reportRedaction) private var redaction
     @State private var historyDays = 90
     @AppStorage(BalanceChartStyle.defaultsKey) private var cashChartStyle: BalanceChartStyle = .line
     @AppStorage(BalanceBarUnit.defaultsKey) private var cashBarUnit: BalanceBarUnit = .automatic
@@ -718,7 +730,7 @@ struct WealthView: View {
             }
         }
         if showsBreakdown {
-            let debtAccounts = classMode ? s.liabilities.filter { $0.balanceCents < 0 } : s.liabilities
+            let debtAccounts = classMode ? s.debtAccounts : s.liabilities
             let missingDebts = missingAccounts(in: .liabilities)
             if scope == .all && (!debtAccounts.isEmpty || !missingDebts.isEmpty) {
                 if classMode {
@@ -1113,7 +1125,7 @@ struct WealthView: View {
         let complete = archivedTransactions.covers(Set(depots.map(\.id)), archived: archived)
             && DistributionYield.positionsCover(depots.map { ($0.id, $0.balanceCents) }, positions: effectiveClassified,
                                                 transactions: transactions, stichtag: activeSnapshot?.date,
-                                                incomplete: Set((activeSnapshot?.partiallyItemizedDepots ?? []).map(\.id)))
+                                                incomplete: Set(((activeSnapshot?.partiallyItemizedDepots ?? []) + depots.filter(\.balanceUnknown)).map(\.id)))
         return DistributionsView(page: .wealth, depots: depots, stamp: DistributionData.revision(of: transactions),
                                  until: activeSnapshot?.date,
                                  assets: complete ? depots.flatMap { effectiveClassified[$0.id] ?? [] } : [],
@@ -1155,7 +1167,9 @@ struct WealthView: View {
                         }
                         .appFont(.callout, weight: .semibold)
                         if showsOwnerTotals && (option != selected || showsDistributions) {
-                            Text(noData ? String(localized: "Keine Daten") : Money.format(total)).sensitive(.amounts)
+                            Text(noData ? String(localized: "Keine Daten")
+                                 : shown.unknownNet(includingLiabilities: includeLiabilities) ? "—" : Money.format(total))
+                                .sensitive(.amounts)
                                 .appFont(.caption).foregroundStyle(Theme.secondary).monospacedDigit()
                                 .contentTransition(.numericText())
                         }
@@ -1254,7 +1268,7 @@ struct WealthView: View {
         let extra: String? = switch scope {
         case .securities where showsDistributions: nil
         case .all:
-            String(localized: "Werte \(Money.format(max(s.grossCents, 0))) · Schulden \(Money.format(min(s.liabilitiesCents, 0)))")
+            String(localized: "Werte \(s.unknownGross ? "—" : Money.format(max(s.grossCents, 0))) · Schulden \(s.unknownLiabilities ? "—" : Money.format(min(s.liabilitiesCents, 0)))")
         case .securities where isHistorical: DepotKPIs.gainLine(heldAssets(d), currency: "EUR")
         case .tangibles: String(localized: "\(tangibleRows(s).count) Positionen")
         default: nil
@@ -1269,7 +1283,10 @@ struct WealthView: View {
             if showsDistributions, let distributions, displayMode.showsBreakdown {
                 Text(distributions.value).sensitive(.amounts).contentTransition(.numericText())
             } else if !showsDistributions && displayMode.showsBreakdown {
-                Text(total.map { Money.format($0) } ?? String(localized: "Keine Daten"))
+                let unknown = total != nil && s.unknownNet(includingLiabilities: includeLiabilities)
+                let shown = unknown ? "—" : total.map { Money.format($0) } ?? String(localized: "Keine Daten")
+                Text(shown)
+                    .accessibilityLabel(Text(verbatim: unknown ? String(localized: "Saldo unbekannt") : shown))
                     .sensitive(.amounts)
                     .contentTransition(.numericText())
             }
@@ -1313,7 +1330,7 @@ struct WealthView: View {
     @ViewBuilder
     private func filterStrip(_ s: WealthSummary, _ d: Derived) -> some View {
         let offerPropertySwitch = displayMode.showsBreakdown && !showsDistributions && offersPropertyToggle(d)
-        let offerDebtSwitch = displayMode.showsBreakdown && !showsDistributions && s.liabilitiesCents < 0
+        let offerDebtSwitch = displayMode.showsBreakdown && !showsDistributions && !s.debtAccounts.isEmpty
         // with the chart, its card brings the period and the "Datenlage"
         let withoutChart = scope == .securities && !showsDistributions && !hasDepotChart(d)
         let offerPeriod = withoutChart
@@ -1529,13 +1546,15 @@ struct WealthView: View {
     private func compositionCard(_ s: WealthSummary, _ d: Derived) -> some View {
         let (title, allParts) = slices(s, d)
         let depotSlices = compositionSlices(s, d)
+        // the ring adds up what it draws: say what its total and shares leave out
+        let notes = [classMode || scope == .all ? nil : title, s.unknownGross && redaction.effective.isDisjoint(with: .amounts) ? String(localized: "Ohne Konten mit unbekanntem Saldo") : nil].compactMap { $0 }
         let filter = Binding<Set<String>?>(
             get: { depotSlices.contains { $0.id == classFilter } ? [classFilter] : nil },
             set: { classFilter = $0?.first ?? "all" })
         return SliceCompositionCard(
             slices: depotSlices, currency: "EUR", foldsRing: !classMode, filter: filter,
             expandedKey: ViewLayout.wealthCompositionKey(scope), displayKey: "wealth.\(scope)CompositionDisplay",
-            note: classMode || scope == .all ? nil : LocalizedStringKey(title), emptyText: "Keine Daten",
+            note: notes.isEmpty ? nil : LocalizedStringKey(notes.joined(separator: " · ")), emptyText: "Keine Daten",
             grouping: { groupingPicker(compact: $0) },
             footer: {
                 if classMode && allParts.contains(where: { $0.id == Self.unclassifiedKey }) {
@@ -1573,7 +1592,9 @@ struct WealthView: View {
                 HStack {
                     title.appFont(.headline)
                     Spacer()
-                    if hasKnownTotal && showsTotal {
+                    if accounts.contains(where: \.balanceUnknown) {
+                        if showsTotal { Text(verbatim: "—").foregroundStyle(Theme.secondary).accessibilityLabel("Saldo unbekannt").sensitive(.amounts) }
+                    } else if hasKnownTotal && showsTotal {
                         Text(Money.format(total)).sensitive(.amounts).appFont(.headline).monospacedDigit()
                             .contentTransition(.numericText())
                     } else if !hasKnownTotal {
@@ -1598,7 +1619,9 @@ struct WealthView: View {
                                 }
                             }
                             Spacer()
-                            if unknownAccountIds.contains(a.id) {
+                            if a.balanceUnknown {
+                                Text(verbatim: "—").foregroundStyle(Theme.secondary).accessibilityLabel("Saldo unbekannt").sensitive(.amounts)
+                            } else if unknownAccountIds.contains(a.id) {
                                 Text("–").foregroundStyle(Theme.tertiary)
                                     .help("Keine historischen Daten")
                             } else {
@@ -1949,7 +1972,9 @@ struct WealthView: View {
     /// The sum of class rows; "Keine Daten" where none of them has a value on the Stichtag.
     @ViewBuilder
     private func classTotal(_ rows: [WealthClassRow], allMissing: Bool = false) -> some View {
-        if let cents = WealthClassRow.knownCents(rows, allMissing: allMissing) {
+        if rows.contains(where: \.balanceUnknown) {
+            Text(verbatim: "—").foregroundStyle(Theme.secondary).accessibilityLabel("Saldo unbekannt").sensitive(.amounts)
+        } else if let cents = WealthClassRow.knownCents(rows, allMissing: allMissing) {
             Text(Money.format(cents)).sensitive(.amounts).monospacedDigit()
         } else {
             Text("Keine Daten").foregroundStyle(Theme.secondary)
@@ -1997,8 +2022,8 @@ struct WealthView: View {
                                         .sensitive()
                                 }
                                 Spacer()
-                                Text(row.valueKnown ? Money.format(row.cents) : "–").sensitive(.amounts).monospacedDigit()
-                                    .help(row.valueKnown ? "" : String(localized: "Keine historischen Daten"))
+                                Text(row.balanceUnknown ? "—" : row.valueKnown ? Money.format(row.cents) : "–").sensitive(.amounts).monospacedDigit()
+                                    .help(row.balanceUnknown ? String(localized: "Saldo unbekannt") : row.valueKnown ? "" : String(localized: "Keine historischen Daten"))
                                 if row.classification.securityKey != nil {
                                     Button { editingClassification = ClassificationEditRequest(name: row.name, classification: row.classification, currency: row.currency) } label: {
                                         Image(systemName: "pencil")

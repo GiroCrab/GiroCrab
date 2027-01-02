@@ -233,9 +233,13 @@ struct UserGroupHeader: View {
     private var groupTotals: some View {
         // One amount per currency, EUR last, stacked under the first one (#1844).
         let totals = model.displayUserGroupBalances(group, enabled: usedCreditIDs)
+        let unknown = model.userGroupUnknownCurrencies(group.uuid)
         return VStack(alignment: .trailing, spacing: 1) {
             ForEach(totals, id: \.currency) { total in
-                Text(Money.format(groupSumCents(total.cents), currency: total.currency))
+                let isUnknown = unknown.contains(total.currency)
+                let shown = isUnknown ? "—" : Money.format(groupSumCents(total.cents), currency: total.currency)
+                Text(shown)
+                    .accessibilityLabel(Text(verbatim: isUnknown ? String(localized: "Saldo unbekannt") : shown))
                     .sensitive(.amounts)
                     .appFont(.footnote, weight: .semibold, monospacedDigit: true)
                     .fixedSize()

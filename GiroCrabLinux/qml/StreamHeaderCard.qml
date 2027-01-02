@@ -21,7 +21,7 @@ Card {
         const has = v => v !== null && v !== undefined
         const limit = has(a.credit_limit_cents) ? a.credit_limit_cents : null
         const available = has(a.available_credit_cents) ? a.available_credit_cents
-                        : limit !== null ? Math.max(0, limit + a.balance_cents) : null
+                        : limit !== null && !a.balance_unknown ? Math.max(0, limit + a.balance_cents) : null
         if (available === null) return ""
         return limit !== null ? qsTr("Verfügbar %1 von %2").arg(Fmt.money(available, a.currency)).arg(Fmt.money(limit, a.currency))
                               : qsTr("Verfügbar %1").arg(Fmt.money(available, a.currency))
@@ -38,7 +38,10 @@ Card {
         : AppModel.displayHeaderBalance
     // Keep existing copy behavior for unadjusted amounts; protect the new card and total figures.
     readonly property bool usesVisaBalance: usesVisaHeader || (!selectedItem && !isOfflineLoan && !!balance && !!AppModel.headerBalance && balance.cents !== AppModel.headerBalance.cents)
-    readonly property bool balanceCopyAllowed: !!balance && (!usesVisaBalance || (AppModel.isUnlocked && AppModel.allowsBookingCopy))
+    /// The figure is missing a balance no bank has reported yet: "—" instead of a sum with a placeholder 0.
+    readonly property bool balanceUnknown: !selectedItem && !usesVisaHeader && (account !== null ? !!account.balance_unknown
+        : Fmt.hasUnknown(AppModel.displayHeaderAccounts, AppModel.displayHeaderTotalSplit ? AppModel.displayHeaderTotalSplit.currency : "EUR"))
+    readonly property bool balanceCopyAllowed: !!balance && !balanceUnknown && (!usesVisaBalance || (AppModel.isUnlocked && AppModel.allowsBookingCopy))
     /// Sachwerte: "Sachwerte · Auto (Kombi)" while an item is selected, else "Sachwerte · Gesamt".
     readonly property string headerTitle: isTangible ? AppModel.title + " · " + (selectedItem ? selectedItem.setup.name : qsTr("Gesamt")) : AppModel.title
     /// The item's history follows the selected period like the account chart.
@@ -155,7 +158,7 @@ Card {
                                onTriggered: AppModel.copyToClipboard(card.account.iban) }
                     AppMenuItem { text: qsTr("BIC"); visible: accountCopyMenu.bic !== ""; height: visible ? implicitHeight : 0
                                onTriggered: AppModel.copyToClipboard(accountCopyMenu.bic) }
-                    AppMenuItem { text: qsTr("Kontostand"); onTriggered: AppModel.copyToClipboard(Fmt.clipboard(card.account.balance_cents)) }
+                    AppMenuItem { text: qsTr("Kontostand"); enabled: card.account !== null && !card.account.balance_unknown; onTriggered: AppModel.copyToClipboard(Fmt.clipboard(card.account.balance_cents)) }
                 }
             }
             Item { Layout.fillWidth: true; Layout.preferredWidth: 0 }
@@ -177,7 +180,7 @@ Card {
                 }
                 Text {
                     Layout.alignment: Qt.AlignRight
-                    text: card.balance ? Fmt.money(card.balance.cents) : ""
+                    text: !card.balance ? "" : card.balanceUnknown ? "—" : Fmt.money(card.balance.cents)
                     Accessible.name: AppModel.masking(card.usesVisaHeader && card.compact ? card.balance.label + ": " + text : text, AppModel.redactAmounts)
                     font.pixelSize: card.compact ? Theme.subheadline + 1 : Theme.largeTitle + 4; font.weight: Font.DemiBold; font.features: { "tnum": 1 }
                     color: card.account && card.account.kind === "Loan" ? HeaderBand.loan : HeaderBand.text
@@ -217,7 +220,7 @@ Card {
                     readonly property var split: card.account === null && !card.selectedItem ? AppModel.displayHeaderTotalSplit : null
                     visible: split !== null
                     Layout.alignment: Qt.AlignRight
-                    text: split ? qsTr("Zusätzlich: %1").arg(split.others.map(o => Fmt.money(o.cents, o.currency)).join(" · ")) : ""
+                    text: split ? qsTr("Zusätzlich: %1").arg(split.others.map(o => Fmt.sum(o.cents, o.currency, AppModel.displayHeaderAccounts)).join(" · ")) : ""
                     font.pixelSize: Theme.caption; font.features: { "tnum": 1 }; color: HeaderBand.secondary
                     HoverHandler { id: splitHover }
                     ToolTip.visible: splitHover.hovered; ToolTip.delay: 600

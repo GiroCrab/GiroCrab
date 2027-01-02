@@ -353,6 +353,32 @@ mod tests {
     }
 
     #[test]
+    fn a_limit_that_was_never_read_stays_unknown_despite_bookings() {
+        let dir = crate::test_support::TempDir::new("airplus-unread");
+        let vault =
+            Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let connection = vault
+            .add_bank_connection(ConnectorKind::AirPlus, "Test AirPlus".into(), "test".into())
+            .unwrap();
+        let mut unread = fixture();
+        unread["card"]["limitUsed"] = Value::Null;
+        // the second fetch meets the stored account instead of a new one
+        for _ in 0..2 {
+            vault
+                .clone()
+                .import_airplus_snapshot(connection, unread.to_string())
+                .unwrap();
+            let account = vault.list_accounts().unwrap().remove(0);
+            assert!(account.transaction_count > 0);
+            assert!(account.balance_unknown);
+            assert_eq!(
+                (account.balance_cents, account.balance_date.as_str()),
+                (0, "")
+            );
+        }
+    }
+
+    #[test]
     fn a_repeated_row_must_be_valid_too() {
         let mut f = fixture();
         let mut broken = f["transactions"][0].clone();
