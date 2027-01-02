@@ -2047,7 +2047,7 @@ extension AppModel {
     /// Accounts behind the header total of the current selection (nil: single account, a user group
     /// – its sums come from the core, see `headerTotalSplit` – or not a total).
     /// Like the sum it shows: only effectively included accounts (#337).
-    var headerTotalAccounts: [Account]? {
+    private var headerTotalAccounts: [Account]? {
         if let chosen = filteredHeaderAccounts { return chosen }
         switch shownSelection {
         case .allAccounts, .none: return liquidAccounts
@@ -2130,6 +2130,9 @@ extension AppModel {
         return headerTotalAccounts ?? []
     }
 
+    /// Currencies whose header sum misses a balance no bank has reported yet.
+    var headerUnknownCurrencies: Set<String> { Self.unknownCodes(displayHeaderAccounts) }
+
     func displayHeaderTotalSplit(showUsedCredit: Set<Int64>) -> HeaderTotal.Split? {
         guard var split = headerTotalSplit else { return nil }
         let accounts = displayHeaderAccounts
@@ -2154,7 +2157,8 @@ extension AppModel {
         }
         guard !isOrderSelection, let hb = displayHeaderBalance(showUsedCredit: showUsedCredit) else { return nil }
         let split = HeaderTotal.split(AllAccountsTotal.totals(of: allAccounts, showUsedCredit: showUsedCredit))
-        guard split.currency != headerCurrency || split.cents != hb.cents else { return nil }
+        guard split.currency != headerCurrency || split.cents != hb.cents,
+              !AllAccountsTotal.unknownCurrencies(of: allAccounts).contains(split.currency) else { return nil }
         return (split.cents, split.currency)
     }
 

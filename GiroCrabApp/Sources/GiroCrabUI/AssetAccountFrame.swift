@@ -166,6 +166,8 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
     let account: Account
     let title: String
     let valueCents: Int64
+    /// No complete value yet (`DepotValue.isUnknown`): „—“, and nothing to copy.
+    var valueUnknown = false
     let valueLabel: String
     /// The band's one more line (macOS): item count.
     var bandExtra: String?
@@ -190,6 +192,7 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
         account: Account,
         title: String,
         valueCents: Int64,
+        valueUnknown: Bool = false,
         valueLabel: String,
         bandExtra: String? = nil,
         showsIdentity: Bool = false,
@@ -205,6 +208,7 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
         self.account = account
         self.title = title
         self.valueCents = valueCents
+        self.valueUnknown = valueUnknown
         self.valueLabel = valueLabel
         self.bandExtra = bandExtra
         self.showsIdentity = showsIdentity
@@ -219,9 +223,6 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
     }
 
     private var currency: String { account.currency.isEmpty ? "EUR" : account.currency }
-
-    /// Neither the bank nor the positions gave a value yet.
-    private var valueUnknown: Bool { account.balanceUnknown && valueCents == 0 }
 
     private var showsChart: Bool { !plain && !diagramHidden && chartAreaFits && model.hasDiagram }
     private var details: [(id: AccountIdentity.Detail, text: String)] {

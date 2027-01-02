@@ -672,7 +672,7 @@ extension AppModel {
         Self.unknownCodes(userGroupBalanceAccounts(uuid))
     }
 
-    private static func unknownCodes(_ counted: [Account]) -> Set<String> {
+    static func unknownCodes(_ counted: [Account]) -> Set<String> {
         Set(counted.filter(\.balanceUnknown).map { $0.currency.isEmpty ? "EUR" : $0.currency.uppercased() })
     }
 

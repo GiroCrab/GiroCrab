@@ -166,20 +166,24 @@ struct DepotValue: Equatable {
     /// reported − sum of positions, only when it exceeds rounding. The clearing account's cash is
     /// never part of either side.
     var differenceCents: Int64?
+    /// The bank reported no total and the positions do not stand in for it: none, or one without a value.
+    var isUnknown = false
 
     /// The depot value is what the bank reports for the depot account (it is also what the sidebar
     /// and the wealth view add up). Without a reported value the position sum stands in; a larger gap
     /// between both is shown, not hidden.
-    static func resolve(reportedCents: Int64, holdings: [Holding]) -> DepotValue {
+    static func resolve(reportedCents: Int64, balanceUnknown: Bool = false, holdings: [Holding]) -> DepotValue {
         let sum = holdings.reduce(Int64(0)) { $0 + $1.valueCents }
+        let isUnknown = balanceUnknown && (holdings.isEmpty || holdings.contains { $0.valueCents == 0 && $0.currentPriceCents == 0 })
         if reportedCents == 0, !holdings.isEmpty, sum != 0 {
-            return DepotValue(cents: sum, source: .positionSum, positionSumCents: sum, positionCount: holdings.count, differenceCents: nil)
+            return DepotValue(cents: sum, source: .positionSum, positionSumCents: sum, positionCount: holdings.count, differenceCents: nil,
+                              isUnknown: isUnknown)
         }
         let diff = reportedCents - sum
         let tolerance = max(Int64(holdings.count), 100)
         let flagged = !holdings.isEmpty && abs(diff) > tolerance
         return DepotValue(cents: reportedCents, source: .reported, positionSumCents: sum, positionCount: holdings.count,
-                          differenceCents: flagged ? diff : nil)
+                          differenceCents: flagged ? diff : nil, isUnknown: isUnknown)
     }
 }
 

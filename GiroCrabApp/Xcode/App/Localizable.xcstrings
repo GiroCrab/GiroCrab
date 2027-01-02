@@ -35618,6 +35618,17 @@
         }
       }
     },
+    "Ohne Konten mit unbekanntem Saldo" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Excludes accounts with an unknown balance"
+          }
+        }
+      }
+    },
     "Ohne Konto" : {
       "extractionState" : "manual",
       "localizations" : {

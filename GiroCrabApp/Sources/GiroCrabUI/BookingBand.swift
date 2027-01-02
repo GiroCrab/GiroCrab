@@ -134,7 +134,7 @@ extension StreamHeaderCard {
                         .frame(maxWidth: .infinity, alignment: .trailing)
                 }
                 if !others.values.isEmpty {
-                    Text("Zusätzlich: \(others.values.map { Money.format($0.cents, currency: $0.currency) }.joined(separator: " · "))")
+                    Text("Zusätzlich: \(others.values.map { model.headerUnknownCurrencies.contains($0.currency) ? "—" : Money.format($0.cents, currency: $0.currency) }.joined(separator: " · "))")
                         .sensitive(others.orders ? .personal : .amounts)
                         .monospacedDigit()
                         .help("Weitere Währungen werden nicht umgerechnet und nicht in die Summe einbezogen.")

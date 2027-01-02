@@ -77,7 +77,11 @@ struct WealthSummary: Equatable {
         grossCents + (includingLiabilities ? liabilitiesCents : 0)
     }
     /// No bank has reported a balance for one of the accounts behind these sums: they are incomplete.
-    var unknownGross: Bool { buckets.contains { $0.key != .liabilities && $0.value.contains(where: \.balanceUnknown) } }
+    var unknownGross: Bool {
+        buckets.contains { $0.key != .liabilities && $0.value.contains(where: \.balanceUnknown) } || liabilities.contains(where: Self.mayHoldUnknownCredit)
+    }
+    /// A card can hold credit, an asset (`creditCents`); a loan only owes.
+    static func mayHoldUnknownCredit(_ account: Account) -> Bool { account.balanceUnknown && account.kind == .creditCard }
     var unknownLiabilities: Bool { liabilities.contains(where: \.balanceUnknown) }
     func unknownNet(includingLiabilities: Bool) -> Bool { unknownGross || (includingLiabilities && unknownLiabilities) }
 
@@ -1118,7 +1122,7 @@ struct WealthView: View {
         let complete = archivedTransactions.covers(Set(depots.map(\.id)), archived: archived)
             && DistributionYield.positionsCover(depots.map { ($0.id, $0.balanceCents) }, positions: effectiveClassified,
                                                 transactions: transactions, stichtag: activeSnapshot?.date,
-                                                incomplete: Set((activeSnapshot?.partiallyItemizedDepots ?? []).map(\.id)))
+                                                incomplete: Set(((activeSnapshot?.partiallyItemizedDepots ?? []) + depots.filter(\.balanceUnknown)).map(\.id)))
         return DistributionsView(page: .wealth, depots: depots, stamp: DistributionData.revision(of: transactions),
                                  until: activeSnapshot?.date,
                                  assets: complete ? depots.flatMap { effectiveClassified[$0.id] ?? [] } : [],
@@ -1539,13 +1543,15 @@ struct WealthView: View {
     private func compositionCard(_ s: WealthSummary, _ d: Derived) -> some View {
         let (title, allParts) = slices(s, d)
         let depotSlices = compositionSlices(s, d)
+        // the ring adds up what it draws: say what its total and shares leave out
+        let notes = [classMode || scope == .all ? nil : title, s.unknownGross ? String(localized: "Ohne Konten mit unbekanntem Saldo") : nil].compactMap { $0 }
         let filter = Binding<Set<String>?>(
             get: { depotSlices.contains { $0.id == classFilter } ? [classFilter] : nil },
             set: { classFilter = $0?.first ?? "all" })
         return SliceCompositionCard(
             slices: depotSlices, currency: "EUR", foldsRing: !classMode, filter: filter,
             expandedKey: ViewLayout.wealthCompositionKey(scope), displayKey: "wealth.\(scope)CompositionDisplay",
-            note: classMode || scope == .all ? nil : LocalizedStringKey(title), emptyText: "Keine Daten",
+            note: notes.isEmpty ? nil : LocalizedStringKey(notes.joined(separator: " · ")), emptyText: "Keine Daten",
             grouping: { groupingPicker(compact: $0) },
             footer: {
                 if classMode && allParts.contains(where: { $0.id == Self.unclassifiedKey }) {
@@ -1963,7 +1969,9 @@ struct WealthView: View {
     /// The sum of class rows; "Keine Daten" where none of them has a value on the Stichtag.
     @ViewBuilder
     private func classTotal(_ rows: [WealthClassRow], allMissing: Bool = false) -> some View {
-        if let cents = WealthClassRow.knownCents(rows, allMissing: allMissing) {
+        if rows.contains(where: \.balanceUnknown) {
+            Text(verbatim: "—").foregroundStyle(Theme.secondary).accessibilityLabel("Saldo unbekannt")
+        } else if let cents = WealthClassRow.knownCents(rows, allMissing: allMissing) {
             Text(Money.format(cents)).sensitive(.amounts).monospacedDigit()
         } else {
             Text("Keine Daten").foregroundStyle(Theme.secondary)
@@ -2011,8 +2019,8 @@ struct WealthView: View {
                                         .sensitive()
                                 }
                                 Spacer()
-                                Text(row.valueKnown ? Money.format(row.cents) : "–").sensitive(.amounts).monospacedDigit()
-                                    .help(row.valueKnown ? "" : String(localized: "Keine historischen Daten"))
+                                Text(row.balanceUnknown ? "—" : row.valueKnown ? Money.format(row.cents) : "–").sensitive(.amounts).monospacedDigit()
+                                    .help(row.balanceUnknown ? String(localized: "Saldo unbekannt") : row.valueKnown ? "" : String(localized: "Keine historischen Daten"))
                                 if row.classification.securityKey != nil {
                                     Button { editingClassification = ClassificationEditRequest(name: row.name, classification: row.classification, currency: row.currency) } label: {
                                         Image(systemName: "pencil")

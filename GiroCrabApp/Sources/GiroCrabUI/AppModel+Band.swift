@@ -30,7 +30,7 @@ extension AppModel {
         if case .account(let id) = shownSelection, account(for: id)?.balanceUnknown == true {
             return BandFigure(value: "—", caption: String(localized: "Saldo unbekannt"))
         }
-        if hasUnknownBalanceInScopedSelection {
+        if headerUnknownCurrencies.contains(headerCurrency) {
             return BandFigure(value: "—", caption: String(localized: "Saldo unbekannt"))
         }
         if let balance = displayHeaderBalance(showUsedCredit: showUsedCredit) {
@@ -43,33 +43,6 @@ extension AppModel {
             return BandFigure(value: Money.format(balance.cents, currency: currency), caption: balance.label)
         }
         return filteredAccountsBandFigure(showUsedCredit: showUsedCredit)
-    }
-
-    /// Whether the accounts summed in the current scope include a balance that was never reported.
-    private var hasUnknownBalanceInScopedSelection: Bool {
-        switch shownSelection {
-        case .group, .bank, .userGroup, .accounts, .allAccounts: break
-        default: return false
-        }
-        let chosen = Set(categoryAccountIDs)
-        // An empty filter means all accounts of the selection (not none): the header
-        // sum then covers exactly the same accounts as the unfiltered header total.
-        let accounts: [Account]
-        if chosen.isEmpty {
-            if case .userGroup(let uuid) = shownSelection {
-                accounts = userGroupBalanceAccounts(uuid)
-            } else {
-                accounts = headerTotalAccounts ?? []
-            }
-        } else {
-            accounts = allAccounts.filter { chosen.contains($0.id) }
-        }
-        let currency = balanceCurrency
-        return accounts.contains { account in
-            account.balanceUnknown
-                && (account.currency.uppercased() == currency
-                    || (account.currency.isEmpty && currency == "EUR"))
-        }
     }
 
     /// A group, „Alle Konten“ or a category narrowed to single accounts (#357, #406): the total of

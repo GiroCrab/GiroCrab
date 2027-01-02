@@ -418,6 +418,8 @@ struct WealthClassRow: Identifiable {
     var kind: AccountKind? = nil
     /// False for a Sachwert without a valuation on the shown past day: its 0 is unknown, no figure.
     var valueKnown = true
+    /// No bank has reported the balance behind the row yet: every sum with it is incomplete.
+    var balanceUnknown = false
     var liquidity: LiquidityGrade {
         kind.flatMap(LiquidityGrade.of) ?? .of(classification, tangible: scope == .tangibles)
     }
@@ -460,8 +462,8 @@ struct WealthClassRow: Identifiable {
         func c(_ asset: AssetClass, source: ClassificationSource = .rule) -> AssetClassification {
             AssetClassification(securityKey: nil, assetClass: asset, assetClassSource: source, instrument: .unclassified, instrumentSource: .unknown)
         }
-        var rows = s.cash.map { Self(id: "cash:\($0.id)", name: $0.name, accountName: $0.bankName, cents: $0.balanceCents, scope: .cash, classification: c(.cash), kind: $0.kind) }
-        rows += s.liabilities.filter { $0.balanceCents > 0 }.map { Self(id: "credit:\($0.id)", name: $0.name, accountName: $0.bankName, cents: $0.balanceCents, scope: .cash, classification: c(.cash), kind: $0.kind) }
+        var rows = s.cash.map { Self(id: "cash:\($0.id)", name: $0.name, accountName: $0.bankName, cents: $0.balanceCents, scope: .cash, classification: c(.cash), kind: $0.kind, balanceUnknown: $0.balanceUnknown) }
+        rows += s.liabilities.filter { $0.balanceCents > 0 || WealthSummary.mayHoldUnknownCredit($0) }.map { Self(id: "credit:\($0.id)", name: $0.name, accountName: $0.bankName, cents: $0.balanceCents, scope: .cash, classification: c(.cash), kind: $0.kind, balanceUnknown: $0.balanceUnknown) }
         for (accounts, scope) in [(s.depots, WealthScope.securities), (s.tangibles, WealthScope.tangibles)] {
             for account in accounts {
                 let items = assets[account.id] ?? []
@@ -469,11 +471,13 @@ struct WealthClassRow: Identifiable {
                     Self(id: "asset:\(account.id):\(index)", name: item.holding.name, accountName: account.name, cents: item.holding.valueCents, scope: scope, classification: item.classification,
                          quantity: item.holding.quantity, identifier: item.holding.isin.isEmpty ? item.holding.wkn : item.holding.isin,
                          currency: item.holding.nativeCurrency(accountCurrency: account.currency) ?? account.currency,
-                         valueKnown: !(item.assetItemId.map(unvalued.contains) ?? false))
+                         valueKnown: !(item.assetItemId.map(unvalued.contains) ?? false),
+                         balanceUnknown: account.balanceUnknown && item.holding.valueCents == 0 && item.holding.currentPriceCents == 0)
                 }
-                let remainder = account.balanceCents - items.reduce(0) { $0 + $1.holding.valueCents }
-                if remainder != 0 {
-                    rows.append(Self(id: "rest:\(account.id)", name: String(localized: "Ohne Positionsdaten / Bewertungsdifferenz"), accountName: account.name, cents: remainder, scope: scope, classification: c(.unclassified, source: .unknown)))
+                // without the depot's total there is no difference to its positions, only an open rest
+                let remainder = account.balanceUnknown ? 0 : account.balanceCents - items.reduce(0) { $0 + $1.holding.valueCents }
+                if remainder != 0 || account.balanceUnknown {
+                    rows.append(Self(id: "rest:\(account.id)", name: String(localized: "Ohne Positionsdaten / Bewertungsdifferenz"), accountName: account.name, cents: remainder, scope: scope, classification: c(.unclassified, source: .unknown), balanceUnknown: account.balanceUnknown))
                 }
             }
         }

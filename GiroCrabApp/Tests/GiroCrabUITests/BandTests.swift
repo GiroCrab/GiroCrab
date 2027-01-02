@@ -81,6 +81,35 @@ final class BandTests: XCTestCase {
         XCTAssertNotEqual(model.bookingBandFigure?.value, "—")
     }
 
+    func testUnknownBalanceIsNoFigureInAnyLineOfTheHeader() throws {
+        let model = demoModel()
+        func mark(_ account: Account, currency: String? = nil) throws {
+            let g = try XCTUnwrap(model.groups.firstIndex { $0.accounts.contains { $0.id == account.id } })
+            let i = try XCTUnwrap(model.groups[g].accounts.firstIndex { $0.id == account.id })
+            model.groups[g].accounts[i].balanceUnknown = true
+            model.groups[g].accounts[i].balanceCents = 0
+            if let currency { model.groups[g].accounts[i].currency = currency }
+            model.accountsByID[account.id] = model.groups[g].accounts[i]
+        }
+        model.sidebarSelection = .allAccounts
+        XCTAssertNotNil(model.headerOverallTotal)
+        // outside „Verfügbar“: its figure stays, the total of all accounts below it is incomplete
+        let liquid = Set(model.liquidAccounts.map(\.id))
+        try mark(try XCTUnwrap(model.allAccounts.first { $0.inTotal && $0.currency == "EUR" && !liquid.contains($0.id) }))
+        XCTAssertNotEqual(model.bookingBandFigure?.value, "—")
+        XCTAssertNil(model.headerOverallTotal)
+
+        // a foreign account only marks its own currency
+        try mark(try XCTUnwrap(model.liquidAccounts.first { $0.currency == "EUR" }), currency: "USD")
+        XCTAssertEqual(model.headerUnknownCurrencies, ["USD"])
+        XCTAssertNotEqual(model.bookingBandFigure?.value, "—")
+
+        // without a selection the header sums the same accounts
+        try mark(try XCTUnwrap(model.liquidAccounts.first { $0.currency == "EUR" }))
+        model.sidebarSelection = nil
+        XCTAssertEqual(model.bookingBandFigure?.value, "—")
+    }
+
     func testFoldedChartStaysHiddenAfterTheUpdate() {
         let defaults = UserDefaults(suiteName: testDefaultsSuite("BandTests"))!
         defaults.set(true, forKey: ViewLayout.headerChartCollapsedKey)
