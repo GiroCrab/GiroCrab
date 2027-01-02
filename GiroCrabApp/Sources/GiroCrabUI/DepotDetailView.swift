@@ -144,8 +144,6 @@ struct DepotDetailView: View {
             top: { tabPicker },
             header: { header },
             metrics: { wide in
-                // the plans tab has its figures in the header line
-                if let data, model.depotTab != .plans, !showsDistributions { metrics(data, wide: wide) }
                 // the distributions chart sits on the header band like the other tabs' figures; the rest below it
                 if let data, showsDistributions { distributions(data, wide: wide, part: .chart) }
             },
@@ -232,16 +230,6 @@ struct DepotDetailView: View {
         showCSVExporter = true
     }
 
-    private func exportButton(_ data: DepotData) -> some View {
-        HStack {
-            Spacer()
-            Button { exportCSV(data) } label: { Label("Als CSV exportieren …", systemImage: "square.and.arrow.up") }
-                .buttonStyle(.borderless)
-                .disabled(!model.exportAllowed)
-                .help("Exportiert, was die Tabelle gerade zeigt (Suche, Zeitraum und Filter)")
-        }
-    }
-
     /// iPhone: the tab switch sits in the page (macOS: in the toolbar).
     @ViewBuilder
     private var tabPicker: some View {
@@ -276,8 +264,6 @@ extension DepotDetailView {
         } else if let data {
             VStack(alignment: .leading, spacing: 8) {
                 historyBanner
-                // activities: the button sits in their filter row; positions have none
-                if model.depotTab == .positions, !data.assets.isEmpty { exportButton(data) }
                 switch model.depotTab {
                 case .positions: positionsTab(data, wide: wide)
                 case .activities: activitiesTab(data, wide: wide)
@@ -429,18 +415,23 @@ extension DepotDetailView {
                         .help("Der gemeldete Depotwert und die Summe der Positionen weichen voneinander ab, z. B. durch unterschiedliche Bewertungszeitpunkte.")
                 }
             },
+            // the plans tab has its figures in the header line
+            figures: model.depotTab != .plans && !showsDistributions ? data.map(figures) ?? [] : [],
             accessory: {
                 if model.depotTab == .plans {
                     DepotPlansChart(dashboard: currentPlans(data), currency: currency)
                 } else {
-                    AssetValueChart(content: valuationHistory, currency: currency,
-                                    footnote: DepotValueHistory.footnote, periodControl: .depot)
+                    #if os(macOS)
+                    AssetValueChart(content: valuationHistory, currency: currency, showCoverage: { coverageShown = true })
+                    #else
+                    AssetValueChart(content: valuationHistory, currency: currency)
+                    #endif
                 }
             },
-            actions: {
+            actions: { showsChart in
                 #if os(macOS)
-                // the coverage of the value history: only where the value history is shown
-                if model.depotTab != .plans, !showsDistributions { coverageButton }
+                // the coverage of the value history: in the chart's menu, here only without the chart
+                if !showsChart, model.depotTab != .plans, !showsDistributions { coverageButton }
                 #endif
             }
         )
@@ -463,15 +454,13 @@ extension DepotDetailView {
         return String(localized: "\(data.assets.count) Positionen")
     }
 
-    // MARK: four figures
+    // MARK: figures
 
-    private func metrics(_ data: DepotData, wide: Bool) -> some View {
+    private func figures(_ data: DepotData) -> [DepotMetricTile] {
         let (from, to) = model.depotPeriodRange
-        return DepotMetricGrid(
-            tiles: DepotKPIs.securities(assets: data.assets, transactions: data.transactions, currency: currency,
-                                        periodTitle: model.depotPeriodTitle, from: from, to: to,
-                                        showDistributions: { model.depotTab = .distributions }),
-            wide: wide)
+        return DepotKPIs.securities(assets: data.assets, transactions: data.transactions, currency: currency,
+                                    periodTitle: model.depotPeriodTitle, from: from, to: to,
+                                    showDistributions: { model.depotTab = .distributions })
     }
 
     // MARK: positions
@@ -520,6 +509,7 @@ extension DepotDetailView {
                         activityYear = nil
                         model.depotTab = .activities
                     })
+                    .csvExport { exportCSV(data) }
                 if crypto {
                     // the positions are kept by hand: their purchase price is part of the position
                     table.ownPositions(edit: { model.cryptoStore.editor = .edit(accountId: account.id, $0) },

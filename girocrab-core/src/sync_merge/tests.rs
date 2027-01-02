@@ -6660,6 +6660,32 @@ fn rule_account_set_merges_across_vaults() {
 }
 
 #[test]
+fn a_rule_for_two_accounts_that_are_one_here_is_not_added_twice() {
+    let dir = temp_dir("rule-accounts-joined");
+    let (one, two) = (open(&dir, "one.db"), open(&dir, "two.db"));
+    one.create_category("Food".into(), None, "tag".into(), "#111111".into())
+        .unwrap();
+    merge(&two, &one);
+    let (c1, c2) = (comdirect(&one), comdirect(&two));
+    let here = giro(&one, c1, "API1", &[]);
+    // one bank account under two references: both match the account of the first device
+    let there = vec![giro(&two, c2, "API1", &[]), giro(&two, c2, "API2", &[])];
+    for (v, accounts) in [(&one, vec![here]), (&two, there)] {
+        let cat = n(v, "SELECT id FROM categories WHERE name = 'Food'");
+        let mut rule = plain_rule(cat, "lidl");
+        rule.account_ids = accounts;
+        v.save_rule(rule).unwrap();
+    }
+
+    merge(&one, &two);
+
+    assert_eq!(n(&one, "SELECT COUNT(*) FROM accounts"), 1);
+    let rules = one.list_rules().unwrap();
+    assert_eq!(rules.len(), 1, "{rules:?}");
+    assert_eq!(rules[0].account_ids, vec![here]);
+}
+
+#[test]
 fn folded_twin_preserves_split_uuids() {
     let dir = temp_dir("twin-split-identities");
     let v = open(&dir, "a.db");
