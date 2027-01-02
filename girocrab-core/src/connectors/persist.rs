@@ -179,7 +179,8 @@ fn legacy_candidates(
 /// `source_url != ''` repeats the condition of the partial index
 /// `booking_documents_source`, so the row is found through that index and not
 /// by scanning the table (`documents::DOCUMENT_EXISTS_SQL`). The receipt may also be known under
-/// a further bank name (`document_sources`, #4111).
+/// a further bank name (`document_sources`, #4111); a booking that has its content already keeps
+/// that one copy, as in `documents::LINK_COPY_BOOKING_SQL`.
 pub(crate) const LINK_RECEIPT_BOOKING_SQL: &str = "UPDATE booking_documents SET booking_id = ?1
                       WHERE id IN (SELECT id FROM booking_documents
                                     WHERE source_url = ?2 AND source_url != ''
@@ -190,7 +191,11 @@ pub(crate) const LINK_RECEIPT_BOOKING_SQL: &str = "UPDATE booking_documents SET 
                               WHERE key = 'doc.unlinked.' || booking_documents.id)
                         AND EXISTS (SELECT 1 FROM transactions WHERE id = ?1 AND deleted_ms IS NULL)
                         AND account_id IN (SELECT id FROM accounts WHERE connection_id = ?3
-                              AND deleted_ms IS NULL AND archived_unix IS NULL)";
+                              AND deleted_ms IS NULL AND archived_unix IS NULL)
+                        AND NOT EXISTS (SELECT 1 FROM booking_documents other
+                                          INDEXED BY booking_documents_hash
+                                         WHERE other.content_sha256 = booking_documents.content_sha256
+                                           AND other.booking_id = ?1)";
 
 /// Same index term as `LINK_RECEIPT_BOOKING_SQL`. The document may also be known under a further
 /// bank name (`document_sources`, #4111).

@@ -519,3 +519,86 @@ fn a_c24_statement_found_as_a_copy_is_known() {
             .contains("1:2026-11-30:auszug")
     );
 }
+
+/// Linked through a further bank name, a receipt goes to no booking that has its content
+/// already: one copy per booking (#4111).
+#[test]
+fn a_receipt_found_by_a_further_name_is_not_a_second_copy_at_its_booking() {
+    let (_dir, v) = vault("girocrab-dedup-receipt-twice");
+    let c = v
+        .add_bank_connection(ConnectorKind::TradeRepublic, String::new(), "login".into())
+        .unwrap();
+    let store = |transactions: Vec<RemoteTransaction>, documents: Vec<RemoteDocument>| {
+        let data = FetchResult {
+            accounts: vec![account("tr:cash")],
+            transactions,
+            documents,
+            ..Default::default()
+        };
+        store_fetch(&v, ConnectorKind::TradeRepublic, c, data).unwrap();
+    };
+    let booking = RemoteTransaction {
+        account_ref: "tr:cash".into(),
+        external_id: "item-1".into(),
+        booking_date: "2026-11-30".into(),
+        value_date: "2026-11-30".into(),
+        amount_cents: -10_00,
+        currency: "EUR".into(),
+        ..Default::default()
+    };
+    store(vec![booking.clone()], vec![]);
+    let cash = Some(account_id(&v, "tr:cash"));
+    let booking_id: i64 = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT id FROM transactions WHERE external_id = 'item-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let loose = imported(&v, cash, None);
+    crate::documents::insert_doc(
+        &v.db().unwrap(),
+        Some(booking_id),
+        cash,
+        "Import",
+        "kontoauszug",
+        "application/pdf",
+        "import.pdf",
+        PDF,
+        "import:2",
+        "2026-11-30",
+    )
+    .unwrap();
+    // found without a booking: the name goes with the loose copy
+    store(vec![], vec![fetched("tr:cash", "tr:doc:1")]);
+    let stub = RemoteDocument {
+        booking_external_id: Some("item-1".into()),
+        bytes: Vec::new(),
+        ..fetched("tr:cash", "tr:doc:1")
+    };
+    store(vec![booking], vec![stub]);
+    let at_booking: i64 = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM booking_documents WHERE booking_id = ?1",
+            [booking_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(at_booking, 1, "the copy there is the receipt");
+    assert_eq!(booking_of_id(&v, loose), None);
+}
+
+fn booking_of_id(v: &Vault, id: i64) -> Option<i64> {
+    v.db()
+        .unwrap()
+        .query_row(
+            "SELECT booking_id FROM booking_documents WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
