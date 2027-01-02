@@ -73,6 +73,21 @@ class WealthUnknownBalanceTest {
     }
 
     @Test
+    fun `booking header has no amount while a shown balance is unknown`() {
+        val accounts = listOf(
+            account("1", balanceCents = 100_000),
+            account("savings", kind = AccountKind.Savings, balanceUnknown = true),
+        )
+        fun unknown(scope: Scope, liquidOnly: Boolean = false) =
+            headerBalanceUnknown(headerBalanceAccounts(AppUiState(data = VaultSnapshot(accounts = accounts), scope = scope), liquidOnly))
+        assertTrue(unknown(Scope.OneAccount("savings")))
+        assertFalse(unknown(Scope.OneAccount("1")))
+        assertTrue(unknown(Scope.All))
+        // „Verfügbar“ zählt nur Girokonten, das Sparkonto gehört nicht dazu
+        assertFalse(unknown(Scope.All, liquidOnly = true))
+    }
+
+    @Test
     fun `negative holdings stay in the depot sum`() {
         val s = AppUiState(data = VaultSnapshot(
             accounts = listOf(account("depot", kind = AccountKind.Depot, balanceCents = 99_999)),

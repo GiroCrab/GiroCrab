@@ -506,8 +506,6 @@ data class AppUiState(
             is Scope.Group -> data.accounts.filter { it.groupId == s.groupId }.map { it.id }.toSet()
             is Scope.OneAccount -> setOf(s.accountId)
         }
-
-    val totalBalanceCents get() = data.accounts.filter { it.id in scopedAccountIds }.sumOf { it.balanceCents }
 }
 
 /**
