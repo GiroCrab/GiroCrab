@@ -121,6 +121,22 @@ extension AppModel {
             uncategorizedFilteredCount = Int(try vault.countTransactions(filter: uncategorizedCountFilter(request)))
             uncategorizedPillCounted = try Self.countUncategorizedPill(vault, uncategorizedPillFilter)
         }
+        dropVanishedCategories()
+    }
+
+    /// A selected category is gone (deleted, with its main category or on another device): title and sum would no longer match.
+    func dropVanishedCategories() {
+        if let ids = sidebarSelection?.categoryIDs, !ids.allSatisfy({ categoryTree.node($0) != nil }) {
+            showAllAccountsBeforeReload()  // should the reload below fail
+            sidebarSelection = .allAccounts
+        }
+        dropVanishedGroups()
+    }
+
+    /// All categories picked together with their main categories, as the title names two or how many; nil for any other selection.
+    var pickedCategoryNames: String? {
+        guard case .categories(let ids) = shownSelection else { return nil }
+        return categories.filter { ids.contains($0.id) }.map(\.path).joined(separator: ", ")
     }
 
     func applyAccountGroups(_ groups: [AccountGroup], _ userGroups: [UserGroup]) {
@@ -146,6 +162,7 @@ extension AppModel {
             sidebarSelection = .allAccounts
         }
         rebuildAccountIndex()
+        dropVanishedGroups()
         accountsLoaded = true
         // After unlocking or a sync: a transfer link that came meanwhile.
         resumePaymentLink()
@@ -467,6 +484,16 @@ extension AppModel {
     /// groups and „Neue Umsätze“. A single account has nothing to choose from.
     var showsAccountFilter: Bool { Self.offersAccountFilter(shownSelection) }
 
+    /// The account menu needs a choice, or a filter in effect: hiding archived accounts can leave only the
+    /// chosen one, and the menu must still show and clear it. A sole account is a choice too where "no filter"
+    /// lists more than it, e.g. hidden archived accounts in a category (#4427).
+    var offersAccountMenu: Bool {
+        guard showsAccountFilter else { return false }
+        let candidates = accountFilterCandidates
+        if candidates.count > 1 || !categoryAccountIDs.isEmpty { return true }
+        return candidates.contains { !normalizedAccountFilter([$0.id]).isEmpty }
+    }
+
     /// The switch „Filter auch in den Kategorien anwenden“ (#1469) is offered wherever the sums do not follow the
     /// filters by themselves: „Alle Konten“, groups, banks, accounts and „Neue Umsätze“.
     var showsCategorySumsSwitch: Bool {
@@ -477,26 +504,30 @@ extension AppModel {
     }
 
     /// The pin (#1469) sits in the filter row of the category views.
-    var showsCategorySumsPin: Bool { Self.isCategoryView(shownSelection) }
+    /// Several categories picked together and tags have no filters of their own.
+    var showsCategorySumsPin: Bool { Self.isCategoryView(shownSelection) && Self.categoryFilterKey(shownSelection) != Self.sharedFilterKey }
 
     static func offersAccountFilter(_ selection: SidebarItem?) -> Bool {
         switch selection {
-        case .category, .uncategorized, .allAccounts, .group, .bank, .userGroup, .accounts, .newBookings: true
+        case .category, .categories, .uncategorized, .tag, .allAccounts, .group, .bank, .userGroup, .accounts, .newBookings: true
         case .account, .documents, .planned, .directDebits, .subscriptions, .wealth, .none: false
         }
     }
 
-    /// The tiles of a category view („Ohne Kategorie“, a category) count what the list shows: the
-    /// category and every list filter (accounts, status, type, amount, search) narrow them. Elsewhere
-    /// they keep summing the whole selection and period.
+    /// The tiles of a category view („Ohne Kategorie“, a category, a tag) count what the list shows: the
+    /// category and every list filter (accounts, status, type, amount, search) narrow them. So do those below an
+    /// opened group. Elsewhere they keep summing the whole selection and period.
     var kpiFollowsList: Bool {
+        if listsOpenedGroup { return true }
         switch sidebarSelection {
-        case .category, .uncategorized: true
-        default: false
+        case .category, .categories, .uncategorized, .tag: return true
+        default: return false
         }
     }
 
-    /// The accounts the filter chooses from: those of the selected group, otherwise all.
+    /// The accounts the filter chooses from: those of the selected group, otherwise all. While the sidebar
+    /// hides archived accounts, "all" offers them only when chosen (#4427). A group keeps its archived
+    /// accounts: its sums are built from this list (`liveSumFilter`).
     var accountFilterCandidates: [Account] {
         let ids: [Int64]?
         switch sidebarSelection {
@@ -506,7 +537,9 @@ extension AppModel {
         case .accounts(let picked): ids = picked
         default: ids = nil
         }
-        guard let ids else { return allAccounts }
+        guard let ids else {
+            return allAccounts.filter { showArchivedAccounts || !$0.isArchived || categoryAccountFilter.contains($0.id) }
+        }
         return allAccounts.filter { ids.contains($0.id) }
     }
 
@@ -521,7 +554,22 @@ extension AppModel {
     func toggleCategoryAccount(_ id: Int64) {
         var next = Set(categoryAccountIDs)
         if !next.insert(id).inserted { next.remove(id) }
-        categoryAccountFilter = next.count == accountFilterCandidates.count ? [] : next
+        categoryAccountFilter = normalizedAccountFilter(next)
+    }
+
+    /// Choosing every account means no filter, but only where "no filter" covers the same accounts (#4427):
+    /// „Alle Konten“ and „Ohne Kategorie“ leave hidden archived accounts out (`shownAccountScope`), the other
+    /// views without a sidebar restriction, such as categories and „Neue Umsätze“, include them.
+    private func normalizedAccountFilter(_ chosen: Set<Int64>) -> Set<Int64> {
+        let every: [Account]
+        if accountFilterIsRestrictedBySidebar {
+            every = accountFilterCandidates
+        } else if !showArchivedAccounts, sidebarSelection == .allAccounts || sidebarSelection == .uncategorized {
+            every = allAccounts.filter { !$0.isArchived }
+        } else {
+            every = allAccounts
+        }
+        return chosen == Set(every.map(\.id)) ? [] : chosen
     }
 
     /// The account filter's choices grouped like the sidebar's account section (#357):
@@ -584,7 +632,7 @@ extension AppModel {
         // only accounts the filter still offers: a menu built before a reload may hold stale ids
         let ids = Set(group.accountIDs).intersection(accountFilterCandidates.map(\.id))
         if !next.isEmpty && ids.isSubset(of: next) { next.subtract(ids) } else { next.formUnion(ids) }
-        categoryAccountFilter = next.count == accountFilterCandidates.count ? [] : next
+        categoryAccountFilter = normalizedAccountFilter(next)
     }
 
     static let categorySumsFollowAccountFilterKey = "sidebar.categorySumsFollowAccountFilter"
@@ -624,11 +672,15 @@ extension AppModel {
         (sums.period ?? requestedPeriod).range(salaryCycle: salaryCycle)
     }
 
-    /// Key of a category view in the saved filters: „Ohne Kategorie“ or one category; nil for every other row.
+    /// Several categories picked together and tags always use the filters all categories share.
+    static let sharedFilterKey = "shared"
+
+    /// Key of a category view in the saved filters: „Ohne Kategorie“, one category or the shared ones; nil for every other row.
     static func categoryFilterKey(_ selection: SidebarItem?) -> String? {
         switch selection {
         case .category(let id): "c\(id)"
         case .uncategorized: "u"
+        case .categories, .tag: sharedFilterKey
         default: nil
         }
     }
@@ -721,7 +773,7 @@ extension AppModel {
     /// The pin of the shown category (#1469): pinned, its filters become its own (they start as the ones shown);
     /// released, it follows its main category's or the global filters again.
     func toggleCategoryPin() {
-        guard let key = Self.categoryFilterKey(sidebarSelection) else { return }
+        guard let key = Self.categoryFilterKey(sidebarSelection), key != Self.sharedFilterKey else { return }
         if pinnedCategoryKeys.contains(key) {
             pinnedCategoryKeys.remove(key)
             categorySets[key] = nil
@@ -793,12 +845,12 @@ extension AppModel {
         suspendsPeriodReload = false
     }
 
-    /// „Ohne Kategorie“ or a category is chosen (the sidebar's category views).
+    /// „Ohne Kategorie“, a category or a tag is chosen: these views share their filters.
     var showsCategoryView: Bool { Self.isCategoryView(sidebarSelection) }
 
     static func isCategoryView(_ selection: SidebarItem?) -> Bool {
         switch selection {
-        case .category, .uncategorized: true
+        case .category, .categories, .uncategorized, .tag: true
         default: false
         }
     }
@@ -815,18 +867,24 @@ extension AppModel {
         let sums = categorySumFilter
         let (from, to) = sumsRange(sums)
         var request = CategorySumsRequest(base: CategorySumQuery(from: from, to: to, filter: sums))
-        let shownKey = Self.categoryFilterKey(sidebarSelection)
-        func query(_ key: String) -> CategorySumQuery {
-            if key == shownKey { return request.base }
-            // the account's filters count for every category without pinned filters of its own or its main category's (#1469)
-            if sumsFollowAccountFilter, governingKey(for: key) == nil { return request.base }
-            let filter = sumFilter(of: filterSet(forKey: key))
-            let (f, t) = sumsRange(filter)
-            return CategorySumQuery(from: f, to: t, filter: filter)
-        }
-        for category in categories { request.perCategory[category.id] = query("c\(category.id)") }
-        request.uncategorized = query("u")
+        for category in categories { request.perCategory[category.id] = sumQuery(forKey: "c\(category.id)", base: request.base) }
+        request.uncategorized = sumQuery(forKey: "u", base: request.base)
         return request
+    }
+
+    private func sumQuery(forKey key: String, base: CategorySumQuery) -> CategorySumQuery {
+        // the account's filters count for every category without pinned filters of its own or its main category's (#1469)
+        if key == Self.categoryFilterKey(sidebarSelection) || sumsFollowAccountFilter && governingKey(for: key) == nil { return base }
+        let filter = sumFilter(of: filterSet(forKey: key))
+        let (from, to) = sumsRange(filter)
+        return CategorySumQuery(from: from, to: to, filter: filter)
+    }
+
+    /// What the sidebar's tag sums count: the same as the sums of the categories without own filters.
+    var tagSumsQuery: CategorySumQuery {
+        let sums = categorySumFilter
+        let (from, to) = sumsRange(sums)
+        return sumQuery(forKey: Self.sharedFilterKey, base: CategorySumQuery(from: from, to: to, filter: sums))
     }
 
     /// Hint under the sidebar's „Kategorien“ header while a filter narrows the sums; nil = none. Names the
@@ -877,10 +935,37 @@ extension AppModel {
             : String(localized: "Konten: \(chosen) von \(accountFilterCandidates.count)")
     }
 
+    /// A merchant's list, the new bookings, the investments (they have their own chart) a folder of depots
+    /// and orders know no groups: a path opened before does not narrow their list, as nothing there shows it.
+    var listsOpenedGroup: Bool {
+        !grouping.path.isEmpty && merchantFocus == nil && sidebarSelection != .newBookings && scope != .investments
+            && !listsDepotFolder && orderSelectionAccountIDs(of: sidebarSelection) == nil
+    }
+
+    /// The list on screen is that of an opened group; the next one may load already.
+    /// `page` first: views observe it, not the filter, and draw again with the next list.
+    var showsOpenedGroup: Bool { page != nil && shownListFilter?.side != nil }
+
+    private var listsDepotFolder: Bool {
+        #if os(macOS)
+        securitiesDepots(of: sidebarSelection) != nil
+        #else
+        false
+        #endif
+    }
+
     var currentFilter: BookingFilter {
+        guard listsOpenedGroup else { return selectionFilter }
+        return Self.open(grouping.path, in: selectionFilter, side: grouping.place.side)
+    }
+
+    /// The sidebar selection with the list filters, without the opened groups.
+    var selectionFilter: BookingFilter {
         let (from, to) = periodRange
         var accountIDs: [Int64] = []
         var category: Int64?
+        var tagIDs = tagFilter.untagged ? [] : tagFilter.tagIDs
+        var categories: [Int64] = []
         var uncategorized = false
         var excludeArchivedAccounts = false
         // Chosen accounts (#357); within a group they narrow its accounts, empty = all of them.
@@ -892,6 +977,8 @@ extension AppModel {
         case .userGroup(let uuid): accountIDs = chosen.isEmpty ? userGroupAccountIDs(uuid) : chosen
         case .accounts(let ids): accountIDs = chosen.isEmpty ? ids : chosen
         case .category(let id): category = id; accountIDs = chosen
+        case .categories(let ids): categories = ids; accountIDs = chosen
+        case .tag(let id): tagIDs.insert(id); accountIDs = chosen // the tag filter narrows further
         case .uncategorized:
             uncategorized = true
             (accountIDs, excludeArchivedAccounts) = shownAccountScope(chosen)
@@ -910,7 +997,7 @@ extension AppModel {
         return BookingFilter(
             accountIds: accountIDs,
             categoryId: category,
-            includeSubcategories: category == nil || includeSubcategories,
+            includeSubcategories: category == nil && categories.isEmpty || includeSubcategories,
             uncategorizedOnly: uncategorized,
             search: coreSearchText.isEmpty ? nil : coreSearchText,
             dateFrom: from,
@@ -922,7 +1009,7 @@ extension AppModel {
             direction: directionFilter,
             checked: statusFilter == .all ? nil : statusFilter == .checked,
             wholeDays: true,
-            tagIds: tagFilter.untagged ? [] : tagFilter.tagIDs.sorted(),
+            tagIds: tagIDs.sorted(),
             untaggedOnly: tagFilter.untagged,
             amountMinCents: amountFilter.minCents,
             amountMaxCents: amountFilter.maxCents,
@@ -930,7 +1017,8 @@ extension AppModel {
             // group, also with exactly one account — sum the effective total
             // set; single account, category and proof views keep their sums.
             respectInTotal: sidebarSelection?.usesTotalsContext ?? true,
-            excludeArchivedAccounts: excludeArchivedAccounts
+            excludeArchivedAccounts: excludeArchivedAccounts,
+            categoryIds: categories
         )
     }
 
@@ -1087,15 +1175,18 @@ extension AppModel {
             if lingeringBookingID == sticky.id { lingeringBookingID = nil }
             stickyBookingID = nil
         }
-        var balances = ListBalances(currency: balanceCurrency)
+        // an opened account shows its own balance
+        var balances = ListBalances(currency: filter.openedAccount.map { sumCurrency(forAccounts: [$0]) } ?? balanceCurrency)
         balances.merge(p)
         listBalances = balances
         bookings = keepingLingeringRow(p.transactions)
         if let id = selectedBookingID, booking(withID: id) == nil, stickyBookingID != id {
-            // what the new list still shows of a multiple selection stays selected; otherwise a switch and
-            // „Neue Umsätze“ select nothing: a booking chosen unasked would start the auto review (#1808)
+            // what the new list still shows of a multiple selection stays selected; otherwise a switch, „Neue Umsätze“
+            // and the list of a tag, which bookings leave with their tag, select nothing: a booking chosen unasked
+            // would start the auto review (#1808)
             let kept = bookings.first { selectedBookingIDs.contains($0.id) }?.id
-            selectedBookingID = kept ?? (viewSwitchPending || sidebarSelection == .newBookings ? nil : p.transactions.first?.id)
+            let selectsNothing = viewSwitchPending || isTagSelected || sidebarSelection == .newBookings
+            selectedBookingID = kept ?? (selectsNothing ? nil : p.transactions.first?.id)
         }
         viewSwitchPending = false
         pruneMultiSelection()
@@ -1124,10 +1215,16 @@ extension AppModel {
         return "EUR"
     }
 
-    /// Currency of the cashflow and the tag sums. A loan without bookings of its own counts the rates paid from other
+    /// Currency of the cashflow. A loan without bookings of its own counts the rates paid from other
     /// accounts, whose currency the core does not tell: EUR, as in the other apps.
     func flowCurrency(forAccounts ids: [Int64]) -> String {
         ids.count == 1 && account(for: ids[0])?.kind == .loan ? "EUR" : sumCurrency(forAccounts: ids)
+    }
+
+    /// Currency the tag choice over `filter` names first. The bookings of an opened group are in the one of the groups, also
+    /// for a loan (core: `net_currency`).
+    func tagSumCurrency(_ filter: BookingFilter) -> String {
+        filter.side == nil ? flowCurrency(forAccounts: filter.accountIds) : sumCurrency(forAccounts: filter.accountIds)
     }
 
     /// Currency of the sidebar's category sums: they follow the account filter of the category views.
@@ -1141,6 +1238,13 @@ extension AppModel {
         case .documents, .planned, .directDebits, .subscriptions, .wealth, .none: return "EUR"
         default: return sumCurrency(forAccounts: currentFilter.accountIds)
         }
+    }
+
+    /// Currency of the figures loaded with the list on screen (tiles, pie, the sum of categories). While the next
+    /// selection loads, `balanceCurrency` is already its currency.
+    var shownCurrency: String {
+        guard page != nil, let shown = shownListFilter else { return balanceCurrency }
+        return sumCurrency(forAccounts: shown.accountIds)
     }
 
     /// „Saldo anzeigen“ changed (also from the settings window): switching it on
@@ -1184,12 +1288,13 @@ extension AppModel {
         }
     }
 
-    /// The search text only narrows the list: the KPIs, history and merchant data do not
-    /// depend on it, so just the page reloads, in the background.
-    func reloadListInBackground() {
+    /// The search text only narrows the list, and the KPIs where they count it (`kpiFollowsList`): the
+    /// history and merchant data do not depend on it, so just the page reloads, in the background.
+    /// `withTiles`: they follow the list only before or only after the change, so everything reloads.
+    func reloadListInBackground(withTiles: Bool = false) {
         // another search: same rule as a status change (#1696)
         dropMultiSelection(keepingPendingSelectAll: true)
-        if selectionLoadTask != nil { startSelectionLoad() } else { reloadScopeBookings() }
+        if withTiles || selectionLoadTask != nil { startSelectionLoad() } else { reloadScopeBookings() }
     }
 
     /// Let the segmented control finish updating immediately. Database work
@@ -1221,7 +1326,10 @@ extension AppModel {
                 self.dropPendingPage()
                 self.scopeLoadTask = nil // done: a ⌘A taken over by `publish` may load the rest
                 self.publish(p, filter: filter, held: read)
-                // selectionFlow always uses scope .all and is unchanged here.
+                if self.kpiFollowsList { // a search or a tag edit changes the list the tiles count
+                    self.selectionFlow = (p.flow.consumptionCents, p.flow.investedCents, p.flow.incomeCents)
+                }
+                // elsewhere selectionFlow uses scope .all and is unchanged here
             } catch {
                 guard !Task.isCancelled, let self else { return }
                 // no new list: a ⌘A waiting for it ends with the error (#1696)
@@ -1245,12 +1353,14 @@ extension AppModel {
         let (from, to) = periodRange
         let filter = currentFilter
         let followsList = filter.listHasFlow || kpiFollowsList
+        // one merchant's bookings or an opened group are not the whole selection
+        let isWhole = filter.listHasFlow && filter.merchantKey == nil && filter.side == nil
         let sumsRequest = categorySumsRequest
         otherCurrenciesTask = Task { [weak self] in
             guard let self else { return }
             do {
                 let loaded = try await self.vaultOffMain { vault -> ([CurrencyFlow], [CategoryCurrencyAmount]) in
-                    let flows = followsList && !filter.listHasFlow
+                    let flows = followsList && !isWhole
                         ? try vault.flowOtherCurrencies(filter: filter)
                         : try vault.selectionFlowOtherCurrencies(accountIds: filter.accountIds, dateFrom: from, dateTo: to, respectInTotal: filter.respectInTotal)
                     let totals = try vault.categoryOtherSums(sumsRequest)
@@ -1444,6 +1554,17 @@ extension AppModel {
 
     /// Accounts behind the header's expense pie: those of the selection shown (#1413).
     var headerChartAccountIDs: [Int64] { chartAccountIDs(shownSelection) }
+
+    /// The accounts of a selected group when all of them are live securities depots; nil otherwise.
+    func securitiesDepots(of selection: SidebarItem?) -> [Account]? {
+        switch selection {
+        case .group, .bank, .userGroup: break
+        default: return nil
+        }
+        let accounts = chartAccountIDs(selection).compactMap { account(for: $0) }
+        guard !accounts.isEmpty, accounts.allSatisfy({ depotKind(of: $0.id) == .securities }) else { return nil }
+        return accounts
+    }
 
     static func trimmedHistory(_ all: [DailyBalance], from: String?, to: String?) -> [DailyBalance] {
         var points = all
@@ -1765,8 +1886,11 @@ extension AppModel {
 
     /// The analyses cards show the investment dashboard only for money
     /// selections: a pure order selection is an evidence context even in the
-    /// investments scope (#337).
-    var showsInvestmentDashboard: Bool { scope == .investments && !isOrderSelection }
+    /// investments scope (#337). A tag shows its own sum: the dashboard counts every plan.
+    var showsInvestmentDashboard: Bool {
+        if case .tag = shownSelection { return false }
+        return scope == .investments && !isOrderSelection
+    }
 
     /// Primary-currency evidence of the selection (EUR first, else the entry
     /// with the largest order value) — what the tiles and the header show.
@@ -1907,7 +2031,10 @@ extension AppModel {
         case .account(let id): return allAccounts.first { $0.id == id }?.name ?? String(localized: "Konto")
         case .accounts(let ids): return String(localized: "\(ids.count) Konten")
         case .category(let id): return categories.first { $0.id == id }?.path ?? String(localized: "Kategorie")
+        case .categories(let ids):
+            return ids.count > 2 ? String(localized: "\(ids.count) Kategorien") : categories.filter { ids.contains($0.id) }.map(\.name).joined(separator: ", ")
         case .uncategorized: return uncategorizedLabel
+        case .tag(let id): return tags.first { $0.id == id }?.name ?? String(localized: "Tag")
         case .documents: return String(localized: "Belege & Postbox")
         case .newBookings: return String(localized: "Neue Umsätze")
         case .planned: return String(localized: "Geplant")
@@ -1972,8 +2099,10 @@ extension AppModel {
         if let split = headerTotalSplit { return split.currency }
         switch shownSelection {
         case .account(let id): return sumCurrency(forAccounts: [id])
-        case .category: return balanceCurrency
-        default: return "EUR"
+        case .category, .categories, .tag: return shownCurrency // their sums came with the list
+        // no `default`: a new kind of selection has to say whose currency its sum has
+        case .group, .bank, .userGroup, .accounts, .allAccounts, .none: return "EUR" // one other currency is a split above
+        case .uncategorized, .documents, .newBookings, .planned, .directDebits, .subscriptions, .wealth: return "EUR" // no sum
         }
     }
 
@@ -2063,12 +2192,15 @@ extension AppModel {
         case .allAccounts, .none: return (String(localized: "Verfügbar (Giro, Tagesgeld, Karten)"), liquidBalance)
         // The category total covers all accounts: no figure while accounts are filtered (#406).
         case .category(let id): return categoryAccountIDs.isEmpty ? categories.first { $0.id == id }.map { (String(localized: "Summe im Zeitraum"), $0.totalCents) } : nil
+        // of the bookings in the list: it follows every filter and the search
+        // no figure below an opened group: the list then sums only the group, not what the title names
+        case .categories, .tag: return showsOpenedGroup ? nil : page.map { (String(localized: "Summe im Zeitraum"), $0.netCents) }
         case .uncategorized, .documents, .newBookings, .planned, .directDebits, .subscriptions, .wealth: return nil
         }
     }
 
     var lastSyncText: String {
-        let latest = connections.compactMap(\.lastSyncUnix).max()
+        let latest = (connections.compactMap(\.lastSyncUnix) + allAccounts.compactMap(\.lastFetchUnix)).max()
         guard let latest else { return String(localized: "Noch nie aktualisiert") }
         let relative = Self.relativeSyncText(latest)
         return String(localized: "Aktualisiert \(relative)")
@@ -2077,19 +2209,21 @@ extension AppModel {
     /// Last fetch shown in the header of a group, bank or "Alle Konten": only the active online accounts of the
     /// selection count, each with its own time (connection sync or its own single fetch, #1716), so fetching one
     /// bank does not make every other group look fresh. `nil` when the selection has no fetched accounts
-    /// (offline only). Views that are not an account list (categories, "Neue Umsätze", …) keep the vault-wide
-    /// `lastSyncText`.
+    /// (offline only) and for "Neue Umsätze". Categories count like "Alle Konten"; the account filter narrows all of
+    /// them, like the figure next to it (`filteredAccountsBandFigure`).
     var headerSyncText: (text: String, help: String?)? {
-        let accounts: [Account]
+        var accounts: [Account]
         switch shownSelection {
         // Order evidence (e.g. shop orders) is no bank account: its import must not mark "Alle Konten" stale.
-        case .allAccounts, .none: accounts = allAccounts.filter { $0.kind != .order }
+        case .allAccounts, .category, .categories, .uncategorized, .none: accounts = allAccounts.filter { $0.kind != .order }
         case .group(let id): accounts = groups.first { $0.id == id }?.accounts ?? []
         case .bank(let key): accounts = bankGroup(for: key)?.accounts ?? []
         case .userGroup(let uuid): let ids = Set(userGroupAccountIDs(uuid)); accounts = allAccounts.filter { ids.contains($0.id) }
         case .accounts(let ids): accounts = ids.compactMap { account(for: $0) }
-        default: return (lastSyncText, nil)
+        default: return nil
         }
+        let chosen = Set(categoryAccountIDs)
+        if !chosen.isEmpty { accounts = accounts.filter { chosen.contains($0.id) } }
         let byID = Dictionary(connections.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         // Per connection: the oldest fetch among its accounts here, i.e. up to when all of them are current.
         var fetched: [Int64: Int64?] = [:]
@@ -2106,13 +2240,13 @@ extension AppModel {
         return Self.syncSpanText(fetched.compactMap { id, t in byID[id].map { ($0.displayName, t) } })
     }
 
-    /// "Aktualisiert vor 2 Minuten", or the span from the oldest to the newest fetch when the connections differ;
-    /// the help lists each connection's exact time, newest first.
-    static func syncSpanText(_ fetches: [(name: String, unix: Int64?)], now: Date = Date()) -> (text: String, help: String?)? {
+    /// Date and time like `lastFetchText(absolute:)`, or the span from the oldest to the newest fetch when the
+    /// connections differ; the help lists each connection's exact time, newest first.
+    static func syncSpanText(_ fetches: [(name: String, unix: Int64?)]) -> (text: String, help: String?)? {
         guard !fetches.isEmpty else { return nil }
         let times = fetches.compactMap(\.unix)
         guard let oldest = times.min(), let newest = times.max() else {
-            return (String(localized: "Noch nie aktualisiert"), nil)
+            return (String(localized: "Noch nie"), nil)
         }
         let help = fetches
             .sorted { ($0.unix ?? 0, $1.name) > ($1.unix ?? 0, $0.name) }
@@ -2122,18 +2256,19 @@ extension AppModel {
                 return "\(f.name): \(when)"
             }
             .joined(separator: "\n")
-        if times.count < fetches.count { return (String(localized: "Teilweise noch nie aktualisiert"), help) }
-        let from = relativeSyncText(oldest, now: now), to = relativeSyncText(newest, now: now)
-        if from == to { return (String(localized: "Aktualisiert \(to)"), help) }
-        return (String(localized: "Aktualisiert \(from) bis \(to)"), help)
+        if times.count < fetches.count { return (String(localized: "Teilweise noch nie"), help) }
+        let from = Date(timeIntervalSince1970: TimeInterval(oldest)), to = Date(timeIntervalSince1970: TimeInterval(newest))
+        let last = to.formatted(date: .numeric, time: .shortened)
+        if from.formatted(date: .numeric, time: .shortened) == last { return (last, help) }
+        return ((from..<to).formatted(date: .numeric, time: .shortened), help)
     }
 
     /// Last fetch of the account (#815, #1716): the later of the connection's last full sync and the account's
     /// own single fetch. The core stores the connection's time per connection, so accounts of one bank show the
     /// same value until one of them is fetched on its own; then that account shows its own time and the tooltip
-    /// says so. `nil` for offline accounts (they are never fetched).
+    /// says so. `nil` for accounts that are never fetched: offline ones and depots without a connection.
     func lastFetchText(for account: Account, absolute: Bool = false) -> (text: String, help: String?)? {
-        guard !isOffline(account.id) else { return nil }
+        guard !isOffline(account.id), account.connectionId != nil || account.lastFetchUnix != nil else { return nil }
         let connection = connections.first(where: { $0.id == account.connectionId })?.lastSyncUnix
         guard let latest = [connection, account.lastFetchUnix].compactMap({ $0 }).max() else {
             return (absolute ? String(localized: "Noch nie") : String(localized: "Noch nie abgerufen"), nil)
@@ -2144,9 +2279,9 @@ extension AppModel {
         if let own = account.lastFetchUnix, own > (connection ?? .min) {
             if let connection {
                 let whole = Self.relativeSyncText(connection)
-                help += "\n" + String(localized: "Nur dieses Konto abgerufen. Ganze Verbindung: \(whole)")
+                help += "\n" + String(localized: "Einzelabruf. Ganze Verbindung: \(whole)")
             } else {
-                help += "\n" + String(localized: "Nur dieses Konto abgerufen. Ganze Verbindung noch nie.")
+                help += "\n" + String(localized: "Einzelabruf. Ganze Verbindung noch nie.")
             }
         }
         return (absolute ? time : String(localized: "Abgerufen \(time)"), help)

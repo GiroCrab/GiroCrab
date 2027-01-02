@@ -750,3 +750,9 @@ fn a_securities_document_goes_to_the_depot_only_with_its_number() {
     assert_eq!(assigned("Depot Ordernummer 555566667777"), None);
     assert_eq!(assigned("Verrechnungskonto 1234567890"), None);
 }
+
+#[test]
+fn a_split_foreign_depot_number_counts_as_an_unknown_account() {
+    assert!(names_unknown_account("Depot 11111 11111", &[]));
+    assert!(!names_unknown_account("Auftrag 11111 11111", &[]));
+}

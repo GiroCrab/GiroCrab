@@ -29,7 +29,11 @@ enum SidebarItem: Hashable {
     /// Two or more accounts picked together with ⌘/⇧ click (macOS, #3884); ids sorted.
     case accounts([Int64])
     case category(Int64)
+    /// Two or more categories picked together with ⌘/⇧ click (macOS); ids sorted.
+    case categories([Int64])
     case uncategorized
+    /// Bookings that carry the tag.
+    case tag(Int64)
     /// "Belege & Postbox"
     case documents
     /// „Neue Umsätze“ (GitHub #352): unreviewed bookings of all accounts.
@@ -45,22 +49,47 @@ enum SidebarItem: Hashable {
 
     /// The sidebar rows this selection highlights.
     var rows: [SidebarItem] {
-        if case .accounts(let ids) = self { return ids.map(SidebarItem.account) }
-        return [self]
+        switch self {
+        case .accounts(let ids): ids.map(SidebarItem.account)
+        case .categories(let ids): ids.map(SidebarItem.category)
+        default: [self]
+        }
     }
 
-    var isAccount: Bool { if case .account = self { true } else { false } }
+    /// The categories this selection names; empty for every other row.
+    var categoryIDs: [Int64] {
+        switch self {
+        case .category(let id): [id]
+        case .categories(let ids): ids
+        default: []
+        }
+    }
 
-    /// The selection after a click in a list that allows several rows: only accounts
-    /// combine, any other row replaces them. `nil` = nothing to change.
-    static func combining(_ rows: Set<SidebarItem>, previous: SidebarItem?) -> SidebarItem? {
+    /// The selection after a click in a list that allows several rows: accounts combine with accounts and categories
+    /// with categories, any other row replaces them. `nil` = nothing to change.
+    /// `hidden`: selected rows folded away, which the list drops by itself; `extends`: ⌘ or ⇧ is down.
+    static func combining(_ rows: Set<SidebarItem>, previous: SidebarItem?,
+                          hidden: Set<SidebarItem> = [], extends: Bool = false) -> SidebarItem? {
+        if !hidden.isEmpty {
+            if rows == Set(previous?.rows ?? []).subtracting(hidden) { return nil }
+            if extends { return combining(rows.union(hidden), previous: previous) }
+        }
         if rows.count <= 1 { return rows.first }
         let added = rows.subtracting(previous?.rows ?? [])
-        // a single click on another row replaces; a ⇧ range that crosses a header keeps its accounts
-        if added.count == 1, let other = added.first, !other.isAccount { return other }
-        let ids = rows.compactMap { if case .account(let id) = $0 { id } else { nil } }.sorted()
-        if ids.count > 1 { return .accounts(ids) }
-        return ids.first.map(SidebarItem.account) ?? added.first
+        let accounts = rows.compactMap { if case .account(let id) = $0 { id } else { nil } }.sorted()
+        let categories = rows.flatMap(\.categoryIDs).sorted()
+        // the clicked row decides what combines, in a ⇧ range that crosses a header the row it started at
+        switch added.count == 1 ? added.first : previous?.rows.first {
+        case .category?: break
+        case .account?: if let one = Self.accounts(picked: accounts) { return one }
+        case let other? where added.count == 1: return other
+        default: if let some = Self.accounts(picked: accounts) { return some }
+        }
+        return categories.count > 1 ? .categories(categories) : categories.first.map(SidebarItem.category) ?? Self.accounts(picked: accounts) ?? added.first
+    }
+
+    private static func accounts(picked ids: [Int64]) -> SidebarItem? {
+        ids.count > 1 ? .accounts(ids) : ids.first.map(SidebarItem.account)
     }
 
     /// Whether this selection is an overall money context (#337): its KPI sums
@@ -70,7 +99,7 @@ enum SidebarItem: Hashable {
     var usesTotalsContext: Bool {
         switch self {
         case .allAccounts, .group, .bank, .userGroup: true
-        case .account, .accounts, .category, .uncategorized, .documents, .newBookings, .planned, .directDebits, .subscriptions, .wealth:
+        case .account, .accounts, .category, .categories, .uncategorized, .tag, .documents, .newBookings, .planned, .directDebits, .subscriptions, .wealth:
             false
         }
     }
@@ -590,7 +619,7 @@ struct MerchantFocusReturn {
     let status: StatusFilter
     let direction: BookingDirection
     let search: String
-    let tags: BookingTagFilter
+    var tags: BookingTagFilter
     /// Set when the list was switched to all periods for the merchant list (a subscription's bookings).
     var period: Period?
     var amount: AmountFilter?
@@ -602,6 +631,9 @@ struct BookingTagFilter: Equatable {
     var tagIDs: Set<Int64> = []
     var untagged = false
     var isActive: Bool { untagged || !tagIDs.isEmpty }
+
+    /// Leaves out tags that are gone; no list could show their bookings.
+    func only(_ live: Set<Int64>) -> Self { Self(tagIDs: tagIDs.intersection(live), untagged: untagged) }
 }
 
 struct DayJump: Equatable {
@@ -747,6 +779,8 @@ struct ActiveChallenge: Identifiable {
     var orderApproval = false
     /// Asked by the running order, not by a fetch: an answer, a cancel or the end of the other one leaves it alone.
     var forOrder = false
+    /// The fetch that asked, nil for an order: a code, a poll and a cancel go only there (#4388).
+    var session: (any SyncSessionDriving)?
 }
 
 /// Missing FinTS product ID / API keys for a bank: shown as a setup form.
@@ -846,19 +880,24 @@ struct TransferUnknownNotice: Identifiable {
 /// may still be approvable. The session stays alive so the status can be re-checked.
 struct UnconfirmedTransferCancel: Identifiable {
     let id = UUID()
-    /// Nil after a lock: it keeps the vault file open, and unlocking would fail.
+    /// To ask again, only for an order at bunq. Nil after a lock: it keeps the vault file open, and unlocking would fail.
     var session: TransferSession?
+    /// Whose notice it is, for a reference that comes late; also where `session` is nil.
+    /// Never that of a newer order: none starts while the notice is there (`startOrder` takes it first).
+    var order: ObjectIdentifier?
     var outcome: CancelOutcome
     var busy = false
     /// EndToEnd ID of an unclear single or batch transfer, which the core stored as a booking „Status unklar“.
     var reference: String?
+    /// The core stored that booking: also without a reference the user finds it in the list.
+    var booked = false
     /// A direct debit collection: its texts do not speak of a transfer.
     var debit = false
     /// The collection had more files, which were not sent.
     var unsentFiles = false
 
     /// Locked, or another vault (demo): what belongs to the vault goes, the text stays.
-    mutating func leaveVault() { session = nil; reference = nil }
+    mutating func leaveVault() { session = nil; order = nil; reference = nil; booked = false }
 
     var message: String { text(reference: reference) }
 
@@ -901,7 +940,8 @@ struct UnconfirmedTransferCancel: Identifiable {
         let advice = session != nil
             ? String(localized: "Sie kann möglicherweise noch in der bunq-App freigegeben werden. Prüfen Sie den Status erneut oder lehnen Sie sie dort ab.")
             : String(localized: "Prüfen Sie in der App oder im Online-Banking Ihrer Bank, was aus ihr geworden ist, bevor Sie sie erneut senden.")
-        let booking = reference.map { _ in String(localized: "In GiroCrab ist sie als „Status unklar“ vorgemerkt.") }
+        let booking = reference != nil || booked
+            ? String(localized: "In GiroCrab ist sie als „Status unklar“ vorgemerkt.") : nil
         return [head, reason, advice, unsent, booking, shown.map { String(localized: "Referenz (EndToEnd-ID): \($0)") }]
             .compactMap { $0 }.joined(separator: "\n\n")
     }
@@ -1058,7 +1098,7 @@ extension BookingFilter {
     /// included — and nothing narrows it).
     var listHasFlow: Bool {
         scope == .all && direction == .all && checked == nil && search == nil && categoryId == nil && !uncategorizedOnly
-            && tagIds.isEmpty && !untaggedOnly
+            && categoryIds.isEmpty && tagIds.isEmpty && !untaggedOnly
             && amountMinCents == nil && amountMaxCents == nil
     }
 }
@@ -1328,6 +1368,12 @@ extension CategoryReplacement {
     }
 }
 
+/// What the sums of the sidebar's tags were read for.
+struct TagSumsRequest: Equatable {
+    let filter: BookingFilter
+    let tagsRevision, revision, vaultRevision, totalsVersion: Int
+}
+
 extension Vault {
     /// The sidebar's category sums for the period and the filters of `filter` (#621, #1469).
     func categorySums(from: String?, to: String?, filter: CategorySumFilter) throws -> [GiroCrabCore.Category] {
@@ -1389,12 +1435,95 @@ struct BandFigure: Equatable {
     var extra: String?
 }
 
+/// Who asked for a fetch; every call says so.
+enum FetchOrigin {
+    /// The user, instead of a stopped one: that is not repeated any more.
+    case user
+    /// The app, going on by itself: after an order, a new login, an answered prompt, a retry. A stopped one stays.
+    case app
+}
+
+/// A fetch as it was asked for.
+struct RequestedFetch {
+    /// nil: a run that has not begun.
+    let login: Int64?
+    let targets: SyncTargets
+    /// The `AppModel.vaultRevision` it was asked for in: ids repeat across vaults.
+    let vaultRevision: Int
+    /// Only what does not go through `AppModel.syncQueue`: a run that has not begun, Advanzia's own flow.
+    var start: (@MainActor () -> Void)?
+
+    /// Not one of another account of the login.
+    func asksForSame(as other: RequestedFetch) -> Bool { login == other.login && targets == other.targets }
+}
+
+/// What „Abruf unterbrechen“ ended (`pauseFetch`), to be asked for again once.
+struct StoppedFetch {
+    /// The vault that is open; another one drops this whole record (`AppModel.vault`).
+    let vaultRevision: Int
+    /// What is still missing outside `run`, in order, each once.
+    private(set) var starts: [RequestedFetch] = []
+    /// A stopped run as it was at the press, its window with it: what is open in it is still missing.
+    private(set) var run: SyncRun?
+    /// The login of a scheduled fetch: only the schedule starts it again.
+    var quiet: Int64?
+
+    /// Nothing is missing, and no window of a run has to come back.
+    var isEmpty: Bool { starts.isEmpty && run == nil && quiet == nil }
+
+    /// One of them brings all accounts of `login`.
+    func bringsWhole(_ login: Int64) -> Bool {
+        run?.isOpen(login) == true || starts.contains { $0.login == login && $0.targets == SyncTargets() }
+    }
+
+    /// Not one asked for in another vault.
+    mutating func add(_ fetch: RequestedFetch) {
+        guard fetch.vaultRevision == vaultRevision, !starts.contains(where: fetch.asksForSame) else { return }
+        if let login = fetch.login, fetch.targets == SyncTargets(), run?.isOpen(login) == true { return }
+        starts.append(fetch)
+    }
+
+    /// A run of another vault does not come back here.
+    mutating func add(_ stopped: SyncRun) {
+        guard stopped.vaultRevision == vaultRevision else { return }
+        starts.removeAll { s in s.targets == SyncTargets() && s.login.map(stopped.isOpen) == true }
+        run = stopped
+        run?.pause()
+    }
+
+    /// `fetch` is complete after all; what else was asked for of its login is still missing. One of another vault
+    /// completes nothing here.
+    mutating func finish(_ fetch: RequestedFetch, imported: Int, detail: String?) {
+        guard fetch.vaultRevision == vaultRevision else { return }
+        starts.removeAll(where: fetch.asksForSame)
+        if let login = fetch.login, fetch.targets == SyncTargets() { run?.finish(login, imported: imported, detail: detail) }
+    }
+
+    /// The run comes first and alone: it fetches every login whole, and would make that of a request for statements or
+    /// one account.
+    mutating func takeRun() -> SyncRun? {
+        defer { run = nil }
+        return run
+    }
+
+    /// What is asked for next once the run is over. One with a start of its own comes alone: a run that has not begun,
+    /// and Advanzia's flow, which would end the one before.
+    mutating func takeNext() -> [RequestedFetch] {
+        let queued = starts.prefix { $0.login != nil && $0.start == nil }
+        let next = Array(queued.isEmpty ? starts.prefix(1) : queued)
+        starts.removeFirst(next.count)
+        return next
+    }
+}
+
 /// What a sync was asked for besides (or instead of) the login's bookings. Every request carries
 /// its own: the one in the model belongs to the sync that runs, or to its prompt or retry.
-struct SyncTargets {
+struct SyncTargets: Equatable {
     var statementsAccountID: Int64?
     var statementsCountBefore = 0
     var postboxConnectionID: Int64?
     var syncAccountID: Int64?
     var strictConnectionID: Int64?
+    /// The card for Advanzia's own flow, which takes it as an argument: nothing in the model keeps it.
+    var advanziaAccountID: Int64?
 }

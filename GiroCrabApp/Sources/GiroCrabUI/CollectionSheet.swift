@@ -89,6 +89,7 @@ struct CollectionSheet: View {
                 errorLabel.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.top, 8)
                 handedInLabel.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.top, 8)
             }
+            OrderRefusalLine()
             if model.orderStartWaiting { OrderStartWaitingLine() }
             if !largeText {
                 Divider()
@@ -161,16 +162,20 @@ struct CollectionSheet: View {
             if largeText { header }
             Section {
                 ForEach(model.collectionFiles, id: \.fileName) { f in
-                    let row = largeText ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+                    let row = stacked ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
                     row {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(f.fileName).fontWeight(ViewLayout.rowTitleWeight)
                             Text("\(f.scheme.title) · \(f.sequence) · \(f.count) Lastschriften · \(Money.format(f.totalCents))")
                                 .appFont(.caption).foregroundStyle(Theme.secondary).sensitive(.amounts)
                         }
-                        if !largeText { Spacer() }
+                        if !stacked { Spacer() }
                         Button("Sichern …", systemImage: "square.and.arrow.down") { exporting = f }
+                        Button("Als eingezogen markieren") { model.markCollected([f], dueDate: model.collectionDue) }
+                            .accessibilityLabel(Text("Als eingezogen markieren") + Text(verbatim: ", \(f.fileName)"))
+                            .disabled(model.transferBusy)  // not while a submit click waits: both would mark the same mandates
                     }
+                    .buttonStyle(.bordered)  // iOS: else a tap on the row presses both
                 }
             } header: { Text("Dateien").appSectionHeader() }
             if model.canSubmitDebits {
@@ -214,8 +219,10 @@ struct CollectionSheet: View {
                     .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
                     .disabled(included.isEmpty || invalid > 0)
             } else {
-                Button("Als eingezogen markieren") { model.markCollected(model.collectionFiles, dueDate: model.collectionDue) }
-                    .disabled(model.transferBusy)  // not while a submit click waits: both would mark the same mandates
+                if model.collectionFiles.count > 1 {
+                    Button("Alle als eingezogen markieren") { model.markCollected(model.collectionFiles, dueDate: model.collectionDue) }
+                        .disabled(model.transferBusy)
+                }
                 if model.canSubmitDebits {
                     Button("Bei der Bank einreichen") {
                         model.submitCollection(dueDate: model.collectionDue, b2bConfirmed: b2bConfirmed, pin: pin)

@@ -66,6 +66,8 @@ use crate::i18n::{tr, trf};
 use crate::models::AccountKind;
 use crate::models::{Account, CurrencyAmount, UserGroup};
 use crate::schema::has_column;
+use crate::sync_merge::stamped::{Edited, Stamped};
+use crate::sync_merge::{AccountMeta, ArchiveState};
 use crate::vault::Vault;
 
 const SCHEMA: &str = "
@@ -525,52 +527,63 @@ pub(crate) fn merge_note_from(
     )? as u32)
 }
 
-/// When a bank label `?2` with stamp `?3` wins over an account's own (#1467):
-/// a newer stamp, or on an equal one the later in the order bank name (NULL),
-/// hidden (`''`), text.
-const LABEL_WINS: &str = "(bank_label_ms < ?3 OR (bank_label_ms = ?3 AND ?2 IS NOT NULL
-     AND (bank_label IS NULL OR bank_label < ?2)))";
-
 /// The bank label of a folded twin goes on to its bank account when it wins there.
 pub(crate) fn pass_bank_label_on(conn: &Connection, from: i64, to: i64) -> CoreResult<()> {
-    let (label, stamp): (Option<String>, i64) = conn.query_row(
-        "SELECT bank_label, bank_label_ms FROM accounts WHERE id = ?1",
-        [from],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    conn.execute(
-        &format!(
-            "UPDATE accounts SET bank_label = ?2, bank_label_ms = ?3 WHERE id = ?1 AND {LABEL_WINS}"
-        ),
-        params![to, label, stamp],
-    )?;
+    let read = |id: i64| -> CoreResult<Stamped<Option<String>>> {
+        Ok(conn.query_row(
+            "SELECT bank_label, bank_label_ms FROM accounts WHERE id = ?1",
+            [id],
+            |r| Ok(Stamped::new(r.get(0)?, r.get(1)?)),
+        )?)
+    };
+    let theirs = read(from)?;
+    let mine = read(to)?;
+    let mut merged = mine.clone();
+    merged.merge(&theirs);
+    if merged != mine {
+        conn.execute(
+            "UPDATE accounts SET bank_label = ?2, bank_label_ms = ?3 WHERE id = ?1",
+            params![to, merged.value, merged.ms],
+        )?;
+    }
     Ok(())
 }
-
-/// When an archive state (`?2` archive time, `?3` stamp, `?4` the #998 mark
-/// "state unknown", `archive_unknown`) wins over an account's own: a newer
-/// stamp; on an equal one (the same repair, then an import here or there that
-/// found the account open) the known state, between two known ones the larger
-/// archive time (archived over active), so both directions end alike.
-const ARCHIVE_WINS: &str = "(archived_ms < ?3 OR (archived_ms = ?3 AND (archive_unknown > ?4
-     OR (archive_unknown = ?4 AND IFNULL(archived_unix, -1) < IFNULL(?2, -1)))))";
 
 /// The archive state of a folded twin, mark included, goes on to its bank
 /// account when it wins there (#1691): MoneyMoney's "closed" is the user's
 /// flag, so a bank still delivering the account proves nothing.
 pub(crate) fn pass_archive_on(conn: &Connection, from: i64, to: i64) -> CoreResult<()> {
-    let (archived, stamp, unknown): (Option<i64>, i64, bool) = conn.query_row(
-        "SELECT archived_unix, archived_ms, archive_unknown != 0 FROM accounts WHERE id = ?1",
-        [from],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    )?;
-    conn.execute(
-        &format!(
+    let read = |id: i64| -> CoreResult<Stamped<ArchiveState>> {
+        Ok(conn.query_row(
+            "SELECT archived_unix, archived_ms, archive_unknown != 0 FROM accounts WHERE id = ?1",
+            [id],
+            |r| {
+                Ok(Stamped::new(
+                    ArchiveState {
+                        archived_unix: r.get(0)?,
+                        unknown: r.get(2)?,
+                    },
+                    r.get(1)?,
+                ))
+            },
+        )?)
+    };
+    let theirs = read(from)?;
+    let mine = read(to)?;
+    let mut merged = mine.clone();
+    merged.merge_by(&theirs, ArchiveState::rank);
+    if merged != mine {
+        conn.execute(
             "UPDATE accounts SET archived_unix = ?2, archived_ms = ?3, archive_unknown = ?4
-              WHERE id = ?1 AND {ARCHIVE_WINS}"
-        ),
-        params![to, archived, stamp, unknown],
-    )?;
+              WHERE id = ?1",
+            params![
+                to,
+                merged.value.archived_unix,
+                merged.ms,
+                merged.value.unknown
+            ],
+        )?;
+    }
     Ok(())
 }
 
@@ -616,6 +629,72 @@ fn combine_moved_notes(a: &str, b: &str) -> String {
     combine_moved_parts([a, b]).0
 }
 
+struct RawAccountMeta {
+    user_group_uuid: Option<String>,
+    user_sort_order: i64,
+    placement_ms: i64,
+    name: String,
+    name_ms: i64,
+    color_hex: Option<String>,
+    color_ms: i64,
+    archived_unix: Option<i64>,
+    archived_ms: i64,
+    archive_unknown: bool,
+    include_in_total: bool,
+    total_ms: i64,
+    bank_label: Option<String>,
+    bank_label_ms: i64,
+    last_fetch_unix: Option<i64>,
+    sf_symbol: String,
+    symbol_ms: i64,
+}
+
+impl RawAccountMeta {
+    fn from_row(r: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<Self> {
+        Ok(Self {
+            user_group_uuid: r.get(at)?,
+            user_sort_order: r.get(at + 1)?,
+            placement_ms: r.get(at + 2)?,
+            name: r.get(at + 3)?,
+            name_ms: r.get(at + 4)?,
+            color_hex: r.get(at + 5)?,
+            color_ms: r.get(at + 6)?,
+            archived_unix: r.get(at + 7)?,
+            archived_ms: r.get(at + 8)?,
+            sf_symbol: r.get(at + 9)?,
+            symbol_ms: r.get(at + 10)?,
+            include_in_total: r.get(at + 11)?,
+            total_ms: r.get(at + 12)?,
+            bank_label: r.get(at + 13)?,
+            bank_label_ms: r.get(at + 14)?,
+            archive_unknown: r.get(at + 15)?,
+            last_fetch_unix: r.get(at + 16)?,
+        })
+    }
+
+    fn to_meta(&self) -> AccountMeta {
+        AccountMeta {
+            placement: Edited::from_columns(
+                (self.user_group_uuid.clone(), self.user_sort_order),
+                self.placement_ms,
+            ),
+            name: Edited::from_columns(self.name.clone(), self.name_ms),
+            color_hex: Edited::from_columns(self.color_hex.clone(), self.color_ms),
+            archive: Stamped::new(
+                ArchiveState {
+                    archived_unix: self.archived_unix,
+                    unknown: self.archive_unknown,
+                },
+                self.archived_ms,
+            ),
+            include_in_total: Stamped::new(self.include_in_total, self.total_ms),
+            bank_label: Stamped::new(self.bank_label.clone(), self.bank_label_ms),
+            last_fetch_unix: self.last_fetch_unix,
+            sf_symbol: Edited::from_columns(self.sf_symbol.clone(), self.symbol_ms),
+        }
+    }
+}
+
 /// Merges user groups, account placements and account fields (name, colour,
 /// archived, symbol, note) from the attached `other` vault (newest edit wins).
 /// `acc_map` maps other → local account ids; accounts in `inserted` were just
@@ -630,114 +709,186 @@ pub(crate) fn merge_attached(
     // A←B and B←A end up identical.
     // (`merge_other_vault` migrates the other file first, so it has all columns.)
     let mut changed = tx.execute(&group_upsert_sql(), [])? as u32;
+    let merged_groups: HashSet<String> = tx
+        .prepare("SELECT uuid FROM user_groups WHERE merged_into IS NOT NULL")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
     // accounts whose archive state this merge changed: a folded twin among them
     // passes it on after the loop, once the bank row's own (maybe fresh) write is in
     let mut archive_changed = Vec::new();
-    #[allow(clippy::type_complexity)]
-    let rows: Vec<(
-        (i64, Option<String>, i64, i64, String, i64, Option<String>, i64),
-        (Option<i64>, i64, String, i64, String, i64),
-        (bool, i64, Option<String>, i64, bool, Option<i64>),
-    )> = tx
+    let rows: Vec<(i64, RawAccountMeta, String, i64)> = tx
         .prepare(
             // includes soft-deleted rows (vault merge)
             "SELECT id, user_group_uuid, user_sort_order, placement_ms, name, name_ms, color_hex, color_ms,
-                    archived_unix, archived_ms, sf_symbol, symbol_ms, note, note_ms,
-                    include_in_total != 0, total_ms, bank_label, bank_label_ms, archive_unknown != 0, last_fetch_unix
+                    archived_unix, archived_ms, sf_symbol, symbol_ms,
+                    include_in_total != 0, total_ms, bank_label, bank_label_ms, archive_unknown != 0, last_fetch_unix,
+                    note, note_ms
              FROM other.accounts",
         )?
         .query_map([], |r| {
             Ok((
-                (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?),
-                (r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?, r.get(12)?, r.get(13)?),
-                (r.get(14)?, r.get(15)?, r.get(16)?, r.get(17)?, r.get(18)?, r.get(19)?),
+                r.get(0)?,
+                RawAccountMeta::from_row(r, 1)?,
+                r.get(18)?,
+                r.get(19)?,
             ))
         })?
         .collect::<Result<_, _>>()?;
-    for (
-        (oid, uuid, order, placed, name, named, color, colored),
-        (archived, archived_ms, symbol, symbol_ms, note, noted),
-        (in_total, total_ms, label, label_ms, unknown, last_fetch),
-    ) in rows
-    {
+    let mut load_local = tx.prepare_cached(
+        "SELECT user_group_uuid, user_sort_order, placement_ms, name, name_ms, color_hex, color_ms,
+                archived_unix, archived_ms, sf_symbol, symbol_ms,
+                include_in_total != 0, total_ms, bank_label, bank_label_ms, archive_unknown != 0, last_fetch_unix
+           FROM main.accounts WHERE id = ?1",
+    )?;
+    for (oid, other_raw, note, noted) in rows {
         let Some(&id) = acc_map.get(&oid) else {
             continue;
         };
         let fresh = inserted.contains(&id);
-        changed += tx.execute(
-            "UPDATE accounts SET user_group_uuid = ?2, user_sort_order = ?3, placement_ms = ?4
-             WHERE id = ?1 AND (?5 OR placement_ms < ?4 OR (placement_ms = ?4 AND ?4 > 0
-                   AND (IFNULL(user_group_uuid, ''), user_sort_order) < (IFNULL(?2, ''), ?3)
-                   -- a group combined into another since: `follow_merges` would only move it back
-                   AND NOT EXISTS (SELECT 1 FROM user_groups g
-                                    WHERE g.uuid = ?2 AND g.merged_into IS NOT NULL)))",
-            params![id, uuid, order, placed, fresh],
-        )? as u32;
-        // counted like the other fields: a merge that only renames reloads the app.
-        // Name, colour and symbol: two edits after the same stamp get the same one
-        // (`next_version_stamp`); then the larger value wins, so every device ends up alike.
-        changed += tx.execute(
-            "UPDATE accounts SET name = ?2, name_ms = ?3
-              WHERE id = ?1 AND (?4 OR name_ms < ?3 OR (name_ms = ?3 AND ?3 > 0 AND name < ?2))",
-            params![id, name, named, fresh],
-        )? as u32;
-        changed += tx.execute(
-            "UPDATE accounts SET color_hex = ?2, color_ms = ?3
-              WHERE id = ?1 AND (?4 OR color_ms < ?3
-                    OR (color_ms = ?3 AND ?3 > 0 AND IFNULL(color_hex, '') < IFNULL(?2, '')))",
-            params![id, color, colored, fresh],
-        )? as u32;
-        // the #998 mark "state unknown" (`archive_unknown`) is part of the archive state and
-        // goes with it (`ARCHIVE_WINS`). Chosen on a twin folded here, it goes on to the
-        // bank account, like the note (#1691).
-        let archive_rows = tx.execute(
-            &format!(
-                "UPDATE accounts SET archived_unix = ?2, archived_ms = ?3, archive_unknown = ?4
-                  WHERE id = ?1 AND (?5 OR {ARCHIVE_WINS})"
-            ),
-            params![id, archived, archived_ms, unknown, fresh],
-        )?;
-        if archive_rows > 0 {
-            archive_changed.push(id);
-        }
-        changed += archive_rows as u32;
-        // total switch (#337): the one field merge of value and stamp — newer
-        // stamp wins, an equal stamp breaks the tie towards `true` (like the
-        // group flag), inserted accounts take both unconditionally
-        changed += tx.execute(
-            "UPDATE accounts SET include_in_total = ?2, total_ms = ?3
-              WHERE id = ?1 AND (?4 OR total_ms < ?3 OR (total_ms = ?3 AND include_in_total < ?2))",
-            params![id, in_total, total_ms, fresh],
-        )? as u32;
-        // the sidebar's bank label (#1467): the newer edit wins; an equal stamp
-        // takes the later choice in a fixed order (bank name, hidden, text), so
-        // every device ends up with the same one. Edited on a twin folded here,
-        // it goes on to the bank account, like the note.
-        let label_rows = tx.execute(
-            &format!("UPDATE accounts SET bank_label = ?2, bank_label_ms = ?3 WHERE id = ?1 AND (?4 OR {LABEL_WINS})"),
-            params![id, label, label_ms, fresh],
-        )?;
-        if label_rows > 0
-            && let Some(bank) = crate::sync_merge::twins::folded_into(tx, id)?
+        let local_raw = load_local.query_row([id], |r| RawAccountMeta::from_row(r, 0))?;
+        let old_meta = local_raw.to_meta();
+        let mut other_meta = other_raw.to_meta();
+        // A group combined into another since: on an equal-stamp tie-break, `follow_merges`
+        // would only move it back; ignore the retired group as a tie-break candidate.
+        if !fresh
+            && let (Some(mine_p), Some(other_p)) =
+                (old_meta.placement.as_ref(), other_meta.placement.as_ref())
+            && mine_p.ms == other_p.ms
+            && other_p
+                .value
+                .0
+                .as_deref()
+                .is_some_and(|u| merged_groups.contains(u))
         {
-            pass_bank_label_on(tx, id, bank)?;
+            other_meta.placement = old_meta.placement.clone();
         }
-        changed += label_rows as u32;
-        // last single-account fetch (#1716): the later time wins, so every
-        // device ends up with the same one; no stamp needed
-        if let Some(fetched) = last_fetch {
-            changed += tx.execute(
-                "UPDATE accounts SET last_fetch_unix = ?2
-                  WHERE id = ?1 AND (last_fetch_unix IS NULL OR last_fetch_unix < ?2)",
-                params![id, fetched],
-            )? as u32;
+        let mut merged = old_meta.clone();
+        merged.merge(&other_meta);
+
+        let placement_changed = fresh || merged.placement != old_meta.placement;
+        let name_changed = fresh || merged.name != old_meta.name;
+        let color_changed = fresh || merged.color_hex != old_meta.color_hex;
+        let arch_changed = fresh || merged.archive != old_meta.archive;
+        let total_changed = fresh || merged.include_in_total != old_meta.include_in_total;
+        let label_changed = fresh || merged.bank_label != old_meta.bank_label;
+        let fetch_changed = merged.last_fetch_unix != old_meta.last_fetch_unix;
+        let symbol_changed = merged.sf_symbol != old_meta.sf_symbol;
+
+        let field_changes = u32::from(placement_changed)
+            + u32::from(name_changed)
+            + u32::from(color_changed)
+            + u32::from(arch_changed)
+            + u32::from(total_changed)
+            + u32::from(label_changed)
+            + u32::from(fetch_changed)
+            + u32::from(symbol_changed);
+
+        if field_changes > 0 {
+            let (out_group, out_order, out_placed) = if fresh {
+                (
+                    other_raw.user_group_uuid.clone(),
+                    other_raw.user_sort_order,
+                    other_raw.placement_ms,
+                )
+            } else if let Some(p) = merged.placement.as_ref() {
+                (p.value.0.clone(), p.value.1, p.ms)
+            } else {
+                (
+                    local_raw.user_group_uuid.clone(),
+                    local_raw.user_sort_order,
+                    local_raw.placement_ms,
+                )
+            };
+            let (out_name, out_name_ms) = if fresh {
+                (other_raw.name.clone(), other_raw.name_ms)
+            } else if let Some(n) = merged.name.as_ref() {
+                (n.value.clone(), n.ms)
+            } else {
+                (local_raw.name.clone(), local_raw.name_ms)
+            };
+            let (out_color, out_color_ms) = if fresh {
+                (other_raw.color_hex.clone(), other_raw.color_ms)
+            } else if let Some(c) = merged.color_hex.as_ref() {
+                (c.value.clone(), c.ms)
+            } else {
+                (local_raw.color_hex.clone(), local_raw.color_ms)
+            };
+            let (out_arch, out_arch_ms, out_unknown) = if fresh {
+                (
+                    other_raw.archived_unix,
+                    other_raw.archived_ms,
+                    other_raw.archive_unknown,
+                )
+            } else {
+                (
+                    merged.archive.value.archived_unix,
+                    merged.archive.ms,
+                    merged.archive.value.unknown,
+                )
+            };
+            let (out_total, out_total_ms) = if fresh {
+                (other_raw.include_in_total, other_raw.total_ms)
+            } else {
+                (merged.include_in_total.value, merged.include_in_total.ms)
+            };
+            let (out_label, out_label_ms) = if fresh {
+                (other_raw.bank_label.clone(), other_raw.bank_label_ms)
+            } else {
+                (merged.bank_label.value.clone(), merged.bank_label.ms)
+            };
+            let (out_symbol, out_symbol_ms) = if let Some(s) = merged.sf_symbol.as_ref() {
+                (s.value.clone(), s.ms)
+            } else {
+                (local_raw.sf_symbol.clone(), local_raw.symbol_ms)
+            };
+            let reopened_c24 = if arch_changed && out_arch.is_none() {
+                archived_c24_connection(tx, id)?
+            } else {
+                None
+            };
+            tx.execute(
+                "UPDATE accounts SET
+                    user_group_uuid = ?2, user_sort_order = ?3, placement_ms = ?4,
+                    name = ?5, name_ms = ?6,
+                    color_hex = ?7, color_ms = ?8,
+                    archived_unix = ?9, archived_ms = ?10, archive_unknown = ?11,
+                    include_in_total = ?12, total_ms = ?13,
+                    bank_label = ?14, bank_label_ms = ?15,
+                    last_fetch_unix = ?16,
+                    sf_symbol = ?17, symbol_ms = ?18
+                  WHERE id = ?1",
+                params![
+                    id,
+                    out_group,
+                    out_order,
+                    out_placed,
+                    out_name,
+                    out_name_ms,
+                    out_color,
+                    out_color_ms,
+                    out_arch,
+                    out_arch_ms,
+                    out_unknown,
+                    out_total,
+                    out_total_ms,
+                    out_label,
+                    out_label_ms,
+                    merged.last_fetch_unix,
+                    out_symbol,
+                    out_symbol_ms,
+                ],
+            )?;
+            changed += field_changes;
+            if arch_changed {
+                archive_changed.push(id);
+            }
+            if let Some(connection) = reopened_c24 {
+                crate::connectors::reset_c24_window(tx, connection)?;
+            }
+            if label_changed && let Some(bank) = crate::sync_merge::twins::folded_into(tx, id)? {
+                pass_bank_label_on(tx, id, bank)?;
+            }
         }
-        // only a user's choice travels; the type's default stays local
-        changed += tx.execute(
-            "UPDATE accounts SET sf_symbol = ?2, symbol_ms = ?3
-              WHERE id = ?1 AND (symbol_ms < ?3 OR (symbol_ms = ?3 AND ?3 > 0 AND sf_symbol < ?2))",
-            params![id, symbol, symbol_ms],
-        )? as u32;
         let note_rows = merge_note_from(
             tx,
             id,
@@ -754,6 +905,7 @@ pub(crate) fn merge_attached(
         }
         changed += note_rows;
     }
+    drop(load_local);
     // a twin folded here passes its archive state on (#1691): a fresh bank row
     // later in the loop would otherwise overwrite it, depending on row order
     for id in archive_changed {
@@ -1695,6 +1847,18 @@ fn renumber(tx: &Connection, ids: &[i64]) -> CoreResult<()> {
     Ok(())
 }
 
+/// The C24 connection of an account that is archived right now.
+fn archived_c24_connection(conn: &Connection, account_id: i64) -> CoreResult<Option<i64>> {
+    Ok(conn
+        .query_row(
+            "SELECT c.id FROM accounts a JOIN bank_connections c ON c.id = a.connection_id
+             WHERE a.id = ?1 AND c.connector = ?2 AND a.archived_unix IS NOT NULL",
+            params![account_id, crate::connectors::c24_postbox::C24_KEY],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
 /// The user-facing archive check on an already held connection or transaction.
 pub(crate) fn set_account_archived_checked(
     conn: &Connection,
@@ -1703,6 +1867,10 @@ pub(crate) fn set_account_archived_checked(
 ) -> CoreResult<()> {
     if !archived {
         crate::connectors::dab::check_archived_restore(conn, account_id)?;
+        let c24 = archived_c24_connection(conn, account_id)?;
+        if let Some(id) = c24 {
+            crate::connectors::reset_c24_window(conn, id)?;
+        }
     }
     if set_archived_inner(conn, account_id, archived)? == 0 {
         return Err(CoreError::NotFound {

@@ -89,6 +89,7 @@ impl Vault {
         st.groups_updated += crate::bank_balance::merge_attached(&tx, &acc_map)?;
         crate::bank_balance::forget_changed_holds(&tx, &noted_holds)?;
         crate::planned::merge_attached(&tx, &acc_map)?;
+        crate::standing_orders::unclear::merge_attached(&tx, &acc_map)?;
         crate::asset_classification::store::merge_attached(&tx)?;
         crate::mandates::merge_attached(&tx, &acc_map)?;
         crate::mandates::merge_ack(&tx, &acc_map)?;

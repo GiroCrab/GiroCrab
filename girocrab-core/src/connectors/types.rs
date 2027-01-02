@@ -73,6 +73,12 @@ pub struct SyncSummary {
     #[uniffi(default = 0)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub documents_imported: u32,
+    /// Documents whose content the vault already had under another name of the bank or from
+    /// another way in (#4111): not stored again. One delivered again under its own name is not
+    /// counted.
+    #[uniffi(default = 0)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub documents_duplicate: u32,
     /// Securities transactions (depot activities) the bank delivered.
     #[uniffi(default = 0)]
     #[cfg_attr(feature = "serde", serde(default))]
@@ -209,7 +215,8 @@ pub struct TransferOutcome {
 /// Result of `TransferSession::cancel()`. Closing the session in GiroCrab is
 /// not the same as the bank confirming that nothing can be paid any more.
 /// Everything except `Cancelled` leaves the order tracked: `cancel()` can be
-/// called again and re-checks the bank's status before anything is resent.
+/// called again. Where the order can be withdrawn (bunq) that re-checks the
+/// bank's status; else it gives the same answer, and nothing is ever resent.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum CancelOutcome {
@@ -219,8 +226,9 @@ pub enum CancelOutcome {
     /// The bank took the cancellation request but still shows the order as
     /// open. Retry to re-check.
     CancellationPending { reason: String },
-    /// The request or the status check got no answer (network, timeout):
-    /// the order may or may not be cancelled. Retry to re-check.
+    /// The request or the status check got no answer (network, timeout), or
+    /// the order may already be approved in the bank's app: it may or may not
+    /// be cancelled.
     CancellationUnknown { reason: String },
     /// The bank refused the cancellation (HTTP error) and the order is
     /// still open, or it was already approved/executed. `reason` says which.
@@ -243,9 +251,13 @@ pub enum TransferResult {
     },
 }
 
-impl Default for TransferResult {
-    fn default() -> Self {
-        TransferResult::Executed { instant: false }
+// No `Default`: "executed" is only what the bank said, never what nobody set.
+impl TransferResult {
+    /// The state until the bank's answer says more.
+    pub fn unconfirmed() -> Self {
+        TransferResult::Unknown {
+            reason: tr("Die Bank hat den Auftrag nicht eindeutig bestätigt.").into(),
+        }
     }
 }
 
@@ -327,6 +339,7 @@ pub struct ConnectContext {
     /// Sync of one account (external ref) of the login, from its sidebar menu
     /// (#1124): the result is cut down to it in [`FetchResult::keep_only`];
     /// connectors that request accounts one by one (FinTS) ask only for it.
+    /// A Trade Republic depot keeps its cash account too.
     pub only_account: Option<String>,
     /// Asks the user for a TAN or an app approval during `fetch` (#1730). Set
     /// by `SyncSession` for syncs the user started; `None` at login, for
@@ -527,9 +540,18 @@ pub struct RemoteTransaction {
     pub item_refs: String,
     /// Stored as already checked ("geprüft"): bookings of an imported history are not "new".
     pub checked: bool,
+    /// The bank gave `booking_date`. Not set: the day of the fetch may stand in for it, see
+    /// [`bank_day`](Self::bank_day).
+    pub bank_dated: bool,
 }
 
 impl RemoteTransaction {
+    /// The booking day if it is known to be the bank's and is a day at all.
+    pub(crate) fn bank_day(&self) -> Option<&str> {
+        (self.bank_dated && crate::dates::parse_iso(&self.booking_date).is_some())
+            .then_some(self.booking_date.as_str())
+    }
+
     /// Booking content without the occurrence counter (dates, amount,
     /// counterparty, purpose), fields separated by U+001F.
     pub fn content_key(&self) -> String {
@@ -625,6 +647,9 @@ pub struct RemoteSecurityTransaction {
 
 #[derive(Debug, Default, Clone)]
 pub struct FetchResult {
+    /// The bookings could not be fetched, only `documents` came: storing them must not
+    /// count as a sync of the login (no sync time, no pending history done).
+    pub documents_only: bool,
     /// More history is left for the next sync (securities activities and their documents).
     pub history_incomplete: bool,
     pub history_remaining: u32,
@@ -689,6 +714,9 @@ pub struct FetchResult {
     /// The comdirect PostBox next to a FinTS login was fetched (#838): its
     /// last fetch date moves on.
     pub postbox_fetched: bool,
+    /// How often the C24 statement window had been reset when this sync began:
+    /// after another reset the window does not move.
+    pub c24_window_generation: Option<String>,
     /// `source_url` of PostBox documents that were listed but could not be downloaded
     /// (`postbox_fetched` is false then): their tries are counted per login.
     pub postbox_failed: Vec<String>,
@@ -711,6 +739,9 @@ pub struct FetchResult {
     /// Bookings of older versions that were holds are looked for from that day (#2155);
     /// without an entry, from the earliest reported booking.
     pub holds_since: HashMap<String, String>,
+    /// Account (external ref) → first booking day (ISO) the request of its posted bookings
+    /// asked for (Enable Banking). Without an entry the start is not known (#4051).
+    pub bookings_since: HashMap<String, String>,
     /// `(account external ref, external_id)` of entries the bank lists that move
     /// no money (e.g. PayPal's internal offsetting pairs): not stored, and a
     /// stored one is removed (soft delete, stays deleted).
@@ -739,9 +770,10 @@ pub struct FetchResult {
     /// like accounts another login already delivers.
     pub confirm_new_accounts: bool,
     /// Cut down to one account ([`keep_only`](Self::keep_only)): the login's
-    /// last sync time and its documents catch-up stay as they are.
+    /// last sync time and its documents catch-up stay as they are (Trade
+    /// Republic notes a catch-up from its last full sync).
     pub single_account: bool,
-    /// The account (external ref, after renames) that cut kept.
+    /// The account (external ref, after renames) that cut was made for.
     pub only_account: Option<String>,
     /// Nobody started this sync ([`SyncSession`](super::SyncSession) sets it).
     pub quiet: bool,
@@ -785,13 +817,15 @@ impl FetchResult {
         self.holds_incomplete.retain(|r| keep(r));
         self.holds_in_balance.retain(|r| keep(r));
         self.holds_since.retain(|r, _| keep(r));
+        self.bookings_since.retain(|r, _| keep(r));
         self.mt940_accounts.retain(|r| keep(r));
     }
 
     /// Cuts the result down to one account (external ref, #1124): the
     /// login's other accounts keep what they have and none of them counts as
     /// missing. Renames and accounts the bank reported as revoked stay: the
-    /// connector does not report them again.
+    /// connector does not report them again. A Trade Republic depot keeps its
+    /// cash account ([`stored_along`](super::trade_republic::stored_along)).
     pub fn keep_only(&mut self, account_ref: &str) {
         let renamed = self
             .renamed_refs
@@ -804,8 +838,12 @@ impl FetchResult {
             .iter()
             .find(|s| s.cash == account_ref)
             .map(|s| s.depot.clone());
+        let along = super::trade_republic::stored_along(account_ref);
         self.retain_accounts(|r| {
-            r == account_ref || renamed.as_deref() == Some(r) || depot.as_deref() == Some(r)
+            r == account_ref
+                || renamed.as_deref() == Some(r)
+                || depot.as_deref() == Some(r)
+                || along == Some(r)
         });
         self.accounts_complete = false;
         self.account_inventory = None;
@@ -849,7 +887,8 @@ pub trait BankConnector: Send {
         CancelOutcome::Cancelled
     }
     /// Submit a SEPA credit transfer (only valid after `Ready`). `Ready`
-    /// means the bank accepted it; challenges are answered via `respond`.
+    /// means the order is finished, not that it was executed: `transfer_result`
+    /// says that. Challenges are answered via `respond`.
     async fn send_transfer(
         &mut self,
         _ctx: &ConnectContext,
@@ -914,9 +953,9 @@ pub trait BankConnector: Send {
     }
     /// After `send_transfer` reached `Ready`: executed (instant or regular),
     /// instant declined before any approval, or result unknown.
-    /// Default: executed as a regular transfer.
+    /// Default: unknown. A connector that sends orders says itself when one was executed.
     fn transfer_result(&self) -> TransferResult {
-        TransferResult::default()
+        TransferResult::unconfirmed()
     }
     /// The order number the bank gave a changed scheduled transfer, when it said so.
     fn new_order_id(&self) -> Option<String> {
@@ -925,6 +964,11 @@ pub trait BankConnector: Send {
     /// true once the order itself was handed to the bank. A connection error
     /// after that point means the result is unknown, not "not executed".
     fn order_submitted(&self) -> bool {
+        false
+    }
+    /// true while the name check is on screen, but the bank already waits for the approval of the
+    /// order in its app: the user may give it there.
+    fn approval_open_in_app(&self) -> bool {
         false
     }
     /// true while the bank may still hold an order that could be paid

@@ -6,7 +6,9 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::tr;
+use crate::models::StandingOrderAction;
 use crate::secret::SecretString;
+use crate::standing_orders::unclear::State;
 use crate::vault::Vault;
 
 use super::*;
@@ -52,6 +54,29 @@ impl OrderKind {
             }
         }
     }
+
+    /// Whether the vault notes the order before it is sent: a second one could collect the money
+    /// twice, or run every month next to the first. Changed and deleted orders are not noted yet (#4314).
+    fn is_noted(&self) -> bool {
+        match self {
+            OrderKind::Debit(_) => true,
+            OrderKind::Standing(o) => o.action == StandingOrderAction::Create,
+            _ => false,
+        }
+    }
+}
+
+/// What the vault notes about an order on its way ([`OrderKind::is_noted`]).
+#[derive(Clone, Copy)]
+enum Note {
+    /// It, or its TAN, is about to leave.
+    Sending,
+    /// The bank executes nothing before the next step from here.
+    Waiting,
+    /// The bank certainly does not have it, and will not get it.
+    NotTaken,
+    /// Nobody knows whether the bank has it.
+    Unclear,
 }
 
 /// Where the session stands. Every stage after `Submitted` closes the dialog
@@ -79,10 +104,14 @@ struct TransferState {
     ctx: ConnectContext,
     order: OrderKind,
     account_id: i64,
+    /// Names the note of a new standing order: the bank has given it no number yet.
+    note_id: String,
     stage: Stage,
-    /// A collection, or its TAN, may be at the bank and no answer told what became of it. Also true
-    /// after a step the caller dropped.
+    /// The order, or its TAN, may be at the bank and no answer told what became of it. Also true
+    /// after a step the caller dropped. The vault holds a note as long ([`OrderKind::is_noted`]).
     in_flight: bool,
+    /// The outcome the vault could not note: the end of the session tries it again.
+    owed: Option<Note>,
     /// The name check the user has not answered yet.
     payee_check: Option<PayeeCheck>,
 }
@@ -92,9 +121,58 @@ impl TransferState {
     fn unclear_reason(&self) -> String {
         match self.order {
             OrderKind::Debit(_) => tr("Der Einzug kann bei der Bank schon freigegeben sein."),
+            OrderKind::Standing(_) if self.order.is_noted() => {
+                tr("Ob der Dauerauftrag angelegt wurde, ist unklar.")
+            }
             _ => tr("Ob die Überweisung ausgeführt wurde, ist unklar."),
         }
         .into()
+    }
+
+    fn note(&self, vault: &Vault, note: Note) -> CoreResult<()> {
+        match (&self.order, note) {
+            (OrderKind::Debit(d), Note::Sending) => vault.record_sending_debit(d),
+            (OrderKind::Debit(d), Note::Waiting) => vault.withdraw_sending_debit(d),
+            (OrderKind::Debit(d), Note::Unclear) => vault.record_unclear_debit(d),
+            (OrderKind::Standing(o), note) if self.order.is_noted() => {
+                let state = match note {
+                    Note::Waiting => return vault.withdraw_standing_order(&self.note_id),
+                    Note::Sending => State::Sending,
+                    Note::NotTaken => State::Settled,
+                    Note::Unclear => State::Open,
+                };
+                vault.note_standing_order(self.account_id, &self.note_id, o, state)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Notes what became of the order.
+    fn note_outcome(&mut self, vault: &Vault, note: Note) -> CoreResult<()> {
+        self.in_flight = false;
+        let noted = self.note(vault, note);
+        self.owed = noted.is_err().then_some(note);
+        noted
+    }
+
+    /// The bank executes nothing before the next step from here.
+    fn withdraw_in_flight(&mut self, vault: &Vault) {
+        if std::mem::take(&mut self.in_flight)
+            && let Err(e) = self.note(vault, Note::Waiting)
+        {
+            eprintln!("transfer: order not sent, still recorded: {e}");
+        }
+    }
+
+    /// The bank certainly does not have the order, and will not get it. Only a standing order owes that: the
+    /// note of a collection names just mandate and due date, and may later be that of the next attempt.
+    fn not_taken(&mut self, vault: &Vault) {
+        self.withdraw_in_flight(vault);
+        if self.stage == Stage::Submitted
+            && let Err(e) = self.note_outcome(vault, Note::NotTaken)
+        {
+            eprintln!("transfer: order not taken, not recorded: {e}");
+        }
     }
 }
 
@@ -152,34 +230,46 @@ impl TransferSession {
                 ctx,
                 order,
                 account_id,
+                note_id: uuid::Uuid::new_v4().to_string(),
                 stage: Stage::New,
                 in_flight: false,
+                owed: None,
                 payee_check: None,
             }),
         }
     }
 
-    /// Before a collection, or its TAN, leaves for the bank: stored, because the app may end before the answer.
-    /// An error means that it must not leave. Once the bank may act on its own, a failed write stops nothing:
+    /// Before an order, or its TAN, leaves for the bank. A noted one is stored, because the app may end before
+    /// the answer. An error means that it must not leave. Once the bank may act on its own, a failed write stops nothing:
     /// the next step tries again.
     fn mark_in_flight(&self, st: &mut TransferState) -> CoreResult<()> {
-        if let OrderKind::Debit(d) = &st.order {
-            match self.vault.record_sending_debit(d) {
+        if st.order.is_noted() {
+            match st.note(&self.vault, Note::Sending) {
                 Err(e) if !st.in_flight => return Err(e),
-                Err(e) => eprintln!("transfer: direct debit on its way, not recorded: {e}"),
+                Err(e) => eprintln!("transfer: order on its way, not recorded: {e}"),
                 Ok(()) => st.in_flight = true,
             }
+        } else {
+            st.in_flight = true;
         }
         Ok(())
     }
 
     /// Ends the dialog instead of sending what could not be noted: the bank executes nothing.
+    /// `collection` is what a collection says to it.
     async fn not_sent(
         &self,
         st: &mut TransferState,
-        text: &str,
+        collection: &str,
         e: CoreError,
     ) -> CoreResult<TransferStep> {
+        let text = match st.order {
+            OrderKind::Debit(_) => collection,
+            _ => tr(
+                "Der Dauerauftrag wurde nicht angelegt, weil GiroCrab ihn vorher nicht speichern konnte.",
+            ),
+        };
+        st.not_taken(&self.vault);
         st.stage = Stage::Closed;
         st.connector.finish(&st.ctx).await;
         // not `BankingBlocked`: nothing about the order changed, the form keeps its files
@@ -192,20 +282,10 @@ impl TransferSession {
         })
     }
 
-    /// The bank certainly does not have the collection, or executes nothing before the next step.
-    fn withdraw_in_flight(&self, st: &mut TransferState) {
-        if let OrderKind::Debit(d) = &st.order
-            && std::mem::take(&mut st.in_flight)
-            && let Err(e) = self.vault.withdraw_sending_debit(d)
-        {
-            eprintln!("transfer: direct debit not sent, still recorded: {e}");
-        }
-    }
-
     /// Only an approval in the bank's app can complete the order without another step from here.
     fn asked(&self, st: &mut TransferState, c: &Challenge) {
         if c.kind != ChallengeKind::DecoupledPush {
-            self.withdraw_in_flight(st);
+            st.withdraw_in_flight(&self.vault);
         }
     }
 
@@ -259,7 +339,12 @@ impl TransferSession {
                         && st.connector.order_submitted()
                         && error_leaves_outcome_unknown(&e);
                     if !unknown {
-                        self.withdraw_in_flight(st);
+                        st.not_taken(&self.vault);
+                    } else if st.order.is_noted() {
+                        // stored before the dialog ends, as below
+                        let step = self.outcome_unknown(st, e.to_string());
+                        st.connector.finish(&st.ctx).await;
+                        return Ok(step);
                     }
                     st.connector.finish(&st.ctx).await;
                     if unknown {
@@ -277,6 +362,10 @@ impl TransferSession {
                     return Ok(TransferStep::StillWaiting { challenge: c });
                 }
                 Ok(Phase::ConfirmPayee(check)) => {
+                    // held until the user answers, unless the bank's app asks for the approval already
+                    if !st.connector.approval_open_in_app() {
+                        st.withdraw_in_flight(&self.vault);
+                    }
                     st.payee_check = Some(check.clone());
                     return Ok(TransferStep::NeedsPayeeConfirmation { check });
                 }
@@ -317,27 +406,42 @@ impl TransferSession {
                     };
                 }
                 Ok(Phase::Ready) => {
-                    // a collection is noted before the dialog ends: that waits for the network. Not a
-                    // transfer: its end may still tell what became of the order (bunq)
-                    if matches!(st.order, OrderKind::Debit(_))
+                    // What the vault notes or books is stored before the dialog ends: that waits for the network.
+                    // Any other result is read after it: bunq may only then find the transfer approved.
+                    if st.order.is_noted()
                         && let TransferResult::Unknown { reason } = st.connector.transfer_result()
                     {
                         let step = self.outcome_unknown(st, reason);
                         st.connector.finish(&st.ctx).await;
                         return Ok(step);
                     }
-                    st.connector.finish(&st.ctx).await;
+                    let accepted = match st.connector.transfer_result() {
+                        TransferResult::Executed { .. } => true,
+                        TransferResult::InstantDeclined { .. } => {
+                            st.withdraw_in_flight(&self.vault);
+                            false
+                        }
+                        TransferResult::Unknown { .. } => false,
+                    };
+                    if !accepted {
+                        st.connector.finish(&st.ctx).await;
+                    }
                     return match st.connector.transfer_result() {
                         TransferResult::Executed { instant } => {
                             st.stage = Stage::Executed;
                             // The money is gone either way: a failed write is
                             // reported with the outcome, never as an error the
                             // app would answer by offering to send it again.
-                            let record_error = self
-                                .record_executed(st, instant)
-                                .err()
-                                .map(|e| e.to_string());
+                            let recorded = self.record_executed(st, instant);
                             st.in_flight = false;
+                            let record_error = recorded.err().map(|e| {
+                                // at least remember that there may be one
+                                let _ = st.note_outcome(&self.vault, Note::Unclear);
+                                e.to_string()
+                            });
+                            if accepted {
+                                st.connector.finish(&st.ctx).await;
+                            }
                             Ok(TransferStep::Finished {
                                 outcome: TransferOutcome {
                                     instant,
@@ -361,19 +465,16 @@ impl TransferSession {
     /// executed order.
     fn record_executed(&self, st: &TransferState, instant: bool) -> CoreResult<()> {
         match &st.order {
-            OrderKind::Standing(o) => self.vault.record_standing_order(st.account_id, o),
+            OrderKind::Standing(o) => {
+                self.vault
+                    .record_standing_order(st.account_id, o, &st.note_id)
+            }
             OrderKind::Scheduled(o) => self.vault.record_scheduled_order(
                 st.account_id,
                 o,
                 st.connector.new_order_id().as_deref(),
             ),
-            // the mandates do not know of their collection: at least remember that there may be one
-            OrderKind::Debit(d) => self
-                .vault
-                .record_direct_debit(st.account_id, d)
-                .inspect_err(|_| {
-                    let _ = self.vault.record_unclear_debit(d);
-                }),
+            OrderKind::Debit(d) => self.vault.record_direct_debit(st.account_id, d),
             OrderKind::Batch { batch, summary } => {
                 self.vault
                     .record_batch_transfer(st.account_id, batch, summary)
@@ -402,13 +503,13 @@ impl TransferSession {
         st.stage = Stage::OutcomeUnknown;
         st.in_flight = false;
         let recorded = match &st.order {
-            // A standing order is no booking: nothing to show until the next
-            // fetch, where it appears (or does not). The user checks with the
-            // bank first.
-            OrderKind::Standing(_) | OrderKind::Scheduled(_) => Ok(()),
-            // A collection is incoming money: no optimistic booking, and the
-            // mandates do not count as collected, only as unclear.
-            OrderKind::Debit(d) => self.vault.record_unclear_debit(d),
+            // No optimistic booking: a collection is incoming money, and its mandates do
+            // not count as collected. A standing order is no booking, and an unclear one
+            // must not count in the forecast. What is not noted yet appears with the
+            // next fetch (or does not).
+            OrderKind::Debit(_) | OrderKind::Standing(_) | OrderKind::Scheduled(_) => {
+                st.note_outcome(&self.vault, Note::Unclear)
+            }
             OrderKind::Batch { batch, summary } => {
                 self.vault
                     .record_batch_pending(st.account_id, batch, summary, UNCLEAR_STATUS)
@@ -438,21 +539,17 @@ impl TransferSession {
     }
 }
 
-/// Given up without `cancel()`: the bank may have the collection.
+/// Given up without `cancel()`: the bank may have the order.
 impl Drop for TransferSession {
     fn drop(&mut self) {
         let st = self.state.get_mut();
-        if let OrderKind::Debit(d) = &st.order
-            && st.in_flight
-        {
-            let stored = if st.connector.order_submitted() {
-                self.vault.record_unclear_debit(d)
-            } else {
-                self.vault.withdraw_sending_debit(d)
-            };
-            if let Err(e) = stored {
-                eprintln!("transfer: direct debit given up, not recorded: {e}");
-            }
+        let note = match st.owed {
+            _ if st.in_flight && st.connector.order_submitted() => Note::Unclear,
+            Some(owed) => owed,
+            None => return st.not_taken(&self.vault),
+        };
+        if let Err(e) = st.note(&self.vault, note) {
+            eprintln!("transfer: session over, outcome not recorded: {e}");
         }
     }
 }
@@ -486,9 +583,10 @@ impl TransferSession {
     /// out to have accepted counts as executed from then on: every later
     /// call answers `CancellationFailed`. After `OutcomeUnknown`
     /// with no order left to withdraw, it always answers `CancellationUnknown`:
-    /// only the account shows whether the order went through. The same for a
-    /// direct debit that waits for its approval in the bank's app: the bank is
-    /// not asked again, since the question itself might complete the order.
+    /// only the account shows whether the order went through. The same for an
+    /// order that waits for its approval in the bank's app and that the bank
+    /// cannot withdraw: it is not asked again, since the question itself might
+    /// complete the order.
     pub async fn cancel(&self) -> CancelOutcome {
         let mut st = self.state.lock().await;
         match st.stage {
@@ -512,12 +610,12 @@ impl TransferSession {
             Stage::Closed if !st.connector.has_open_order() => return CancelOutcome::Cancelled,
             _ => {}
         }
-        // The user may already have approved this collection in the bank's app. Without a TAN that is typed here,
-        // in contrast, the bank executes nothing.
-        if matches!(st.order, OrderKind::Debit(_))
-            && st.stage == Stage::Submitted
+        // The user may already have approved this order in the bank's app. Without a TAN that is typed here,
+        // in contrast, the bank executes nothing. An open order (bunq) can be withdrawn below.
+        if st.stage == Stage::Submitted
             && st.connector.order_submitted()
             && st.in_flight
+            && !st.connector.has_open_order()
         {
             // stored before the dialog ends: that waits for the network
             let reason = st.unclear_reason();
@@ -535,7 +633,7 @@ impl TransferSession {
         let executed = matches!(outcome, CancelOutcome::CancellationFailed { .. })
             && !connector.has_open_order();
         if outcome == CancelOutcome::Cancelled {
-            self.withdraw_in_flight(&mut st);
+            st.not_taken(&self.vault);
             st.stage = Stage::Cancelled;
         } else if executed {
             st.stage = Stage::Executed;

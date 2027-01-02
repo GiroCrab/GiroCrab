@@ -573,13 +573,18 @@ async fn confirming_the_name_never_sends_an_order_again_that_waits_for_its_appro
             asks,
             "{case}: {phase:?}"
         );
+        // while the user looks at the name, only the bank's app can complete the order
+        let in_app = asks && sent == 1 && approval == app;
+        assert_eq!(c.approval_open_in_app(), in_app, "{case}");
         if asks {
             let phase = c.confirm_payee(&test_ctx()).await;
             let open = matches!(phase, Ok(Phase::Challenge(_) | Phase::Pending(_)));
             assert!(open, "{case}: {phase:?}");
         }
         assert_eq!(seen.lock().unwrap().len(), sent, "{case}");
-        assert_eq!(is_unclear(&c), unclear, "{case}");
+        // an order that still waits for its approval has no result yet
+        let ended = matches!(phase, Ok(Phase::Ready));
+        assert_eq!(ended && is_unclear(&c), unclear, "{case}");
         if asks && sent == 1 {
             // the approval goes on alone, with HKVPA unless the bank needs none
             let _ = c.respond(&test_ctx(), ChallengeResponse::Poll).await;

@@ -45,7 +45,7 @@ and `migrate` runs the missing ones in a single transaction.
 | 38 | repair (#998): accounts an import archived because of a cancelled refresh are active again, marked in `accounts.archive_unknown` |
 | 39 | `transaction_splits.uuid` / `position`: stable split-part identities, deterministic UUIDv5 backfill (#714) |
 | 40 | `refund_links`: refund links between bookings or split parts (#714) |
-| 41 | `transactions.date_ms`: edit stamp of a manual booking's date, synced on its own (#714) |
+| 41 | `transactions.date_ms`: edit stamp of a manual booking's date, synced on its own (#714); for an Enable Banking booking the day the bank gave it when last listed; a sync keeps the later day of the two devices (#4051) |
 | 42 | `accounts.last_fetch_unix`: last single-account fetch timestamp (#1716) |
 | 43 | `planned_transfers.settled_ms`: settled scheduled orders (NULL = open), date index over `(execution_date, settled_ms)` (#1900) |
 | 44 | offline loan compatibility (#1970): older readers must refuse vaults whose offline loans they cannot reconcile. No tables change. |
@@ -89,7 +89,9 @@ and `migrate` runs the missing ones in a single transaction.
 | 82 | `transaction_splits.tags_ms`: edit stamp of one part's tags (#2773); NULL = the booking's `tags_ms` |
 | 83 | `hidden_part_tags`: tags and edit stamp of entries a booking does not show at the moment (removed parts; the whole booking while it is split), so a merge in any order still knows them (#3974) |
 | 84 | `mandate_deletions.last_collected` and `collected_ms` (the deletion it belongs to): a deleted mandate that a merge brings back is still known as collected |
-| 85+ | future changes; the tables of securities depots are described in `docs/DEPOT_DATENMODELL.md` |
+| 85 | `document_sources`: further bank `source_url`s of a stored document whose content a fetch finds already stored (#4111; written from #4212 on); deleted with the document, not merged |
+| 86 | investment roles (#3667): a category nobody chose a role for (or chose to inherit one) that counts as consumption by default and whose bookings all count as investments gets `role = 'investment'`; so does one known by name as a securities category, also in place of an automatic income role. A category with other bookings keeps the role it had, also below one that changed. Stamp 0, so any choice on another device wins |
+| 87+ | future changes; the tables of securities depots are described in `docs/DEPOT_DATENMODELL.md` |
 
 **Changing the schema**
 

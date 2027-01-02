@@ -23,7 +23,9 @@
 //! instead of landing on a likely one (#4112). The user can move a document to
 //! another account.
 
+use regex::Regex;
 use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -68,6 +70,9 @@ pub(crate) trait PostboxSource: Send {
         false
     }
     async fn finish(&mut self, ctx: &ConnectContext);
+    /// The connection's active accounts, told before `list`; `complete` =
+    /// the fetch read all of them.
+    fn set_accounts(&mut self, _accounts: &[&RemoteAccount], _complete: bool) {}
     /// Name of the document source in the app's steps ("Postbox", "Online-Archiv").
     fn label(&self) -> String {
         tr("Postbox").into()
@@ -127,6 +132,12 @@ pub(crate) struct FintsWithPostbox {
     since: String,
     /// The FinTS dialog is over: it is closed before the web login.
     fints_ended: bool,
+    /// The login's stored accounts, for a fetch of documents alone when the bookings fail
+    /// (C24, whose bookings come from another service than its statements). Empty: the
+    /// failure ends the sync.
+    fallback_accounts: Vec<RemoteAccount>,
+    /// The bookings failed: the approval must not say they are fetched.
+    bookings_failed: bool,
 }
 
 /// What the PostBox part brought.
@@ -172,7 +183,16 @@ impl FintsWithPostbox {
             rest,
             since,
             fints_ended: false,
+            fallback_accounts: Vec::new(),
+            bookings_failed: false,
         }
+    }
+
+    /// Fetches the documents also when the bank refuses the bookings, assigned among
+    /// these stored accounts.
+    pub(crate) fn with_fallback_accounts(mut self, accounts: Vec<RemoteAccount>) -> Self {
+        self.fallback_accounts = accounts;
+        self
     }
 
     /// Logs in to the web side and downloads the documents. Never an error: the bookings are
@@ -253,13 +273,16 @@ impl FintsWithPostbox {
             };
             let typed = matches!(c.kind, ChallengeKind::Code | ChallengeKind::ImageCode);
             c.title = trf("{0}: {1}", &[&self.rest.label(), &c.title]);
-            c.message = format!(
-                "{}\n\n{}",
-                c.message,
+            let note = if self.bookings_failed {
                 tr(
-                    "Umsätze und Salden sind schon abgerufen. Wenn Sie diese Freigabe auslassen, fehlen nur die Dokumente. Abbrechen verwirft den ganzen Abruf."
+                    "Die Umsätze konnten nicht abgerufen werden. Mit dieser Freigabe werden nur die Dokumente geladen.",
                 )
-            );
+            } else {
+                tr(
+                    "Umsätze und Salden sind schon abgerufen. Wenn Sie diese Freigabe auslassen, fehlen nur die Dokumente. Abbrechen verwirft den ganzen Abruf.",
+                )
+            };
+            c.message = format!("{}\n\n{}", c.message, note);
             let response = loop {
                 let question = if pending {
                     Phase::Pending(c.clone())
@@ -408,16 +431,37 @@ impl BankConnector for FintsWithPostbox {
     }
 
     async fn fetch(&mut self, ctx: &ConnectContext) -> CoreResult<FetchResult> {
-        let mut out = self.fints.fetch(ctx).await?;
+        let (mut out, failed) = match self.fints.fetch(ctx).await {
+            Ok(out) => (out, None),
+            // only a refusal of the bank (daily limit ...): a lost consent still asks for a
+            // new one
+            Err(e @ CoreError::Bank { .. })
+                if self
+                    .fallback_accounts
+                    .iter()
+                    .any(|a| !ctx.skipped_accounts.contains(&a.external_ref)) =>
+            {
+                let out = FetchResult {
+                    accounts: self.fallback_accounts.clone(),
+                    accounts_complete: true,
+                    documents_only: true,
+                    ..Default::default()
+                };
+                (out, Some(e))
+            }
+            Err(e) => return Err(e),
+        };
+        self.bookings_failed = failed.is_some();
         // the web approval can take minutes: no FinTS dialog stays open for it
         self.fints.finish(ctx).await;
         self.fints_ended = true;
-        let mut got = self.load_postbox(ctx).await;
         let accounts: Vec<&RemoteAccount> = out
             .accounts
             .iter()
             .filter(|a| !ctx.skipped_accounts.contains(&a.external_ref))
             .collect();
+        self.rest.set_accounts(&accounts, out.accounts_complete);
+        let mut got = self.load_postbox(ctx).await;
         let mut matched = 0usize;
         for d in &mut got.docs {
             if let Some(a) = self.rest.assign(d, &accounts) {
@@ -444,6 +488,16 @@ impl BankConnector for FintsWithPostbox {
                 .iter()
                 .map(|why| trf("{0}: {1}", &[&label, why])),
         );
+        if let Some(e) = failed {
+            // nothing listed either: the sync fails as it would without documents
+            if !(out.postbox_fetched || out.postbox_partial || !out.postbox_failed.is_empty()) {
+                return Err(e);
+            }
+            // they only served to assign the documents: nothing of them is stored
+            out.accounts.clear();
+            out.accounts_complete = false;
+            out.warnings.insert(0, e.to_string());
+        }
         Ok(out)
     }
 
@@ -579,6 +633,24 @@ pub(crate) fn assign_account<'a>(
     }
 }
 
+/// Numbers split by one space behind their label, as in „Depotnr.: 1234567 00“, without leading
+/// zeros. Without the label, two groups of digits are no number: the blocks of a printed IBAN or
+/// the parts of a reference number must not name an account.
+pub(crate) fn split_numbers(text: &str) -> Vec<String> {
+    static LABELLED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)(?:depot|konto)(?:nummer|[- ]?nr\.?)?\s*:?\s*(\d+) (\d+)\b")
+            .expect("valid regex")
+    });
+    LABELLED
+        .captures_iter(text)
+        .map(|c| {
+            format!("{}{}", &c[1], &c[2])
+                .trim_start_matches('0')
+                .to_string()
+        })
+        .collect()
+}
+
 /// The accounts `text` names by IBAN or account number; `true` = named by IBAN.
 pub(crate) fn named_accounts<'a>(
     text: &str,
@@ -589,11 +661,13 @@ pub(crate) fn named_accounts<'a>(
         .filter(|c| !c.is_whitespace())
         .collect::<String>()
         .to_uppercase();
-    let numbers: Vec<&str> = text
+    let mut numbers: Vec<String> = text
         .split(|c: char| !c.is_ascii_digit())
         .map(|n| n.trim_start_matches('0'))
         .filter(|n| !n.is_empty())
+        .map(str::to_string)
         .collect();
+    numbers.extend(split_numbers(text));
     let by_iban = |a: &RemoteAccount| {
         let iban: String = a.iban.chars().filter(|c| !c.is_whitespace()).collect();
         iban.len() >= 15 && compact.contains(&iban.to_uppercase())
@@ -605,7 +679,7 @@ pub(crate) fn named_accounts<'a>(
             .filter(char::is_ascii_digit)
             .collect();
         let digits = digits.trim_start_matches('0');
-        digits.len() >= 6 && numbers.contains(&digits)
+        digits.len() >= 6 && numbers.iter().any(|n| n == digits)
     };
     accounts
         .iter()
@@ -701,6 +775,26 @@ mod tests {
         }
         // a Jahressteuerbescheinigung is not about the depot alone
         assert_eq!(assign("Jahressteuerbescheinigung 2025", ""), None);
+    }
+
+    #[test]
+    fn a_depot_number_split_by_a_space_is_one_number() {
+        // „Depotnr.: 1234567 00“ names the depot 123456700 (#4112)
+        let text = "Depotnr.: 1234567 00 Verwahrart Girosammel";
+        assert_eq!(
+            assign("Wertpapierabrechnung Kauf", text).as_deref(),
+            Some("123456700")
+        );
+        // two groups that together are no account of the login: none
+        assert_eq!(
+            assign("Wertpapierabrechnung Kauf", "Depotnr.: 1234567 99"),
+            None
+        );
+        // more than one space between them: two numbers, not one
+        assert_eq!(
+            assign("Wertpapierabrechnung Kauf", "Depotnr.: 1234567  00"),
+            None
+        );
     }
 
     #[test]
@@ -963,6 +1057,169 @@ mod tests {
     /// [`sync`] with a user who approves the login and waits for the downloads.
     async fn approved(w: &mut FintsWithPostbox, skipped: &[&str]) -> (FetchResult, Vec<Challenge>) {
         sync(w, &mut ctx(skipped), |_| PromptAnswer::Poll).await
+    }
+
+    /// The bookings side refuses the fetch.
+    struct Refusing(fn() -> CoreError);
+
+    #[async_trait]
+    impl BankConnector for Refusing {
+        async fn begin(&mut self, _: &ConnectContext) -> CoreResult<Phase> {
+            Ok(Phase::Ready)
+        }
+        async fn respond(&mut self, _: &ConnectContext, _: ChallengeResponse) -> CoreResult<Phase> {
+            Ok(Phase::Ready)
+        }
+        async fn fetch(&mut self, _: &ConnectContext) -> CoreResult<FetchResult> {
+            Err((self.0)())
+        }
+        async fn finish(&mut self, _: &ConnectContext) {}
+    }
+
+    fn rate_limit() -> CoreError {
+        CoreError::Bank {
+            code: "ASPSP_RATE_LIMIT_EXCEEDED".into(),
+            message: "limit reached".into(),
+        }
+    }
+
+    /// A C24 login with one stored account that the user renamed, a pending full fetch
+    /// and a last sync long ago, whose bookings fail with `error`.
+    fn refused_c24(error: fn() -> CoreError) -> (SyncSession, Arc<crate::vault::Vault>, i64) {
+        use crate::models::ConnectorKind;
+        let dir = crate::test_support::thread_temp_path("gc-c24-refused");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("v.db").to_string_lossy().into();
+        let vault = crate::vault::Vault::open(path, vec![7u8; 32]).unwrap();
+        let connection_id = {
+            let db = vault.db().unwrap();
+            db.execute(
+                "INSERT INTO bank_connections(connector, display_name, login_name)
+                 VALUES ('enablebanking:DE:C24', 'C24', 'x')",
+                [],
+            )
+            .unwrap();
+            db.last_insert_rowid()
+        };
+        let mut stored = acc("uid-1", GIRO_IBAN, "123456700", AccountKind::Checking);
+        stored.name = "Girokonto".into();
+        stored.owner = "Erika Muster".into();
+        stored.balance_cents = 12_345;
+        stored.balance_date = "2026-11-01".into();
+        let first = FetchResult {
+            accounts: vec![stored],
+            accounts_complete: true,
+            ..Default::default()
+        };
+        crate::connectors::persist::store_fetch(
+            &vault,
+            ConnectorKind::EnableBanking,
+            connection_id,
+            first,
+        )
+        .unwrap();
+        vault
+            .db()
+            .unwrap()
+            .execute_batch(
+                "UPDATE accounts SET name = 'Mein Konto';
+                 UPDATE bank_connections SET last_sync_unix = 1, state_json = 'kept';",
+            )
+            .unwrap();
+        vault
+            .set_setting(format!("sync.history.{connection_id}"), "max".into())
+            .unwrap();
+        let (mut w, _) = wrapped(false, Some(vec![doc("Kontoauszug", GIRO_IBAN)]));
+        w.fints = Box::new(Refusing(error));
+        let w = w.with_fallback_accounts(vault.c24_fallback_accounts(connection_id).unwrap());
+        let ctx = ConnectContext {
+            connection_id,
+            ..ctx(&[])
+        };
+        let session = SyncSession::new(
+            vault.clone(),
+            ConnectorKind::EnableBanking,
+            Box::new(w),
+            ctx,
+            Some("max".into()),
+        );
+        (session, vault, connection_id)
+    }
+
+    /// Everything a sync may change besides the documents.
+    fn sync_state(vault: &crate::vault::Vault, connection_id: i64) -> Vec<String> {
+        let account: String = vault
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT json_array(a.name, a.owner, a.balance_cents, a.balance_date,
+                                   a.access_revoked, a.last_fetch_unix, c.last_sync_unix,
+                                   c.state_json)
+                   FROM accounts a JOIN bank_connections c ON c.id = a.connection_id",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let history = vault
+            .get_setting(format!("sync.history.{connection_id}"))
+            .unwrap();
+        vec![account, format!("{history:?}")]
+    }
+
+    #[tokio::test]
+    async fn refused_bookings_still_bring_the_statements() {
+        let (s, vault, connection_id) = refused_c24(rate_limit);
+        let before = sync_state(&vault, connection_id);
+        let mut step = s.start().await.unwrap();
+        if let SyncStep::NeedsChallenge { challenge } = &step {
+            assert!(challenge.message.contains("nur die Dokumente"));
+        } else {
+            panic!("no approval asked: {step:?}");
+        }
+        let summary = loop {
+            match step {
+                SyncStep::Finished { summary } => break summary,
+                _ => step = s.poll().await.unwrap(),
+            }
+        };
+        assert_eq!(summary.documents_imported, 1);
+        assert_eq!(summary.postbox_documents, Some(1));
+        assert_eq!(summary.warnings.len(), 1, "{:?}", summary.warnings);
+        assert!(summary.warnings[0].contains("ASPSP_RATE_LIMIT_EXCEEDED"));
+        assert!(summary.revoked_accounts.is_empty() && summary.new_accounts.is_empty());
+        assert_eq!(sync_state(&vault, connection_id), before);
+        let assigned: i64 = vault
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM booking_documents d JOIN accounts a ON a.id = d.account_id
+                  WHERE a.external_ref = 'uid-1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(assigned, 1);
+    }
+
+    #[tokio::test]
+    async fn refused_bookings_stay_an_error_without_statements() {
+        // the approval is left out: the bank's refusal is reported
+        let (s, vault, connection_id) = refused_c24(rate_limit);
+        let before = sync_state(&vault, connection_id);
+        s.start().await.unwrap();
+        let error = s.skip().await.unwrap_err();
+        assert!(matches!(error, CoreError::Bank { .. }), "{error:?}");
+        assert_eq!(sync_state(&vault, connection_id), before);
+
+        // a lost consent asks for a new one, not for the statements
+        let (s, _vault, _) = refused_c24(|| CoreError::Authentication {
+            message: "consent expired".into(),
+        });
+        let error = s.start().await.unwrap_err();
+        assert!(
+            matches!(error, CoreError::Authentication { .. }),
+            "{error:?}"
+        );
     }
 
     #[tokio::test]
@@ -1407,6 +1664,27 @@ mod tests {
             assign_documents(&mut again, accounts);
             assert_eq!(again[0].account_ref, "");
         }
+    }
+
+    #[test]
+    fn the_blocks_of_a_clearing_iban_are_no_depot_number() {
+        let depot = acc("depot", "", "011550100", AccountKind::Brokerage);
+        let refs = [&depot];
+        let text = "Verrechnungskonto IBAN DE43 2004 1155 0100 9876 00";
+        assert!(assign_account("Wertpapierabrechnung Kauf", text, &refs).is_none());
+        // a split depot number beside the IBAN still counts
+        let named = format!("{text} Depotnr.: 0115501 00");
+        assert!(assign_account("Wertpapierabrechnung Kauf", &named, &refs).is_some());
+    }
+
+    #[test]
+    fn only_a_labelled_pair_of_digit_groups_is_one_number() {
+        let depot = acc("depot", "", "123456789", AccountKind::Brokerage);
+        let refs = [&depot];
+        let named = |text: &str| !named_accounts(text, &refs).is_empty();
+        assert!(named("IBAN AT61 1904 3002 3457 3201 Depot-Nr. 1234567 89"));
+        assert!(named("Depotnummer: 1234567 89"));
+        assert!(!named("Depotnr.: 9999999 00 Auftragsnummer 1234567 89"));
     }
 
     #[test]

@@ -67,6 +67,7 @@ import uniffi.girocrab_core.CategoryRole as CoreCategoryRole
 import uniffi.girocrab_core.fintsBuiltinProductIdAvailable
 import uniffi.girocrab_core.TransactionSplitInput as CoreSplitInput
 import uniffi.girocrab_core.ManualBookingSetup as CoreManualBookingSetup
+import uniffi.girocrab_core.LoanSetup as CoreLoanSetup
 import uniffi.girocrab_core.BookingDirection as CoreBookingDirection
 import uniffi.girocrab_core.Category as CoreCategory
 import uniffi.girocrab_core.PeriodCashflow as CorePeriodCashflow
@@ -624,6 +625,8 @@ data class BackupUiState(
     val busy: Boolean = false,
     val problem: String? = null,
     val restoreFileName: String? = null,
+    /** Asked before a restore replaces the user's data (#4049); [AppViewModel.confirmRestore] answers. */
+    val restoreQuestion: RestoreQuestion? = null,
 )
 
 /**
@@ -756,6 +759,14 @@ class AppViewModel(
     private val collectionExportTokenSeq = java.util.concurrent.atomic.AtomicInteger(0)
     private var awaitingRestoreDocument = false
     private var pendingRestoreFile: File? = null
+
+    /** A restore that waits for the answer to [BackupUiState.restoreQuestion]. */
+    private var pendingRestore: PendingRestore? = null
+
+    /** Counts background locks: one during the check drops the question, also once unlocked again. */
+    private var backgroundLockCount = 0
+
+    private class PendingRestore(val file: File, val password: String, val state: String?)
 
     /** Zwischenkopie der ausgewählten Tresordatei; der Kern migriert sie beim Öffnen in place. */
     private var pendingMergeFile: File? = null
@@ -1618,6 +1629,9 @@ class AppViewModel(
             pendingBackgroundLock = true
             return
         }
+        // The question would stay usable above the lock screen (#4478 review).
+        if (pendingRestore != null) cancelBackupRestore()
+        ++backgroundLockCount
         _state.update { it.copy(backgroundLocked = true) }
     }
 
@@ -1636,6 +1650,7 @@ class AppViewModel(
         // cancellation — the bank is told nothing here.
         retireTransfer()
         retireSync()
+        if (pendingRestore != null) cancelBackupRestore()
         // Order matters: the handle has to go before the state, because closing fails when the
         // core no longer answers and the lock must not depend on it. The vault file is replaced by
         // "Wiederherstellen" right after this call — an open handle would still hold it.
@@ -2319,8 +2334,9 @@ class AppViewModel(
 
     @MainThread
     fun cancelBackupRestore() {
-        val staged = pendingRestoreFile ?: return
+        val staged = pendingRestoreFile ?: pendingRestore?.file ?: return
         pendingRestoreFile = null
+        pendingRestore = null
         staged.delete()
         finishBackup()
     }
@@ -2330,24 +2346,47 @@ class AppViewModel(
         val staged = pendingRestoreFile ?: return null
         pendingRestoreFile = null
         _backup.update { it.copy(restoreFileName = null) }
+        return runRestore(PendingRestore(staged, password, state = null))
+    }
 
-        return runBackup("Sicherung ließ sich nicht einspielen") {
-            val vault = ownVault
+    /** The user confirmed [BackupUiState.restoreQuestion]. */
+    @MainThread
+    fun confirmRestore(): Job? {
+        val request = pendingRestore ?: return null
+        pendingRestore = null
+        _backup.update { it.copy(restoreQuestion = null) }
+        return runRestore(request)
+    }
+
+    private fun runRestore(request: PendingRestore): Job = runBackup("Sicherung ließ sich nicht einspielen") {
+        val vault = ownVault
+        val locksBefore = backgroundLockCount
+        try {
+            if (vault == null) return@runBackup "Kein Tresor geöffnet — Wiederherstellen nicht möglich."
+            var question: RestoreQuestion? = null
             try {
-                if (vault == null) return@runBackup "Kein Tresor geöffnet — Wiederherstellen nicht möglich."
-                try {
-                    writeLock.withLock {
-                        withContext(ioDispatcher) { vault.restoreBackup(staged.path, password) }
+                question = writeLock.withLock {
+                    withContext(ioDispatcher) {
+                        restoreOrAsk(request.state, vault::restorePreview) { state ->
+                            vault.restoreConfirmedBackup(request.file.path, request.password, state)
+                        }
                     }
-                } finally {
-                    // Der Kern kann die Datenbank bereits verändert haben, wenn er einen Fehler
-                    // meldet (#2706). Den betroffenen Tresor schließen und beim Entsperren neu lesen.
-                    if (ownVault === vault) lock()
                 }
-                null
             } finally {
-                staged.delete()
+                // Der Kern kann die Datenbank bereits verändert haben, wenn er einen Fehler
+                // meldet (#2706). Den betroffenen Tresor schließen und beim Entsperren neu lesen.
+                if (question == null && ownVault === vault) lock()
             }
+            // Locked meanwhile, also in the background: the restore has to be started again.
+            if (question != null && ownVault === vault && !_state.value.backgroundLocked &&
+                backgroundLockCount == locksBefore
+            ) {
+                pendingRestore = PendingRestore(request.file, request.password, question.preview.state)
+                _backup.update { it.copy(restoreQuestion = question) }
+            }
+            null
+        } finally {
+            if (pendingRestore == null) request.file.delete()
         }
     }
 
@@ -2892,7 +2931,7 @@ class AppViewModel(
     }
 
     private fun finishBackup(problem: String? = null) {
-        _backup.update { it.copy(busy = false, problem = problem ?: it.problem, restoreFileName = null) }
+        _backup.update { it.copy(busy = false, problem = problem ?: it.problem, restoreFileName = null, restoreQuestion = null) }
     }
 
     private fun reportInterruptedPicker(uri: Uri?) {
@@ -2910,7 +2949,8 @@ class AppViewModel(
         } catch (e: Exception) {
             problem = "$failure (${e.javaClass.simpleName}: ${e.message})."
         } finally {
-            finishBackup(problem)
+            // An open question keeps the restore going, no other backup may start meanwhile.
+            if (pendingRestore == null) finishBackup(problem)
         }
     }
 
@@ -2996,6 +3036,8 @@ class AppViewModel(
         pendingCollectionExport = null
         pendingRestoreFile?.delete()
         pendingRestoreFile = null
+        pendingRestore?.file?.delete()
+        pendingRestore = null
         pendingMergeFile?.delete()
         pendingMergeFile = null
         synchronized(recipientLock) { discardActiveMergeStage() }
@@ -5969,8 +6011,14 @@ class AppViewModel(
                             }
                         }
                     }
-                    else -> _state.update {
-                        it.copy(transferBusy = false, transferCancelNotice = outcome, transferChallenge = null)
+                    else -> if (outcome is TransferCancel.Unknown && _state.value.transferPayee != null) {
+                        // Only FinTS checks the name. With the approval already open in the bank's app
+                        // the order may be out, and asking again tells no more (#4464).
+                        endUnclearOrder(outcome.reason, "", ownVault)
+                    } else {
+                        _state.update {
+                            it.copy(transferBusy = false, transferCancelNotice = outcome, transferChallenge = null)
+                        }
                     }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -6063,32 +6111,38 @@ class AppViewModel(
                     return
                 }
                 is TransferStep.OutcomeUnknown -> {
-                    val standing = activeTransferIsStanding || _state.value.transferIsStanding
                     if (activeTransferKind == ActiveTransferKind.Debit) {
                         debitOutcomeUnknown(current.reason, current.endToEndId, vault)
-                        return
+                    } else {
+                        endUnclearOrder(current.reason, current.endToEndId, vault)
                     }
-                    // A batch the bank may have accepted must not keep its rows in memory: a
-                    // reopened sheet plus a fresh begin would create new end-to-end ids and could
-                    // send the same payments again. Failures that confirm nothing was sent keep it.
-                    val wasBatch = activeTransferKind == ActiveTransferKind.Batch
-                    closeTransfer()
-                    activeTransferKind = ActiveTransferKind.Single
-                    _state.update {
-                        it.copy(
-                            transferBusy = false,
-                            transferChallenge = null,
-                            transferUnknown = TransferUnknown(current.reason, current.endToEndId),
-                            transferIsStanding = standing,
-                            batchDraft = if (wasBatch) null else it.batchDraft,
-                        )
-                    }
-                    // The core stored a booking marked "Status unklar" unless that write failed too.
-                    if (vault != null) runWrite(if (standing) "Dauerauftrag laden" else "Überweisung laden", vault) { }
                     return
                 }
             }
         }
+    }
+
+    /** The bank may have the order: ends the run, and nothing of it stays to be sent again. */
+    private suspend fun endUnclearOrder(reason: String, endToEndId: String, vault: OwnVault?) {
+        val standing = activeTransferIsStanding || _state.value.transferIsStanding
+        // A batch the bank may have accepted must not keep its rows in memory: a
+        // reopened sheet plus a fresh begin would create new end-to-end ids and could
+        // send the same payments again. Failures that confirm nothing was sent keep it.
+        val wasBatch = activeTransferKind == ActiveTransferKind.Batch
+        closeTransfer()
+        activeTransferKind = ActiveTransferKind.Single
+        _state.update {
+            it.copy(
+                transferBusy = false,
+                transferChallenge = null,
+                transferPayee = null,
+                transferUnknown = TransferUnknown(reason, endToEndId),
+                transferIsStanding = standing,
+                batchDraft = if (wasBatch) null else it.batchDraft,
+            )
+        }
+        // The core stored a booking marked "Status unklar" unless that write failed too.
+        if (vault != null) runWrite(if (standing) "Dauerauftrag laden" else "Überweisung laden", vault) { }
     }
 
     /** Waits the interval the bank asked for, then polls until the answer is not "still waiting". */
@@ -7566,13 +7620,46 @@ class AppViewModel(
         if (rule.id.isNotBlank() && rule.id != "0") rule
         else rule.copy(id = "0", priority = (_state.value.data.rules.maxOfOrNull { it.priority } ?: 0) + 10)
 
-    /** Demo only: a real loan is written through the core (Stufe 2, #1430). */
-    fun upsertLoan(loan: ManualLoan) = editData { d ->
-        val others = d.loans.filterNot { it.accountId == loan.accountId }
-        d.copy(loans = others + loan)
+    /**
+     * 3.2b: A real loan is a core account with a Stand; own vaults go through
+     * `createManualLoan`/`updateManualLoan`. The demo snapshot keeps its local record.
+     */
+    fun upsertLoan(loan: ManualLoan, onResult: ((Boolean, String?) -> Unit)? = null) = writeThrough(
+        "Darlehen speichern",
+        local = { d ->
+            val others = d.loans.filterNot { it.accountId == loan.accountId }
+            d.copy(loans = others + loan)
+        },
+        onResult = onResult?.let { callback ->
+            { ok ->
+                val saved = ok || _state.value.demoActive
+                callback(ok, if (saved) null else _state.value.error ?: "Darlehen konnte nicht gespeichert werden.")
+            }
+        },
+    ) { v ->
+        val setup = CoreLoanSetup(
+            name = loan.name.trim(),
+            originalCents = loan.originalCents,
+            anchorDate = loan.anchorDate.toString(),
+            anchorBalanceCents = loan.anchorBalanceCents,
+            interestRatePpm = loan.interestRatePpm,
+            matchExpr = loan.matchExpr.trim(),
+        )
+        val accountId = loan.accountId.toLongOrNull()
+        if (accountId != null) v.updateManualLoan(accountId, setup) else v.createManualLoan(setup)
     }
 
-    fun deleteLoan(accountId: String) = editData { d -> d.copy(loans = d.loans.filterNot { it.accountId == accountId }) }
+    /** 3.2b: Removing a real loan archives it and then deletes the account, matching iOS. */
+    fun deleteLoan(accountId: String) = writeThrough(
+        "Darlehen löschen",
+        local = { d -> d.copy(loans = d.loans.filterNot { it.accountId == accountId }) },
+        reloadOnFailedWrite = true,
+    ) { v ->
+        val id = accountId.toLongOrNull()
+            ?: throw IllegalArgumentException("Darlehen ohne Kern-Konto kann nicht gelöscht werden")
+        v.setAccountArchived(id, true)
+        v.deleteAccount(id)
+    }
 
     fun upsertAsset(asset: TangibleAsset) = editData { d ->
         d.copy(assets = if (d.assets.any { it.id == asset.id }) d.assets.map { if (it.id == asset.id) asset else it } else d.assets + asset)

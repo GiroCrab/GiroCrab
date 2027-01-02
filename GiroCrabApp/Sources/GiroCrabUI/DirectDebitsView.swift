@@ -282,7 +282,7 @@ struct DirectDebitsView: View {
                 LazyVStack(spacing: 0) {
                     header
                     ForEach(Array(model.mandates.enumerated()), id: \.element.id) { index, m in
-                        MandateRow(mandate: m, isLast: index == model.mandates.count - 1, onDelete: { deleting = $0 })
+                        MandateRow(mandate: m, index: index, isLast: index == model.mandates.count - 1, onDelete: { deleting = $0 })
                             .id(m.id)
                     }
                 }
@@ -390,6 +390,7 @@ private struct MandateRow: View {
     @Environment(AppModel.self) private var model
     @Environment(\.listSelectionPalette) private var palette
     let mandate: Mandate
+    let index: Int
     let isLast: Bool
     let onDelete: (Mandate) -> Void
 
@@ -450,9 +451,10 @@ private struct MandateRow: View {
                 Button("Löschen …", systemImage: "trash", role: .destructive) { onDelete(m) }
             }
             if !isLast {
-                Rectangle().fill(Theme.border.opacity(0.7)).frame(height: 1).padding(.leading, 64)
+                Rectangle().fill(Theme.border.opacity(0.7)).frame(height: 1).padding(.leading, 64).touchRowLine()
             }
         }
         .modifier(DayCardSegment())
+        .listRowGround(index)
     }
 }

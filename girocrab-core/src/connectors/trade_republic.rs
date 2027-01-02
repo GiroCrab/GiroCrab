@@ -1248,6 +1248,21 @@ fn holding_of(
 
 const DEPOT_REF: &str = "tr:depot";
 
+/// The account a sync of `only` alone stores along: the depot's trades are read from the timeline of
+/// the cash account, so its bookings belong to them. The cash account alone stays alone (#1124).
+pub(super) fn stored_along(only: &str) -> Option<&'static str> {
+    (only == DEPOT_REF).then_some("tr:cash")
+}
+
+/// Balance of the EUR entry of the cash account; `None` if the bank gave none, so that the stored
+/// balance stays.
+fn cash_balance(eur: &Value) -> Option<i64> {
+    let amount = ["amount", "value"].iter().map(|k| &eur[*k]);
+    amount
+        .filter(|v| !v.is_null())
+        .find_map(|v| json_number_to_cents_rounded(v).ok())
+}
+
 /// A failed subscription request. `transport` = the connection itself failed
 /// (send error, closed socket); otherwise the server refused or stayed silent
 /// and the connection is still usable.
@@ -2070,11 +2085,10 @@ impl BankConnector for TradeRepublicConnector {
             .find(|c| c["currencyId"].as_str().unwrap_or("EUR") == "EUR")
             .cloned()
             .unwrap_or(Value::Null);
-        let balance = if eur["amount"].is_null() {
-            amount_cents(&eur["value"])
-        } else {
-            amount_cents(&eur["amount"])
-        };
+        let balance = cash_balance(&eur);
+        if balance.is_none() {
+            out.balances_unknown.push("tr:cash".into());
+        }
         let iban = ["iban", "accountNumber"]
             .iter()
             .find_map(|k| {
@@ -2092,7 +2106,7 @@ impl BankConnector for TradeRepublicConnector {
             account_number: self.session.phone.clone(),
             currency: "EUR".into(),
             kind: AccountKind::Checking,
-            balance_cents: balance,
+            balance_cents: balance.unwrap_or(0),
             balance_date: super::today(),
         });
 
@@ -2110,8 +2124,8 @@ impl BankConnector for TradeRepublicConnector {
         // of moving on with data that is thrown away (a cash-only sync would drop the depot's
         // activities of a history batch for good, review of #1660).
         let single_account = ctx.only_account.is_some();
-        let read_cash_details = ctx.only_account.as_deref().is_none_or(|r| r == "tr:cash")
-            && !ctx.skipped_accounts.contains("tr:cash");
+        // (the cash account's bookings are stored in every case, see `stored_along`)
+        let read_cash_details = !ctx.skipped_accounts.contains("tr:cash");
         let mut transfer_ids = std::collections::HashSet::new();
         let (history_done, resume) = history_scope(&self.session, single_account);
         let mut next_history_page = None;
@@ -3038,6 +3052,15 @@ pub(crate) fn ensure_saveback_credits(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_missing_cash_balance_is_not_zero() {
+        use serde_json::{Value, json};
+        assert_eq!(super::cash_balance(&json!({"amount": 12.5})), Some(12_50));
+        assert_eq!(super::cash_balance(&json!({"value": 0})), Some(0));
+        assert_eq!(super::cash_balance(&json!({"currencyId": "EUR"})), None);
+        assert_eq!(super::cash_balance(&Value::Null), None);
+    }
+
     #[test]
     fn documents_reach_back_to_the_catchup_day_only_when_it_is_earlier() {
         assert_eq!(super::window_start(None, "2026-08-01"), "2026-08-01");

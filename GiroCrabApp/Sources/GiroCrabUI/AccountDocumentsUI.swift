@@ -77,7 +77,7 @@ struct AccountDocumentsSheet: View {
                 Button("Fertig") { dismiss() }.keyboardShortcut(.defaultAction)
             }
             .padding()
-            if postboxURL == nil && account.connector != .advanzia && model.canFetchStatements(account) {
+            if postboxURL == nil && account.connector != .advanzia && account.connector != .enableBanking && model.canFetchStatements(account) {
                 AutoStatementsToggle(account: account)
                     .padding(.horizontal)
                     .padding(.bottom, 10)

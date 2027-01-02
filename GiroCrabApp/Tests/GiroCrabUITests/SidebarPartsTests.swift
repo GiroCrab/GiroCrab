@@ -18,14 +18,14 @@ final class SidebarPartsTests: XCTestCase {
     func testEverythingShowsByDefault() {
         AppDefaults.store.removeObject(forKey: SidebarPart.hiddenKey)
         let model = makeModel()
-        for part in SidebarPart.allCases { XCTAssertTrue(model.showsInSidebar(part)) }
+        for part in SidebarPart.offered { XCTAssertTrue(model.showsInSidebar(part)) }
     }
 
     func testEachPartSwitchesAloneAndIsStored() {
-        for part in SidebarPart.allCases {
+        for part in SidebarPart.offered {
             let model = makeModel()
             model.setShownInSidebar(part, false)
-            for other in SidebarPart.allCases { XCTAssertEqual(model.showsInSidebar(other), other != part) }
+            for other in SidebarPart.offered { XCTAssertEqual(model.showsInSidebar(other), other != part) }
 
             let next = makeModel()
             XCTAssertFalse(next.showsInSidebar(part))

@@ -44,6 +44,7 @@ import de.girocrab.app.model.DepotValuePoint
 import de.girocrab.app.model.Holding
 import de.girocrab.app.model.AccountKind
 import de.girocrab.app.model.ManualLoan
+import de.girocrab.app.model.VaultState
 import de.girocrab.app.model.TangibleAsset
 import de.girocrab.app.ui.theme.LocalGiroColors
 import java.text.NumberFormat
@@ -64,7 +65,9 @@ private fun money(cents: Long, currency: String = "EUR", masked: Boolean = false
 private fun pct(value: Double, masked: Boolean): String =
     if (masked) MASK else String.format(Locale.GERMANY, "%+.2f %%", value)
 
-private fun parseDecimal(s: String): Double? = s.trim().replace(".", "").replace(',', '.').toDoubleOrNull()
+/** An interest rate has no grouping: "4.125" and "4,125" are both 4.125 %. */
+internal fun parseRatePct(s: String): Double? =
+    s.trim().takeIf { t -> t.all { it in '0'..'9' || it == '.' || it == ',' } }?.replace(',', '.')?.toDoubleOrNull()
 
 /** Purchase-price input: German grouped comma values and dot-decimal values both work. */
 private fun parsePurchasePrice(s: String): Double? {
@@ -72,8 +75,6 @@ private fun parsePurchasePrice(s: String): Double? {
     if (t.isEmpty()) return null
     return if (',' in t) t.replace(".", "").replace(',', '.').toDoubleOrNull() else t.toDoubleOrNull()
 }
-
-private fun parsePortfolioCents(s: String): Long? = parseDecimal(s)?.let { Math.round(it * 100) }
 
 private fun qtyText(q: Double): String =
     NumberFormat.getNumberInstance(Locale.GERMANY).apply { maximumFractionDigits = 6 }.format(q)
@@ -86,7 +87,7 @@ private fun parseDate(s: String): LocalDate? = runCatching { LocalDate.parse(s.t
 @Composable
 fun PortfolioAndAssetsScreen(
     state: AppUiState,
-    onUpsertLoan: (ManualLoan) -> Unit,
+    onUpsertLoan: (ManualLoan, (Boolean, String?) -> Unit) -> Unit,
     onDeleteLoan: (String) -> Unit,
     onUpsertAsset: (TangibleAsset) -> Unit,
     onDeleteAsset: (String) -> Unit,
@@ -227,32 +228,22 @@ private fun HoldingRow(h: Holding, masked: Boolean) {
 // ---------------------------------------------------------------- Loans
 
 @Composable
-private fun LoansTab(state: AppUiState, onUpsert: (ManualLoan) -> Unit, onDelete: (String) -> Unit) {
+private fun LoansTab(state: AppUiState, onUpsert: (ManualLoan, (Boolean, String?) -> Unit) -> Unit, onDelete: (String) -> Unit) {
     val m = state.privacyMode
     var editing by remember { mutableStateOf<ManualLoan?>(null) }
     var creating by remember { mutableStateOf(false) }
+    var editorError by remember { mutableStateOf<String?>(null) }
     val loans = state.data.loans
     ListWithAdd(
         total = "Restschuld gesamt: ${money(-loans.sumOf { it.remainingCents }, masked = m)}",
         empty = loans.isEmpty(),
         emptyText = "Keine Kredite oder Darlehen.",
         addLabel = "Kredit anlegen",
-        onAdd = { creating = true },
-        showAdd = state.demoActive,
+        onAdd = { creating = true; editing = null; editorError = null },
+        showAdd = !m,
     ) {
-        // Nur der Demo-Tresor pflegt Kredite lokal; ein eigener Tresor zeigt die Werte des Kerns.
-        if (!state.demoActive) {
-            item {
-                Text(
-                    "Kredite lassen sich auf Android derzeit nur ansehen. Restschuld, Stichtag und Zinssatz pflegen Sie im Desktop-Client.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
         items(loans, key = { it.accountId }) { l ->
-            val card = if (state.demoActive) Modifier.clickable { editing = l } else Modifier
-            Card(Modifier.fillMaxWidth().then(card)) {
+            Card(Modifier.fillMaxWidth().clickable(enabled = !m) { editing = l; creating = false; editorError = null }) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(l.name, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -289,12 +280,29 @@ private fun LoansTab(state: AppUiState, onUpsert: (ManualLoan) -> Unit, onDelete
             }
         }
     }
-    if (state.demoActive && (creating || editing != null)) {
+    var saving by remember { mutableStateOf(false) }
+    if (!m && (creating || editing != null)) {
         LoanEditorDialog(
             initial = editing,
-            onDismiss = { creating = false; editing = null },
-            onSave = { onUpsert(it); creating = false; editing = null },
-            onDelete = editing?.let { e -> { onDelete(e.accountId); editing = null } },
+            saving = saving,
+            serverError = editorError,
+            onDraftChanged = { editorError = null },
+            onDismiss = { if (!saving) { creating = false; editing = null; editorError = null } },
+            onSave = { loan ->
+                saving = true
+                editorError = null
+                onUpsert(loan) { ok, message ->
+                    saving = false
+                    if (ok || state.vaultState != VaultState.Own) {
+                        creating = false
+                        editing = null
+                        editorError = null
+                    } else {
+                        editorError = message ?: "Darlehen konnte nicht gespeichert werden."
+                    }
+                }
+            },
+            onDelete = editing?.let { e -> { onDelete(e.accountId); editing = null; editorError = null } },
         )
     }
 }
@@ -359,26 +367,35 @@ internal fun editedLoan(
 }
 
 /**
- * Demo editor. A real loan is a core account with a Stand, so writing one needs the core's
- * `createManualLoan`/`updateManualLoan` — Stufe 2 (#1430). Until then the fields here only fill
- * the demo snapshot, where no core knows better.
+ * Loan editor. A real loan is a core account with a Stand; [AppViewModel.upsertLoan] writes it
+ * through `createManualLoan`/`updateManualLoan`. The demo snapshot keeps its local record.
  */
 @Composable
 private fun LoanEditorDialog(
     initial: ManualLoan?,
+    saving: Boolean = false,
+    serverError: String? = null,
+    onDraftChanged: () -> Unit = {},
     onDismiss: () -> Unit,
     onSave: (ManualLoan) -> Unit,
     onDelete: (() -> Unit)?,
 ) {
+    var confirmDelete by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf(initial?.name ?: "") }
-    var principal by remember { mutableStateOf(initial?.originalCents?.let { plainCents(it) } ?: "") }
-    var balance by remember { mutableStateOf(initial?.let { plainCents(it.anchorBalanceCents) } ?: "") }
-    var rate by remember { mutableStateOf(initial?.interestRatePpm?.let { String.format(Locale.GERMANY, "%.2f", it / 10_000.0) } ?: "") }
+    var principal by remember { mutableStateOf(initial?.originalCents?.let { centsInput(it) } ?: "") }
+    var balance by remember { mutableStateOf(initial?.let { centsInput(it.anchorBalanceCents) } ?: "") }
+    val initialRateText = remember(initial) {
+        initial?.interestRatePpm?.let { String.format(Locale.GERMANY, "%.2f", it / 10_000.0) } ?: ""
+    }
+    var rate by remember { mutableStateOf(initialRateText) }
     var stand by remember { mutableStateOf((initial?.anchorDate ?: LocalDate.now()).toString()) }
 
-    val principalC = if (principal.isBlank()) null else parsePortfolioCents(principal)
-    val balanceC = parsePortfolioCents(balance)
-    val ratePct = if (rate.isBlank()) 0.0 else parseDecimal(rate)
+    // A rejection from the core belongs to the draft that was sent, not to the corrected one.
+    LaunchedEffect(name, principal, balance, rate, stand) { onDraftChanged() }
+
+    val principalC = if (principal.isBlank()) null else parseBalanceCents(principal)
+    val balanceC = parseBalanceCents(balance)
+    val ratePct = if (rate.isBlank()) 0.0 else parseRatePct(rate)
     val standD = parseDate(stand)
     val error = when {
         name.isBlank() -> "Bitte einen Namen angeben."
@@ -400,17 +417,20 @@ private fun LoanEditorDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Field("Name", name, { name = it }, "z. B. Autokredit", KeyboardType.Text)
-                Field("Ursprünglicher Kreditbetrag (€)", principal, { principal = it })
-                Field("Restschuld am Stichtag (€)", balance, { balance = it })
-                Field("Sollzins p. a. in %", rate, { rate = it }, "z. B. 4,99")
-                Field("Stichtag (JJJJ-MM-TT)", stand, { stand = it }, keyboard = KeyboardType.Text)
+                Field("Name", name, { name = it }, "z. B. Autokredit", KeyboardType.Text, enabled = !saving)
+                Field("Ursprünglicher Kreditbetrag (€)", principal, { principal = it }, enabled = !saving)
+                Field("Restschuld am Stichtag (€)", balance, { balance = it }, enabled = !saving)
+                Field("Sollzins p. a. in %", rate, { rate = it }, "z. B. 4,99", enabled = !saving)
+                Field("Stichtag (JJJJ-MM-TT)", stand, { stand = it }, keyboard = KeyboardType.Text, enabled = !saving)
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                serverError?.takeIf { it != error }?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
             }
         },
         confirmButton = {
             TextButton(
-                enabled = error == null,
+                enabled = error == null && !saving,
                 onClick = {
                     onSave(
                         editedLoan(
@@ -419,7 +439,10 @@ private fun LoanEditorDialog(
                             originalCents = principalC,
                             anchorDate = standD!!,
                             anchorBalanceCents = balanceC!!,
-                            interestRatePpm = ratePct!!.let { if (it > 0) Math.round(it * 10_000) else null },
+                            // Unverändert angezeigter Zinssatz behält die gespeicherte Präzision;
+                            // nur eine echte Eingabe wird aus dem zweistelligen Feld berechnet.
+                            interestRatePpm = if (rate.trim() == initialRateText) initial?.interestRatePpm
+                            else ratePct!!.let { if (it > 0) Math.round(it * 10_000) else null },
                         ),
                     )
                 },
@@ -428,7 +451,30 @@ private fun LoanEditorDialog(
         dismissButton = {
             Row {
                 onDelete?.let { d ->
-                    IconButton(onClick = d) { Icon(Icons.Filled.Delete, contentDescription = "Löschen", tint = MaterialTheme.colorScheme.error) }
+                    IconButton(
+                        onClick = { confirmDelete = true },
+                        enabled = !saving,
+                    ) {
+                        Icon(Icons.Filled.Delete, contentDescription = "Löschen", tint = MaterialTheme.colorScheme.error)
+                    }
+                    if (confirmDelete) {
+                        AlertDialog(
+                            onDismissRequest = { if (!saving) confirmDelete = false },
+                            title = { Text("Kredit löschen?") },
+                            text = {
+                                Text("„${initial?.name.orEmpty()}“ wird archiviert und gelöscht. Das lässt sich nicht rückgängig machen.")
+                            },
+                            confirmButton = {
+                                TextButton(
+                                    enabled = !saving,
+                                    onClick = { confirmDelete = false; d() },
+                                ) { Text("Löschen") }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { confirmDelete = false }) { Text("Abbrechen") }
+                            },
+                        )
+                    }
                 }
                 TextButton(onClick = onDismiss) { Text("Abbrechen") }
             }
@@ -585,7 +631,7 @@ private fun AssetEditorDialog(
     var date by remember { mutableStateOf((initial?.acquiredDate ?: LocalDate.now()).toString()) }
     var note by remember { mutableStateOf(initial?.note ?: "") }
 
-    val valueC = parsePortfolioCents(value)
+    val valueC = parseBalanceCents(value)
     val dateD = parseDate(date)
     val error = when {
         name.isBlank() -> "Bitte einen Namen angeben."
@@ -729,6 +775,7 @@ private fun Field(
     onChange: (String) -> Unit,
     placeholder: String? = null,
     keyboard: KeyboardType = KeyboardType.Decimal,
+    enabled: Boolean = true,
 ) {
     OutlinedTextField(
         value = value,
@@ -736,6 +783,7 @@ private fun Field(
         label = { Text(label) },
         placeholder = placeholder?.let { { Text(it) } },
         singleLine = true,
+        enabled = enabled,
         keyboardOptions = KeyboardOptions(keyboardType = keyboard),
         modifier = Modifier.fillMaxWidth(),
     )

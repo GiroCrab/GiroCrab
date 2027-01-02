@@ -719,6 +719,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Commerzbank Firmenkartenportal: Die Umsätze der Karte {0} konnten nicht gelesen werden, sie wurde übersprungen." => {
             "Commerzbank card portal: The transactions of card {0} could not be read; the card was skipped."
         }
+        "Commerzbank Firmenkartenportal: Für die Karte {0} können Umsätze zwischen dem {1} und dem {2} fehlen. Der letzte Abruf liegt länger zurück als die {3} Tage, die das Portal geliefert hat." => {
+            "Commerzbank card portal: Transactions of card {0} between {1} and {2} may be missing. The last fetch was longer ago than the {3} days the portal returned."
+        }
         "Commerzbank Firmenkartenportal: Das Portal hat für die Karte {0} nur einen kürzeren Zeitraum geliefert. Ältere Umsätze können fehlen." => {
             "Commerzbank card portal: The portal returned only a shorter period for card {0}. Older transactions may be missing."
         }
@@ -1380,6 +1383,19 @@ fn english(de: &str) -> Option<&'static str> {
             "Banks usually hand out the last 90 days of bookings without a TAN. For a new account, the period of the first fetch can be set to 90 days in Settings."
         }
         "Kontenliste (HKSPA) – {0}" => "Account list (HKSPA) – {0}",
+        "QR-Code mit der C24-App scannen" => "Scan the QR code with the C24 app",
+        "Scannen Sie den Code mit der C24-App. Er wechselt alle paar Sekunden." => {
+            "Scan the code with the C24 app. It changes every few seconds."
+        }
+        "Scannen Sie den Code mit der C24-App auf einem zweiten Handy. Er wechselt alle paar Sekunden. Auf Mobilgeräten geht das nur mit zwei Handys." => {
+            "Scan the code with the C24 app on a second phone. It changes every few seconds. On mobile devices this only works with two phones."
+        }
+        "Web-PIN eingeben" => "Enter web PIN",
+        "Gescannt. Geben Sie jetzt Ihre C24 Web-PIN ein, Sie haben dafür etwa 25 Sekunden." => {
+            "Scanned. Now enter your C24 web PIN, you have about 25 seconds."
+        }
+        "Der QR-Code wurde nicht gescannt." => "The QR code was not scanned.",
+        "Kontoauszug" => "Statement",
         "Kontoauszug {0}" => "Statement {0}",
         "Die heruntergeladene Datei ist kein PDF-Dokument der norisbank." => {
             "The downloaded file is not a norisbank PDF document."
@@ -1472,6 +1488,9 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Umsätze und Salden sind schon abgerufen. Wenn Sie diese Freigabe auslassen, fehlen nur die Dokumente. Abbrechen verwirft den ganzen Abruf." => {
             "Bookings and balances are already fetched. If you skip this approval, only the documents are missing. Cancelling discards the whole fetch."
+        }
+        "Die Umsätze konnten nicht abgerufen werden. Mit dieser Freigabe werden nur die Dokumente geladen." => {
+            "The bookings could not be fetched. This approval only loads the documents."
         }
         "Die Freigabe ist abgelaufen." => "The approval has expired.",
         "Freigabe ausgelassen, die Dokumente wurden nicht geladen." => {
@@ -3394,6 +3413,12 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Ob die Überweisung ausgeführt wurde, ist unklar." => {
             "It is unclear whether the transfer was executed."
+        }
+        "Ob der Dauerauftrag angelegt wurde, ist unklar." => {
+            "It is unclear whether the standing order was created."
+        }
+        "Der Dauerauftrag wurde nicht angelegt, weil GiroCrab ihn vorher nicht speichern konnte." => {
+            "The standing order was not created because GiroCrab could not save it first."
         }
         "Die Bank hat den Auftrag nicht eindeutig bestätigt." => {
             "The bank did not clearly confirm the order."

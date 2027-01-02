@@ -48,7 +48,8 @@ struct BookingStreamView: View {
     @Environment(AppModel.self) private var model
     @FocusState private var focused: Bool
     #if os(macOS)
-    @State private var bookingViewportWidth: CGFloat = .infinity
+    /// Width of the list including its scroll bar.
+    @State private var listWidth: CGFloat?
     #endif
     #if os(iOS)
     /// The scope picker uses the short names only where the width is short (iPhone, a narrow iPad window).
@@ -181,19 +182,20 @@ struct BookingStreamView: View {
                     .frame(maxWidth: .infinity)
                     #if os(macOS)
                     .background(BookingScrollerInsets(stream: streamScrollView).accessibilityHidden(true))
-                    .environment(\.compactBookingWidth, bookingViewportWidth - scrollerInset
+                    .environment(\.compactBookingWidth, (listWidth ?? .infinity) - scrollerInset
                                  - (isNewBookings ? 2 * ViewLayout.streamRowInset : 0))
-                    // One value, so the view re-runs only when a scroller comes or goes, not at every
-                    // step of a resize or sidebar animation.
-                    .onGeometryChange(for: CGFloat.self) { proxy in
-                        proxy.bounds(of: .named(StreamDayTracker.space)).map { max(0, $0.width - proxy.size.width) } ?? 0
-                    } action: { scrollerInset = $0 }
+                    .frame(width: scrollerInset > 0 ? listWidth.map { max(0, $0 - scrollerInset) } : nil)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     #endif
                 }
                 .coordinateSpace(name: StreamDayTracker.space)
                 #if os(macOS)
-                .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.width } action: { _, width in
-                    bookingViewportWidth = width
+                // As wide as the column offers, never as wide as the content asks: `listWidth` sets the content's width,
+                // so measured on the scroll view itself it would hold the list open when the window gets narrower.
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { listWidth = $0 }
+                .onReceive(NotificationCenter.default.publisher(for: NSScroller.preferredScrollerStyleDidChangeNotification)) { _ in
+                    scrollerInset = Self.scrollerWidth
                 }
                 #endif
                 .onScrollPhaseChange { _, phase in scrollPhase = phase }
@@ -387,16 +389,32 @@ struct BookingStreamView: View {
                 DemoBanner().modifier(OffBandCard()).macStreamInset()
             }
             if !emptyVault {
+                #if os(macOS)
+                StreamHeaderCard(part: .notes)
+                // period and filters change the chart, so they stand above it
+                StreamHeaderCard(part: .filters)
+                StreamHeaderCard(part: .diagram)
+                #else
                 StreamHeaderCard(part: .diagram)
                 StreamHeaderCard(part: .filters).id(Self.filtersID)
+                #endif
             }
         }
         .padding(.trailing, scrollerInset)
     }
 
-    /// macOS: width a scroller takes from the scroll area; the pinned header
-    /// (outside the ScrollView) gets the same trailing inset to stay aligned.
-    @State private var scrollerInset: CGFloat = 0
+    /// macOS: room for a scroll bar that takes up width, kept free in the list and in the pinned header above it even
+    /// while the list is too short for one. If the width of the rows followed the bar, the layout could go back and
+    /// forth between both widths forever (#4517).
+    #if os(macOS)
+    @State private var scrollerInset = Self.scrollerWidth
+    private static var scrollerWidth: CGFloat {
+        guard NSScroller.preferredScrollerStyle == .legacy else { return 0 }
+        return NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
+    }
+    #else
+    private let scrollerInset: CGFloat = 0
+    #endif
     #if os(macOS)
     @State private var streamScrollView = StreamScrollView()
     #endif
@@ -418,7 +436,7 @@ struct BookingStreamView: View {
 #if os(macOS)
 /// Insets the native track in both scroller styles. SwiftUI's indicator margins
 /// can leave the track flush against the header with “Scrollleisten anzeigen: Immer”.
-private struct BookingScrollerInsets: NSViewRepresentable {
+struct BookingScrollerInsets: NSViewRepresentable {
     let stream: StreamScrollView
 
     func makeNSView(context: Context) -> Probe {
@@ -431,6 +449,8 @@ private struct BookingScrollerInsets: NSViewRepresentable {
 
     final class Probe: NSView {
         weak var stream: StreamScrollView?
+        private weak var observed: NSScrollView?
+        private var observation: NSKeyValueObservation?
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -448,12 +468,24 @@ private struct BookingScrollerInsets: NSViewRepresentable {
             DispatchQueue.main.async { [weak self] in
                 guard let self, let scrollView = enclosingScrollView else { return }
                 stream?.view = scrollView
-                var insets = scrollView.scrollerInsets
-                guard insets.top != 4 || insets.bottom != 4 else { return }
-                insets.top = 4
-                insets.bottom = 4
-                scrollView.scrollerInsets = insets
+                if observed !== scrollView {
+                    observed = scrollView
+                    // SwiftUI sets the insets back whenever it updates the scroll view, often without a change of any
+                    // frame (a selected booking). Put right within the same update, so no frame is drawn without them.
+                    observation = scrollView.observe(\.scrollerInsets) { scrollView, _ in
+                        MainActor.assumeIsolated { Self.leaveRoom(in: scrollView) }
+                    }
+                }
+                Self.leaveRoom(in: scrollView)
             }
+        }
+
+        private static func leaveRoom(in scrollView: NSScrollView) {
+            var insets = scrollView.scrollerInsets
+            guard insets.top != 4 || insets.bottom != 4 else { return }
+            insets.top = 4
+            insets.bottom = 4
+            scrollView.scrollerInsets = insets
         }
     }
 }
@@ -479,7 +511,7 @@ private struct StreamAnalysisCards: View {
         let cards = ViewLayout.cards(statistics: showStatistics, budgets: showBudgets)
         if model.showsInvestmentDashboard {
             InvestmentDashboardView().macStreamInset()
-        } else if cards.any, !isNewBookings, hasAccounts, isOverview || showAnalytics {
+        } else if cards.any, !isNewBookings, hasAccounts, isOverview || showAnalytics && model.scope != .investments {
             // Overview: always; single account: only when toggled on.
             #if os(iOS)
             if cards.cashflow {
@@ -763,10 +795,11 @@ struct DayCardRow: View {
     let isLast: Bool
     /// Balance after this booking (#577); nil = none shown.
     var balance: RunningBalance?
-    /// Every second row of the list gets the darker of the two row tints.
-    var striped = false
+    /// Every second row of the list gets the darker of the two row tints. No default: on the Mac nothing else parts the rows.
+    let striped: Bool
     var hasDatedDayHeader = false
     var hasRunningBalanceColumn = false
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var compactDetailsCollapsed = false
     @Environment(\.inspectorReplacesRowDetails) private var inspectorReplacesDetails
     #if os(macOS)
@@ -861,6 +894,8 @@ struct DayCardRow: View {
             if !isLast || density == .compact {
                 Divider()
                     .padding(.leading, density == .compact ? ViewLayout.streamRowInset : 0)
+                    // only invisible: rows keep their height, whatever the contrast setting
+                    .opacity(Self.showsLine(contrast: contrast) ? 1 : 0)
             }
         }
         .modifier(DayCardSegment())
@@ -886,6 +921,15 @@ struct DayCardRow: View {
             #endif
             compactDetailsCollapsed = false
         }
+    }
+
+    /// The Mac's row tints part the rows without a line. „Kontrast erhöhen“ brings it back, the tints are faint.
+    static func showsLine(contrast: ColorSchemeContrast) -> Bool {
+        #if os(macOS)
+        contrast == .increased
+        #else
+        true
+        #endif
     }
 
     private func selectRow(toggle: Bool = false, extend: Bool = false, togglesDetails: Bool = true) {
@@ -1733,8 +1777,8 @@ struct BookingRow: View {
         .background { rowBackground }
         #if os(macOS)
         .background {
-            // the selected row, also where it stays on one line: `SelectionScroller` stops aiming once it is in view
-            if density == .compact && (showsDetails || (inspectorReplacesDetails && model.singleSelectedBookingID == booking.id)) {
+            // the selected row, also closed or on one line: `SelectionScroller` does not aim while it is in view
+            if density == .compact && model.singleSelectedBookingID == booking.id {
                 ExpandedBookingMarker(id: booking.id)
                 GeometryReader { row in
                     let height = row.bounds(of: .scrollView)?.height ?? .infinity
@@ -2177,8 +2221,8 @@ private struct OversizedBookingKey: PreferenceKey {
     static func reduce(value: inout Booking.ID?, nextValue: () -> Booking.ID?) { value = value ?? nextValue() }
 }
 
-/// An empty view as large as the expanded row, for `StreamScrollView.showsExpanded`.
-private struct ExpandedBookingMarker: NSViewRepresentable {
+/// An empty view as large as the selected row, for `StreamScrollView.showsExpanded`.
+struct ExpandedBookingMarker: NSViewRepresentable {
     final class Marker: NSView { var id: Booking.ID? }
     let id: Booking.ID
 
@@ -2250,20 +2294,26 @@ private struct SelectionScroller: View {
         guard byKeyboard else { return }
         // A far jump (End, Home) aims with estimated heights of rows not yet laid out and can stop
         // short of its target. After a window resize the stack also keeps the old heights of the rows
-        // above and takes an unbuilt target for visible (#3490). So aim again, explicitly, until the
-        // expanded row is in view, unless the selection moved on or the user scrolls.
+        // above and takes an unbuilt target for visible (#3490). So aim again, explicitly, while the
+        // expanded row is not in view, unless the list was sent elsewhere, the selection changed or the user scrolls.
+        let wanted = model.streamPosition
         #if os(macOS)
         let userScroll = UserScrollWatch(streamScrollView.view)
         #endif
         Task { @MainActor in
             for (attempt, delay) in [150, 100, 100, 100, 100].enumerated() {
                 try? await Task.sleep(for: .milliseconds(delay))
-                guard model.selectedBookingID == id else { return }
+                guard model.streamPosition == wanted, model.singleSelectedBookingID == id else { return }
+                let retryAnchor = SelectionScrollAnchor.retryAnchor(density: density, first: anchor, attempt: attempt)
                 #if os(macOS)
                 if userScroll.hasScrolled { return } // aiming on would pull the list back
-                if density == .compact, streamScrollView.showsExpanded(id) { return }
+                if density == .compact {
+                    // not the end of the tries: the stack can lay out once more and take the row away again
+                    if streamScrollView.showsExpanded(id) { continue }
+                    streamScrollView.placeRowsAgain(fromEnd: retryAnchor == .bottom)
+                }
                 #endif
-                proxy.scrollTo(slot, anchor: SelectionScrollAnchor.retryAnchor(density: density, first: anchor, attempt: attempt))
+                proxy.scrollTo(slot, anchor: retryAnchor)
             }
         }
     }
@@ -2272,19 +2322,37 @@ private struct SelectionScroller: View {
 #if os(macOS)
 /// The booking stream's own scroll view, to tell its scrolling from the sidebar's (`BookingScrollerInsets` finds it).
 @MainActor
-private final class StreamScrollView {
+final class StreamScrollView {
     weak var view: NSScrollView?
 
-    /// Whether a tenth of the expanded row (of the viewport, if the row is taller) is in view; false for a row not
+    /// Whether a tenth of the selected row (of the viewport, if the row is taller) is in view; false for a row not
     /// built. Asked of AppKit: as a preference the answer sometimes got lost in the lazy stack, and the list swung.
     func showsExpanded(_ id: Booking.ID) -> Bool {
         guard let clip = view?.contentView else { return false }
         func shows(_ view: NSView) -> Bool {
             guard let marker = view as? ExpandedBookingMarker.Marker else { return view.subviews.contains(where: shows) }
             let row = clip.convert(marker.bounds, from: marker)
-            return marker.id == id && row.intersection(clip.bounds).height > min(row.height, clip.bounds.height) / 10
+            // hidden: left over from a row that the stack has taken away
+            return marker.id == id && !marker.isHiddenOrHasHiddenAncestor && row.intersection(clip.bounds).height > min(row.height, clip.bounds.height) / 10
         }
         return shows(clip)
+    }
+
+    /// Goes to the very top (or end) and back within one pass, so nothing of it shows. Rows that stay in view keep the
+    /// place they had before a resize, while `scrollTo` already aims by the new heights: it then ends at other rows,
+    /// however often it is called. At the first (last) row the stack places its rows anew, and both agree again.
+    func placeRowsAgain(fromEnd: Bool) {
+        guard let view, let content = view.window?.contentView else { return }
+        let clip = view.contentView, start = clip.bounds.minY
+        func end() -> CGFloat { max(0, (view.documentView?.frame.height ?? 0) - clip.bounds.height) }
+        func go(to y: CGFloat) {
+            clip.scroll(to: NSPoint(x: clip.bounds.minX, y: y))
+            view.reflectScrolledClipView(clip)
+            content.layoutSubtreeIfNeeded()
+        }
+        // The rows built there can move the edge.
+        for _ in 0..<3 where abs(clip.bounds.minY - (fromEnd ? end() : 0)) > 1 { go(to: fromEnd ? end() : 0) }
+        go(to: min(start, end()))
     }
 }
 
@@ -2319,7 +2387,7 @@ enum SelectionScrollAnchor {
 
     /// Where a keyboard move aims again. With the old row heights after a resize, the target can count as
     /// being at the top already, and aiming there moves nothing (#4026): every second try aims at the
-    /// bottom, so the list moves and measures the row.
+    /// bottom, so the list moves and measures the row, and places the rows from the end of the list.
     static func retryAnchor(density: BookingDensity, first: UnitPoint?, attempt: Int) -> UnitPoint? {
         #if os(macOS)
         guard density == .compact else { return first }
@@ -3474,6 +3542,15 @@ enum ClickModifiers {
     private(set) static var bookingTextInClickSequence = false
     private static var sequence = ClickSequence()
     private static var monitor: Any?
+
+    /// The keys that count for what the current event does: with the mouse those at its press, as they may be up
+    /// again when a list reports the click; else those held now.
+    static var ofCurrentEvent: NSEvent.ModifierFlags {
+        switch NSApp.currentEvent?.type {
+        case .leftMouseDown?, .leftMouseDragged?, .leftMouseUp?: atLastMouseDown
+        default: NSEvent.modifierFlags
+        }
+    }
 
     static var clickCount: Int { sequence.count }
     static var sequenceID: Int { sequence.id }

@@ -78,6 +78,18 @@ extension AppModel {
         }
     }
 
+    /// Whether a category's row is there, not folded away, searched out or hidden.
+    func isShownInSidebar(category id: Int64) -> Bool {
+        guard showsInSidebar(.categories), !categoriesCollapsed, displayedCategoryTree.node(id) != nil else { return false }
+        let parents = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0.parentId) })
+        var above = parents[id] ?? nil
+        while let parent = above {
+            if !expandedCategories.contains(parent) { return false }
+            above = parents[parent] ?? nil
+        }
+        return true
+    }
+
     /// Toggles disclosure of the currently selected sidebar row (double-click on macOS).
     func toggleSelectedSidebarNode(recursive: Bool = false) {
         switch sidebarSelection {
@@ -358,6 +370,7 @@ extension AppModel {
         let top: StreamTopRequest
         let end, keyboard: Int
         let selected: Booking.ID?
+        let scope: BookingScope
         let day: DayJump?
         let waitsForEnd: Bool
         /// A day whose bookings are still loading.
@@ -366,7 +379,7 @@ extension AppModel {
 
     var streamPosition: StreamPosition {
         StreamPosition(top: streamTopRequest, end: streamEndRequest, keyboard: keyboardScrollToken, selected: selectedBookingID,
-                       day: scrollToDay, waitsForEnd: pendingEndMove, waitsForDay: pendingDayJump?.day)
+                       scope: scope, day: scrollToDay, waitsForEnd: pendingEndMove, waitsForDay: pendingDayJump?.day)
     }
 
     /// The load is slow: the column switches to the new selection with an empty
@@ -376,11 +389,23 @@ extension AppModel {
         showSelectionWithoutData()
     }
 
+    /// For a caller that reloads next: until its data is in, nothing of the previous selection stays.
+    func showAllAccountsBeforeReload() { showBeforeReload(.allAccounts) }
+
+    /// Same for another selection.
+    func showBeforeReload(_ selection: SidebarItem) {
+        resetsSelectionBeforeReloadAll = true
+        sidebarSelection = selection
+        resetsSelectionBeforeReloadAll = false
+        showSelectionWithoutData()
+    }
+
     /// The column switches to the new selection with nothing of the previous one in it.
     private func showSelectionWithoutData() {
         showSelection()
         page = nil
         orderCurrencySummaries = []
+        otherCurrencyFlows = []
         bookings = []
         listBalances = ListBalances()
         history = []
@@ -523,6 +548,7 @@ extension AppModel {
                 self.categoryHistoryCurrency = self.sumCurrency(forAccounts: categoryChart?.accounts ?? [])
                 self.categoryOtherCurrencies = loaded.otherCurrencies
                 Perf.signposter.endInterval("publishSelection", publish)
+                self.dropVanishedCategories()
                 // Same selection, changed data (sync, merge): the selected booking's
                 // merchant history and suggestion were loaded from the old rows. Restart
                 // them for the published page, as `reloadBookings()` does.
@@ -562,7 +588,7 @@ extension AppModel {
     func selectScope(_ newScope: BookingScope) {
         guard newScope != scope else { return }
         switch sidebarSelection {
-        case .category, .uncategorized: interactiveSidebarSelection = .allAccounts
+        case .category, .categories, .uncategorized, .tag: interactiveSidebarSelection = .allAccounts
         default: break
         }
         scope = newScope
@@ -573,7 +599,7 @@ extension AppModel {
     /// „Ohne Kategorie“ pill: opens the sidebar's „Ohne Kategorie“ list; clicked again, it returns to the view it came from.
     func toggleUncategorizedPill() {
         if sidebarSelection == .uncategorized {
-            let back = uncategorizedPillReturn ?? .allAccounts
+            let back = remaining(uncategorizedPillReturn) ?? .allAccounts
             uncategorizedPillReturn = nil
             interactiveSidebarSelection = back
         } else {
@@ -630,7 +656,7 @@ extension AppModel {
         merchantFocus = nil
         merchantFocusReturn = nil
         guard let back else { reloadBookings(); return }
-        applyMerchantFocusSelection(back.selection)
+        applyMerchantFocusSelection(remaining(back.selection))
         scope = back.scope
         statusFilter = back.status
         directionFilter = back.direction
@@ -638,6 +664,11 @@ extension AppModel {
         if let previous = back.period { period = previous }
         if let previous = back.amount { amountFilter = previous }
         if searchText != back.search { searchText = back.search }
+    }
+
+    /// The view to return to, or „Alle Konten“ if its tag, category or account was deleted meanwhile.
+    private func remaining(_ selection: SidebarItem?) -> SidebarItem? {
+        selection.map { exists(ViewLocation(item: $0)) ? $0 : .allAccounts }
     }
 
     private func applyMerchantFocusSelection(_ selection: SidebarItem?) {

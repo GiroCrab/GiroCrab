@@ -9,6 +9,7 @@ import de.girocrab.app.model.FlowTotals
 import de.girocrab.app.model.MerchantHistory
 import de.girocrab.app.model.MerchantTally
 import de.girocrab.app.model.RecurrenceInterval
+import de.girocrab.app.model.RestorePreview
 import de.girocrab.app.model.MandateScheme
 import de.girocrab.app.model.CategoryRole
 import de.girocrab.app.model.CategoryRoleChoice
@@ -36,6 +37,7 @@ import uniffi.girocrab_core.AssetItem as CoreAssetItem
 import uniffi.girocrab_core.Mandate as CoreMandate
 import uniffi.girocrab_core.ManualLoan as CoreManualLoan
 import uniffi.girocrab_core.ManualBookingSetup as CoreManualBookingSetup
+import uniffi.girocrab_core.LoanSetup as CoreLoanSetup
 import uniffi.girocrab_core.StandingOrderInfo as CoreStandingOrder
 import uniffi.girocrab_core.PlannedPayment as CorePlannedPayment
 import uniffi.girocrab_core.BankConnection as CoreBankConnection
@@ -58,6 +60,7 @@ import uniffi.girocrab_core.PeriodCashflow as CorePeriodCashflow
 import uniffi.girocrab_core.SelectionFlow as CoreSelectionFlow
 import uniffi.girocrab_core.PeriodGranularity as CorePeriodGranularity
 import uniffi.girocrab_core.RecurrenceInterval as CoreRecurrenceInterval
+import uniffi.girocrab_core.RestorePreview as CoreRestorePreview
 import uniffi.girocrab_core.Holding as CoreHolding
 import uniffi.girocrab_core.Rule as CoreRule
 import uniffi.girocrab_core.RuleSkips as CoreRuleSkips
@@ -243,8 +246,17 @@ interface OwnVault : AutoCloseable {
     /** Chooses the FinTS registration the core sends: `builtin`, `own`, or empty = not decided. */
     fun setFintsProductIdMode(mode: String)
 
-    /** Replaces this vault's contents with a backup (`Vault::restore_backup`). */
-    fun restoreBackup(backupPath: String, password: String)
+    /** What a restore would replace, and whether to ask first (`Vault::restore_preview`, #4049). */
+    fun restorePreview(): RestorePreview =
+        throw UnsupportedOperationException("restorePreview läuft hier nicht über den Kern")
+
+    /**
+     * Replaces this vault's contents with a backup (`Vault::restore_confirmed_backup`).
+     * [expectedState] is the [RestorePreview.state] the user was shown; false = the data has
+     * changed since and nothing was replaced.
+     */
+    fun restoreConfirmedBackup(backupPath: String, password: String, expectedState: String): Boolean =
+        throw UnsupportedOperationException("restoreConfirmedBackup läuft hier nicht über den Kern")
 
     /**
      * Merges another device's sync snapshot that uses this vault's own key
@@ -587,6 +599,18 @@ interface OwnVault : AutoCloseable {
         originalCents: Long,
         remainingCents: Long,
     ): Long = throw UnsupportedOperationException("createOfflineLoan läuft hier nicht über den Kern")
+
+    /** Legt ein manuelles Darlehen (`Vault::create_manual_loan`) an; liefert die Konto-Id. */
+    fun createManualLoan(setup: CoreLoanSetup): Long =
+        throw UnsupportedOperationException("createManualLoan läuft hier nicht über den Kern")
+
+    /** Ändert die Stammdaten eines manuellen Darlehens (`Vault::update_manual_loan`). */
+    fun updateManualLoan(accountId: Long, setup: CoreLoanSetup): Unit =
+        throw UnsupportedOperationException("updateManualLoan läuft hier nicht über den Kern")
+
+    /** Löscht ein archiviertes Konto (`Vault::delete_account`). */
+    fun deleteAccount(accountId: Long): Unit =
+        throw UnsupportedOperationException("deleteAccount läuft hier nicht über den Kern")
 
     /** Stammdatenbearbeitung (4.2): die Setter des Kerns, nur im eigenen Tresor. */
     fun renameAccount(accountId: Long, name: String): Unit =
@@ -1250,9 +1274,24 @@ class NativeVaultOpener {
             }
         }
 
-        override fun restoreBackup(backupPath: String, password: String) {
-            callWith("restoreBackup", backupPath, password)
+        override fun restorePreview(): RestorePreview {
+            val p = callWith("restorePreview") as? CoreRestorePreview
+                ?: throw IllegalStateException("restorePreview did not return a preview")
+            return RestorePreview(
+                needsConfirmation = p.needsConfirmation,
+                accounts = p.accounts.toLong(),
+                bookings = p.bookings.toLong(),
+                categories = p.categories.toLong(),
+                rules = p.rules.toLong(),
+                tags = p.tags.toLong(),
+                documents = p.documents.toLong(),
+                other = p.other,
+                state = p.state,
+            )
         }
+
+        override fun restoreConfirmedBackup(backupPath: String, password: String, expectedState: String): Boolean =
+            callWith("restoreConfirmedBackup", backupPath, password, expectedState) as Boolean
 
         override fun mergePeerSnapshot(otherPath: String): CoreMergeStats =
             mergeStats(callWith("mergePeerSnapshot", otherPath))
@@ -1306,6 +1345,20 @@ class NativeVaultOpener {
             val raw = callWith("createOfflineLoan", name, currency, originalCents, remainingCents)
             return (raw as? Number)?.toLong()
                 ?: throw IllegalStateException("createOfflineLoan did not return an id")
+        }
+
+        override fun createManualLoan(setup: CoreLoanSetup): Long {
+            val raw = callWith("createManualLoan", setup)
+            return (raw as? Number)?.toLong()
+                ?: throw IllegalStateException("createManualLoan did not return an id")
+        }
+
+        override fun updateManualLoan(accountId: Long, setup: CoreLoanSetup) {
+            callWith("updateManualLoan", accountId, setup)
+        }
+
+        override fun deleteAccount(accountId: Long) {
+            callWith("deleteAccount", accountId)
         }
 
         override fun renameAccount(accountId: Long, name: String) {
@@ -2748,6 +2801,7 @@ private fun CoreSyncSummary.toApp(): SyncSummary = SyncSummary(
     transactionsCategorized = transactionsCategorized.toInt(),
     transactionsSkippedArchived = transactionsSkippedArchived.toInt(),
     documentsImported = documentsImported.toInt(),
+    documentsDuplicate = documentsDuplicate.toInt(),
     securityTransactions = securityTransactions.toInt(),
     holdings = holdings.toInt(),
     newAccounts = newAccounts,

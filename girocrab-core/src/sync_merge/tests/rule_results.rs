@@ -167,8 +167,19 @@ fn a_rule_result_does_not_land_on_a_split_booking() {
 #[test]
 fn an_amount_edit_takes_its_rule_result_along() {
     use crate::models::{AccountKind, Rule};
-    // B's result carries the stamp both devices know, or a later one (applied there again)
-    for (later_ms, a_first) in [(0, true), (0, false), (60_000, true), (60_000, false)] {
+    // The result comes from an automatic run or from a rule the user applied, which leaves a time.
+    // B's carries the stamp both devices know, or a later one (applied there again)
+    let applied = 1_767_000_000_000_i64;
+    for (known_ms, later_ms, a_first) in [
+        (0, 0, true),
+        (0, 0, false),
+        (0, 60_000, true),
+        (0, 60_000, false),
+        (applied, 0, true),
+        (applied, 0, false),
+        (applied, 60_000, true),
+        (applied, 60_000, false),
+    ] {
         let dir = temp_dir("rr-amount");
         let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
         let food = a
@@ -193,6 +204,10 @@ fn an_amount_edit_takes_its_rule_result_along() {
         let id = a
             .save_manual_booking(kasse, None, booking(-500, None))
             .unwrap();
+        exec(
+            &a,
+            &format!("UPDATE transactions SET category_ms = {known_ms}"),
+        );
         merge(&b, &a);
         let on_b = n(&b, "SELECT id FROM transactions");
         assert_eq!(bk_cat(&b, on_b), "Food/rule");

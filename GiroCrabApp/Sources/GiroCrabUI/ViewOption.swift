@@ -23,7 +23,7 @@ enum ViewTab: String, CaseIterable, Identifiable {
 /// defaults with the ones here. Colours, text size and logos do not belong here. Rules: docs/ANSICHTEN_UI.md.
 struct ViewOption: Identifiable {
     /// The pages an option changes something on.
-    enum Pages { case all, bookings, diagram, inspector, none }
+    enum Pages { case all, bookings, depotHeader, diagram, inspector, none }
 
     let key: String
     let tab: ViewTab
@@ -64,6 +64,7 @@ struct ViewOption: Identifiable {
         .init(SidebarPart.hiddenKey, .sidebar, .all, String(localized: "In der Seitenleiste anzeigen"), [String](),
               simple: [SidebarPart.accountTools, .payments, .documents].map(\.rawValue).sorted()),
         section(SidebarPart.categoriesCollapsedKey, .sidebar, standard: false, simple: true),
+        section(SidebarPart.tagsCollapsedKey, .sidebar, standard: true, simple: true),
         .init(AccountSidebarMode.defaultsKey, .sidebar, .all, String(localized: "Konten anzeigen"), nil),
         .init(SidebarDensity.defaultsKey, .sidebar, .all, String(localized: "Dichte der Seitenleiste"),
               SidebarDensity.defaultValue.rawValue),
@@ -73,10 +74,10 @@ struct ViewOption: Identifiable {
 
         .init(BookingHeaderLayoutStore.defaultsKey, .header, .bookings, String(localized: "Kopfleiste anpassen"),
               try? JSONEncoder().encode(BookingHeaderLayout()), simple: try? JSONEncoder().encode(BookingHeaderLayout.simple)),
-        .init(ViewLayout.headerBankNameKey, .header, .bookings, String(localized: "Bankname"), true),
-        .init(ViewLayout.headerAccountIdentifierKey, .header, .bookings, String(localized: "IBAN / Kontonummer"), true),
-        .init(ViewLayout.headerAccountHolderKey, .header, .bookings, String(localized: "Kontoinhaber"), true, simple: false),
-        .init(ViewLayout.lastFetchKey, .header, .bookings, String(localized: "Letzten Abruf anzeigen"), false),
+        .init(ViewLayout.headerBankNameKey, .header, .depotHeader, String(localized: "Bankname"), true),
+        .init(ViewLayout.headerAccountIdentifierKey, .header, .depotHeader, String(localized: "IBAN / Kontonummer"), true),
+        .init(ViewLayout.headerAccountHolderKey, .header, .depotHeader, String(localized: "Kontoinhaber"), true, simple: false),
+        .init(ViewLayout.lastFetchKey, .header, .depotHeader, String(localized: "Abrufzeit anzeigen"), true),
         .init(ViewLayout.headerAccountNoteKey, .header, .bookings, String(localized: "Kontonotiz"), true),
         .init(ViewLayout.headerCardAvailabilityKey, .header, .bookings, String(localized: "Verfügbarer Kartenbetrag"), true),
         .init(ViewLayout.headerCardAvailabilityPlacementKey, .header, .bookings, String(localized: "Position des Kartenbetrags"),
@@ -128,10 +129,16 @@ extension AppModel {
         switch pages {
         case .all: true
         case .bookings: mainColumn == .bookings && presentation == .bookings
+        case .depotHeader: shows(.bookings) || showsDepot
         case .diagram: hasDiagram
         case .inspector: showsBookingInspector
         case .none: false
         }
+    }
+
+    /// A depot's band shows the same details as an account's, although it is no booking list.
+    private var showsDepot: Bool {
+        if mainColumn == .bookings, case .securities = presentation { true } else { false }
     }
 
     /// The inspector shows one booking, not the summary of several: its sections can be arranged.
@@ -147,7 +154,9 @@ extension AppModel {
         if shows(.bookings) { return nil }
         switch tab {
         case .sidebar, .toolbar: return nil
-        case .header: return String(localized: "Wirkt bei Konten und Buchungslisten, nicht auf dieser Seite.")
+        case .header:
+            return shows(.depotHeader) ? String(localized: "Kontonotiz, Kartenbetrag und Schaltflächen wirken auf dieser Seite nicht.")
+                : String(localized: "Wirkt bei Konten und Buchungslisten, nicht auf dieser Seite.")
         case .list:
             return shows(.diagram) ? String(localized: "Auf dieser Seite wirkt davon nur „Diagramm“.")
                 : String(localized: "Wirkt in Buchungslisten, nicht auf dieser Seite.")

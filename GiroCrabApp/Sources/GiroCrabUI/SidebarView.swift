@@ -437,6 +437,22 @@ struct SidebarView: View {
                 }
             }
             }
+
+            #if os(macOS)
+            if model.showsInSidebar(.tags), !model.tags.isEmpty {
+                TagsHeader()
+                if !model.tagsCollapsed {
+                    ForEach(model.tags, id: \.id) { tag in
+                        SidebarTagRow(tag: tag)
+                            .listRowInsets(Self.rowInsets)
+                            .sidebarItem(.tag(tag.id))
+                            .contextMenu {
+                                Button("Tags verwalten …", systemImage: "tag") { model.showTagManager = true }
+                            }
+                    }
+                }
+            }
+            #endif
         }
         .scrollContentBackground(.hidden)
         .refreshable { await model.refreshCurrentView() }
@@ -794,10 +810,7 @@ struct SidebarView: View {
         ExportBookingsMenuItem(item: .account(account.id))
         ManualLoanAccountMenu(model: model, account: account)
         OfflineAccountMenuItems(model: model, account: account)
-        if !account.isArchived, let cid = account.connectionId, let conn = model.connections.first(where: { $0.id == cid }) {
-            Button("\(account.name) abrufen", systemImage: "arrow.triangle.2.circlepath") { model.requestSyncAccount(account) }
-                .disabled(model.bankingGate(for: conn) != nil || model.syncingConnectionID != nil)
-        }
+        AccountFetchMenuItem(model: model, account: account)
         AccountCopyMenu(account: account)
         Button("Belege anzeigen", systemImage: "doc.text.magnifyingglass") {
             model.documentsAccountFilter = account.id
@@ -1118,7 +1131,9 @@ private struct SidebarSelectionList<Content: View>: View {
         }
         let widest = max(accountWidths.max() ?? 0, overallWidths.max() ?? 0, groupWidths.max() ?? 0,
                          sectionWidths.max() ?? 0,
-                         model.categoriesCollapsed || !model.showsInSidebar(.categories) ? 0 : categoryWidth(model.categoryTree))
+                         model.categoriesCollapsed || !model.showsInSidebar(.categories) ? 0 : categoryWidth(model.categoryTree),
+                         model.tagsCollapsed || !model.showsInSidebar(.tags) ? 0
+                             : model.tagSums.values.map { amountWidth($0.netCents, currency: model.tagSumsCurrency) }.max() ?? 0)
         return SidebarValueColumns(sidebarWidth: sidebarWidth, valueWidth: ceil(widest), textScale: textScale)
     }
     #endif
@@ -1136,11 +1151,14 @@ private struct SidebarSelectionList<Content: View>: View {
 
     var body: some View {
         #if os(macOS)
-        // a set, so ⌘ and ⇧ click pick several accounts (#3884)
+        // a set, so ⌘ and ⇧ click pick several accounts (#3884) or several categories
         let list = List(selection: Binding(
             get: { Set(model.sidebarSelection?.rows ?? []) },
             set: { rows in
-                guard let item = SidebarItem.combining(rows, previous: model.sidebarSelection) else { return }
+                let selected = model.sidebarSelection
+                guard let item = SidebarItem.combining(
+                    rows, previous: selected, hidden: Set((selected?.categoryIDs ?? []).filter { !model.isShownInSidebar(category: $0) }.map(SidebarItem.category)),
+                    extends: !ClickModifiers.ofCurrentEvent.isDisjoint(with: [.command, .shift])) else { return }
                 model.selectFromSidebar(item)
             })) {
             // The first row starts at the height of the middle column's heading (#1544), e.g. „Belege & Postbox“:
@@ -1163,6 +1181,7 @@ private struct SidebarSelectionList<Content: View>: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { sidebarWidth = $0 }
         .focused($focused)
         .onChange(of: focused) { _, focused in model.sidebarHasKeyboardFocus = focused }
+        .onAppear { ClickModifiers.install() }
         // locked: the state goes with the view, without a change
         .onDisappear { model.sidebarHasKeyboardFocus = false }
         // One flat list style for both densities: no inset panel exposing a differently
@@ -1941,7 +1960,14 @@ struct CategoryRow: View {
             .foregroundStyle(SidebarInk.secondary)
     }
 
-    private func otherAmounts(_ text: String) -> some View {
+    private func otherAmounts(_ text: String) -> some View { OtherSidebarAmounts(text: text) }
+}
+
+/// What a sum leaves out because it is in another currency (#569).
+private struct OtherSidebarAmounts: View {
+    let text: String
+
+    var body: some View {
         Text("Zusätzlich: \(text)")
             .sensitive(.amounts)
             .appFont(.caption2, monospacedDigit: true)
@@ -2201,6 +2227,94 @@ private struct SidebarLeadingSlot: View {
     }
 }
 
+#if os(macOS)
+/// A tag in the sidebar: its colour and name, and the sum of its bookings.
+private struct SidebarTagRow: View {
+    @Environment(AppModel.self) private var model
+    @AppStorage(SidebarDensity.defaultsKey) private var density: SidebarDensity = .defaultValue
+    @Environment(\.selectedSidebarPalette) private var selection
+    let tag: GiroCrabCore.Tag
+
+    var body: some View {
+        let total = model.tagSums[tag.id], sum = total?.netCents ?? 0
+        let other = (total?.netOtherCurrencies ?? []).map { Money.format($0.cents, currency: $0.currency) }.joined(separator: " · ")
+        HStack(alignment: .sidebarTreeTitle, spacing: DisclosureChevron.gap) {
+            SidebarLeadingSlot()
+            HStack(alignment: .sidebarTreeTitle, spacing: CategoryRow.symbolGap) {
+                Image(systemName: "tag.fill")
+                    .foregroundStyle(tag.colorHex.isEmpty ? AnyShapeStyle(SidebarInk.secondary)
+                                     : AnyShapeStyle(selection?.readable(hex: tag.colorHex)
+                                                     ?? Color.readable(hex: tag.colorHex).opacity(0.85)))
+                    .modifier(SidebarIconColumn())
+                VStack(alignment: .trailing, spacing: 2) {
+                    if sum != 0 {
+                        SidebarValueRow(reservesCount: false) { name } amount: { amount(sum) }
+                    } else {
+                        name.frame(maxWidth: .infinity, alignment: .leading)
+                            .alignmentGuide(.sidebarTitleCenter) { $0[VerticalAlignment.center] }
+                    }
+                    if !other.isEmpty {
+                        OtherSidebarAmounts(text: other)
+                            .multilineTextAlignment(.trailing)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+        }
+    }
+
+    private var name: some View {
+        Text(tag.name)
+            .lineLimit(density.nameLineLimit)
+            .fixedSize(horizontal: false, vertical: true)
+            .appDefaultFont().sensitive(.tagNames)
+    }
+
+    private func amount(_ cents: Int64) -> some View {
+        Text(Money.format(cents, currency: model.tagSumsCurrency))
+            .sensitive(.amounts)
+            .appFont(.caption, monospacedDigit: true)
+            .fixedSize()
+            .foregroundStyle(SidebarInk.secondary)
+    }
+}
+
+/// Like `CategoriesHeader`.
+private struct TagsHeader: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let open = !model.tagsCollapsed
+        let toggle = {
+            withAnimation(Motion.animation(.easeInOut(duration: 0.15))) { model.tagsCollapsed.toggle() }
+        }
+        HStack(spacing: DisclosureChevron.gap) {
+            Button(action: toggle) { DisclosureChevron(open: open) }
+                .buttonStyle(.plain)
+                .accessibilityLabel(open ? "Tags einklappen" : "Tags ausklappen")
+                .accessibilityValue(open ? "Ausgeklappt" : "Eingeklappt")
+            Text("Tags").lineLimit(1)
+                .paneCaption()
+                .accessibilityAddTraits(.isHeader)
+            Spacer()
+            Button { model.showTagManager = true } label: {
+                Image(systemName: "slider.horizontal.3").frame(width: 24, height: 18).contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .help("Tags verwalten …")
+            .accessibilityLabel("Tags verwalten")
+        }
+        .foregroundStyle(Theme.secondary)
+        .padding(.top, 10)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: toggle)
+        .sidebarOptionsMenu(model)
+        .listRowInsets(SidebarView.captionInsets)
+        .selectionDisabled()
+    }
+}
+#endif
+
 private struct CategoriesHeader: View {
     @Environment(AppModel.self) private var model
 
@@ -2389,3 +2503,20 @@ extension EnvironmentValues {
     }
 }
 #endif
+
+/// "<Konto> abrufen", or "Ausgewählte Konten abrufen" on a row of a ⌘/⇧ selection. A view of its
+/// own: read in the row's body, `sidebarSelection` would re-run every account row on each click.
+private struct AccountFetchMenuItem: View {
+    let model: AppModel
+    let account: Account
+
+    var body: some View {
+        if case .accounts(let ids) = model.sidebarSelection, ids.contains(account.id) {
+            Button("Ausgewählte Konten abrufen", systemImage: "arrow.triangle.2.circlepath") { model.requestPickedAccountsSync() }
+                .disabled(!model.canSyncPickedAccounts)
+        } else if !account.isArchived, let cid = account.connectionId, let conn = model.connections.first(where: { $0.id == cid }) {
+            Button("\(account.name) abrufen", systemImage: "arrow.triangle.2.circlepath") { model.requestSyncAccount(account, by: .user) }
+                .disabled(model.bankingGate(for: conn) != nil || model.syncingConnectionID != nil)
+        }
+    }
+}

@@ -8,7 +8,7 @@ extension StreamHeaderCard {
         let figure = model.bookingBandFigure(showUsedCredit: usedCreditIDs)
         let amountHelp = model.showsInvestmentDashboard ? "" : availableHelp
         let credit = bandCreditLine
-        return ViewBand {
+        return ViewBand(fetch: bandFetch) {
             accountTitle
         } value: {
             if let figure {
@@ -35,13 +35,31 @@ extension StreamHeaderCard {
                     credit.sensitive(.amounts)
                 }
             } else if let account {
-                accountIdentityLine(account)
+                identityLine(account)
             } else if let extra = figure?.extra {
                 Text(extra).sensitive(.amounts)
             } else if let overall = model.displayHeaderOverallTotal(showUsedCredit: usedCreditIDs) {
                 OverallTotalLine(cents: overall.cents, currency: overall.currency, stacked: false)
             }
         }
+    }
+
+    private func identityLine(_ account: Account) -> some View {
+        AccountIdentityLine(account: account, details: identity.details(account, model: model), wraps: identity.wraps)
+    }
+
+    /// „Abrufzeit“ of the account or of the accounts of the selection.
+    private var bandFetch: BandFetch? {
+        guard showLastFetch, !redaction.contains(.personal) else { return nil }
+        let title = model.bookingBandTitle
+        guard let account else {
+            return BandFetch(model.headerSyncText, title: title,
+                             follows: model.bookingBandFigure(showUsedCredit: usedCreditIDs)?.extra != nil
+                                || model.displayHeaderOverallTotal(showUsedCredit: usedCreditIDs) != nil)
+        }
+        let hasCredit = bandCreditLine != nil
+        return BandFetch(model.lastFetchText(for: account, absolute: true), title: title,
+                         follows: hasCredit || !identity.details(account, model: model).isEmpty, wraps: !hasCredit && identity.wraps)
     }
 
     /// The credit line the issuer reports (#1143): available of the whole line; the bank's own figure
@@ -83,35 +101,30 @@ extension StreamHeaderCard {
 
     /// Other currencies of the selection, never summed into the band's figure (#569).
     private var otherCurrencies: (values: [(currency: String, cents: Int64)], orders: Bool) {
+        // the figure is what is invested each month, not a sum of the bookings
+        if model.showsInvestmentDashboard { return ([], false) }
         if case .category = model.shownSelection, !model.categoryOtherCurrencies.isEmpty {
             return (model.categoryOtherCurrencies.map { ($0.currency, $0.cents) }, false)
+        }
+        switch model.shownSelection {
+        case .categories, .tag: return (model.showsOpenedGroup ? [] : model.page?.netOtherCurrencies.map { ($0.currency, $0.cents) } ?? [], false)
+        default: break
         }
         if model.isOrderSelection { return (model.orderSelectionExtraCurrencies, true) }
         if account == nil, let split = model.displayHeaderTotalSplit(showUsedCredit: usedCreditIDs) { return (split.others.map { ($0.currency, $0.cents) }, false) }
         return ([], false)
     }
 
-    /// Between the band and the diagram: what the band has no room for (last update, further
-    /// currencies).
+    /// Between the band and the diagram: what the band has no room for (further
+    /// currencies, the bank of a card).
     @ViewBuilder
     var details: some View {
         let others = otherCurrencies
         let cardIdentity = bandCreditLine == nil ? nil : account
         let credit = belowBandCreditLine
-        // Per selection, not the newest fetch of all banks; nil for a group of offline accounts.
-        let sync = account == nil && model.shownSelection != .newBookings ? model.headerSyncText : nil
-        if sync != nil || cardIdentity != nil || credit != nil || !others.values.isEmpty {
+        if cardIdentity != nil || credit != nil || !others.values.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
-                if let sync {
-                    // Like the single account's fetch time: how recently accounts were fetched is personal.
-                    // Redrawn every minute, or the text would keep its age until something else changes (#4295).
-                    TimelineView(.everyMinute) { _ in
-                        Text(model.headerSyncText?.text ?? sync.text)
-                            .sensitive()
-                            .help(redaction.masking(sync.help ?? ""))
-                    }
-                }
-                if let cardIdentity { accountIdentityLine(cardIdentity) }
+                if let cardIdentity { identityLine(cardIdentity) }
                 if let credit {
                     credit.appFont(usedCreditAmount != nil ? .title2 : .caption, weight: .regular, monospacedDigit: true)
                         .sensitive(.amounts)
@@ -162,10 +175,44 @@ extension StreamHeaderCard {
         if !diagramHidden, chartAreaFits, model.hasDiagram, model.showsInvestmentDashboard, let dashboard = model.dashboard {
             InvestmentFlowChart(dashboard: dashboard)
                 .padding(.horizontal, ViewLayout.sectionInset)
-        } else if analysisShowsChart {
+        } else {
+            #if os(macOS)
+            if model.hasBalanceChart || model.canGroupBookings, model.scope != .investments { BookingChartRow { chartUnitMenu } }
+            if model.showsGroups {
+                groupDiagram
+            } else {
+                historyDiagram
+            }
+            #else
+            historyDiagram
+            #endif
+        }
+    }
+
+    #if os(macOS)
+    @ViewBuilder
+    private var groupDiagram: some View {
+        if !diagramHidden, chartAreaFits {
+            GroupChart()
+                .chartArea()
+                .accessibilityIdentifier("bookings.groups")
+                .padding(.horizontal, ViewLayout.sectionInset)
+                .transition(Motion.slide(.top))
+        } else if !model.grouping.path.isEmpty {
+            // the opened group narrows the list, also while no chart shows it
+            GroupingPath().frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, ViewLayout.sectionInset)
+        }
+    }
+    #endif
+
+    @ViewBuilder
+    private var historyDiagram: some View {
+        if analysisShowsChart {
             VStack(alignment: .leading, spacing: 4) {
                 headerChart
+                #if os(iOS)
                 HeaderChartControls(styles: DepotGroupChart.chartStyles(model)) { chartUnitMenu }
+                #endif
             }
             .onPreferenceChange(DepotChartDayCount.self) { depotChartDays = $0 }
             .chartArea()
@@ -176,7 +223,7 @@ extension StreamHeaderCard {
     }
 
     private var analysisShowsChart: Bool {
-        !diagramHidden && chartAreaFits && model.hasDiagram && model.scope != .investments
+        !diagramHidden && chartAreaFits && model.hasBalanceChart && model.scope != .investments
     }
 
     /// Figure row at the start of the content: order evidence or the money figures.

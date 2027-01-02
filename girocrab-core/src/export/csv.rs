@@ -573,10 +573,29 @@ mod tests {
             "{one_account:?}"
         );
 
-        request.filter.account_ids = vec![reserve];
+        // an account opened as a group of all accounts shows its own balance, in the list too
+        request.filter.account_ids = Vec::new();
+        request.filter.opened_account = Some(account);
+        let opened = vault.export_booking_csv(request.clone()).unwrap();
+        assert_eq!(opened.text, one_account.text);
+        let page = vault
+            .list_transactions(crate::BookingFilter {
+                with_balances: true,
+                ..request.filter.clone()
+            })
+            .unwrap();
+        assert_eq!(page.running_balances[0].balance_cents, 9_000);
+        assert_eq!(page.day_balances[0].balance_cents, 9_000);
+
+        // without a row the balance line still names the chosen or opened account
+        request.filter.opened_account = Some(reserve);
         request.booking_ids = None;
         request.current_balance = true;
+        let empty_group = vault.export_booking_csv(request.clone()).unwrap();
+        request.filter.opened_account = None;
+        request.filter.account_ids = vec![reserve];
         let empty_period = vault.export_booking_csv(request).unwrap();
+        assert_eq!(empty_group.text, empty_period.text);
         assert_eq!(empty_period.booking_count, 0);
         assert!(
             empty_period

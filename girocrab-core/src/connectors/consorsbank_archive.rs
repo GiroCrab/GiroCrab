@@ -172,8 +172,9 @@ fn is_securities(entry: &Value) -> bool {
 }
 
 /// The account a listed archive document belongs to. Securities documents go
-/// to the one depot of the login the entry names. One naming several of them,
-/// another depot, or none in a login with depots, stays without an account: not
+/// to the one depot of the login the entry names. One naming several depots
+/// (also one the login does not have), only another depot, or none in a login
+/// with depots, stays without an account: not
 /// the only depot, not the clearing account (#4112). Other documents go to the
 /// account in `accountno`, owner-level documents (`accountno` 0: tax
 /// certificates, terms) to the owner's clearing account. `None` = no match.
@@ -190,7 +191,9 @@ pub(crate) fn assign<'a>(
             .filter_map(Value::as_str)
             .filter(|n| !n.trim().is_empty() && norm(n) != "0")
             .collect();
-        let mut own: Vec<&RemoteAccount> = named.iter().copied().filter_map(find).collect();
+        // every named depot counts: one the login does not have makes it unclear
+        let own: Option<Vec<&RemoteAccount>> = named.iter().map(|n| find(n)).collect();
+        let mut own = own.unwrap_or_default();
         // the same depot named twice is still one
         own.sort_by_key(|a| std::ptr::from_ref(*a) as usize);
         own.dedup_by(|a, b| std::ptr::eq(*a, *b));
@@ -1099,6 +1102,25 @@ mod tests {
             &["222222222", "333333333"],
         );
         assert!(assign(&both, &[&kto, &dep, &dep2]).is_none());
+        // a second depot of the owner that is not in the login counts too
+        let with_foreign = entry(
+            "DIVIDENDENGUTSCHRIFT",
+            "111111111",
+            "111111111",
+            &["222222222", "555555555"],
+        );
+        assert!(assign(&with_foreign, &all).is_none());
+        // the same depot named twice is one
+        let twice = entry(
+            "DIVIDENDENGUTSCHRIFT",
+            "111111111",
+            "111111111",
+            &["222222222", "0222222222"],
+        );
+        assert_eq!(
+            assign(&twice, &all).map(|a| a.kind),
+            Some(AccountKind::Brokerage)
+        );
         // no depot named at all: no account either
         let plain = entry("DIVIDENDENGUTSCHRIFT", "111111111", "111111111", &[]);
         assert!(assign(&plain, &all).is_none());

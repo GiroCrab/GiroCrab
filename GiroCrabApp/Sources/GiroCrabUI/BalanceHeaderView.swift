@@ -100,11 +100,10 @@ struct CardAvailability: Equatable {
 
 struct StreamHeaderCard: View {
     /// The band, the notes and diagram below it, the filter row and the figures (`BookingBand.swift`).
-    enum Part { case band, diagram, filters, figureRow }
+    enum Part { case band, notes, diagram, filters, figureRow }
     var part: Part
     @Environment(AppModel.self) var model
     @Environment(\.textScale) private var textScale
-    @Environment(\.displayScale) private var displayScale
     @Environment(\.chartAreaHeight) private var chartAreaHeight
     @Environment(\.chartAreaFits) var chartAreaFits
     @Environment(\.reportRedaction) var redaction
@@ -126,11 +125,8 @@ struct StreamHeaderCard: View {
     @State var depotChartDays: Int?
     @AppStorage(ViewLayout.statisticsKey) var showStatistics: Bool = true
     @AppStorage(ViewLayout.compactHeaderKey) var diagramHidden = false
-    @AppStorage(ViewLayout.lastFetchKey) private var showLastFetch: Bool = false
-    @AppStorage(ViewLayout.headerBankNameKey) private var showBankName = true
-    @AppStorage(ViewLayout.headerAccountIdentifierKey) private var showAccountIdentifier = true
-    @AppStorage(ViewLayout.headerAccountHolderKey) private var showAccountHolder = true
-    @AppStorage(ViewLayout.headerAccountNoteKey) private var showAccountNote = true
+    @AppStorage(ViewLayout.lastFetchKey) var showLastFetch: Bool = true
+    var identity = AccountIdentity()
     @AppStorage(ViewLayout.usedCreditAccountsKey) private var usedCreditAccounts = ""
     var usedCreditIDs: Set<Int64> { UsedCreditDisplay.ids(usedCreditAccounts) }
     #if os(macOS)
@@ -149,102 +145,18 @@ struct StreamHeaderCard: View {
         return nil
     }
 
-    private func accountIdentifier(_ account: Account) -> String {
-        if !account.iban.isEmpty { return formatIBAN(account.iban) }
-        #if os(macOS)
-        return account.accountNumber
-        #else
-        return ""
-        #endif
-    }
-
-    private enum AccountDetail: Hashable {
-        case bank, identifier, holder, fetch, offline, note
-    }
-
-    func accountIdentityLine(_ account: Account) -> some View {
-        let fetch = showLastFetch && !redaction.contains(.personal)
-            ? model.lastFetchText(for: account, absolute: true) : nil
-        let details: [(id: AccountDetail, text: String)] = [
-            (.bank, showBankName ? account.bankName : ""),
-            (.identifier, showAccountIdentifier ? accountIdentifier(account) : ""),
-            (.holder, showAccountHolder ? accountHolderLine(account) ?? "" : ""),
-            (.fetch, fetch?.text ?? ""),
-            (.offline, model.isOffline(account.id) ? OfflineAccountOptions.subtitle(account) : ""),
-            (.note, showAccountNote
-                ? CompactAccountLine.text(subtitle: "", note: model.accountNote(for: account.id)) : ""),
-        ].filter { !$0.text.isEmpty }
-
-        #if os(iOS)
-        // not a narrow iPad window: the line stays single there
-        let maxLines = sizeClass == .compact && UIDevice.current.userInterfaceIdiom == .phone ? Int.max : 1
-        #else
-        let maxLines = 1
-        #endif
-        // dividerInset: the divider (a hairline, one pixel wide) and the HStack gap after it
-        return BookingHeaderDetailsLayout(spacing: 8, maxLines: maxLines, dividerInset: 8 + 1 / displayScale) {
-            ForEach(details, id: \.id) { detail in
-                HStack(spacing: 8) {
-                    if detail.id != details.first?.id { accountInfoDivider }
-                    switch detail.id {
-                    case .bank, .identifier:
-                        accountCopyTarget(account) { accountInfoText(detail.text) }
-                    case .fetch:
-                        Label {
-                            Text(detail.text)
-                        } icon: {
-                            Image(systemName: "clock")
-                        }
-                        .appFont(.caption, monospacedDigit: true)
-                        .accessibilityLabel("Letzter Abruf")
-                        .accessibilityValue(Text(detail.text))
-                        .help(fetch?.help ?? String(localized: "Noch nie abgerufen"))
-                    case .holder, .offline, .note:
-                        accountInfoText(detail.text)
-                    }
-                }
-            }
-        }
-        .appFont(.caption)
-        .foregroundStyle(BandText.secondary)
-        .lineLimit(1)
-        .clipped()
-        .contentShape(Rectangle())
-    }
-
-    @ViewBuilder
-    private func accountCopyTarget<Content: View>(_ account: Account?, @ViewBuilder content: () -> Content) -> some View {
-        if let account = BookingHeaderCopyAccess.accountForMenu(account, unlocked: model.isUnlocked, redaction: redaction) {
-            content().contextMenu { AccountCopyMenu(account: account) }
-        } else {
-            content()
-        }
-    }
-
-    private var accountInfoDivider: some View {
-        Divider().frame(height: 12 * textScale).accessibilityHidden(true)
-    }
-
     private var headerSeparator: some View {
         // in a stack of its own: a bare divider in a `Layout` lies flat
         HStack(spacing: 0) { Divider() }.frame(height: 20 * textScale).accessibilityHidden(true)
     }
-    private func accountInfoText(_ text: String) -> some View {
-        Text(text)
-            .sensitive()
-            .appFont(.caption)
-            .foregroundStyle(BandText.secondary)
-            .lineLimit(1)
-            .help(redaction.masking(text))
-    }
-
     @ViewBuilder
     var accountTitle: some View {
         let title = Text(model.bookingBandTitle)
-            .sensitive(account == nil ? .labels : .personal)
+            .sensitive(account == nil ? model.titlePrivacy : .personal)
             .foregroundStyle(Theme.text)
             .contentShape(Rectangle())
-        accountCopyTarget(account) { title }
+            .help(redaction.masking(model.pickedCategoryNames ?? "", .labels))
+        AccountCopyTarget(account: account) { title }
     }
 
     /// „Alle Konten“ (#2560): what „Verfügbar“ counts (tooltip of its amount and label); empty elsewhere.
@@ -262,13 +174,21 @@ struct StreamHeaderCard: View {
     var body: some View {
         switch part {
         case .band: band
+        case .notes:
+            details
+            loanProgress
+            savingsInterest
         case .diagram:
+            #if os(macOS)
+            diagram
+            #else
             VStack(alignment: .leading, spacing: ViewLayout.sectionSpacing) {
                 details
                 diagram
                 loanProgress
                 savingsInterest
             }
+            #endif
         case .filters:
             filterRow.flatSection(vertical: 8)
                 .background(Theme.accent.opacity(0.1))
@@ -366,7 +286,7 @@ struct StreamHeaderCard: View {
 
     /// The tiles belong to the selection: no stale sums while it loads or after its load failed.
     private func kpiValue(_ cents: Int64) -> String {
-        model.selectionFiguresMissing ? "–" : Money.format(cents, currency: model.balanceCurrency)
+        model.selectionFiguresMissing ? "–" : Money.format(cents, currency: model.shownCurrency)
     }
 
     #if os(iOS)
@@ -462,7 +382,7 @@ struct StreamHeaderCard: View {
     private func freeKPI(keepsAmountsVisible: Bool = true) -> some View {
         let cents = model.freeThisMonth
         return KPI(title: "Frei verfügbar", subtitle: LocalizedStringKey(model.periodSubtitle),
-                   value: model.selectionFiguresMissing ? "–" : Money.signed(cents, currency: model.balanceCurrency),
+                   value: model.selectionFiguresMissing ? "–" : Money.signed(cents, currency: model.shownCurrency),
                    tint: cents >= 0 ? Theme.inflow : Theme.outflow,
                    extra: kpiExtra { FreeCash.cents(income: $0.incomeCents, consumption: $0.consumptionCents, invested: $0.investedCents) },
                    keepsAmountsVisible: keepsAmountsVisible)
@@ -798,9 +718,7 @@ struct StreamHeaderCard: View {
         let header = BookingHeaderLayoutStore.shared.layout
         var inEffect = model.headerItemsInEffect(header: header, toolbar: ToolbarLayoutStore.shared.layout, analytics: showAnalytics)
         if let openedFilter { inEffect.insert(openedFilter) }
-        return header.visibleRows(inEffect: inEffect).filter { row in
-            if case .item(let item) = row { model.offersHeaderItem(item) } else { true }
-        }
+        return model.offeredHeaderRows(header.visibleRows(inEffect: inEffect))
     }
 
     /// The filters whose button is switched off, at the end of the menu „Filter“.
@@ -809,7 +727,7 @@ struct StreamHeaderCard: View {
         let visible = visibleRows
         let offered: [BookingHeaderLayout.Item] = [
             model.showsTagFilter ? .tags : nil,
-            model.showsAccountFilter && model.accountFilterCandidates.count > 1 ? .accounts : nil,
+            model.offersAccountMenu ? .accounts : nil,
             .amount,
             model.scope == .all ? .uncategorized : nil,
         ].compactMap { $0 }.filter { !visible.contains(.item($0)) && model.offersHeaderItem($0) }
@@ -871,7 +789,7 @@ struct StreamHeaderCard: View {
                     #endif
             }
         case .accounts:
-            if model.showsAccountFilter && model.accountFilterCandidates.count > 1 { categoryAccountMenu }
+            if model.offersAccountMenu { categoryAccountMenu }
         case .amount:
             amountFilterPill
                 #if os(macOS)
@@ -886,8 +804,8 @@ struct StreamHeaderCard: View {
         #endif
         #if os(macOS)
         case .refreshAccount:
-            headerIconButton("Aktualisieren", symbol: "arrow.clockwise") { model.requestSelectedAccountSync() }
-                .disabled(model.selectedAccountForSync == nil)
+            headerIconButton("Aktualisieren", symbol: "arrow.clockwise") { model.requestSelectionSync() }
+                .disabled(!model.canSyncSelection)
         #endif
         case .documents: documentsButton
         case .analytics: analyticsButton
@@ -2445,6 +2363,6 @@ struct OverallTotalLine: View {
             .foregroundStyle(BandText.secondary)
             .lineLimit(stacked ? nil : 1)
             .fixedSize(horizontal: false, vertical: stacked)
-            .help("Summe aller Konten, die in die Gesamtsumme zählen – auch Festgeld, Bausparen, Depots und Kredite, wie „Alle Konten“ in der Seitenleiste. Nur die Hauptwährung: Konten in anderen Währungen sind nicht enthalten.")
+            .bandHelp(String(localized: "Summe aller Konten, die in die Gesamtsumme zählen – auch Festgeld, Bausparen, Depots und Kredite, wie „Alle Konten“ in der Seitenleiste. Nur die Hauptwährung: Konten in anderen Währungen sind nicht enthalten."))
     }
 }

@@ -10,22 +10,35 @@ Alle drei Ansichten zeigen *Bestände* (Positionen mit Menge, Kurs, Marktwert), 
 Sie bestehen aus denselben Bausteinen in derselben Reihenfolge, damit sich Depot, Sachwerte-Konto und Vermögen
 gleich anfühlen:
 
-1. **Kopf** (`AssetHeaderCard` in `AssetAccountFrame.swift`; in `Vermögen` die Summenkarte, ebenfalls vollbreit mit dem Gesamtwert rechts, auf dem iPhone untereinander): Name, Bank/Status, Wert (groß) und – rechts unter dem
-   Gesamtwert – der Wertverlauf (`DepotValueChart`, #578/#761): die Depotwerte, die die Bank bei jedem Abruf gemeldet
+1. **Kopf** (`AssetHeaderCard` in `AssetAccountFrame.swift`; in `Vermögen` das Kopfband der Seite): Name, Wert und eine Zusatzzeile
+   (`KOPFBAND_UI.md`) auf dem Band, darunter die Aktionen, beim Sachwerte-Konto links daneben der Stand der Bewertungen.
+   Band, Kennzahlen und Karte sollen auf dem Mac im Depot zusammen höchstens die halbe Fensterhöhe belegen.
+   Darunter die Karte **„Wertverlauf“** (`AssetValueChart` mit `DepotValueChart`, #578/#761), im Depot, im Sachwerte-Konto und
+   in `Vermögen › Wertpapiere` dieselbe: die Depotwerte, die die Bank bei jedem Abruf gemeldet
    hat, und die Historie eines Datenbank-Imports (`depot_values`, siehe `docs/DEPOT_DATENMODELL.md`). Vor dem ersten
    Wert ist nichts gezeichnet, bekannte Werte gelten bis zum nächsten weiter; es wird nichts aus Buchungen geschätzt.
-   Über dem Verlauf (`AssetValueChart`): links die Veränderung seit Beginn des Zeitraums (€ und %, beim Überfahren
-   Tag, Wert und Veränderung bis dahin; das i-Symbol erklärt, dass das keine Rendite ist), rechts der Umschalter € / %
-   und die Zeitraum-Chips 1M · 3M · YTD · 1J · 3J · Max mit Kalender für Monat, Quartal, Jahr und eigenen Zeitraum
-   (`ChartPeriodChips`; sie setzen den App-Zeitraum, das Menü im Fuß erscheint nur bei minimiertem Kopf). Der
+   Die Karte hat keine Überschrift, nur eine Leiste: links die Veränderung seit Beginn des Zeitraums (€ und %), beim
+   Überfahren Tag, Wert und Veränderung bis dahin, rechts der Umschalter € / %, die
+   Zeitraum-Chips 1M · 3M · YTD · 1J · 3J · Max mit Kalender für Monat, Quartal, Jahr und eigenen Zeitraum
+   (`ChartPeriodChips`; sie setzen den App-Zeitraum) und das Menü „⋯“: „Was die Veränderung bedeutet“ (warum sie keine
+   Rendite ist, auch als Tooltip der Veränderung) und auf dem Mac „Datenlage …“. Passt nicht alles in eine Zeile, stehen
+   die Chips darunter. Was die Leiste an Höhe übrig lässt, bekommt die Kurve (`ValueChartLayout`); die Karte wird dadurch nicht höher, erst eine Leiste mit zwei hohen Zeilen (große Schrift) lässt sie wachsen. Ohne Diagramm stehen Zeitraum-Menü und „Datenlage …“ in der Aktionszeile (Depot)
+   beziehungsweise Filterzeile (`Vermögen`). Der
    %-Verlauf läuft über einen hinzukommenden Depot weiter, ohne Sprung (`DepotValueHistory.percentChange`); der
    €-Betrag der Veränderung steht nur, solange die Abdeckung seit dem Start gleich bleibt. Ohne positiven Startwert
-   (eines Abschnitts) gibt es keinen %-Verlauf: Der Umschalter fehlt dann, das Diagramm zeigt Beträge. Achse ohne Cent, Endwert als Kapsel an der Achse,
-   gepunktete Linie auf Höhe des Startwerts, „ab hier n von m“ markiert, wo ein Depot hinzukommt.
-2. **Vier Kennzahlen** (`DepotKPITiles.swift`, `DepotKPIs.securities` / `.tangibles`):
-   - Wertpapiere: Unrealisierte GuV · Tagesveränderung · Ausschüttungen · Gebühren & Steuern
+   (eines Abschnitts) gibt es keinen %-Verlauf: Der Umschalter fehlt dann, das Diagramm zeigt Beträge. Die Linie trägt die
+   Akzentfarbe, die Achse steht ohne Cent. Den Endwert zeigt nur ein vergangener Zeitraum als Kapsel an der Achse; reicht er
+   bis heute, steht der Wert schon auf dem Band. Eine
+   gepunktete Linie liegt auf Höhe des Startwerts, „ab hier n von m“ markiert, wo ein Depot hinzukommt.
+2. **Kennzahlen** als flache Zeile direkt über der Karte „Wertverlauf“, auf dem iPhone und in schmalen iPad-Fenstern darunter (`DepotFigureRow`; Zahlen aus
+   `DepotKPIs.securities` / `.tangibles`). Alle Kennzahlen sind gleiche Spalten: die Bezeichnung über dem Wert, daneben
+   klein Prozent oder bei den Ausschüttungen „netto“ und die Zahl der Zahlungen. Im Depot stehen auf dem Mac am Ende die Dokumente als Symbol.
+   Reicht die Breite nicht, bricht die Zeile um. Nur wenn etwas die Zahlen einschränkt, steht darunter eine
+   Textzeile: nicht enthaltene Fremdwährung, „für n von m Positionen“, „teils
+   berechnet“ oder warum eine Zahl fehlt („–“). Das i-Symbol an der letzten Bezeichnung (Wertpapiere: Ausschüttungen) erklärt alle Zahlen der Zeile. Sachwerte-Konto und `Vermögen › Sachwerte` zeigen dieselbe Zeile; die Aktionen des Sachwerte-Kontos bleiben beim Stand der Bewertungen.
+   - Wertpapiere: Unrealisierte GuV · Tagesveränderung, nach einem Trennstrich für den Zeitraum Ausschüttungen (netto wie im Reiter, den ein Klick öffnet; der Zeitraum steht in Tooltip und Erklärung). Gebühren und Steuern des Zeitraums stehen hinter dem i-Symbol (`DepotFigureInfo`); sie zählen die Abzüge der Ausschüttungen mit
    - Sachwerte: Einstandswert · Unrealisierte GuV · Tagesveränderung · Größte Position (der Gesamtwert steht schon im Kopf)
-3. **Zusammensetzung** (`AssetCompositionCard`): Gruppierung (Nach Position / Anlageklasse / Instrument) ×
+3. **Zusammensetzung** (`AssetCompositionCard`): steht mit 8 pt Abstand an der Tabelle, die sie filtert. Gruppierung (Nach Position / Anlageklasse / Instrument) ×
    Darstellung (Kreis | Balken | Kacheln). Alle Darstellungen verwenden dieselben Farben (`DepotColors`) und
    dieselbe Datenbasis (`DepotComposition`).
 4. **Positionen | Aktivitäten | Sparpläne** (nur Wertpapierdepots; ⌘1, ⌘2, ⌘3): eine sortierbare Positionstabelle
@@ -34,7 +47,7 @@ gleich anfühlen:
    von „Sparpläne & Investitionen“; `Vault.depot_savings_plans`). Es zählen nur Ausführungen in der Währung des Depots, es wird
    nichts umgerechnet; das Raster zeigt die Beträge in dieser Währung.
    Der Reiter hat einen eigenen Kopf (`DepotPlansChart` in `DepotPlansHeader.swift`) statt Wertverlauf und Kennzahlen:
-   Name, Bank/Status und Depotwert wie sonst, darunter „… eingezahlt“ im Zeitraum, eine gedämpfte Zeile mit monatlicher
+   Name, Bank und Depotwert wie sonst, darunter „… eingezahlt“ im Zeitraum, eine gedämpfte Zeile mit monatlicher
    Sparrate · Ø je Monat im Zeitraum (eingezahlt ÷ Monate des Zeitraums) · Kalendermonaten mit mindestens einer
    Ausführung („12 von 12 Monaten“) · ausgesetzten Ausführungen (Monate zwischen zwei Ausführungen eines Plans, je
    Plan gezählt) · aktiven Plänen (`DepotPlanFigures`), die Zeitraum-Chips und die eingezahlten Beträge je Monat,
@@ -88,7 +101,7 @@ gleich anfühlen:
    Der Einstandskurs eines Crypto-Bestands nimmt beliebig viele Nachkommastellen an und wird ungerundet
    gespeichert; der Core rechnet Gewinn und Verlust mit diesem Wert.
 
-**Reihenfolge:** Kopf → Kennzahlen → Zusammensetzung → Tabelle gilt für Einzeldepot und Sachwerte-Konto. Auf allen vier Seiten von `Vermögen` (Alles, Cash, Wertpapiere, Sachwerte) gilt: Kopf → Zusammensetzung → Inhaber- und Schalterleiste → Verlauf → Kennzahlen (wo es welche gibt) → Liste (#3728; der Verlauf steht unter der Zusammensetzung, wie der bisherige Cash-Verlauf); bei Wertpapieren kommt vor der Tabelle die Depotübersicht (Karte „Wertpapiere“, jede Zeile öffnet das Depot, Chevron `›`). Im Kopf von `Wertpapiere` wählt ein Zeitraum-Picker den Zeitraum von Ausschüttungen sowie Gebühren & Steuern.
+**Reihenfolge:** Kopf → Kennzahlen → Wertverlauf → Zusammensetzung → Tabelle gilt für Einzeldepot und Sachwerte-Konto (iPhone: Kennzahlen nach dem Wertverlauf). Auf allen vier Seiten von `Vermögen` (Alles, Cash, Wertpapiere, Sachwerte) gilt: Kopf → Zusammensetzung → Inhaber- und Schalterleiste → Kennzahlen (wo es welche gibt) → Verlauf → Liste (#3728; der Verlauf steht unter der Zusammensetzung, wie der bisherige Cash-Verlauf); auf dem iPhone stehen die Kennzahlen unter dem Verlauf, bei gewähltem Stichtag an ihrer Stelle ein Hinweis (iPhone: nichts). Bei Wertpapieren kommt vor der Tabelle die Depotübersicht (Karte „Wertpapiere“, jede Zeile öffnet das Depot, Chevron `›`). In `Wertpapiere` wählen die Chips der Karte „Wertverlauf“ (ohne Diagramm das Menü der Filterzeile) den Zeitraum von Ausschüttungen, Gebühren und Steuern.
 
 **Gesamtverlauf (`Vermögen › Alles`, `WealthHistoryChart.swift`):** gestapelte Flächen Cash, Wertpapiere, Sachwerte und (wo vorhanden) Kartenguthaben, Verbindlichkeiten als Fläche unter der Nulllinie, darüber die Linie Nettovermögen. Alle Beträge kommen fertig aus `Vault.wealthHistory`. Ohne „Kredite und Karten abziehen“ entfällt die Schuldenfläche und die Linie zeigt die Vermögenswerte (`grossCents`); „Immobilien ausblenden“ lässt die Gegenstände der direkt gehaltenen Immobilien weg. Ein Klick auf eine Reihe in der Legende zeigt nur diese Reihe und filtert die Liste wie ein Klick in die Zusammensetzung; ein erneuter Klick oder Esc hebt das auf. Ein Klick auf einen Tag wählt den Stichtag. Der Umschalter im Fuß der Karte wählt „Nur Summe“ (Standard: nur die Linie mit Fläche, ohne Reihenauswahl) oder „Aufgeteilt“ (die gestapelten Klassen), gemerkt unter `wealth.historyStyle`. Unter dem Diagramm steht „Zusätzlich: …“ mit dem Wert je anderer Währung am Stichtag oder am letzten Tag (`Vault.wealthHistoryOtherCurrencies`, #569). Die Sachwerte-Seite zeigt den Verlauf ihrer Gegenstände (`Vault.assetItemsHistory`) als Linie oder Balken, ohne Kreis: Die Anteile zeigt die Zusammensetzung. Ist das Diagramm ausgeblendet, steht ihre Gruppierung in der Filterzeile.
 
@@ -96,8 +109,8 @@ Der Seitenrahmen (`AssetAccountFrame`) gibt die Slots vor (Kopf, Kennzahlen, Ana
 anhand der verfügbaren Breite zwischen breitem und kompaktem Layout – nicht anhand der Plattform.
 
 **Kopf (macOS):** Name, Wert und eine Zusatzzeile stehen auf dem Kopfband (`docs/KOPFBAND_UI.md`). Untertitel, Hinweise, Wertverlauf,
-Zeitraum, Kennzahlen und Zusammensetzung liegen darunter auf dem neutralen Seitengrund. Ohne Wertverlauf wandert die Zeitraumwahl in die Fußzeile des Kopfs. Der Farbstil (Schiefer oder Graphit, jeweils Akzent oder Dezent) unter Einstellungen › Darstellung färbt das Band. Darunter folgt der graue Fenstergrund (`Theme.systemBackground`) mit der Tabelle. Tabellenzeilen (Positionen, verkaufte Positionen, Aktivitäten, Depotliste in `Vermögen › Wertpapiere`)
-wechseln zwischen `Theme.row` und `Theme.rowAlternate`; Spaltenkopf und Summenzeile liegen im Tagesband
+Zeitraum, Kennzahlen und Zusammensetzung liegen darunter auf dem neutralen Seitengrund. Ohne Wertverlauf wandert die Zeitraumwahl in die Aktionszeile unter dem Band. Der Farbstil (Schiefer oder Graphit, jeweils Akzent oder Dezent) unter Einstellungen › Darstellung färbt das Band. Darunter folgt der graue Fenstergrund (`Theme.systemBackground`) mit der Tabelle. Tabellenzeilen (Positionen, verkaufte Positionen, Aktivitäten, Depotliste in `Vermögen › Wertpapiere`)
+wechseln zwischen `Theme.row` und `Theme.rowAlternate`, mit „Kontrast erhöhen“ trennt sie auch eine Linie (`TableRowGround`); Spaltenkopf und Summenzeile liegen im Tagesband
 (`Theme.dayBand`). iPhone/iPad: kein Kopfband, die Zeilenfarben gelten.
 
 ## Rechenlogik (rein, getestet)
@@ -157,8 +170,9 @@ Regeln:
 
 - **Als CSV exportieren** (`DepotCSV`): Positionen und Aktivitäten, genau was die Tabelle zeigt (Suche, Zeitraum, Art
   und Klickfilter der Zusammensetzung). Bei Positionen stehen Mengen- und Kurseinheit mit in der Datei (Anleihen: Nominal und Kurs in %, Positionen in
-  Fremdwährung: Kurs in deren Währung). Die Sparpläne haben keinen Export. Der Knopf der Positionen steht über der
-  Tabelle, der der Aktivitäten in deren Filterzeile.
+  Fremdwährung: Kurs in deren Währung). Die Sparpläne haben keinen Export. Der Knopf der Positionen steht als
+  Symbol am Ende des Tabellenkopfs, in Depot und `Vermögen › Wertpapiere` gleich, dazu als Eintrag im Kontextmenü der
+  Zeilen; der der Aktivitäten steht in deren Filterzeile.
 - **Jahr** (nur Aktivitäten): Menü mit den Jahren, in denen es Aktivitäten im gewählten Zeitraum gibt, zusätzlich zu
   Art und Suche; es setzt sich beim Wechsel des Depots und des Zeitraums zurück. Die Zeile unter dem Filter nennt
   „Jahr: 2026“ neben dem Zeitraum.
@@ -205,8 +219,8 @@ Sortierbare Spaltenköpfe tragen ein blasses ⇅, die aktive Spalte den Pfeil ih
 
 Die kompakte Variante ist eine **eigene Darstellung**, keine verkleinerte Desktop-Tabelle:
 
-- **Kopf**: Name über die volle Zeile (bis zu zwei Zeilen), Wert darunter linksbündig, Statuszeilen umbrechen.
-- **Kennzahlen**: zwei Spalten; bei sehr großer Schrift eine Spalte. Titel dürfen auf zwei Zeilen umbrechen.
+- **Kopf**: Name über die volle Zeile (bis zu zwei Zeilen), Wert darunter linksbündig, Unterzeilen umbrechen.
+- **Kennzahlen**: Zeile unter dem Wertverlauf, umgebrochen auf drei, zwei oder eine Spalte.
 - **Zusammensetzung**: Gruppierung als Menü („Nach Position ⌄“), Darstellung als Icon-Umschalter
   (Kreis/Balken/Kacheln); Legende unter dem Diagramm.
 - **Positionen**: Listenzeilen mit Name + Unterzeile links, Marktwert + GuV/Anteil rechts; ein Tipp klappt die
@@ -235,8 +249,8 @@ der Depotansicht (`depotPeriodRange`).
 
 ## Datenlage (`DepotHistoryCoverageSheet`)
 
-Sheet „Datenlage …“ (nur macOS, ein Diagnosewerkzeug für den Desktop; `.capturableSheet`), erreichbar über die Aktionszeile des Depotkopfs (`DepotDetailView`) und über den
-Titelbereich von Vermögen › Wertpapiere (`WealthView`, alle Depots). Es zeigt je Depot (aufklappbar, bei einem Depot
+Sheet „Datenlage …“ (nur macOS, ein Diagnosewerkzeug für den Desktop; `.capturableSheet`), erreichbar über das Menü der Karte „Wertverlauf“ im
+Depot (`DepotDetailView`) und in Vermögen › Wertpapiere (`WealthView`, alle Depots), ohne Diagramm über einen eigenen Knopf. Es zeigt je Depot (aufklappbar, bei einem Depot
 offen): den Depotwert je Quelle (Abruf, Import, zusammen) als Mini-Zeitstrahl, Lücken als Liste, die Positionen im
 Bestand, „Im Bestand ohne Wertverlauf“ und „Wertverlauf ohne Bestand“ (verkauft oder nicht mehr gemeldet). Alle Zeitstrahlen
 teilen eine Achse (frühester erster Tag bis heute, `CoverageAxis`), Segmente sind die Abschnitte, Marken die Lücken;

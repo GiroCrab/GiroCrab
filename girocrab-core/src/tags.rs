@@ -227,6 +227,8 @@ pub(crate) fn hide_entries(conn: &Connection, id: i64, entries: &[String]) -> Co
                       WHERE x.transaction_id = t.id AND x.part_uuid = ?2 AND g.deleted_ms IS NULL
                       ORDER BY g.uuid))
            FROM transactions t WHERE t.id = ?1
+             AND NOT (?2 = '' AND t.tags_ms = 0 AND EXISTS (
+                    SELECT 1 FROM hidden_part_tags WHERE transaction_id = ?1))
          ON CONFLICT(transaction_id, part_uuid) DO UPDATE
             SET tags_ms = excluded.tags_ms, tag_uuids = excluded.tag_uuids
           WHERE excluded.tags_ms >= hidden_part_tags.tags_ms",
@@ -534,6 +536,18 @@ pub(crate) fn join_duplicate(
     if takes_parts {
         // as if split here (#3974)
         hide_entries(conn, to, &[String::new()])?;
+    } else {
+        // The duplicate's parts disappear. Remember their last edits, including removals,
+        // before merge_duplicate_account transfers the hidden entries (#4335).
+        let [shown, hidden] = &sides[1];
+        let discarded: Vec<_> = shown
+            .iter()
+            .filter(|(part, state)| !part.is_empty() && hidden.get(*part) < Some(*state))
+            .map(|(part, _)| part.clone())
+            .collect();
+        if !discarded.is_empty() {
+            hide_entries(conn, from, &discarded)?;
+        }
     }
     conn.execute(
         "DELETE FROM transaction_tags WHERE transaction_id = ?1",
@@ -587,6 +601,75 @@ pub(crate) fn copy_tags(conn: &Connection, from: i64, to: i64) -> CoreResult<usi
           WHERE x.transaction_id = ?1 AND g.deleted_ms IS NULL",
         params![from, to],
     )?)
+}
+
+/// Gives `booking` the live tags of the `hold` it replaces, beside its own (every part of a split
+/// one), whoever set them: rules stamp like the user, so nobody can tell. So the tag of a rule that
+/// matches only the hold stays on the booking too. Runs after the rules, which leave stamped tags
+/// alone. A booking whose tags were all cleared stays without. One tag taken off the hold or the
+/// booking alone can come back, from a rule or from the hold.
+///
+/// The tags keep the time of the hold's edit, so a later edit on another device wins, but a stamp
+/// the booking has is passed. Known limit: the real time of a rule on a device that does not know
+/// the tags yet wins too: they are lost, or one the user took off meanwhile is back.
+pub(crate) fn hand_over_hold_tags(conn: &Connection, hold: i64, booking: i64) -> CoreResult<()> {
+    let (own_ms, cleared): (i64, bool) = conn.query_row(
+        "SELECT ms, ms > 0 AND NOT EXISTS (SELECT 1 FROM transaction_tags x
+                      JOIN tags g ON g.id = x.tag_id AND g.deleted_ms IS NULL WHERE x.transaction_id = ?1)
+           FROM (SELECT MAX(tags_ms, COALESCE((SELECT MAX(h.tags_ms) FROM hidden_part_tags h
+                           WHERE h.transaction_id = ?1 AND h.part_uuid NOT GLOB ?2), 0)) AS ms
+                   FROM transactions WHERE id = ?1)",
+        params![booking, merge::FOLDED_PATTERN],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    if cleared {
+        return Ok(());
+    }
+    let parts: Vec<String> = conn
+        .prepare_cached(
+            "SELECT sp.uuid FROM transaction_splits sp
+              WHERE sp.transaction_id = ?2 AND EXISTS (
+                    SELECT 1 FROM transaction_tags x JOIN tags g ON g.id = x.tag_id
+                     WHERE x.transaction_id = ?1 AND g.deleted_ms IS NULL AND NOT EXISTS (
+                           SELECT 1 FROM transaction_tags o WHERE o.transaction_id = ?2
+                              AND o.part_uuid = sp.uuid AND o.tag_id = x.tag_id))",
+        )?
+        .query_map([hold, booking], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    if copy_tags(conn, hold, booking)? == 0 {
+        return Ok(());
+    }
+    if parts.is_empty() {
+        conn.execute(
+            "UPDATE transactions SET tags_ms = MAX(?3 + 1, (SELECT tags_ms FROM transactions WHERE id = ?2))
+              WHERE id = ?1",
+            [booking, hold, own_ms],
+        )?;
+        return Ok(());
+    }
+    // Per part, as in `join_duplicate`: an edit of one part must not make the others newer.
+    conn.execute(
+        "UPDATE transaction_splits
+            SET tags_ms = (SELECT tags_ms FROM transactions WHERE id = ?1)
+          WHERE transaction_id = ?1 AND tags_ms IS NULL",
+        [booking],
+    )?;
+    for part in &parts {
+        conn.execute(
+            "UPDATE transaction_splits SET tags_ms = MAX(
+                    (SELECT tags_ms FROM transactions WHERE id = ?2),
+                    1 + MAX(tags_ms, COALESCE((SELECT MAX(h.tags_ms) FROM hidden_part_tags h
+                               WHERE h.transaction_id = ?1 AND h.part_uuid IN (?3, '')), 0)))
+              WHERE transaction_id = ?1 AND uuid = ?3",
+            params![booking, hold, part],
+        )?;
+    }
+    conn.execute(
+        "UPDATE transactions SET tags_ms = MAX(tags_ms, (SELECT MAX(sp.tags_ms)
+                FROM transaction_splits sp WHERE sp.transaction_id = ?1)) WHERE id = ?1",
+        [booking],
+    )?;
+    Ok(())
 }
 
 /// Stamps the tag sets of `ids` as edited now (#2773): later than the tags they replace,
@@ -837,10 +920,17 @@ pub(crate) fn tag_by_rules(
     if !set.sets_tags() {
         return Ok(changed);
     }
-    let scope = if all { "" } else { " AND t.tags_ms = 0" };
+    let scope = if all {
+        ""
+    } else {
+        // Only actual edits count. The folded union remembers a split stamp (#4343).
+        " AND t.tags_ms = 0 AND NOT EXISTS (
+            SELECT 1 FROM hidden_part_tags h WHERE h.transaction_id = t.id
+              AND h.tags_ms > 0 AND h.part_uuid NOT GLOB ?)"
+    };
     let ids_json = only.map(serde_json::to_string).transpose()?;
     let ids_sql = if ids_json.is_some() {
-        " AND t.id IN (SELECT value FROM json_each(?1))"
+        " AND t.id IN (SELECT value FROM json_each(?))"
     } else {
         ""
     };
@@ -862,7 +952,11 @@ pub(crate) fn tag_by_rules(
     let mut add = conn.prepare(
         "INSERT OR IGNORE INTO transaction_tags(transaction_id, tag_id) VALUES (?1, ?2)",
     )?;
-    let mut rows = stmt.query(params_from_iter(ids_json))?;
+    let args = (!all)
+        .then_some(merge::FOLDED_PATTERN)
+        .into_iter()
+        .chain(ids_json.as_deref());
+    let mut rows = stmt.query(params_from_iter(args))?;
     while let Some(row) = rows.next()? {
         let input = crate::rules::RuleRow::borrowed_input(row)?;
         let id: i64 = row.get(0)?;

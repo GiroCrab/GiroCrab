@@ -55,9 +55,121 @@ CREATE INDEX IF NOT EXISTS booking_documents_info ON booking_documents(
 /// the condition of the partial index `booking_documents_source`; without it
 /// SQLite can't use that index for a bound value and scans the whole table,
 /// reading past every stored file (`source_url` comes after the blob), once per
-/// looked-up document.
+/// looked-up document. A further bank name of a stored document (`document_sources`, #4111)
+/// counts too.
 pub(crate) const DOCUMENT_EXISTS_SQL: &str =
-    "SELECT EXISTS (SELECT 1 FROM booking_documents WHERE source_url = ?1 AND source_url != '')";
+    "SELECT EXISTS (SELECT 1 FROM booking_documents WHERE source_url = ?1 AND source_url != '')
+         OR EXISTS (SELECT 1 FROM document_sources WHERE source_url = ?1)";
+
+/// Step 85 (#4111): further bank names of a stored document: a fetch that finds a document's
+/// content already in the vault stores no second copy and notes the bank's `source_url` here
+/// ([`remember_source`]), so the connector knows that document and does not download it again.
+/// Deleting the document deletes its names, so it comes back once (#3020). Kept on this device
+/// only, not merged.
+pub(crate) const SOURCES_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS document_sources (
+    source_url  TEXT    NOT NULL PRIMARY KEY,
+    document_id INTEGER NOT NULL REFERENCES booking_documents(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS document_sources_document ON document_sources(document_id);";
+
+/// A stored document with the same content (#4111), whatever way it came in (import, by hand,
+/// another bank or login). Found through `booking_documents_hash`, no file is read. A copy at
+/// another booking does not count (#2803: one receipt can belong to two bookings). A deleted
+/// document is no longer in the table, so it comes back once (#3020).
+const SAME_CONTENT_SQL: &str = "SELECT EXISTS(SELECT 1 FROM booking_documents
+                              INDEXED BY booking_documents_hash
+                              WHERE content_sha256 = ?1
+                                AND (?2 IS NULL OR booking_id IS NULL OR booking_id = ?2))";
+
+/// A copy of fetched content without an account gets the one the bank names; an account it
+/// has is never changed (#4111).
+const ASSIGN_COPY_ACCOUNT_SQL: &str = "UPDATE booking_documents SET account_id = ?1
+                              WHERE content_sha256 = ?2 AND account_id IS NULL AND booking_id IS NULL
+                              RETURNING id";
+
+/// A copy of fetched content without a booking gets the booking the bank names for it, unless
+/// the user unlinked it (#4111). One copy only: a second would be the same receipt twice.
+const LINK_COPY_BOOKING_SQL: &str = "UPDATE booking_documents SET booking_id = ?1
+                              WHERE id = (SELECT d.id FROM booking_documents d
+                                            INDEXED BY booking_documents_hash
+                                           WHERE d.content_sha256 = ?2 AND d.booking_id IS NULL
+                                             AND NOT EXISTS (SELECT 1 FROM settings
+                                                   WHERE key = 'doc.unlinked.' || d.id)
+                                           ORDER BY d.id LIMIT 1)
+                                AND EXISTS (SELECT 1 FROM transactions WHERE id = ?1 AND deleted_ms IS NULL)
+                                AND NOT EXISTS (SELECT 1 FROM booking_documents INDEXED BY booking_documents_hash
+                                                 WHERE content_sha256 = ?2 AND booking_id = ?1)
+                              RETURNING id";
+
+/// The stored copy of content `sha` (#4111), if there is one (see `SAME_CONTENT_SQL`): then
+/// nothing is to be stored, and the copy gets `account_id` if it has no account and the booking
+/// if it has none. Returns the ids of the copies that got the account.
+pub(crate) fn adopt_copy(
+    conn: &Connection,
+    sha: &str,
+    booking_id: Option<i64>,
+    account_id: Option<i64>,
+) -> CoreResult<Option<Vec<i64>>> {
+    let found: bool = conn.query_row(SAME_CONTENT_SQL, params![sha, booking_id], |r| r.get(0))?;
+    if !found {
+        return Ok(None);
+    }
+    let assigned = match account_id {
+        Some(acc) => conn
+            .prepare_cached(ASSIGN_COPY_ACCOUNT_SQL)?
+            .query_map(params![acc, sha], |r| r.get(0))?
+            .collect::<Result<_, _>>()?,
+        None => Vec::new(),
+    };
+    // after the account: a copy with a booking no longer takes one
+    if let Some(booking_id) = booking_id {
+        conn.query_row(LINK_COPY_BOOKING_SQL, params![booking_id, sha], |_| Ok(()))
+            .optional()?;
+    }
+    Ok(Some(assigned))
+}
+
+/// The bank's name `source_url` of a delivered document whose content `sha` is stored already
+/// (#4111), kept with the copy [`adopt_copy`] found for booking `?3`: the one at that booking,
+/// else the oldest without a booking (a copy at another booking is another receipt, #2803).
+/// Deleting that copy deletes the name, so the document comes back once (#3020). [`source_known`]
+/// then knows it. Nothing when the name is empty or known.
+const REMEMBER_SOURCE_SQL: &str = "INSERT OR IGNORE INTO document_sources(source_url, document_id)
+                               SELECT ?1, id FROM booking_documents INDEXED BY booking_documents_hash
+                                WHERE content_sha256 = ?2 AND ?1 != ''
+                                  AND (?3 IS NULL OR booking_id IS NULL OR booking_id = ?3)
+                                  AND NOT EXISTS (SELECT 1 FROM booking_documents
+                                                   WHERE source_url = ?1 AND source_url != '')
+                                ORDER BY booking_id IS ?3 DESC, booking_id IS NULL DESC, id LIMIT 1";
+
+/// Notes `source_url` as a further name of the stored copy of `sha` at `booking_id` (see
+/// [`REMEMBER_SOURCE_SQL`]).
+pub(crate) fn remember_source(
+    conn: &Connection,
+    sha: &str,
+    booking_id: Option<i64>,
+    source_url: &str,
+) -> CoreResult<()> {
+    conn.prepare_cached(REMEMBER_SOURCE_SQL)?
+        .execute(params![source_url, sha, booking_id])?;
+    Ok(())
+}
+
+/// Every `source_url` starting with `prefix` the vault knows: of a stored document or a further
+/// name of one (#4111). Read from the indexes, the PDF bytes are never read.
+pub(crate) fn sources_with_prefix(conn: &Connection, prefix: &str) -> CoreResult<Vec<String>> {
+    // `;` follows `:`: the range is every source_url with the prefix
+    let end = format!("{};", prefix.trim_end_matches(':'));
+    let mut st = conn.prepare_cached(
+        "SELECT source_url FROM booking_documents
+          WHERE source_url != '' AND source_url >= ?1 AND source_url < ?2
+         UNION
+         SELECT source_url FROM document_sources WHERE source_url >= ?1 AND source_url < ?2",
+    )?;
+    let rows = st.query_map(params![prefix, end], |r| r.get(0))?;
+    rows.collect::<Result<_, _>>().map_err(Into::into)
+}
 
 /// Is a document stored under `source_url`?
 pub(crate) fn source_known(conn: &Connection, source_url: &str) -> CoreResult<bool> {
@@ -203,13 +315,14 @@ fn remove_stored(conn: &Connection, ids: &[i64]) -> CoreResult<()> {
     let (mut volkswagen, mut sparkasse) = (false, false);
     let mut fints: Vec<String> = Vec::new();
     for &doc_id in ids {
-        let source: Option<String> = conn
-            .query_row(
-                "SELECT source_url FROM booking_documents WHERE id = ?1",
-                [doc_id],
-                |r| r.get(0),
-            )
-            .optional()?;
+        // its own name and the further names of the banks (#4111), which go with it
+        let sources: Vec<String> = conn
+            .prepare_cached(
+                "SELECT source_url FROM booking_documents WHERE id = ?1
+                 UNION ALL SELECT source_url FROM document_sources WHERE document_id = ?1",
+            )?
+            .query_map([doc_id], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
         conn.execute("DELETE FROM booking_documents WHERE id = ?1", [doc_id])?;
         conn.execute(
             "DELETE FROM settings WHERE key IN (?1, ?2)",
@@ -218,7 +331,7 @@ fn remove_stored(conn: &Connection, ids: &[i64]) -> CoreResult<()> {
                 format!("doc.match_days.{doc_id}")
             ],
         )?;
-        if let Some(source) = source {
+        for source in sources {
             volkswagen |= source.starts_with(crate::connectors::volkswagen_bank::SOURCE_PREFIX);
             sparkasse |= source.starts_with(crate::connectors::sparkasse_postfach::SOURCE_PREFIX);
             if crate::connectors::fints::mailbox::remembered(&source) {
@@ -3145,5 +3258,60 @@ mod mirror_tests {
         ids.sort_unstable();
         assert_eq!(ids, vec![archived, booked]);
         assert!(!ids.contains(&deleted));
+    }
+}
+
+#[cfg(test)]
+mod sources_tests {
+    use super::*;
+
+    #[test]
+    fn further_bank_names_go_with_their_document() {
+        let dir = crate::test_support::TempDir::new("girocrab-document-sources");
+        let v = crate::vault::Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![7u8; 32],
+        )
+        .unwrap();
+        let id = {
+            let db = v.db().unwrap();
+            let id = insert_doc(
+                &db,
+                None,
+                None,
+                "Kontoauszug",
+                "kontoauszug",
+                "application/pdf",
+                "a.pdf",
+                b"%PDF-1.4 a",
+                "import:1",
+                "2026-11-30",
+            )
+            .unwrap()
+            .unwrap();
+            db.execute(
+                "INSERT INTO document_sources(source_url, document_id) VALUES ('bank:1', ?1)",
+                [id],
+            )
+            .unwrap();
+            id
+        };
+        // a name belongs to one document
+        assert!(
+            v.db()
+                .unwrap()
+                .execute(
+                    "INSERT INTO document_sources(source_url, document_id) VALUES ('bank:1', ?1)",
+                    [id],
+                )
+                .is_err()
+        );
+        v.delete_document(id).unwrap();
+        let left: i64 = v
+            .db()
+            .unwrap()
+            .query_row("SELECT count(*) FROM document_sources", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 0, "deleted with the document (#3020)");
     }
 }

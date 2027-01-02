@@ -7,6 +7,9 @@ extension AppModel {
         return title
     }
 
+    /// What privacy mode and a bug report hide the title as, unless it names an account.
+    var titlePrivacy: ReportRedaction { if case .tag = shownSelection { .tagNames } else { .labels } }
+
     /// What the band says for the shown selection; nil while there is no figure to show.
     var bookingBandFigure: BandFigure? { bookingBandFigure(showUsedCredit: []) }
 
@@ -53,7 +56,7 @@ extension AppModel {
             let query = CategorySumQuery(from: from, to: to, filter: filter)
             guard categoriesRequest?.perCategory[id] == query else { return nil }
             cents = category.totalCents
-            currency = balanceCurrency
+            currency = sumCurrency(forAccounts: categoryAccountIDs)
         default:
             guard let total = filteredHeaderTotal(showUsedCredit: showUsedCredit) else { return nil }
             (cents, currency) = total

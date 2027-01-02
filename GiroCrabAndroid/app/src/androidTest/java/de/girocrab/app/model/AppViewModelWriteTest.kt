@@ -41,6 +41,7 @@ import uniffi.girocrab_core.PeriodGranularity as CorePeriodGranularity
 import uniffi.girocrab_core.TransactionSplit as CoreSplit
 import uniffi.girocrab_core.TransactionSplitInput as CoreSplitInput
 import uniffi.girocrab_core.ManualBookingSetup as CoreManualBookingSetup
+import uniffi.girocrab_core.LoanSetup as CoreLoanSetup
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -151,12 +152,30 @@ class AppViewModelWriteTest {
             File(destPath).writeText("Test-Sicherung")
         }
 
-        override fun restoreBackup(backupPath: String, password: String) {
-            if (failOn == "restoreBackup") throw IllegalArgumentException("falsches Passwort")
+        var preview = RestorePreview(state = "leer")
+        var onPreview: () -> Unit = {}
+        override fun restorePreview() = preview.also { onPreview() }
+        override fun restoreConfirmedBackup(backupPath: String, password: String, expectedState: String): Boolean {
+            if (expectedState != preview.state) return false
             restorePath = backupPath
             restorePassword = password
+            return true
         }
         override fun createOfflineAccount(name: String, kind: String, currency: String, openingCents: Long) = 0L
+
+        private fun loanSetupText(setup: CoreLoanSetup) =
+            "${setup.name}, ${setup.originalCents}, ${setup.anchorDate}, ${setup.anchorBalanceCents}, " +
+                "${setup.interestRatePpm}, ${setup.matchExpr}"
+
+        override fun createManualLoan(setup: CoreLoanSetup): Long {
+            write("createManualLoan(${loanSetupText(setup)})")
+            return 77L
+        }
+
+        override fun updateManualLoan(accountId: Long, setup: CoreLoanSetup) =
+            write("updateManualLoan($accountId, ${loanSetupText(setup)})")
+
+        override fun deleteAccount(accountId: Long) = write("deleteAccount($accountId)")
         override fun renameAccount(accountId: Long, name: String) = write("renameAccount($accountId, $name)")
         override fun setAccountOwner(accountId: Long, owner: String) = write("setAccountOwner($accountId, $owner)")
         override fun setAccountIban(accountId: Long, iban: String) = write("setAccountIban($accountId, $iban)")
@@ -1586,7 +1605,79 @@ class AppViewModelWriteTest {
         assertTrue(vm.backup.value.problem.orEmpty().contains("Kein Tresor geöffnet"))
     }
 
-    private suspend fun stageAndRestore(vm: AppViewModel) {
+    /** #4049: own data is named first and stays until the user confirms exactly what was shown. */
+    @Test
+    fun aRestoreAsksBeforeItReplacesOwnData() = runBlocking {
+        val vault = RecordingVault()
+        vault.preview = RestorePreview(needsConfirmation = true, tags = 2, state = "a")
+        val vm = AppViewModel()
+        withContext(Dispatchers.Main) { vm.adoptOwnVault(VaultSnapshot(), vault) }
+        stageAndRestore(vm, asks = true)
+        assertEquals(RestoreQuestion(vault.preview), vm.backup.value.restoreQuestion)
+        assertNull(vault.restorePath)
+        assertTrue("asking must not lock", vm.state.value.vaultState != VaultState.Locked)
+
+        // changed while the question was open: nothing is replaced, it asks again
+        vault.preview = vault.preview.copy(tags = 3, state = "b")
+        withContext(Dispatchers.Main) { checkNotNull(vm.confirmRestore()) }.join()
+        assertEquals(RestoreQuestion(vault.preview, changed = true), vm.backup.value.restoreQuestion)
+        assertNull(vault.restorePath)
+
+        withContext(Dispatchers.Main) { checkNotNull(vm.confirmRestore()) }.join()
+        assertNull(vm.backup.value.restoreQuestion)
+        assertFalse(vm.backup.value.busy)
+        assertEquals("geheim1234", vault.restorePassword)
+        assertFalse(File(checkNotNull(vault.restorePath)).exists())
+        assertEquals(VaultState.Locked, vm.state.value.vaultState)
+    }
+
+    /** Cancelling or locking drops the question; the vault keeps its data. */
+    @Test
+    fun cancellingOrLockingDropsTheRestoreQuestion() = runBlocking {
+        for (answer in listOf<(AppViewModel) -> Unit>(
+            { it.cancelBackupRestore() },
+            { it.lock() },
+            { it.lockForBackground() },
+        )) {
+            val vault = RecordingVault()
+            vault.preview = RestorePreview(needsConfirmation = true, rules = 1, state = "a")
+            val vm = AppViewModel()
+            withContext(Dispatchers.Main) { vm.adoptOwnVault(VaultSnapshot(), vault) }
+            stageAndRestore(vm, asks = true)
+            withContext(Dispatchers.Main) {
+                answer(vm)
+                assertNull(vm.confirmRestore())
+            }
+            assertNull(vm.backup.value.restoreQuestion)
+            assertFalse(vm.backup.value.busy)
+            assertNull(vault.restorePath)
+        }
+    }
+
+    /** The lock arrives while the core still looks: the question must not appear above it. */
+    @Test
+    fun aBackgroundLockDuringTheCheckKeepsTheQuestionAway() = runBlocking {
+        val vault = RecordingVault()
+        vault.preview = RestorePreview(needsConfirmation = true, rules = 1, state = "a")
+        val vm = AppViewModel()
+        withContext(Dispatchers.Main) { vm.adoptOwnVault(VaultSnapshot(), vault) }
+        for (unlockedAgain in listOf(false, true)) {
+            vault.onPreview = {
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    vm.lockForBackground()
+                    if (unlockedAgain) vm.clearBackgroundLock()
+                }
+            }
+            stageAndRestore(vm)
+            assertEquals(!unlockedAgain, vm.state.value.backgroundLocked)
+            assertNull(vm.backup.value.restoreQuestion)
+            assertFalse(vm.backup.value.busy)
+            withContext(Dispatchers.Main) { assertNull(vm.confirmRestore()) }
+            assertNull(vault.restorePath)
+        }
+    }
+
+    private suspend fun stageAndRestore(vm: AppViewModel, asks: Boolean = false) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val source = File.createTempFile("test-restore-", ".girocrab-backup", app.cacheDir)
         try {
@@ -1600,7 +1691,8 @@ class AppViewModelWriteTest {
             withContext(Dispatchers.Main) {
                 checkNotNull(vm.restoreBackup("geheim1234"))
             }.join()
-            assertFalse(vm.backup.value.busy)
+            // an open question keeps other backups from starting
+            assertEquals(asks, vm.backup.value.busy)
         } finally {
             source.delete()
         }
@@ -3844,5 +3936,52 @@ class AppViewModelWriteTest {
         assertEquals(FlowTotals(0L, 420L), totals.monthlyFlows[month])
         assertEquals(listOf("3"), totals.topCategories.map { it.id })
         assertEquals(listOf(420L), totals.topCategories.map { it.amountCents })
+    }
+
+    /** 3.2b: own-vault manual loans are written through the core and deleted like iOS. */
+    @Test
+    fun manualLoanWritesThroughTheCoreAndDeletesArchived() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+        val loan = ManualLoan(
+            accountId = "",
+            name = " Autokredit ",
+            originalCents = 1_200_000,
+            anchorDate = LocalDate.of(2026, 1, 15),
+            anchorBalanceCents = 900_000,
+            interestRatePpm = 49_900,
+            matchExpr = " name:\"Bank\" ",
+            remainingCents = 900_000,
+            asOfDate = null,
+            paymentCount = 0,
+            paidCents = 0,
+            principalCents = 0,
+            interestCents = 0,
+            beforeAnchorCount = 0,
+            lastPaymentCents = null,
+            lastPaymentDate = null,
+            monthsLeft = null,
+        )
+
+        vm.upsertLoan(loan)
+        await(vm)
+        assertEquals(
+            listOf("createManualLoan(Autokredit, 1200000, 2026-01-15, 900000, 49900, name:\"Bank\")"),
+            vault.calls,
+        )
+
+        vault.calls.clear()
+        vm.upsertLoan(loan.copy(accountId = "12"))
+        await(vm)
+        assertEquals(
+            listOf("updateManualLoan(12, Autokredit, 1200000, 2026-01-15, 900000, 49900, name:\"Bank\")"),
+            vault.calls,
+        )
+
+        vault.calls.clear()
+        vm.deleteLoan("12")
+        await(vm)
+        assertEquals(listOf("setAccountArchived(12, true)", "deleteAccount(12)"), vault.calls)
     }
 }

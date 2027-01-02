@@ -57,6 +57,8 @@ extension AppModel {
         if hidden != hiddenSidebarParts { hiddenSidebarParts = hidden }
         let collapsed = AppDefaults.store.bool(forKey: SidebarPart.categoriesCollapsedKey)
         if collapsed != categoriesCollapsed { categoriesCollapsed = collapsed }
+        let tagsFolded = Self.loadTagsCollapsed()
+        if tagsFolded != tagsCollapsed { tagsCollapsed = tagsFolded }
         if accounts != accountViewChoice { accountViewChoice = accounts }
         ToolbarLayoutStore.shared.reload()
         BookingHeaderLayoutStore.shared.reload()

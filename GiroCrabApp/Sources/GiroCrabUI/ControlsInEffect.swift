@@ -9,11 +9,18 @@ extension AppModel {
     var offersOnlyEffectiveFilters: Bool { viewMode.template == .simple && shownSelection == .newBookings }
 
     func offersHeaderItem(_ item: BookingHeaderLayout.Item) -> Bool {
+        if item == .categorySums { return showsCategorySumsPin || showsCategorySumsSwitch }
         guard offersOnlyEffectiveFilters else { return true }
         switch item {
         case .period, .direction, .tags, .uncategorized, .unchecked: return false
         default: return true
         }
+    }
+
+    /// The controls of the filter row that this page offers, with no line before the first one.
+    func offeredHeaderRows(_ rows: [BookingHeaderLayout.Row]) -> [BookingHeaderLayout.Row] {
+        let offered = rows.filter { if case .item(let item) = $0 { offersHeaderItem(item) } else { true } }
+        return Array(offered.drop { if case .separator = $0 { true } else { false } })
     }
 
     /// What the filter menu shows on its button: only filters that work on the open page, the direction only when

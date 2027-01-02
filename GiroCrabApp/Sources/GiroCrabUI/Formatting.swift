@@ -136,9 +136,11 @@ enum Theme {
     static let neutralTintHex = "#808896", neutralTintShare = 0.15
     static let neutralTint = Color(hex: neutralTintHex).opacity(neutralTintShare)
     /// Main column surfaces of the colour style in the environment (`AppSurfaceStyle`):
-    /// alternating booking rows, the day header band, sidebar and inspector.
+    /// alternating table rows, the day header band, sidebar and inspector.
     static let row = SurfaceToken(\.row)
     static let rowAlternate = SurfaceToken(\.rowAlternate)
+    /// Chips, table heads and plates on a `card`. Not `rowAlternate`: in dark mode that is as light as the card.
+    static let cardPlate = SurfaceToken(\.cardPlate)
     static let dayBand = SurfaceToken(\.dayBand)
     static let sidebar = SurfaceToken(\.sidebar)
     static let inspectorBackground = SurfaceToken(\.inspectorBackground)
@@ -151,14 +153,16 @@ enum Theme {
         // Golden Gate workbench (#1866): one calm light mode for both styles, graphite or slate in dark mode
         case .neutral:
             palette = SurfacePalette(row: ThemeShade(light: "#FFFFFF", dark: "#1E2024"),
-                           rowAlternate: ThemeShade(light: "#F7F8FA", dark: "#22252A"),
+                           rowAlternate: ThemeShade(light: "#F1F4F8", dark: "#24292F"),
+                           cardPlate: ThemeShade(light: "#F7F8FA", dark: "#22252A"),
                            dayBand: ThemeShade(light: "#F1F4F8", dark: "#282C33"),
                            sidebar: ThemeShade(light: "#F2F3F6", dark: "#18191C"),
                            inspectorBackground: ThemeShade(light: "#FBFCFD", dark: "#202226"),
                            rowSelection: ThemeShade(light: "#0058D0", dark: "#0A58CA"))
         case .tinted:
             palette = SurfacePalette(row: ThemeShade(light: "#FFFFFF", dark: "#18202D"),
-                           rowAlternate: ThemeShade(light: "#F7F8FA", dark: "#1C2534"),
+                           rowAlternate: ThemeShade(light: "#F1F4F8", dark: "#1E293B"),
+                           cardPlate: ThemeShade(light: "#F7F8FA", dark: "#1C2534"),
                            dayBand: ThemeShade(light: "#F1F4F8", dark: "#222D3E"),
                            sidebar: ThemeShade(light: "#F2F3F6", dark: "#131923"),
                            inspectorBackground: ThemeShade(light: "#FBFCFD", dark: "#192230"),
@@ -167,7 +171,7 @@ enum Theme {
         #if os(macOS)
         // The three main columns share one base surface (#932). Zebra rows,
         // day bands and the header band still provide structure.
-        return SurfacePalette(row: palette.row, rowAlternate: palette.rowAlternate,
+        return SurfacePalette(row: palette.row, rowAlternate: palette.rowAlternate, cardPlate: palette.cardPlate,
                               dayBand: palette.dayBand, sidebar: palette.row,
                               inspectorBackground: palette.row,
                               rowSelection: palette.rowSelection)
@@ -179,13 +183,15 @@ enum Theme {
 
 /// Opaque surfaces of one `AppSurfaceStyle`.
 struct SurfacePalette {
-    let row, rowAlternate, dayBand, sidebar, inspectorBackground: ThemeShade
+    /// `rowAlternate` alone parts the rows of a table, without lines. In dark mode not lighter than
+    /// `ReadableColor.darkSurface`, or category names in plain text fall below 4.5:1.
+    let row, rowAlternate, cardPlate, dayBand, sidebar, inspectorBackground: ThemeShade
     /// Accent swatch in the mobile colour preview. Mac selections use `ListSelectionPalette`.
     let rowSelection: ThemeShade
 
     /// Surfaces text is drawn on, for the contrast audit.
     var textSurfaces: [(name: String, shade: ThemeShade)] {
-        [("row", row), ("rowAlternate", rowAlternate), ("dayBand", dayBand),
+        [("row", row), ("rowAlternate", rowAlternate), ("cardPlate", cardPlate), ("dayBand", dayBand),
          ("sidebar", sidebar), ("inspectorBackground", inspectorBackground)]
     }
 }
@@ -197,6 +203,42 @@ struct SurfaceToken: ShapeStyle {
 
     func resolve(in environment: EnvironmentValues) -> Color.Resolved {
         Theme.surfaces(environment.surfaceStyle)[keyPath: shade].color.resolve(in: environment)
+    }
+}
+
+/// Ground of a table row: alternating tints of the colour style, like the booking list. They are faint, so
+/// „Kontrast erhöhen“ adds a line between the rows; it lies over the row and moves nothing.
+struct TableRowGround: ViewModifier {
+    let index: Int
+    var cornerRadius: CGFloat = 0
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        content
+            .background(index % 2 == 1 ? Theme.rowAlternate : Theme.row,
+                        in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .overlay(alignment: .top) { if index > 0 && contrast == .increased { Divider().allowsHitTesting(false) } }
+    }
+}
+
+extension View {
+    /// Ground of row `index` of a payment or document list: on the Mac `TableRowGround`, on iPhone and iPad
+    /// none, there the rows keep their usual lines (`touchRowLine`).
+    @ViewBuilder func listRowGround(_ index: Int) -> some View {
+        #if os(macOS)
+        modifier(TableRowGround(index: index))
+        #else
+        self
+        #endif
+    }
+
+    /// The line below a row with `listRowGround`: seen on iPhone and iPad only. On the Mac it just keeps its room.
+    func touchRowLine() -> some View {
+        #if os(macOS)
+        opacity(0)
+        #else
+        self
+        #endif
     }
 }
 

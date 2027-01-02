@@ -107,10 +107,19 @@ extension AppModel {
         runCore { try vault.setComdirectPostbox(connectionId: connectionID, enabled: on) }
     }
 
+    func c24AllAccounts(_ connectionID: Int64) -> Bool {
+        (try? vault?.c24AllAccounts(connectionId: connectionID)) ?? false
+    }
+
+    func setC24AllAccounts(_ connectionID: Int64, _ all: Bool) {
+        guard let vault else { return }
+        runCore { try vault.setC24AllAccounts(connectionId: connectionID, all: all) }
+    }
+
     /// "Postbox jetzt abrufen": syncs the login with the Postbox, however recent the last fetch.
     func fetchComdirectPostbox(_ connection: BankConnection) {
         guard syncingConnectionID == nil else { return }
-        requestSync(connection, targets: SyncTargets(postboxConnectionID: connection.id))
+        requestSync(connection, by: .user, targets: SyncTargets(postboxConnectionID: connection.id))
     }
 
     // MARK: - Belege & Postbox
@@ -176,11 +185,16 @@ extension AppModel {
     }
     #endif
 
+    private func c24Connection(_ account: Account) -> BankConnection? {
+        connections.first { $0.id == account.connectionId && connectionKey($0) == "enablebanking:DE:C24" }
+    }
+
     func canFetchStatements(_ account: Account) -> Bool {
         // BHW loans have statements in the mailbox too (annual statement of the loan).
         guard let c = account.connector, account.kind != .loan || c == .bhw else { return false }
         // switched off per connection (bank connection dialog): the core would refuse it
         if let cid = account.connectionId, documentsOffConnectionIDs.contains(cid) { return false }
+        if c24Connection(account) != nil { return !account.isArchived }
         if c == .advanzia {
             return !isDemo && account.connectionId != nil
                 && (account.kind == .creditCard || account.kind == .savings) && !account.isArchived
@@ -217,20 +231,27 @@ extension AppModel {
         guard syncingConnectionID == nil,
               let cid = account.connectionId,
               let connection = connections.first(where: { $0.id == cid }) else { return }
+        // C24 books through Enable Banking, its statements come from the web banking
+        if c24Connection(account) != nil {
+            if !comdirectPostboxEnabled(cid) { setComdirectPostbox(cid, true) }
+            fetchComdirectPostbox(connection)
+            return
+        }
         if connection.connector == .advanzia {
             guard let pin = pinVault() else { return }
             withFreshBankingPolicy { [self] in
                 guard isCurrent(pin) else { return }
                 if let gate = bankingGate(for: connection) { showError(gate.title, gate.detail) }
                 else if advanziaWorkflow == nil && syncingConnectionID == nil {
-                    startAdvanzia(connection, statementAccount: account.id, months: months)
+                    startAdvanzia(connection, by: .user, statementAccount: account.id, months: months)
                 }
             }
             return
         }
-        statementsAccountID = account.id  // its button is off from now on
-        requestSync(connection, targets: SyncTargets(statementsAccountID: account.id,
-                                                     statementsCountBefore: accountDocuments(account.id).count))
+        // its button is off from now on; an open prompt still needs what it was opened for
+        if promptedLogin == nil { statementsAccountID = account.id }
+        requestSync(connection, by: .user, targets: SyncTargets(statementsAccountID: account.id,
+                                                                statementsCountBefore: accountDocuments(account.id).count))
     }
 
     /// Private folder (0700) for the decrypted QuickLook copies.

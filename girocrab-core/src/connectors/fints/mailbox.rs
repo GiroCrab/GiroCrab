@@ -204,30 +204,6 @@ pub(super) fn refused_only(e: &CoreError) -> bool {
     }
 }
 
-/// Whether the account already has this PDF: the mailbox and HKEKP deliver the same statements.
-/// One from HKEKP is compared only with documents of the mailbox, so nothing changes elsewhere.
-pub(crate) fn stored_already(
-    db: &rusqlite::Connection,
-    account: i64,
-    source: &str,
-    bytes: &[u8],
-) -> CoreResult<bool> {
-    let mailbox = source.starts_with(SOURCE_PREFIX);
-    if !mailbox && !source.starts_with("fints:hkekp:") {
-        return Ok(false);
-    }
-    Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM booking_documents WHERE content_sha256 = ?2
-           AND account_id = ?1 AND (?3 OR source_url LIKE 'fints:hkkaa:%'))",
-        rusqlite::params![
-            account,
-            crate::documents::sync::content_sha256(bytes),
-            mailbox
-        ],
-        |r| r.get(0),
-    )?)
-}
-
 /// The `source_url` to store an HKEKA document under. The one the connector gives names only
 /// account and period, which a statement, a closing of accounts and a notice of the same day
 /// share (Sparda-Bank, #2378): another document already stored there gets its content added.
@@ -268,7 +244,7 @@ pub(crate) fn statement_source(
 }
 
 /// Whether the vault has `doc`: under its source or a further one of its period, the same
-/// document as [`statement_source`] counts it.
+/// document as [`statement_source`] counts it, or as a further name of a stored copy (#4111).
 pub(super) fn statement_stored(
     db: &rusqlite::Connection,
     doc: &super::StatementDoc,
@@ -276,7 +252,11 @@ pub(super) fn statement_stored(
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM booking_documents
            WHERE (source_url = ?1 OR (source_url > ?1 || ':' AND source_url < ?1 || ';'))
-             AND (content_sha256 IS ?2 OR (length(pdf_bytes) = ?3 AND title IS ?4)))",
+             AND (content_sha256 IS ?2 OR (length(pdf_bytes) = ?3 AND title IS ?4)))
+             OR EXISTS(SELECT 1 FROM document_sources s
+                 JOIN booking_documents d ON d.id = s.document_id
+                WHERE (s.source_url = ?1 OR (s.source_url > ?1 || ':' AND s.source_url < ?1 || ';'))
+                  AND d.content_sha256 IS ?2)",
         rusqlite::params![doc.source, doc.sha256, doc.len as i64, doc.title],
         |r| r.get(0),
     )?)

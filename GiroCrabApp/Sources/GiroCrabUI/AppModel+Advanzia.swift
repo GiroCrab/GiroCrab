@@ -8,13 +8,14 @@ extension AppModel {
         return card.id == accountID && card.kind == .creditCard && !card.isArchived && !card.accessRevoked
     }
 
-    func startAdvanzia(_ connection: BankConnection, password: String? = nil, statementAccount: Int64? = nil,
+    func startAdvanzia(_ connection: BankConnection, by origin: FetchOrigin, password: String? = nil, statementAccount: Int64? = nil,
                        months: UInt8 = 0, refreshAccountID: Int64? = nil) {
         guard !isDemo, !Self.isMagicDemoLogin(connection.loginName), let pin = pinVault() else {
-            if Self.isMagicDemoLogin(connection.loginName) { requestSync(connection) }
+            if Self.isMagicDemoLogin(connection.loginName) { requestSync(connection, by: origin) }
             return
         }
         if refusesFetch(connection) { return }
+        if origin == .user { dropStoppedFetch() }
         if let running = advanziaWorkflow {
             if running.connection.id == connection.id && password == nil {
                 running.showPrompt = true
