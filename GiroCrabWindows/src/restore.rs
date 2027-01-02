@@ -37,10 +37,7 @@ pub(super) fn start(
 
 /// The user confirmed `question`. `Some`: the data has changed since, or the legacy
 /// RAH-10 decision is required, ask again.
-pub(super) fn confirmed(
-    question: Question,
-    password: &str,
-) -> Result<Option<Stop>, String> {
+pub(super) fn confirmed(question: Question, password: &str) -> Result<Option<Stop>, String> {
     let Question {
         vault,
         path,

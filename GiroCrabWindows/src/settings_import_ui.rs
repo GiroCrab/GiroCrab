@@ -171,7 +171,10 @@ pub fn show_pending_restore_notice(win: &MainWindow, vault: &Arc<Vault>) {
         let matches = pending
             .as_ref()
             .is_some_and(|(path, _)| path == &vault.file_path());
-        matches.then(|| pending.take()).flatten().map(|(_, notice)| notice)
+        matches
+            .then(|| pending.take())
+            .flatten()
+            .map(|(_, notice)| notice)
     });
     if let Some(notice) = notice {
         win.set_sync_status(restored_status(&notice).into());
@@ -268,7 +271,10 @@ fn restore(
                     gs.set_restore_question(question.text.as_str().into());
                     with_ui(|u| u.restore = Some(question));
                 }
-                Some(restore::Stop::Legacy { prompt, path: backup_path }) => {
+                Some(restore::Stop::Legacy {
+                    prompt,
+                    path: backup_path,
+                }) => {
                     // Ask on the UI thread (native dialog); the answer decides whether legacy
                     // keys are adopted, and only then does the restore continue (GCI-FD-2).
                     let weak = win.as_weak();
@@ -287,12 +293,7 @@ fn restore(
                                         .get_backup_password()
                                         .to_string();
                                     restore(&win, vault.clone(), move || {
-                                        restore::legacy_confirmed(
-                                            vault,
-                                            backup_path,
-                                            &pw,
-                                            confirm,
-                                        )
+                                        restore::legacy_confirmed(vault, backup_path, &pw, confirm)
                                     });
                                 }
                                 Err(e) => {
