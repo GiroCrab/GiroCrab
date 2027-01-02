@@ -103,7 +103,7 @@ fn two_bookings(a: &FamilyRow, b: &FamilyRow) -> bool {
 /// The plain bank reference of an id, and whether the id is a generated one.
 /// Escaped bank references hold `\u{1f}` in even runs; generated ids end in an
 /// odd one followed by `in`/`out` and an optional number.
-fn split_generated(id: &str) -> (&str, bool) {
+pub(crate) fn split_generated(id: &str) -> (&str, bool) {
     let Some((head, rest)) = id.rsplit_once('\u{1f}') else {
         return (id, false);
     };

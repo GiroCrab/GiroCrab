@@ -986,18 +986,6 @@ fn an_equal_refund_of_a_later_window_is_another_booking() {
     );
 }
 
-/// A changed text and a new refund in one fetch: the new one gets the new row.
-#[test]
-fn a_corrected_text_does_not_hand_its_row_to_a_new_refund() {
-    let (v, conn, _dir) = setup();
-    fetch_since(&v, conn, "2026-04-01", vec![on_day("04-05", 10_000)]);
-    let mut corrected = on_day("04-05", 10_000);
-    corrected.purpose = "berichtigt".into();
-    let listing = vec![on_day("04-08", 10_000), corrected];
-    fetch_since(&v, conn, "2026-04-01", listing);
-    assert_eq!(dated(&v), ["04-05 10000", "04-08 10000"]);
-}
-
 /// A refund whose text the bank changed is listed with an equal one that is new or was moved: the
 /// one of the stored day keeps its row, whichever is older and whichever comes first.
 #[test]
@@ -1024,8 +1012,9 @@ fn a_corrected_text_keeps_the_note_beside_an_equal_refund_of_another_day() {
     }
 }
 
-/// The limit: a refund whose date moves by a week or more from before the start into the period
-/// cannot be told from another one. One more row, however often it is fetched.
+/// The limit when the bank did not list both days together: a refund whose date moves by a week
+/// or more from before the start into the period cannot be told from another one. One more row,
+/// however often it is fetched.
 #[test]
 fn a_refund_moved_across_the_start_adds_one_booking_at_most() {
     let (v, conn, _dir) = setup();
@@ -1069,16 +1058,21 @@ fn an_ordinary_booking_moved_across_the_start_stays_one() {
     }
 }
 
-/// A bank that lists more than it was asked for corrects the text of an earlier refund.
+/// A bank that lists more than it was asked for, with changed texts: each refund keeps its row.
 #[test]
-fn a_refund_listed_from_before_the_start_keeps_its_row() {
+fn refunds_listed_from_before_the_start_keep_their_rows() {
     let (v, conn, _dir) = setup();
     purchase(&v, conn);
-    fetch_since(&v, conn, "2026-03-01", vec![on_day("03-30", 10_000)]);
-    let mut corrected = on_day("03-30", 10_000);
-    corrected.purpose = "berichtigt".into();
-    fetch_since(&v, conn, "2026-04-01", vec![corrected]);
-    assert_eq!(dated(&v), ["03-10 -60000", "03-30 10000"]);
+    let mut both = vec![on_day("03-30", 10_000), on_day("04-05", 10_000)];
+    fetch_since(&v, conn, "2026-03-01", both.clone());
+    for b in &mut both {
+        b.purpose = "berichtigt".into();
+    }
+    fetch_since(&v, conn, "2026-04-01", both);
+    let moved = "SELECT count(*) FROM transactions
+                  WHERE booking_date <> date(date_ms / 1000, 'unixepoch')";
+    let moved: i64 = v.db().unwrap().query_row(moved, [], |r| r.get(0)).unwrap();
+    assert_eq!((moved, amounts(&v).len()), (0, 3));
 }
 
 /// A deleted refund keeps its row: another one is stored, the deleted one stays away.

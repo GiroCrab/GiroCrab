@@ -2472,6 +2472,10 @@ fn store_fetch_inner(
                             // a bank booking the user deleted comes back (#2502),
                             // any other deletion stays
                             && (hold
+                                || data
+                                    .relisted_before
+                                    .get(&t.account_ref)
+                                    .is_some_and(|start| t.booking_date < *start)
                                 || !crate::sync_merge::restore_withdrawn_booking(
                                     &tx,
                                     stored.id,
@@ -4007,6 +4011,7 @@ impl Vault {
             ctx_settings,
             since,
             last_fetch_by_account,
+            stored_bookings,
             history,
             bounded_history_from,
             skipped,
@@ -4223,6 +4228,8 @@ impl Vault {
                 since.1.extend(per);
             }
             let last_fetch_by_account = crate::bank_balance::last_fetch_days(&db, connection_id)?;
+            let stored_bookings =
+                reversal_refs::stored_bookings(&db, kind, connection_id, &skipped, today)?;
             (
                 kind,
                 key_str,
@@ -4231,6 +4238,7 @@ impl Vault {
                 settings,
                 since,
                 last_fetch_by_account,
+                stored_bookings,
                 history,
                 bounded_history_from,
                 skipped,
@@ -4256,6 +4264,7 @@ impl Vault {
             since,
             since_by_account,
             last_fetch_by_account,
+            stored_bookings,
             full_fetch: history.is_some(),
             bounded_history_from,
             documents,

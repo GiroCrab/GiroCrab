@@ -44,7 +44,7 @@ pub(crate) use accounts::{
 };
 pub(crate) use bookings::{fold_booking_edits, merge_bookings};
 pub(crate) use categories::{RoleEntry, merge_categories, role_winners};
-pub(crate) use reversal_ids::align_reversal_ids;
+pub(crate) use reversal_ids::{align_reversal_ids, split_generated};
 pub(crate) use rules::merge_rules;
 
 /// Fixed namespace for the deterministic (v5) uuids.

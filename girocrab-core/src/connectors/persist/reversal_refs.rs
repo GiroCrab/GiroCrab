@@ -201,15 +201,16 @@ pub(super) fn separate_reversals(
             .get(&t.account_ref)
             .is_some_and(|s| days.is_some_and(|(old, new)| old < s.as_str() && new >= s.as_str()))
     };
-    // From a week apart it counts as another one. Only for a reference known to name several
-    // bookings: a single one keeps its row, whatever date the bank moves it to.
-    // Limits: the later of two equal refunds is still taken for the first when they are less than
-    // a week apart and no fetch lists both, when the first is the only stored row (purchase never
-    // fetched), when its bank date or the start is not known, and when the bank lists less than it
-    // was asked for. A correction by a week or more across the start adds a row, and so does one that
-    // puts a refund on the day another one had before the bank moved that one: the first pass goes
-    // by the stored date. Going by the bank's day there instead would keep two refunds swapped for
-    // good, which this pass puts right as soon as a fetch lists both.
+    // The connector asks the bank for a listing that shows both (`let_the_bank_count`), so this is
+    // left for a bank that gave none and for rows older than it shows: from a week apart it counts
+    // as another one. Only for a reference known to name several bookings: a single one keeps its
+    // row, whatever date the bank moves it to.
+    // Limits then: the later of two equal refunds is taken for the first when they are less than
+    // a week apart, when the first is the only stored row (purchase never fetched) or when its
+    // bank date is not known. A correction by a week or more across the start adds a row, and so
+    // does one that puts a refund on the day another one had before the bank moved that one: the
+    // first pass goes by the stored date. Going by the bank's day there instead would keep two
+    // refunds swapped for good, which this pass puts right as soon as a fetch lists both.
     let another = |r: &StoredRow, t: &RemoteTransaction| {
         let key = (t.account_ref.clone(), t.external_id.clone());
         (by_base[&key].len() > 1 || listed[&key] > 1)
@@ -336,4 +337,44 @@ pub(super) fn remember_bank_dates(
         }
     }
     Ok(())
+}
+
+/// The bookings a listing is compared with ([`ConnectContext::stored_bookings`]), as far back as
+/// banks show them without an approval, oldest first. Soft-deleted ones too: the bank still lists
+/// them. Imported ones not: they do not show what the bank listed. The bank's day counts; the
+/// stored one, which has the index, can be older (a year at most).
+pub(super) fn stored_bookings(
+    db: &Connection,
+    kind: ConnectorKind,
+    connection_id: i64,
+    skipped: &[String],
+    today: jiff::civil::Date,
+) -> CoreResult<Vec<RemoteTransaction>> {
+    if kind != ConnectorKind::EnableBanking {
+        return Ok(Vec::new());
+    }
+    let oldest = today - crate::dates::days(crate::connectors::history::QUIET_MAX_DAYS);
+    let mut q = db.prepare(&format!(
+        "SELECT a.external_ref, t.external_id, t.amount_cents, t.currency,
+                COALESCE({BANK_DAY_SQL}, t.booking_date) AS bank_day
+           FROM transactions t JOIN accounts a ON a.id = t.account_id
+          WHERE a.connection_id = ?1 AND t.booking_date >= date(?2, '-1 year')
+            AND bank_day >= ?2 AND t.external_id NOT LIKE 'pending-%'
+            AND t.external_id NOT LIKE 'mm-%'
+          ORDER BY bank_day"
+    ))?;
+    let rows = q.query_map(params![connection_id, crate::dates::iso(oldest)], |r| {
+        let id: String = r.get(1)?;
+        Ok(RemoteTransaction {
+            account_ref: r.get(0)?,
+            external_id: crate::sync_merge::split_generated(&id).0.to_string(),
+            amount_cents: r.get(2)?,
+            currency: r.get(3)?,
+            booking_date: r.get(4)?,
+            ..Default::default()
+        })
+    })?;
+    let mut out = rows.collect::<Result<Vec<_>, _>>()?;
+    out.retain(|t| !skipped.contains(&t.account_ref));
+    Ok(out)
 }

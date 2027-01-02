@@ -725,6 +725,43 @@ fn split_transactions(items: &[Value], account_ref: &str) -> Vec<RemoteTransacti
     out
 }
 
+/// The booked (not pending) ones of an account.
+fn booked_of<'a>(all: &'a [RemoteTransaction], account_ref: &str) -> Vec<&'a RemoteTransaction> {
+    all.iter()
+        .filter(|t| t.account_ref == account_ref && !t.external_id.starts_with(HOLD_PREFIX))
+        .collect()
+}
+
+/// Same bank reference, amount and currency.
+fn equal_bookings(a: &RemoteTransaction, b: &RemoteTransaction) -> bool {
+    a.amount_cents == b.amount_cents && a.external_id == b.external_id && a.currency == b.currency
+}
+
+/// How many bookings equal to `t` lie on its day.
+fn count(list: &[&RemoteTransaction], t: &RemoteTransaction) -> usize {
+    list.iter()
+        .filter(|x| x.booking_date == t.booking_date && equal_bookings(x, t))
+        .count()
+}
+
+/// The stored bookings from before `since` that a `listed` one may be, because more equal ones
+/// are listed on its day than stored. One listed without a day opens no question: it takes the row.
+fn open_since<'a>(
+    listed: &[&RemoteTransaction],
+    stored: &[&'a RemoteTransaction],
+    since: &str,
+) -> Vec<&'a RemoteTransaction> {
+    let mut open = stored.to_vec();
+    open.retain(|s| {
+        s.booking_date.as_str() < since
+            && listed
+                .iter()
+                .filter(|t| t.bank_day().is_some())
+                .any(|t| equal_bookings(s, t) && count(listed, t) > count(stored, t))
+    });
+    open
+}
+
 /// `entry_reference` values that identify nothing: empty or only zeros. Some banks send
 /// `"0"` for every pending card authorisation, so it cannot tell two of them apart.
 pub(super) fn is_placeholder_ref(r: &str) -> bool {
@@ -1155,6 +1192,76 @@ impl EnableBankingConnector {
         }
         // a page without a list does not show an account without bookings (#3342)
         Ok((complete, records_day && every_list))
+    }
+
+    /// Lists an account's bookings of the last 90 days once more when the first listing leaves
+    /// open what it shows (#4051): a booking has the reference and amount of a stored one from
+    /// before the start, but another day. With both days listed the bank says whether that is a
+    /// second booking or the stored one with a corrected date. Storing it settles the case, so
+    /// the next sync does not ask again.
+    ///
+    /// The first listing stays as it is. Only the bookings equal to the stored one are added
+    /// from before its start: the others there were not asked about, and one without a bank
+    /// reference would be stored twice if the bank changed its text or date since. Nothing is added
+    /// from before the oldest fetched booking of these days: the user chose that start, or an
+    /// import holds the older ones. Without a usable answer nothing is added at all, and `separate_reversals`
+    /// decides by the days between the two. Cards are listed from 180 days back and need no
+    /// second look.
+    async fn let_the_bank_count(&self, ctx: &ConnectContext, out: &mut FetchResult) {
+        for acc in &self.st.accounts {
+            if kind_of(acc) == AccountKind::CreditCard {
+                continue;
+            }
+            let Some(since) = out.bookings_since.get(&acc.ext_ref) else {
+                continue;
+            };
+            let first = booked_of(&out.transactions, &acc.ext_ref);
+            let stored = booked_of(&ctx.stored_bookings, &acc.ext_ref);
+            let open = open_since(&first, &stored, since);
+            if open.is_empty() {
+                continue;
+            }
+            let quiet = crate::dates::days(super::history::QUIET_MAX_DAYS);
+            let from = crate::dates::iso(crate::dates::today() - quiet);
+            let query = format!("date_from={from}");
+            let again = self
+                .list_transactions(&acc.uid, &query, TX_MAX_PAGES)
+                .await
+                .and_then(|(listed, every_list)| {
+                    let items = listed.complete()?;
+                    // a page without a list may have lacked any booking
+                    Ok(if every_list { items } else { Vec::new() })
+                });
+            // the limit of the day holds for the other accounts too
+            let refused = again.as_ref().is_err_and(is_rate_limit);
+            let mut again = split_transactions(&again.unwrap_or_default(), &acc.ext_ref);
+            // A bank may show less than it was asked for without saying so. The listing counts
+            // only if it lacks nothing of the first one, and a stored booking it lacks counts as
+            // gone only if it reaches further back: when it ends on that day, it may be cut off.
+            let booked = booked_of(&again, &acc.ext_ref);
+            let usable = open.iter().all(|s| {
+                count(&booked, s) >= count(&stored, s)
+                    || booked
+                        .iter()
+                        .any(|t| t.bank_day().is_some_and(|d| d < s.booking_date.as_str()))
+            }) && first.iter().all(|t| count(&booked, t) >= count(&first, t));
+            crate::depot_debug::log(&format!(
+                "enable_banking: listed again to count equal bookings, used={usable}"
+            ));
+            if usable {
+                let fetched = stored[0].booking_date.as_str()..since.as_str();
+                again.retain(|t| {
+                    fetched.contains(&t.booking_date.as_str())
+                        && open.iter().any(|s| equal_bookings(s, t))
+                });
+                out.transactions.extend(again);
+                if let Some(start) = out.bookings_since.insert(acc.ext_ref.clone(), from) {
+                    out.relisted_before.insert(acc.ext_ref.clone(), start);
+                }
+            } else if refused {
+                break;
+            }
+        }
     }
 
     /// Generic mode: read `/details` once for accounts whose full data is
@@ -1699,6 +1806,10 @@ impl BankConnector for EnableBankingConnector {
             // A provider can return transactions outside the requested window.
             out.transactions
                 .retain(|tx| tx.booking_date.as_str() >= from);
+        }
+        if !stopped_early {
+            // after every account's own listing, so that it takes no request away from them
+            self.let_the_bank_count(ctx, &mut out).await;
         }
         out.history_incomplete = history_is_incomplete(ctx, &listed, stopped_early);
         // The vault uses the fetched name when inserting a new account.
@@ -2445,6 +2556,9 @@ impl EnableBankingEnrollment {
 }
 
 #[cfg(test)]
+mod recount_tests;
+
+#[cfg(test)]
 mod tests {
     use super::with_first_attempt;
 
@@ -2534,7 +2648,7 @@ mod tests {
     }
 
     /// A connector whose API is on this machine: `answer` gets the request and returns status and JSON.
-    fn local_connector(
+    pub(super) fn local_connector(
         answer: impl Fn(&str) -> (&'static str, String) + Send + 'static,
     ) -> EnableBankingConnector {
         use std::io::{Read as _, Write as _};
