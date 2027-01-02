@@ -18,6 +18,7 @@ use girocrab_core::importers::moneymoney_db::{
 use girocrab_core::sync_log::{SyncLogEntry, SyncLogFilter};
 use girocrab_core::{BookingFilter, ConnectorKind, SettingEntry, Vault};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use zeroize::Zeroizing;
 
 use crate::announcements::{self, Announcement};
 use crate::nav::ExportScope;
@@ -52,7 +53,8 @@ struct Ui {
     /// Counts the log loads: only the latest one may fill the dialog.
     log_load: u64,
     /// A restore that waits for the user's answer (#4049).
-    restore: Option<restore::Question>,
+    /// With the password this restore was started with.
+    restore: Option<(restore::Question, Zeroizing<String>)>,
     clear_armed: bool,
     cancel: Option<Arc<AtomicBool>>,
     /// Announcements shown in the Mitteilungen tab (not dismissed).
@@ -229,23 +231,26 @@ pub(super) fn spawn<T: Send + 'static>(
 }
 
 /// Drops the open question about a restore; nothing is replaced.
-fn forget_restore(win: &slint::Weak<MainWindow>) -> Option<restore::Question> {
+fn forget_restore(win: &slint::Weak<MainWindow>) -> Option<(restore::Question, Zeroizing<String>)> {
     win.upgrade()?
         .global::<SettingsImportState>()
         .set_restore_question(SharedString::new());
     with_ui(|u| u.restore.take())
 }
 
-/// Runs a restore into `vault`, or shows the question it ends with.
+/// Runs a restore into `vault`, or shows the question it ends with. `pw` stays with this
+/// restore until it ends: the field can be edited while a question is open.
 fn restore(
     win: &MainWindow,
     vault: Arc<Vault>,
-    work: impl FnOnce() -> Result<Option<restore::Stop>, String> + Send + 'static,
+    pw: Zeroizing<String>,
+    work: impl FnOnce(&str) -> Result<Option<restore::Stop>, String> + Send + 'static,
 ) {
+    let used = pw.clone();
     spawn(
         win,
         "Sicherung wird eingespielt …",
-        work,
+        move || work(&used),
         move |win, stop| {
             let current = vault_now();
             if !current.as_ref().is_some_and(|now| Arc::ptr_eq(now, &vault)) {
@@ -269,7 +274,7 @@ fn restore(
             match stop {
                 Some(restore::Stop::Question(question)) => {
                     gs.set_restore_question(question.text.as_str().into());
-                    with_ui(|u| u.restore = Some(question));
+                    with_ui(|u| u.restore = Some((question, pw)));
                 }
                 Some(restore::Stop::Legacy {
                     prompt,
@@ -288,13 +293,7 @@ fn restore(
                             }
                             match answer {
                                 Ok(confirm) => {
-                                    let pw = win
-                                        .global::<SettingsImportState>()
-                                        .get_backup_password()
-                                        .to_string();
-                                    restore(&win, vault.clone(), move || {
-                                        restore::legacy_confirmed(vault, backup_path, &pw, confirm)
-                                    });
+                                    restore_after_keys(&win, vault, backup_path, pw, confirm)
                                 }
                                 Err(e) => {
                                     win.global::<SettingsImportState>()
@@ -318,6 +317,19 @@ fn restore(
             }
         },
     );
+}
+
+/// The user answered the question about the keys of an older backup.
+fn restore_after_keys(
+    win: &MainWindow,
+    vault: Arc<Vault>,
+    path: String,
+    pw: Zeroizing<String>,
+    take_keys: bool,
+) {
+    restore(win, vault.clone(), pw, move |pw| {
+        restore::legacy_confirmed(vault, path, pw, take_keys)
+    });
 }
 
 /// Reloads the booking list after a change of the vault's contents.
@@ -1204,7 +1216,7 @@ fn wire_backup(win: &MainWindow) {
             return;
         };
         let gs = win.global::<SettingsImportState>();
-        let pw = gs.get_backup_password().to_string();
+        let pw = Zeroizing::new(gs.get_backup_password().to_string());
         if let Err(e) = view::validate_backup_password(&pw, "", false) {
             return set_status(&win, e);
         }
@@ -1217,18 +1229,19 @@ fn wire_backup(win: &MainWindow) {
             .ok_or("Wiederherstellung abgebrochen.".to_string())?;
             Ok::<_, String>(path.display().to_string())
         };
-        restore(&win, v.clone(), move || restore::start(v, path()?, &pw));
+        restore(&win, v.clone(), pw, move |pw| {
+            restore::start(v, path()?, pw)
+        });
     });
 
     let weak = win.as_weak();
     gs.on_answer_restore(move |replace| {
-        let (Some(win), Some(question)) = (weak.upgrade(), forget_restore(&weak)) else {
+        let (Some(win), Some((question, pw))) = (weak.upgrade(), forget_restore(&weak)) else {
             return;
         };
         if replace {
-            let pw = win.global::<SettingsImportState>().get_backup_password();
-            restore(&win, question.vault.clone(), move || {
-                restore::confirmed(question, &pw)
+            restore(&win, question.vault.clone(), pw, move |pw| {
+                restore::confirmed(question, pw)
             });
         }
     });
@@ -1980,6 +1993,41 @@ pub(super) mod tests {
         assert_eq!(gs.get_log().row_count(), 0);
         assert_eq!(gs.get_log_masked().row_count(), 0);
         assert!(gs.get_log_masked_summary().is_empty());
+    }
+
+    #[test]
+    fn a_restore_goes_on_with_the_password_it_was_started_with() {
+        use slint::ComponentHandle;
+        let win = test_window();
+        let dir = temp_dir("restore-own-password");
+        let open = |name: &str| {
+            let path = dir.join(name).display().to_string();
+            girocrab_core::Vault::open(path, vec![7; 32]).unwrap()
+        };
+        let (old, vault) = (open("old.db"), open("v.db"));
+        old.create_tag("Aus der Sicherung".into(), String::new())
+            .unwrap();
+        let backup = dir.join("backup.girocrab").display().to_string();
+        old.write_backup(backup.clone(), "geheim1234".into())
+            .unwrap();
+
+        // edited while the question was open
+        win.global::<super::SettingsImportState>()
+            .set_backup_password("etwas anderes".into());
+        let pw = zeroize::Zeroizing::new("geheim1234".to_string());
+        super::restore_after_keys(&win, vault.clone(), backup, pw, false);
+        // the work runs on a thread of its own
+        let restored = (0..1000).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            vault
+                .list_tags()
+                .unwrap()
+                .iter()
+                .any(|t| t.name == "Aus der Sicherung")
+        });
+        assert!(restored);
+        drop((old, vault));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
