@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use rusqlite::{Connection, params};
 
+use super::stamped::Stamped;
 use super::{
     ACCOUNT_KEY_SEP, account_key, merge_deletion, pick_match, rule_target_key,
     rule_uuid_for_content, rules_have_tags, survivor,
@@ -12,8 +13,9 @@ use crate::booking_category::{clear_categories, redirect_rule};
 use crate::error::CoreResult;
 use crate::schema::has_table;
 
-/// The part of a rule that is replaced as a whole; compared for tie-breaks.
-#[derive(Clone, PartialEq, PartialOrd, Debug)]
+/// The part of a rule that is replaced as a whole; tie-breaks use an explicit,
+/// version-stable key anchored on [`Self::content_uuid`] (never Rust struct field order).
+#[derive(Clone, PartialEq, Eq, Debug)]
 struct RuleBody {
     category: String,
     field: String,
@@ -43,34 +45,71 @@ impl RuleBody {
             &rule_target_key(&self.category, &self.tags),
         )
     }
+
+    /// Explicit, total, version-stable tie-break key anchored on [`Self::content_uuid`].
+    #[allow(clippy::type_complexity)]
+    fn tie_break_key(
+        &self,
+    ) -> (
+        String,
+        (&str, i64, bool),
+        (
+            &str,
+            &str,
+            &str,
+            bool,
+            Option<i64>,
+            Option<i64>,
+            Option<&str>,
+            &str,
+            &str,
+        ),
+    ) {
+        (
+            self.content_uuid(),
+            (self.name.as_str(), self.priority, self.enabled),
+            (
+                self.category.as_str(),
+                self.field.as_str(),
+                self.kind.as_str(),
+                self.case_sensitive,
+                self.min,
+                self.max,
+                self.account.as_deref(),
+                self.pattern.as_str(),
+                self.tags.as_str(),
+            ),
+        )
+    }
 }
 
-#[derive(Clone, PartialEq, Debug)]
-struct MRule {
-    id: i64,
-    uuid: String,
+/// The revision-stamped payload of a rule (body + resolved local target IDs).
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct RuleRevision {
     body: RuleBody,
     category_id: i64,
     account_ids: Vec<i64>,
-    updated_ms: i64,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct MRule {
+    id: i64,
+    uuid: String,
+    rev: Stamped<RuleRevision>,
     deleted_ms: Option<i64>,
     merged_into: Option<String>,
 }
 
 impl MRule {
-    fn merge(&mut self, o: MRule) {
-        if o.updated_ms > self.updated_ms || (o.updated_ms == self.updated_ms && o.body > self.body)
-        {
-            self.body = o.body;
-            self.category_id = o.category_id;
-            self.account_ids = o.account_ids;
-            self.updated_ms = o.updated_ms;
-        }
+    fn merge(&mut self, o: &MRule) {
+        self.rev.merge_cmp(&o.rev, |a, b| {
+            a.body.tie_break_key().cmp(&b.body.tie_break_key())
+        });
         merge_deletion(
             &mut self.deleted_ms,
             &mut self.merged_into,
             o.deleted_ms,
-            o.merged_into,
+            o.merged_into.clone(),
         );
     }
 }
@@ -218,23 +257,27 @@ pub(crate) fn merge_rules(
             Ok(MRule {
                 id,
                 uuid,
-                body: RuleBody {
-                    category: cats.get(&cat).map(|c| c.0.clone()).unwrap_or_default(),
-                    field,
-                    kind,
-                    pattern,
-                    case_sensitive: cs,
-                    min,
-                    max,
-                    account,
-                    name,
-                    priority: prio,
-                    enabled: en,
-                    tags,
-                },
-                category_id: cat,
-                account_ids: acc,
-                updated_ms: upd,
+                rev: Stamped::new(
+                    RuleRevision {
+                        body: RuleBody {
+                            category: cats.get(&cat).map(|c| c.0.clone()).unwrap_or_default(),
+                            field,
+                            kind,
+                            pattern,
+                            case_sensitive: cs,
+                            min,
+                            max,
+                            account,
+                            name,
+                            priority: prio,
+                            enabled: en,
+                            tags,
+                        },
+                        category_id: cat,
+                        account_ids: acc,
+                    },
+                    upd,
+                ),
                 deleted_ms: del,
                 merged_into: merged,
             })
@@ -259,13 +302,15 @@ pub(crate) fn merge_rules(
             continue;
         }
         let theirs = crate::rules::parse_account_ids(&raw.10);
-        let acc: Vec<i64> = theirs
+        let mut acc: Vec<i64> = theirs
             .iter()
             .filter_map(|a| acc_map.get(a).copied())
             .collect();
         if acc.len() != theirs.len() {
             continue;
         }
+        acc.sort_unstable();
+        acc.dedup();
         other.push(build(conn, raw, cat, acc)?);
     }
     let original: HashMap<String, MRule> =
@@ -279,13 +324,13 @@ pub(crate) fn merge_rules(
         let mut by_content: HashMap<String, Vec<(&str, bool)>> = HashMap::new();
         for r in &local {
             by_content
-                .entry(r.body.content_uuid())
+                .entry(r.rev.value.body.content_uuid())
                 .or_default()
                 .push((r.uuid.as_str(), r.deleted_ms.is_none()));
         }
         for o in other.iter().filter(|o| !original.contains_key(&o.uuid)) {
             if let Some(m) = by_content
-                .get(&o.body.content_uuid())
+                .get(&o.rev.value.body.content_uuid())
                 .and_then(|c| pick_match(c))
             {
                 alias.insert(o.uuid.clone(), m.to_string());
@@ -300,18 +345,19 @@ pub(crate) fn merge_rules(
         match alias.get(&row.uuid) {
             Some(target) => {
                 let t = state.get_mut(target).unwrap();
-                t.merge(MRule {
+                let incoming = MRule {
                     uuid: target.clone(),
                     ..row.clone()
-                });
-                let ms = t.updated_ms;
+                };
+                t.merge(&incoming);
+                let ms = t.rev.ms;
                 row.id = 0;
                 row.deleted_ms = Some(ms.max(1));
                 row.merged_into = Some(target.clone());
                 state.insert(row.uuid.clone(), row);
             }
             None => match state.get_mut(&row.uuid) {
-                Some(r) => r.merge(row),
+                Some(r) => r.merge(&row),
                 None => {
                     row.id = 0;
                     state.insert(row.uuid.clone(), row);
@@ -322,10 +368,10 @@ pub(crate) fn merge_rules(
 
     // a rule follows its category's survivor, or is deleted with it
     for r in state.values_mut() {
-        let Some((_, false, _)) = cats.get(&r.category_id) else {
+        let Some((_, false, _)) = cats.get(&r.rev.value.category_id) else {
             continue;
         };
-        let s = survivor(&r.body.category, |u| {
+        let s = survivor(&r.rev.value.body.category, |u| {
             cat_id_of
                 .get(u)
                 .and_then(|id| cats.get(id))
@@ -334,14 +380,14 @@ pub(crate) fn merge_rules(
         .map(str::to_string);
         match s {
             Some(s) => {
-                r.category_id = cat_id_of[s.as_str()];
-                r.body.category = s;
+                r.rev.value.category_id = cat_id_of[s.as_str()];
+                r.rev.value.body.category = s;
             }
             None if r.deleted_ms.is_none() => {
                 let del: Option<i64> = conn.query_row(
                     // includes soft-deleted rows
                     "SELECT deleted_ms FROM categories WHERE id = ?1",
-                    [r.category_id],
+                    [r.rev.value.category_id],
                     |q| q.get(0),
                 )?;
                 r.deleted_ms = del;
@@ -354,30 +400,35 @@ pub(crate) fn merge_rules(
     let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for r in state.values().filter(|r| r.deleted_ms.is_none()) {
         groups
-            .entry(r.body.content_uuid())
+            .entry(r.rev.value.body.content_uuid())
             .or_default()
             .push(r.uuid.clone());
     }
     for uuids in groups.into_values().filter(|g| g.len() > 1) {
         let keep = uuids[0].clone();
-        let keep_ms = state[&keep].updated_ms;
+        let keep_ms = state[&keep].rev.ms;
         for u in &uuids[1..] {
             let r = state.get_mut(u).unwrap();
-            r.deleted_ms = Some(r.updated_ms.max(keep_ms).max(1));
+            r.deleted_ms = Some(r.rev.ms.max(keep_ms).max(1));
             r.merged_into = Some(keep.clone());
         }
     }
 
     let mut ids: HashMap<String, i64> = state.values().map(|r| (r.uuid.clone(), r.id)).collect();
-    for r in state.values().filter(|r| original.get(&r.uuid) != Some(r)) {
-        let b = &r.body;
+    for r in state.values() {
+        let orig = original.get(&r.uuid);
+        if orig == Some(r) {
+            continue;
+        }
+        let rev = &r.rev.value;
+        let b = &rev.body;
         if r.id == 0 {
             conn.execute(
                 "INSERT INTO rules(uuid, name, category_id, pattern) VALUES (?1, ?2, ?3, ?4)",
                 params![
                     r.uuid,
                     b.name,
-                    (r.category_id != 0).then_some(r.category_id),
+                    (rev.category_id != 0).then_some(rev.category_id),
                     b.pattern
                 ],
             )?;
@@ -386,6 +437,7 @@ pub(crate) fn merge_rules(
                 stats.rules_added += 1;
             }
         }
+        let id = ids[&r.uuid];
         conn.execute(
             "UPDATE rules SET name = ?2, category_id = ?3, field = ?4, match_kind = ?5,
                     pattern = ?6, case_sensitive = ?7, min_amount_cents = ?8,
@@ -393,25 +445,33 @@ pub(crate) fn merge_rules(
                     updated_ms = ?13, deleted_ms = ?14, merged_into = ?15, tag_uuids = ?16
              WHERE id = ?1",
             params![
-                ids[&r.uuid],
+                id,
                 b.name,
-                (r.category_id != 0).then_some(r.category_id),
+                (rev.category_id != 0).then_some(rev.category_id),
                 b.field,
                 b.kind,
                 b.pattern,
                 b.case_sensitive,
                 b.min,
                 b.max,
-                r.account_ids.iter().min(),
+                rev.account_ids.iter().min(),
                 b.priority,
                 b.enabled,
-                r.updated_ms,
+                r.rev.ms,
                 r.deleted_ms,
                 r.merged_into,
                 b.tags
             ],
         )?;
-        crate::rules::store_rule_accounts(conn, ids[&r.uuid], &r.account_ids)?;
+        // Only rewrite `rule_accounts` (WITHOUT ROWID) when the account set actually changed
+        // or the rule was newly inserted with account restrictions.
+        let accounts_changed = match orig {
+            None => !rev.account_ids.is_empty(),
+            Some(o) => o.rev.value.account_ids != rev.account_ids,
+        };
+        if accounts_changed {
+            crate::rules::store_rule_accounts(conn, id, &rev.account_ids)?;
+        }
     }
 
     // bookings follow a combined rule; a deleted rule's bookings are
@@ -436,4 +496,71 @@ pub(crate) fn merge_rules(
             (*oid, ids[target])
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sync_merge::stamped::assert_semilattice;
+
+    fn sample_rule(
+        pattern: &str,
+        name: &str,
+        priority: i64,
+        updated_ms: i64,
+        deleted_ms: Option<i64>,
+    ) -> MRule {
+        MRule {
+            id: 0,
+            uuid: "r1".into(),
+            rev: Stamped::new(
+                RuleRevision {
+                    body: RuleBody {
+                        category: "cat-1".into(),
+                        field: "counterparty".into(),
+                        kind: "contains".into(),
+                        pattern: pattern.into(),
+                        case_sensitive: false,
+                        min: None,
+                        max: None,
+                        account: None,
+                        name: name.into(),
+                        priority,
+                        enabled: true,
+                        tags: String::new(),
+                    },
+                    category_id: 1,
+                    account_ids: Vec::new(),
+                },
+                updated_ms,
+            ),
+            deleted_ms,
+            merged_into: None,
+        }
+    }
+
+    #[test]
+    fn rule_merge_is_a_semilattice() {
+        let join = |a: &MRule, b: &MRule| {
+            let mut out = a.clone();
+            out.merge(b);
+            out
+        };
+        let a = sample_rule("REWE", "Supermarkt", 10, 100, None);
+        let b = sample_rule("EDEKA", "Lebensmittel", 20, 100, None);
+        let c = sample_rule("REWE", "Wocheneinkauf", 5, 100, Some(300));
+        assert_semilattice(&a, &b, &c, join);
+
+        // Same content_uuid, different name/priority at equal stamp + deletion/merged_into join
+        let d = sample_rule("REWE", "A-Name", 1, 100, None);
+        let mut e = sample_rule("REWE", "Z-Name", 1, 100, Some(200));
+        e.merged_into = Some("r0".into());
+        let f = sample_rule("REWE", "Z-Name", 9, 100, Some(300));
+        assert_semilattice(&d, &e, &f, join);
+        assert_eq!(join(&d, &e).rev.value.body.name, "Z-Name");
+        assert_eq!(join(&d, &e).merged_into.as_deref(), Some("r0"));
+        assert_eq!(join(&e, &f).rev.value.body.priority, 9);
+        assert_eq!(join(&e, &f).deleted_ms, Some(300));
+        assert_eq!(join(&e, &f).merged_into, None);
+    }
 }

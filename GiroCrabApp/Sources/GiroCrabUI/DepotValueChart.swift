@@ -28,6 +28,8 @@ struct DepotValueChart: View {
     var selectedDate: String? = nil
     /// Optional tap/click callback with the selected ISO day (`YYYY-MM-DD`).
     var onSelect: ((String) -> Void)? = nil
+    /// The last value as a capsule on the axis; without it only the dot at the end of the line stays.
+    var labelsEnd = true
     @State private var ownHover: String?
     /// On a dark header band the line is white, like the booking list's balance chart.
     @Environment(\.onHeaderBand) private var onBand
@@ -76,7 +78,7 @@ struct DepotValueChart: View {
         let ticks = DepotValueHistory.axisTicks(domain.lowerBound, domain.upperBound)
         let last = marks.last
         // an axis value too close to the last value's capsule would sit under it
-        let shownTicks = ticks.filter { tick in last.map { abs($0.y - tick) > (domain.upperBound - domain.lowerBound) * 0.09 } ?? true }
+        let shownTicks = !labelsEnd ? ticks : ticks.filter { tick in last.map { abs($0.y - tick) > (domain.upperBound - domain.lowerBound) * 0.09 } ?? true }
         Chart {
             if let first = marks.first {
                 // where the period started: above or below it at a glance
@@ -147,7 +149,7 @@ struct DepotValueChart: View {
                     }
                 }
             }
-            if let last {
+            if labelsEnd, let last {
                 // the last value as a capsule on the axis, where the line ends
                 AxisMarks(position: .trailing, values: [last.y]) { _ in
                     AxisValueLabel {

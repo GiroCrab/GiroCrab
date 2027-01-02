@@ -39,7 +39,7 @@ final class FetchTimeOptionTests: XCTestCase {
     private func card(_ account: Account, extra: String?) -> some View {
         AssetHeaderCard(account: account, title: "Depot", valueCents: 100, valueLabel: "Wert", bandExtra: extra, plain: true,
                         subtitle: { Text(verbatim: "Unterzeile") }, valueNote: { EmptyView() },
-                        accessory: { EmptyView() }, actions: { EmptyView() })
+                        accessory: { EmptyView() }, actions: { _ in EmptyView() })
     }
 
     func testDepotShowsItAtTheEndOfTheBandsLine() throws {
@@ -91,7 +91,7 @@ final class FetchTimeOptionTests: XCTestCase {
 
     private func depotBand(_ depot: Account) -> some View {
         AssetHeaderCard(account: depot, title: "Depot", valueCents: 100, valueLabel: "Wert", bandExtra: "7 Positionen", showsIdentity: true,
-                        plain: true, subtitle: { EmptyView() }, valueNote: { EmptyView() }, accessory: { EmptyView() }, actions: { EmptyView() })
+                        plain: true, subtitle: { EmptyView() }, valueNote: { EmptyView() }, accessory: { EmptyView() }, actions: { _ in EmptyView() })
     }
 
     /// A depot follows the account's switches: bank, number, holder, then the count and the fetch time on one line.
