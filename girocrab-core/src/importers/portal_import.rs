@@ -1770,7 +1770,6 @@ fn cards_fetch(
 const VISA_NO_LINKED_WORK: &str = "
     AND t.import_fp = ''
     AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id)
-    AND NOT EXISTS (SELECT 1 FROM transaction_tags g WHERE g.transaction_id = t.id)
     AND NOT EXISTS (SELECT 1 FROM booking_documents d WHERE d.booking_id = t.id)
     AND NOT EXISTS (SELECT 1 FROM document_links l
                      WHERE l.booking_id = t.id AND l.deleted_ms IS NULL)
@@ -1780,6 +1779,10 @@ const VISA_NO_LINKED_WORK: &str = "
                        AND (r.refund_id = t.id OR r.original_id = t.id
                          OR r.moved_from_refund_id = t.id OR r.moved_from_original_id = t.id))
     AND NOT EXISTS (SELECT 1 FROM security_transactions s WHERE s.cash_transaction_id = t.id)";
+
+/// Reclassifying an old booked authorization cannot yet hand over its tags.
+const VISA_NO_TAGS: &str =
+    "AND NOT EXISTS (SELECT 1 FROM transaction_tags g WHERE g.transaction_id = t.id)";
 
 /// t is the copy to retire, h the survivor. Stamps alone are not user work:
 /// equal values can share their stamps, and booking edits can be reconciled.
@@ -1801,11 +1804,15 @@ const VISA_COMPATIBLE_EDITS: &str = "
     AND (t.text_ms = 0 OR h.text_ms = 0
          OR (t.counterparty = h.counterparty AND t.purpose = h.purpose))
     AND (t.splits_ms <= h.splits_ms OR NOT EXISTS
-         (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = h.id))
-    AND (t.tags_ms <= h.tags_ms OR NOT EXISTS
+         (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = h.id))";
+
+const VISA_COMPATIBLE_TAG_STAMPS: &str = "
+    (t.tags_ms <= h.tags_ms OR NOT EXISTS
          (SELECT 1 FROM transaction_tags g WHERE g.transaction_id = h.id))";
 
 /// Use the vault's existing stamped-field merge, not a second rule for user edits.
+/// An empty tag set keeps its old stamp behavior; a nonempty one is handed over
+/// after the posting's rules, not stamped as an empty set here.
 fn fold_visa_copy(db: &rusqlite::Connection, from: i64, to: i64) -> Result<(), CoreError> {
     crate::sync_merge::fold_booking_edits(db, to, from)?;
     db.execute(
@@ -1814,7 +1821,9 @@ fn fold_visa_copy(db: &rusqlite::Connection, from: i64, to: i64) -> Result<(), C
             date_ms = MAX(h.date_ms, t.date_ms),
             amount_ms = MAX(h.amount_ms, t.amount_ms),
             splits_ms = MAX(h.splits_ms, t.splits_ms),
-            tags_ms = MAX(h.tags_ms, t.tags_ms)
+            tags_ms = CASE WHEN EXISTS (
+                SELECT 1 FROM transaction_tags g WHERE g.transaction_id = t.id)
+                THEN h.tags_ms ELSE MAX(h.tags_ms, t.tags_ms) END
           FROM transactions t WHERE t.id = ?1 AND h.id = ?2",
         params![from, to],
     )?;
@@ -1852,7 +1861,7 @@ pub(crate) fn prepare_amazon_visa_import(
     let mut copy = db.prepare_cached(&format!(
         "INSERT INTO transactions(external_id, booking_text, {list})
           SELECT ?2, ?3, {list} FROM transactions t
-          WHERE t.id = ?1 AND t.deleted_ms IS NULL {VISA_NO_LINKED_WORK}
+          WHERE t.id = ?1 AND t.deleted_ms IS NULL {VISA_NO_LINKED_WORK} {VISA_NO_TAGS}
             AND NOT EXISTS (SELECT 1 FROM transactions h
                 WHERE h.account_id = t.account_id AND h.external_id = ?2)"
     ))?;
@@ -1869,7 +1878,8 @@ pub(crate) fn prepare_amazon_visa_import(
           WHERE t.id = ?1
             AND t.booking_date = h.booking_date AND t.value_date = h.value_date
             AND t.amount_cents = h.amount_cents
-            {VISA_NO_LINKED_WORK} {VISA_COMPATIBLE_EDITS}"
+            {VISA_NO_LINKED_WORK} {VISA_NO_TAGS}
+            {VISA_COMPATIBLE_EDITS} AND {VISA_COMPATIBLE_TAG_STAMPS}"
     ))?;
     let ids: std::collections::HashSet<(&str, &str)> = fetch
         .transactions
@@ -1917,12 +1927,16 @@ pub(crate) fn prepare_amazon_visa_import(
 /// ordinary persistence created/restored the booking, but in the same transaction.
 /// A changed bank amount/date is normal; conflicting manual edits or linked work
 /// are not silently retired. A simultaneously reported authorization stays open.
+/// Returns (hold, posting) pairs for the existing tag hand-over after rules.
 pub(crate) fn settle_amazon_visa_holds(
     db: &rusqlite::Connection,
     account_ids: &HashMap<String, i64>,
     fetch: &FetchResult,
-) -> Result<(), CoreError> {
-    let posted_no_linked_work = VISA_NO_LINKED_WORK.replace("t.", "h.");
+) -> Result<Vec<(i64, i64)>, CoreError> {
+    let no_linked_work_or_tags = format!("{VISA_NO_LINKED_WORK} {VISA_NO_TAGS}");
+    let posted_no_linked_work = no_linked_work_or_tags.replace("t.", "h.");
+    // Empty history from a removed split is not linked work; nonempty tag history
+    // cannot yet be handed over to the posting and must remain protected.
     let mut posted_pair = db.prepare_cached(&format!(
         "SELECT h.id, t.id FROM transactions t
           JOIN transactions h ON h.account_id = t.account_id
@@ -1935,13 +1949,18 @@ pub(crate) fn settle_amazon_visa_holds(
             AND (h.date_ms = 0 OR (h.booking_date = ?6 AND h.value_date = ?7))
             AND ((h.amount_cents = ?5 AND h.booking_date = ?6 AND h.value_date = ?7)
                  OR (1 = 1 {posted_no_linked_work}))
-            {VISA_NO_LINKED_WORK} {VISA_COMPATIBLE_EDITS}"
+            {VISA_NO_LINKED_WORK} {VISA_COMPATIBLE_EDITS}
+            AND ({VISA_COMPATIBLE_TAG_STAMPS} OR EXISTS (
+                SELECT 1 FROM transaction_tags g WHERE g.transaction_id = t.id))
+            AND NOT EXISTS (SELECT 1 FROM hidden_part_tags g WHERE g.transaction_id = t.id
+                            AND g.tag_uuids != '[]')"
     ))?;
     let ids: std::collections::HashSet<(&str, &str)> = fetch
         .transactions
         .iter()
         .map(|t| (t.account_ref.as_str(), t.external_id.as_str()))
         .collect();
+    let mut settled = Vec::new();
     for t in &fetch.transactions {
         let Some(&account_id) = account_ids.get(&t.account_ref) else {
             continue;
@@ -1980,10 +1999,11 @@ pub(crate) fn settle_amazon_visa_holds(
                 )?;
                 fold_visa_copy(db, hold, posted)?;
                 crate::sync_merge::soft_delete_booking(db, hold)?;
+                settled.push((hold, posted));
             }
         }
     }
-    Ok(())
+    Ok(settled)
 }
 
 /// SQL condition for the open holds of an account (`t` = transactions). Amex syncs
@@ -5755,7 +5775,16 @@ mod tests {
             [],
         )
         .unwrap();
+        let hold_id: i64 = db
+            .query_row(
+                "SELECT id FROM transactions WHERE external_id = 'pending-hold-portal-id:A'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let tag = Vault::ensure_tag(&db, "Einkauf").unwrap();
         drop(db);
+        v.set_booking_tags(hold_id, vec![tag]).unwrap();
         // Same date/amount and merchant, different bank identity. A remains open.
         let other = hold
             .replace(r#""id":"A""#, r#""id":"B""#)
@@ -5802,6 +5831,18 @@ mod tests {
             )
             .unwrap();
         assert_eq!(row, (-2500, "2025-04-04".into(), "Beispielnotiz".into()));
+        let tagged: Vec<String> = db
+            .prepare(
+                "SELECT t.external_id FROM transaction_tags g JOIN transactions t
+                    ON t.id = g.transaction_id
+                  WHERE t.deleted_ms IS NULL AND g.tag_id = ?1",
+            )
+            .unwrap()
+            .query_map([tag], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(tagged, ["id:A"]);
         let live: i64 = db
             .query_row(
                 "SELECT COUNT(*) FROM transactions WHERE deleted_ms IS NULL",
@@ -5817,7 +5858,7 @@ mod tests {
     #[test]
     fn a_posted_booking_does_not_inherit_the_rule_result_of_its_hold() {
         use crate::models::{MatchKind, Rule, RuleField};
-        let rule = |category_id, min_amount_cents, max_amount_cents| Rule {
+        let rule = |category_id, tag_id, min_amount_cents, max_amount_cents| Rule {
             id: 0,
             name: "r".into(),
             category_id,
@@ -5831,7 +5872,7 @@ mod tests {
             priority: 10,
             enabled: true,
             match_count: 0,
-            tag_ids: Vec::new(),
+            tag_ids: vec![tag_id],
         };
         // unstamped as after a fetch, stamped as after "apply rule"
         let posted = [0, 100].map(|stamp| {
@@ -5852,9 +5893,11 @@ mod tests {
                 v.create_category(name.into(), None, String::new(), String::new())
                     .unwrap()
             };
-            v.save_rule(rule(category("Small"), Some(-2200), None))
+            let tag = |name| Vault::ensure_tag(&v.db().unwrap(), name).unwrap();
+            let (small, large, manual) = (tag("Small"), tag("Large"), tag("Manuell"));
+            v.save_rule(rule(category("Small"), small, Some(-2200), None))
                 .unwrap();
-            v.save_rule(rule(category("Large"), None, Some(-2201)))
+            v.save_rule(rule(category("Large"), large, None, Some(-2201)))
                 .unwrap();
             let stored = || -> String {
                 v.db()
@@ -5873,6 +5916,16 @@ mod tests {
                 .import_portal_capture(conn, vec![hold.into()], "[]".into())
                 .unwrap();
             assert_eq!(stored(), "Small/rule-2000");
+            let hold_id = v
+                .db()
+                .unwrap()
+                .query_row(
+                    "SELECT id FROM transactions WHERE external_id = 'pending-hold-portal-id:A'",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap();
+            v.set_booking_tags(hold_id, vec![small, manual]).unwrap();
             v.db()
                 .unwrap()
                 .execute("UPDATE transactions SET category_ms = ?1", [stamp])
@@ -5883,9 +5936,231 @@ mod tests {
             v.clone()
                 .import_portal_capture(conn, vec![booked], "[]".into())
                 .unwrap();
+            let db = v.db().unwrap();
+            let entries: Vec<(String, String)> = db
+                .prepare(
+                    "SELECT t.external_id, g.name FROM transactions t
+                      JOIN transaction_tags x ON x.transaction_id = t.id
+                      JOIN tags g ON g.id = x.tag_id
+                      WHERE t.deleted_ms IS NULL ORDER BY g.name",
+                )
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert_eq!(
+                entries,
+                [
+                    ("id:A".to_string(), "Large".to_string()),
+                    ("id:A".to_string(), "Manuell".to_string()),
+                    ("id:A".to_string(), "Small".to_string()),
+                ]
+            );
+            drop(db);
             stored()
         });
         assert_eq!(posted, ["Large/rule-2500"; 2]);
+    }
+
+    #[test]
+    fn openbank_removed_split_without_tags_does_not_block_settlement() {
+        use crate::models::TransactionSplitInput;
+
+        for tagged in [false, true] {
+            let dir = crate::test_support::TempDir::new("girocrab-openbank-removed-split");
+            let v = Vault::open(
+                dir.join("v.db").to_string_lossy().to_string(),
+                vec![3u8; 32],
+            )
+            .unwrap();
+            let conn = v
+                .add_bank_connection(
+                    ConnectorKind::AmazonVisa,
+                    String::new(),
+                    "Amazon Visa".into(),
+                )
+                .unwrap();
+            let hold = visa_authorization("-20");
+            v.clone()
+                .import_portal_capture(conn, vec![hold.clone()], "[]".into())
+                .unwrap();
+            let db = v.db().unwrap();
+            let id: i64 = db
+                .query_row("SELECT id FROM transactions", [], |r| r.get(0))
+                .unwrap();
+            let tag = tagged.then(|| Vault::ensure_tag(&db, "Einkauf").unwrap());
+            drop(db);
+            if let Some(tag) = tag {
+                v.set_booking_tags(id, vec![tag]).unwrap();
+            }
+            // Legacy or merged data can have split history on a hold; the current UI
+            // refuses new splits on pending bookings. Build that history in the fixture.
+            let parts = [-1200, -800].map(|amount_cents| TransactionSplitInput {
+                uuid: None,
+                category_id: None,
+                amount_cents,
+                note: String::new(),
+            });
+            crate::planning::store_splits(&v.db().unwrap(), id, &parts).unwrap();
+            v.set_transaction_splits(id, vec![]).unwrap();
+            let hidden: i64 = v
+                .db()
+                .unwrap()
+                .query_row(
+                    "SELECT COUNT(*) FROM hidden_part_tags WHERE transaction_id = ?1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(hidden > 0);
+            let booked = hold.replace("AUTHORIZED", "LIQUIDATED");
+            for _ in 0..2 {
+                v.clone()
+                    .import_portal_capture(conn, vec![booked.clone()], "[]".into())
+                    .unwrap();
+                let live: i64 = v
+                    .db()
+                    .unwrap()
+                    .query_row(
+                        "SELECT COUNT(*) FROM transactions WHERE deleted_ms IS NULL",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(live, if tagged { 2 } else { 1 });
+            }
+        }
+    }
+
+    #[test]
+    fn openbank_existing_tagged_hold_is_settled_without_losing_posted_edits() {
+        for (cleared, already_present) in [(false, false), (true, false), (false, true)] {
+            let dir = crate::test_support::TempDir::new("girocrab-openbank-tagged-pair");
+            let v = Vault::open(
+                dir.join("v.db").to_string_lossy().to_string(),
+                vec![3u8; 32],
+            )
+            .unwrap();
+            let conn = v
+                .add_bank_connection(
+                    ConnectorKind::AmazonVisa,
+                    String::new(),
+                    "Amazon Visa".into(),
+                )
+                .unwrap();
+            let hold = visa_authorization("-20");
+            let booked = hold.replace("AUTHORIZED", "LIQUIDATED");
+            let sync = |body: &str| {
+                v.clone()
+                    .import_portal_capture(conn, vec![body.into()], "[]".into())
+                    .unwrap()
+            };
+            let id = |external: &str| {
+                v.db()
+                    .unwrap()
+                    .query_row(
+                        "SELECT id FROM transactions WHERE external_id = ?1 AND deleted_ms IS NULL",
+                        [external],
+                        |r| r.get::<_, i64>(0),
+                    )
+                    .unwrap()
+            };
+            let tag = |name| Vault::ensure_tag(&v.db().unwrap(), name).unwrap();
+            let (a, b, shared) = (tag("Erster"), tag("Zweiter"), tag("Gemeinsam"));
+            sync(&hold);
+            let hold_id = id("pending-hold-portal-id:H1");
+            v.set_booking_tags(hold_id, vec![a, shared]).unwrap();
+            let pdf = b"%PDF-1.4 Beleg".to_vec();
+            let receipt = v
+                .attach_document_to_booking(hold_id, "beleg.pdf".into(), pdf)
+                .unwrap();
+            sync(&booked);
+            assert_eq!(id("pending-hold-portal-id:H1"), hold_id);
+            let posted = id("id:H1");
+            v.set_booking_tags(posted, vec![b, shared]).unwrap();
+            if cleared {
+                v.set_booking_tags(posted, vec![]).unwrap();
+            }
+            // The tag hand-over must not bypass the receipt protection.
+            sync(&booked);
+            assert_eq!(id("pending-hold-portal-id:H1"), hold_id);
+            v.link_document(receipt, Some(posted)).unwrap();
+            let snapshot = dir.join("before.db").to_string_lossy().to_string();
+            if already_present {
+                // A peer's posting edit is newer than our posting but older than the hold.
+                v.db()
+                    .unwrap()
+                    .execute(
+                        "UPDATE transactions SET tags_ms = CASE id WHEN ?1 THEN 300 ELSE 200 END
+                          WHERE id IN (?1, ?2)",
+                        [hold_id, posted],
+                    )
+                    .unwrap();
+            }
+            v.write_snapshot(snapshot.clone()).unwrap();
+            if already_present {
+                v.set_booking_tags(posted, vec![a, b, shared]).unwrap();
+                v.db()
+                    .unwrap()
+                    .execute(
+                        "UPDATE transactions SET tags_ms = 100 WHERE id = ?1",
+                        [posted],
+                    )
+                    .unwrap();
+            }
+
+            let check = || {
+                let db = v.db().unwrap();
+                let live: Vec<i64> = db
+                    .prepare("SELECT id FROM transactions WHERE deleted_ms IS NULL")
+                    .unwrap()
+                    .query_map([], |r| r.get(0))
+                    .unwrap()
+                    .collect::<Result<_, _>>()
+                    .unwrap();
+                assert_eq!(live, [posted]);
+                let mut tags: Vec<i64> = crate::tags::tags_for_bookings(&db, &[posted])
+                    .unwrap()
+                    .remove(&posted)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|t| t.id)
+                    .collect();
+                tags.sort_unstable();
+                let mut expected = if cleared { vec![] } else { vec![a, b, shared] };
+                expected.sort_unstable();
+                assert_eq!(tags, expected);
+                if already_present {
+                    let stamp: i64 = db
+                        .query_row(
+                            "SELECT tags_ms FROM transactions WHERE id = ?1",
+                            [posted],
+                            |r| r.get(0),
+                        )
+                        .unwrap();
+                    assert_eq!(
+                        stamp, 300,
+                        "the newer hold edit survives without a tag insert"
+                    );
+                }
+                let documents: i64 = db
+                    .query_row(
+                        "SELECT COUNT(*) FROM booking_documents WHERE booking_id = ?1",
+                        [posted],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(documents, 1);
+            };
+            sync(&booked);
+            check();
+            sync(&booked);
+            check();
+            // The device that missed the hand-over still has the old pair and old tag set.
+            v.merge_other_vault(snapshot, vec![3u8; 32]).unwrap();
+            check();
+        }
     }
 
     #[test]

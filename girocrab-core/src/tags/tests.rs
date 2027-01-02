@@ -93,6 +93,71 @@ pub(super) fn merge(into: &Vault, from: &Vault) {
 }
 
 #[test]
+fn hold_stamp_survives_posting_with_removed_split() {
+    use crate::models::TransactionSplitInput;
+
+    let dir = TempDir::new("tags-hold-removed-split");
+    let v = open(&dir, "a.db");
+    let ids = seed(&v, 2);
+    let (hold, posted) = (ids[0], ids[1]);
+    let a = v.create_tag("A".into(), String::new()).unwrap().id;
+    let b = v.create_tag("B".into(), String::new()).unwrap().id;
+    v.set_booking_tags(hold, vec![a]).unwrap();
+    v.set_booking_tags(posted, vec![b]).unwrap();
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET tags_ms = CASE id WHEN ?1 THEN 300 ELSE 200 END",
+            [hold],
+        )
+        .unwrap();
+    let peer = dir.join("peer.db").to_string_lossy().to_string();
+    v.write_snapshot(peer.clone()).unwrap();
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET tags_ms = 50 WHERE id = ?1",
+            [posted],
+        )
+        .unwrap();
+    let part = |amount_cents| TransactionSplitInput {
+        uuid: None,
+        category_id: None,
+        amount_cents,
+        note: String::new(),
+    };
+    v.set_transaction_splits(posted, vec![part(-80), part(-120)])
+        .unwrap();
+    let parts = v.list_transaction_splits(posted).unwrap();
+    v.set_part_tags(posted, parts[0].uuid.clone(), vec![a])
+        .unwrap();
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transaction_splits SET tags_ms = CASE uuid WHEN ?1 THEN 100 ELSE 400 END WHERE transaction_id = ?2",
+            params![parts[0].uuid, posted],
+        )
+        .unwrap();
+    v.set_transaction_splits(posted, vec![]).unwrap();
+    let stamp = || {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT tags_ms FROM transactions WHERE id = ?1",
+                [posted],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(stamp(), 0);
+    assert_eq!(names(&v, "T2"), ["A", "B"]);
+    super::hand_over_hold_tags(&v.db().unwrap(), hold, posted).unwrap();
+    assert_eq!(stamp(), 300);
+    v.merge_other_vault(peer, KEY.to_vec()).unwrap();
+    assert_eq!(names(&v, "T2"), ["A", "B"]);
+}
+
+#[test]
 fn migration_adds_tables_and_stamp() {
     let dir = TempDir::new("tags-schema");
     let v = open(&dir, "a.db");

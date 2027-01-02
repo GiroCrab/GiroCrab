@@ -14,7 +14,9 @@ use crate::booking_edits::{
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::{tr, trf};
 use crate::iban::{normalize_iban, validate_iban};
-use crate::importers::portal_import::{CARD_BOOKING_TEXT, CARD_SEPARATOR};
+use crate::importers::portal_import::{
+    CARD_BOOKING_TEXT, CARD_SEPARATOR, settle_amazon_visa_holds,
+};
 use crate::models::{AccountKind, BatchTransferRequest, ConnectorKind, SepaTransferRequest};
 use crate::secret::{SecretJson, SecretString};
 use crate::vault::{PENDING_SQL, Vault};
@@ -2895,7 +2897,7 @@ fn store_fetch_inner(
         }
         reversal_refs::remember_bank_dates(&tx, kind, connection_id, &data.transactions)?;
         if visa {
-            crate::importers::portal_import::settle_amazon_visa_holds(&tx, &account_ids, &data)?;
+            booked_holds.extend(settle_amazon_visa_holds(&tx, &account_ids, &data)?);
             for id in visa_derived {
                 // A former booked authorization may have been withdrawn, or a
                 // posting restored. Recompute the booked sum, not just new rows.
