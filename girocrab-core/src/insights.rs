@@ -661,6 +661,9 @@ pub(crate) fn load_overrides(
 }
 
 #[cfg(test)]
+mod logo_provider_tests;
+
+#[cfg(test)]
 mod logo_tests {
     use super::*;
 
@@ -987,7 +990,7 @@ impl Vault {
     /// a cached favicon (#422). Otherwise returns the cached favicon or fetches it
     /// once from the selected provider's (Google or DuckDuckGo) favicon service and
     /// caches it in the encrypted vault. Only the domain is sent. Failures are
-    /// cached for 7 days.
+    /// cached for 7 days, each for the provider that had no logo: another one is asked (#4431).
     pub async fn fetch_logo(&self, domain: String) -> Result<Option<Vec<u8>>, CoreError> {
         let domain = domain.trim().to_lowercase();
         if domain.is_empty()
@@ -1006,15 +1009,17 @@ impl Vault {
             if provider == "off" {
                 return Ok(None);
             }
-            let row: Option<(Option<Vec<u8>>, i64)> = db
+            let row: Option<(Option<Vec<u8>>, i64, bool)> = db
                 .query_row(
-                    "SELECT image_bytes, updated_at FROM merchant_logo_cache WHERE domain = ?1",
-                    [&domain],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    "SELECT image_bytes, updated_at, source IS ?2 FROM merchant_logo_cache WHERE domain = ?1",
+                    [domain.as_str(), provider],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()?;
-            if let Some((bytes, fetched)) = row {
-                let fresh_negative = jiff::Timestamp::now().as_second() - fetched < 7 * 86400;
+            if let Some((bytes, fetched, same_provider)) = row {
+                // Failures stored before #4431 name no provider: they are looked up once more.
+                let fresh_negative =
+                    same_provider && jiff::Timestamp::now().as_second() - fetched < 7 * 86400;
                 match bytes {
                     Some(b) if good_logo(&b) => return Ok(Some(b)),
                     _ if fresh_negative => return Ok(None),
@@ -1053,7 +1058,7 @@ impl Vault {
         db.execute(
             "INSERT INTO merchant_logo_cache(domain, image_bytes, source, updated_at) VALUES (?1, ?2, ?3, strftime('%s','now'))
              ON CONFLICT(domain) DO UPDATE SET image_bytes = excluded.image_bytes, source = excluded.source, updated_at = excluded.updated_at",
-            params![domain, found.as_ref().map(|f| f.0.clone()), found.as_ref().map(|f| f.1).unwrap_or("")],
+            params![domain, found.as_ref().map(|f| f.0.clone()), found.as_ref().map_or(provider, |f| f.1)],
         )?;
         Ok(found.map(|f| f.0))
     }

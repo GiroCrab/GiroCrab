@@ -3846,10 +3846,6 @@ QtObject {
         return !!b && !!part && b.account_kind !== "Loan" && !!part.uuid
             && (part.amount_cents < 0 || (part.loan_account_id !== null && part.loan_account_id !== undefined))
     }
-    /// Whether any part of `b` is currently linked to a manual loan (#2345).
-    function hasPartLoanLinks(b) {
-        return !!b && Array.isArray(b.parts) && b.parts.some(p => p.loan_account_id !== null && p.loan_account_id !== undefined)
-    }
     /// Why `b` can't be split, or "" (#1662): the core refuses the same.
     function splitBlockReason(b) {
         if (!b) return ""
@@ -4823,33 +4819,41 @@ QtObject {
 
     /// One category for several bookings (multiple selection).
     /// A split booking gets no category of its own (#1662): `setCategoryFor` asks first
-    /// (CategoryDialogs.qml), then replaces the split. { list, categoryID } or null.
+    /// (CategoryDialogs.qml), then replaces the split. `replacement`: what goes with the splits and
+    /// how they looked when this was asked; the core replaces nothing else (#4049).
+    /// { list, categoryID, replacement, skippedZero, name } or null.
     property var splitCategoryRequest: null
     /// `categoryName`: for a category created this moment, before `categories` has it.
-    function setCategoryFor(list, categoryID, replaceSplits, categoryName, skippedZero) {
+    function setCategoryFor(list, categoryID, replacement, categoryName, skippedZero) {
         let skipped = skippedZero || 0
-        if (categoryID !== null && !replaceSplits) {
+        if (categoryID !== null && !replacement) {
             // a booking of 0 € exists only through its parts: it never gets a category of its own
             const zero = list.filter(b => b.split_count > 0 && b.amount_cents === 0)
             skipped = zero.length
             list = list.filter(b => !zero.includes(b))
-            if (list.some(b => b.split_count > 0)) {
+            // asked of the vault: the list may not show yet that a sync split one of them
+            if (list.length) {
+                replacement = run(() => core("category_replacement", { transaction_ids: list.map(b => b.id) }))
+                if (!replacement) return
+            }
+            if (replacement && replacement.split_count > 0) {
                 // the note on skipped ones follows the answer, never as a second dialog
                 const c = categoryByID(categoryID)
-                splitCategoryRequest = { list: list, categoryID: categoryID, skippedZero: skipped,
+                splitCategoryRequest = { list: list, categoryID: categoryID, replacement: replacement, skippedZero: skipped,
                                          name: categoryName || (c ? c.name : "") }
                 return
             }
         }
         if (skipped > 0) errorMessage = qsTr("Eine Buchung über 0 € besteht nur aus ihren Teilen und bekommt keine eigene Kategorie.")
         if (!list.length) return
-        run(() => {
-            for (const b of list)
-                core(categoryID !== null && b.split_count > 0 ? "replace_split_with_category" : "set_transaction_category",
-                     { transaction_id: b.id, category_id: categoryID })
+        const saved = run(() => {
+            if (replacement) core("replace_splits_with_category", { targets: replacement.targets, category_id: categoryID })
+            else for (const b of list) core("set_transaction_category", { transaction_id: b.id, category_id: categoryID })
+            return true
         })
         reloadAccounts(); reloadCategories(); reloadBookings(); reloadPlanning()
-        if (categoryID !== null && list.some(b => b.split_count > 0)) reloadLoans()
+        // refused: a split changed meanwhile, its loan links may have too
+        if (replacement && (!saved || replacement.split_count > 0 || list.some(b => b.split_count > 0))) reloadLoans()
         // rule counts and the investment dashboard (Swift: rulesStale / dashboardStale)
         if (showRuleEditor) reloadRules()
         if (scope === "Investments") reloadDashboard()
@@ -4863,7 +4867,7 @@ QtObject {
         // through the question for split bookings (#1662): the loaded row where there is one, else
         // the menu's copy (a row the list dropped meanwhile still knows its parts)
         if (id !== undefined && bookings && bookings.length)
-            setCategoryFor(bookings.map(b => bookingByID(b.id) || b), id, false, name)
+            setCategoryFor(bookings.map(b => bookingByID(b.id) || b), id, null, name)
         return id !== undefined
     }
     /// Changes one property of a category and keeps the others (the core only

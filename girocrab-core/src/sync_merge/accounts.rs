@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use super::stamped::{Edited, Stamped};
 use super::{connection_ids, twins};
 use crate::error::{CoreError, CoreResult};
 use crate::secret::SecretJson;
@@ -418,41 +419,48 @@ pub(crate) fn merge_accounts(
     Ok((acc_map, inserted))
 }
 
-/// Kind, owner, original loan amount (#2164) and typed-in IBAN (#2607) of the
-/// accounts both vaults know. Only an edit travels (stamp > 0): the newer one wins, an equal
-/// stamp the larger value, so both sides end up identical; values neither side
-/// edited stay as they are (they may differ from before the stamps). Inserted
-/// accounts brought values and stamps with them; deleted rows on either side
-/// take no part (a MoneyMoney twin's tombstone maps onto the live bank account).
+/// Kind, owner, original loan amount (#2164) and IBAN (#2607) of the
+/// accounts both vaults know. Bank-sourced IBANs (`iban_ms = 0`, non-empty)
+/// outrank user-typed IBANs (`iban_ms > 0`) symmetrically in both merge
+/// directions; other fields only travel once edited (`*_ms > 0`).
 /// Runs after bookings, depot values, Sachwerte and loans are merged: a new
-/// kind moves the account into its section and revalues it like a local edit.
-/// Returns the number of accounts whose values changed.
+/// kind on a live account moves it into its section and revalues it like a
+/// local edit. Returns the number of live accounts whose values changed.
 pub(crate) fn merge_kind_owner_amount(
     conn: &Connection,
     acc_map: &HashMap<i64, i64>,
 ) -> CoreResult<u32> {
-    let rows: Vec<(i64, KindOwnerAmount)> = conn
+    let rows: Vec<(i64, AccountSpecs)> = conn
         .prepare(
-            "SELECT id, kind, kind_ms, owner, owner_ms, initial_balance_cents, initial_balance_ms,
+            "SELECT id,
+                    kind, kind_ms, owner, owner_ms, initial_balance_cents, initial_balance_ms,
                     IFNULL(iban, ''), iban_ms
                FROM other.accounts
               WHERE deleted_ms IS NULL
-                AND (kind_ms > 0 OR owner_ms > 0 OR initial_balance_ms > 0 OR iban_ms > 0)",
+                AND (kind_ms > 0 OR owner_ms > 0 OR initial_balance_ms > 0
+                     OR iban_ms > 0 OR IFNULL(iban, '') <> '')",
         )?
-        .query_map([], |r| Ok((r.get(0)?, read_kind_owner_amount(r, 1)?)))?
+        .query_map([], |r| Ok((r.get(0)?, read_account_specs(r, 1)?)))?
         .collect::<Result<_, _>>()?;
     let mut changed = 0u32;
-    for (oid, theirs) in rows {
+    for (oid, mut theirs) in rows {
         let Some(&id) = acc_map.get(&oid) else {
             continue;
         };
-        // a MoneyMoney twin folded here, edited on a device that hadn't folded
-        // it yet: the edit goes on to the bank account, like the note
+        // A MoneyMoney twin folded here, still live and edited on a peer that
+        // hadn't folded it yet: forward the edit to the live bank account without
+        // mutating the twin tombstone's identity columns (`kind`/`iban`) that
+        // `folded_into` relies on.
         let target = match crate::sync_merge::twins::folded_into(conn, id)? {
-            Some(bank) => bank,
+            Some(bank) => {
+                if matches!(theirs.iban, AccountIban::Bank(_)) {
+                    theirs.iban = AccountIban::Unset;
+                }
+                bank
+            }
             None => id,
         };
-        changed += u32::from(apply_kind_owner_amount(conn, target, theirs)?);
+        changed += u32::from(apply_account_specs(conn, target, &theirs)?);
     }
     Ok(changed + drop_doubled_typed_ibans(conn)?)
 }
@@ -501,109 +509,377 @@ fn drop_doubled_typed_ibans(conn: &Connection) -> CoreResult<u32> {
     Ok(cleared)
 }
 
-/// Kind, stamp, owner, stamp, original amount, stamp, IBAN, stamp of an account row.
-type KindOwnerAmount = (String, i64, String, i64, Option<i64>, i64, String, i64);
-
-fn read_kind_owner_amount(r: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<KindOwnerAmount> {
-    Ok((
-        r.get(at)?,
-        r.get(at + 1)?,
-        r.get(at + 2)?,
-        r.get(at + 3)?,
-        r.get(at + 4)?,
-        r.get(at + 5)?,
-        r.get(at + 6)?,
-        r.get(at + 7)?,
-    ))
+/// Account IBAN join-semilattice (#2607):
+/// `Unset` (`"", 0`) < `Typed(Stamped<String>)` (`ms > 0`) < `Bank(String)` (`ms == 0`, non-empty).
+/// A bank-sourced IBAN always outranks a user-typed IBAN in both merge directions. Two different
+/// ones from the bank both stay, each on its device: no stamp tells which is the outdated one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AccountIban {
+    Unset,
+    Typed(Stamped<String>),
+    Bank(String),
 }
 
-/// A MoneyMoney twin folded into `bank` passes its kind, owner, original
-/// amount and typed-in IBAN on by the merge's rules, like its note and archive state (#2164).
-pub(crate) fn pass_kind_owner_amount_on(conn: &Connection, twin: i64, bank: i64) -> CoreResult<()> {
-    let theirs = conn.query_row(
-        // includes soft-deleted rows (a folded twin)
-        "SELECT kind, kind_ms, owner, owner_ms, initial_balance_cents, initial_balance_ms,
-                IFNULL(iban, ''), iban_ms
-           FROM accounts WHERE id = ?1",
-        [twin],
-        |r| read_kind_owner_amount(r, 0),
-    )?;
-    apply_kind_owner_amount(conn, bank, theirs)?;
-    Ok(())
+impl AccountIban {
+    pub(crate) fn from_columns(iban: String, ms: i64) -> Self {
+        if ms > 0 {
+            Self::Typed(Stamped::new(iban, ms))
+        } else if !iban.is_empty() {
+            Self::Bank(iban)
+        } else {
+            Self::Unset
+        }
+    }
+
+    pub(crate) fn columns(&self) -> (&str, i64) {
+        match self {
+            Self::Unset => ("", 0),
+            Self::Typed(s) => (s.value.as_str(), s.ms),
+            Self::Bank(iban) => (iban.as_str(), 0),
+        }
+    }
+
+    pub(crate) fn merge(&mut self, other: &Self) {
+        match (&mut *self, other) {
+            (_, Self::Unset) => {}
+            (Self::Unset, _) => *self = other.clone(),
+            (Self::Typed(a), Self::Typed(b)) => a.merge(b),
+            (Self::Typed(_), Self::Bank(_)) => *self = other.clone(),
+            (Self::Bank(_), _) => {}
+        }
+    }
 }
 
-/// Applies the stamped values that win (`wins`) to the live account `id`; a
-/// new kind moves and revalues it like a local edit. Whether a value changed.
-fn apply_kind_owner_amount(
-    conn: &Connection,
-    id: i64,
-    (kind, kind_ms, owner, owner_ms, amount, amount_ms, iban, iban_ms): KindOwnerAmount,
-) -> CoreResult<bool> {
-    // a locally deleted account takes no edits either
-    let mine: Option<KindOwnerAmount> = conn
+/// Synced kind, owner, original loan amount, and IBAN of an account row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AccountSpecs {
+    pub(crate) kind: Edited<String>,
+    pub(crate) owner: Edited<String>,
+    pub(crate) initial_balance: Edited<Option<i64>>,
+    pub(crate) iban: AccountIban,
+}
+
+impl AccountSpecs {
+    pub(crate) fn merge(&mut self, other: &Self) {
+        self.kind.merge(&other.kind);
+        self.owner.merge(&other.owner);
+        self.initial_balance.merge(&other.initial_balance);
+        self.iban.merge(&other.iban);
+    }
+}
+
+struct StoredAccountSpecs {
+    raw_kind: String,
+    raw_owner: String,
+    raw_initial_balance: Option<i64>,
+    raw_iban: String,
+    specs: AccountSpecs,
+}
+
+fn read_account_specs(r: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<AccountSpecs> {
+    Ok(AccountSpecs {
+        kind: Edited::from_columns(r.get(at)?, r.get(at + 1)?),
+        owner: Edited::from_columns(r.get(at + 2)?, r.get(at + 3)?),
+        initial_balance: Edited::from_columns(r.get(at + 4)?, r.get(at + 5)?),
+        iban: AccountIban::from_columns(r.get(at + 6)?, r.get(at + 7)?),
+    })
+}
+
+fn load_stored_account_specs(conn: &Connection, id: i64) -> CoreResult<Option<StoredAccountSpecs>> {
+    // Deleted account tombstones take no further spec edits (#2164 review);
+    // `merge_accounts` has already joined `deleted_ms` symmetrically before this runs.
+    Ok(conn
         .query_row(
             "SELECT kind, kind_ms, owner, owner_ms, initial_balance_cents, initial_balance_ms,
                     IFNULL(iban, ''), iban_ms
                FROM accounts WHERE id = ?1 AND deleted_ms IS NULL",
             [id],
-            |r| read_kind_owner_amount(r, 0),
+            |r| {
+                let raw_kind: String = r.get(0)?;
+                let kind_ms: i64 = r.get(1)?;
+                let raw_owner: String = r.get(2)?;
+                let owner_ms: i64 = r.get(3)?;
+                let raw_initial_balance: Option<i64> = r.get(4)?;
+                let initial_balance_ms: i64 = r.get(5)?;
+                let raw_iban: String = r.get(6)?;
+                let iban_ms: i64 = r.get(7)?;
+                Ok(StoredAccountSpecs {
+                    specs: AccountSpecs {
+                        kind: Edited::from_columns(raw_kind.clone(), kind_ms),
+                        owner: Edited::from_columns(raw_owner.clone(), owner_ms),
+                        initial_balance: Edited::from_columns(
+                            raw_initial_balance,
+                            initial_balance_ms,
+                        ),
+                        iban: AccountIban::from_columns(raw_iban.clone(), iban_ms),
+                    },
+                    raw_kind,
+                    raw_owner,
+                    raw_initial_balance,
+                    raw_iban,
+                })
+            },
         )
-        .optional()?;
-    let Some((
-        mine_kind,
-        mine_kind_ms,
-        mine_owner,
-        mine_owner_ms,
-        mine_amount,
-        mine_amount_ms,
-        mine_iban,
-        mine_iban_ms,
-    )) = mine
-    else {
+        .optional()?)
+}
+
+/// A MoneyMoney twin folded into `bank` passes its kind, owner, original
+/// amount and typed-in IBAN on by the merge's rules, like its note and archive state (#2164).
+pub(crate) fn pass_kind_owner_amount_on(conn: &Connection, twin: i64, bank: i64) -> CoreResult<()> {
+    let mut theirs = conn.query_row(
+        // includes soft-deleted rows (a folded twin)
+        "SELECT kind, kind_ms, owner, owner_ms, initial_balance_cents, initial_balance_ms,
+                IFNULL(iban, ''), iban_ms
+           FROM accounts WHERE id = ?1",
+        [twin],
+        |r| read_account_specs(r, 0),
+    )?;
+    // On a MoneyMoney twin fold, only an explicitly typed IBAN (`iban_ms > 0`) travels
+    // from the twin; the bank account's own connector IBAN stays authoritative.
+    if matches!(theirs.iban, AccountIban::Bank(_)) {
+        theirs.iban = AccountIban::Unset;
+    }
+    apply_account_specs(conn, bank, &theirs)?;
+    Ok(())
+}
+
+/// Merges `theirs` into live account `id` and writes only changed columns (`write_diff`).
+/// A changed `kind` moves and revalues the account via `Vault::apply_account_kind`.
+/// Deleted tombstones are skipped (`load_stored_account_specs` returns `None`).
+/// Returns whether any value changed.
+fn apply_account_specs(conn: &Connection, id: i64, theirs: &AccountSpecs) -> CoreResult<bool> {
+    let Some(stored) = load_stored_account_specs(conn, id)? else {
         return Ok(false);
     };
+    let mut merged = stored.specs.clone();
+    merged.merge(theirs);
+    if merged == stored.specs {
+        return Ok(false);
+    }
+    write_specs_diff(conn, id, &stored, &merged)
+}
+
+fn write_specs_diff(
+    conn: &Connection,
+    id: i64,
+    stored: &StoredAccountSpecs,
+    merged: &AccountSpecs,
+) -> CoreResult<bool> {
     let mut values_changed = false;
-    if wins(&owner, owner_ms, &mine_owner, mine_owner_ms) {
+    if merged.owner != stored.specs.owner
+        && let Some(owner) = merged.owner.as_ref()
+    {
         conn.execute(
             "UPDATE accounts SET owner = ?2, owner_ms = ?3 WHERE id = ?1",
-            params![id, owner, owner_ms],
+            params![id, owner.value, owner.ms],
         )?;
-        values_changed |= owner != mine_owner;
+        values_changed |= owner.value != stored.raw_owner;
     }
-    // a typed-in IBAN never replaces one this side has from its bank (#2607)
-    let mine_iban_editable = mine_iban.is_empty() || mine_iban_ms > 0;
-    if mine_iban_editable && wins(&iban, iban_ms, &mine_iban, mine_iban_ms) {
+    if merged.iban != stored.specs.iban {
+        let (iban, iban_ms) = merged.iban.columns();
         conn.execute(
             "UPDATE accounts SET iban = ?2, iban_ms = ?3 WHERE id = ?1",
             params![id, iban, iban_ms],
         )?;
-        values_changed |= iban != mine_iban;
+        values_changed |= iban != stored.raw_iban;
     }
     // display only: nothing is recomputed from it; no amount is the smaller value
-    if wins(&amount, amount_ms, &mine_amount, mine_amount_ms) {
+    if merged.initial_balance != stored.specs.initial_balance
+        && let Some(amount) = merged.initial_balance.as_ref()
+    {
         conn.execute(
             "UPDATE accounts SET initial_balance_cents = ?2, initial_balance_ms = ?3 WHERE id = ?1",
-            params![id, amount, amount_ms],
+            params![id, amount.value, amount.ms],
         )?;
-        values_changed |= amount != mine_amount;
+        values_changed |= amount.value != stored.raw_initial_balance;
     }
-    if wins(&kind, kind_ms, &mine_kind, mine_kind_ms) {
-        if kind == mine_kind {
+    if merged.kind != stored.specs.kind
+        && let Some(kind) = merged.kind.as_ref()
+    {
+        if kind.value == stored.raw_kind {
             conn.execute(
                 "UPDATE accounts SET kind_ms = ?2 WHERE id = ?1",
-                params![id, kind_ms],
+                params![id, kind.ms],
             )?;
         } else {
-            let kind = crate::models::AccountKind::from_str(&kind);
-            crate::vault::Vault::apply_account_kind(conn, id, kind, Some(kind_ms))?;
+            let parsed = crate::models::AccountKind::from_str(&kind.value);
+            crate::vault::Vault::apply_account_kind(conn, id, parsed, Some(kind.ms))?;
             values_changed = true;
         }
     }
     Ok(values_changed)
 }
 
-/// Whether the other side's stamped value replaces ours: a newer edit, or the
-/// larger value under an equal stamp. An unedited value (stamp 0) never wins.
-fn wins<T: PartialOrd>(other: &T, other_ms: i64, mine: &T, mine_ms: i64) -> bool {
-    other_ms > 0 && (other_ms > mine_ms || (other_ms == mine_ms && other > mine))
+/// Archive state of an account (#43, #998): known state beats unknown at equal stamps,
+/// and between two known states the larger `archived_unix` (archived over active) wins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ArchiveState {
+    pub(crate) archived_unix: Option<i64>,
+    pub(crate) unknown: bool,
+}
+
+impl ArchiveState {
+    pub(crate) fn rank(&self) -> (bool, i64) {
+        (!self.unknown, self.archived_unix.unwrap_or(-1))
+    }
+}
+
+/// Synced sidebar/grouping metadata of an account merged in `user_groups::merge_attached`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AccountMeta {
+    pub(crate) placement: Edited<(Option<String>, i64)>,
+    pub(crate) name: Edited<String>,
+    pub(crate) color_hex: Edited<Option<String>>,
+    pub(crate) archive: Stamped<ArchiveState>,
+    pub(crate) include_in_total: Stamped<bool>,
+    pub(crate) bank_label: Stamped<Option<String>>,
+    pub(crate) last_fetch_unix: Option<i64>,
+    pub(crate) sf_symbol: Edited<String>,
+}
+
+impl AccountMeta {
+    pub(crate) fn merge(&mut self, other: &Self) {
+        self.placement.merge_by(&other.placement, |(u, ord)| {
+            (u.as_deref().unwrap_or("").to_string(), *ord)
+        });
+        self.name.merge(&other.name);
+        self.color_hex
+            .merge_by(&other.color_hex, |c| c.as_deref().unwrap_or("").to_string());
+        self.archive.merge_by(&other.archive, ArchiveState::rank);
+        self.include_in_total.merge(&other.include_in_total);
+        self.bank_label.merge(&other.bank_label);
+        if other.last_fetch_unix > self.last_fetch_unix {
+            self.last_fetch_unix = other.last_fetch_unix;
+        }
+        self.sf_symbol.merge(&other.sf_symbol);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sync_merge::stamped::assert_semilattice;
+
+    #[test]
+    fn account_iban_is_a_semilattice_with_bank_precedence() {
+        let join = |a: &AccountIban, b: &AccountIban| {
+            let mut out = a.clone();
+            out.merge(b);
+            out
+        };
+        let unset = AccountIban::Unset;
+        let typed_old = AccountIban::from_columns("DE02120300000000202051".into(), 100);
+        let typed_new = AccountIban::from_columns("DE75512108001245126199".into(), 200);
+        let bank = AccountIban::from_columns("DE89370400440532013000".into(), 0);
+
+        assert_semilattice(&unset, &typed_old, &typed_new, join);
+        assert_semilattice(&typed_old, &typed_new, &bank, join);
+        // Bank IBAN always beats typed IBAN in either direction
+        assert_eq!(join(&typed_new, &bank), bank);
+        assert_eq!(join(&bank, &typed_new), bank);
+    }
+
+    #[test]
+    fn account_specs_and_meta_are_semilattices() {
+        let join_specs = |a: &AccountSpecs, b: &AccountSpecs| {
+            let mut out = a.clone();
+            out.merge(b);
+            out
+        };
+        let sa = AccountSpecs {
+            kind: Edited::from_columns("checking".into(), 0),
+            owner: Edited::from_columns("Alice".into(), 100),
+            initial_balance: Edited::from_columns(Some(10_000), 100),
+            iban: AccountIban::from_columns("DE02120300000000202051".into(), 100),
+        };
+        let sb = AccountSpecs {
+            kind: Edited::from_columns("savings".into(), 200),
+            owner: Edited::from_columns("Bob".into(), 100),
+            initial_balance: Edited::from_columns(None, 200),
+            iban: AccountIban::from_columns("DE89370400440532013000".into(), 0),
+        };
+        let sc = AccountSpecs {
+            kind: Edited::from_columns("credit_card".into(), 200),
+            owner: Edited::from_columns("Default".into(), 0),
+            initial_balance: Edited::from_columns(Some(5_000), 100),
+            iban: AccountIban::Unset,
+        };
+        assert_semilattice(&sa, &sb, &sc, join_specs);
+
+        let join_meta = |a: &AccountMeta, b: &AccountMeta| {
+            let mut out = a.clone();
+            out.merge(b);
+            out
+        };
+        let ma = AccountMeta {
+            placement: Edited::from_columns((Some("g1".into()), 1), 100),
+            name: Edited::from_columns("Giro".into(), 100),
+            color_hex: Edited::from_columns(Some("#2563EB".into()), 100),
+            archive: Stamped::new(
+                ArchiveState {
+                    archived_unix: None,
+                    unknown: true,
+                },
+                100,
+            ),
+            include_in_total: Stamped::new(false, 100),
+            bank_label: Stamped::new(None, 100),
+            last_fetch_unix: Some(1000),
+            sf_symbol: Edited::from_columns("building".into(), 0),
+        };
+        let mb = AccountMeta {
+            placement: Edited::from_columns((Some("g2".into()), 0), 100),
+            name: Edited::from_columns("Hauptkonto".into(), 100),
+            color_hex: Edited::from_columns(None, 100),
+            archive: Stamped::new(
+                ArchiveState {
+                    archived_unix: None,
+                    unknown: false,
+                },
+                100,
+            ),
+            include_in_total: Stamped::new(true, 100),
+            bank_label: Stamped::new(Some(String::new()), 100),
+            last_fetch_unix: Some(2000),
+            sf_symbol: Edited::from_columns("star".into(), 150),
+        };
+        let mc = AccountMeta {
+            placement: Edited::from_columns((None, 0), 200),
+            name: Edited::from_columns("Default".into(), 0),
+            color_hex: Edited::from_columns(Some("#DC2626".into()), 200),
+            archive: Stamped::new(
+                ArchiveState {
+                    archived_unix: Some(5000),
+                    unknown: false,
+                },
+                100,
+            ),
+            include_in_total: Stamped::new(false, 50),
+            bank_label: Stamped::new(Some("Meine Bank".into()), 100),
+            last_fetch_unix: None,
+            sf_symbol: Edited::from_columns("wallet".into(), 150),
+        };
+        assert_semilattice(&ma, &mb, &mc, join_meta);
+        // Verify archive tie-break: known archived > known active > unknown
+        assert_eq!(
+            join_meta(&ma, &mb).archive.value,
+            ArchiveState {
+                archived_unix: None,
+                unknown: false
+            }
+        );
+        assert_eq!(
+            join_meta(&mb, &mc).archive.value,
+            ArchiveState {
+                archived_unix: Some(5000),
+                unknown: false
+            }
+        );
+        // Verify bank_label tie-break: text > hidden ("") > bank name (None)
+        assert_eq!(join_meta(&ma, &mb).bank_label.value, Some(String::new()));
+        assert_eq!(
+            join_meta(&mb, &mc).bank_label.value,
+            Some("Meine Bank".into())
+        );
+    }
 }
