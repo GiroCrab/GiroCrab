@@ -10,6 +10,8 @@ ConfirmDialog {
     property var pending: null
     /// Counts the locks: a restore started before one ends there, even if the vault is open again.
     property int locks: 0
+    /// Asks about the device-bound keys of an old backup, in the same window (LegacyKeyQuestion).
+    property var legacyKeys: null
     heading: qsTr("Tresor ersetzen?")
     actionTitle: qsTr("Ersetzen")
 
@@ -36,7 +38,7 @@ ConfirmDialog {
                 if (preview) proceed(Object.assign({}, request, { preview: preview }), true)
                 else request.done(false, error)
             })
-        })
+        }, legacyKeys)
     }
     /// What the user loses, one line each ("Konten: 3"); kinds without entries are left out.
     function lines(p) {

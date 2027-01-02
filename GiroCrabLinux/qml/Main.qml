@@ -643,6 +643,7 @@ ApplicationWindow {
     Loader { active: AppModel.coverageAccountIds !== null; sourceComponent: Component { DepotHistoryCoverageSheet {} } }
     Loader { active: AppModel.budgetCategoryID !== null; sourceComponent: Component { BudgetEditorSheet {} } }
     CategoryDialogs {}
+    LegacyKeyQuestion { fallback: true }   // for a restore whose window is closed by now
     Loader {
         active: AppModel.showMoneyMoneyImport
         sourceComponent: Component {
