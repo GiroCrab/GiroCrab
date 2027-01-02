@@ -322,7 +322,7 @@ impl Vault {
         } else {
             None
         };
-        Ok(crate::documents::insert_doc(
+        Ok(crate::documents::insert_doc_once(
             &db,
             None,
             account_id,
