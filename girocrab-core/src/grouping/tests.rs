@@ -846,25 +846,39 @@ fn a_linked_refund_moves_to_its_purchase_only_when_netted() {
 #[test]
 fn equal_sums_stand_by_name_and_the_newest_booking_names_a_counterparty() {
     let (_dir, v) = open("grouping-order");
-    let first = insert_account(&v, "Giro", AccountKind::Checking, "EUR", 0, "", None);
-    let second = insert_account(&v, "Giro", AccountKind::Checking, "EUR", 0, "", None);
-    let names = || -> Vec<String> {
-        let g = v.group_bookings(BookingFilter::default(), BY[0], SIDES[0]);
+    let account = |name| insert_account(&v, name, AccountKind::Checking, "EUR", 0, "", None);
+    let (last, first, second) = (account("Haushalt"), account("Giro"), account("Giro"));
+    let names = |account_ids: Vec<i64>| -> Vec<String> {
+        let filter = BookingFilter {
+            account_ids,
+            ..BookingFilter::default()
+        };
+        let g = v.group_bookings(filter, BY[0], SIDES[0]);
         g.unwrap().groups.into_iter().map(|g| g.name).collect()
     };
     book(&v, second, "2026-01-02", -5_00, "Kiosk", None);
     book(&v, first, "2026-01-02", -3_00, "Imbiss-Stube", None);
     book(&v, first, "2026-01-01", -2_00, "Imbiss Stube", None);
-    assert_eq!(names(), ["Imbiss-Stube", "Kiosk"]);
-    // accounts of one name: by key
+    assert_eq!(names(vec![]), ["Imbiss-Stube", "Kiosk"]);
+    // accounts by name although the last one has the lowest id, those of one name by key
+    let more: Vec<_> = (0..6).map(|_| account("Giro")).collect();
+    for &a in more.iter().chain([&last]) {
+        book(&v, a, "2026-01-02", -5_00, "Markt", None);
+    }
     let g = v
         .group_bookings(BookingFilter::default(), BY[2], SIDES[0])
         .unwrap();
     let keys: Vec<_> = g.groups.into_iter().map(|g| g.key).collect();
     let key = |account_id| BookingGroupKey::Account { account_id };
-    assert_eq!(keys, [key(first), key(second)]);
-    // on the same day the later entry is the newer one
+    let order = [first, second].into_iter().chain(more).chain([last]);
+    let expected: Vec<_> = order.map(key).collect();
+    assert_eq!(keys, expected);
+    // on the same day the later entry is the newer one, in whatever order the bookings are read
     book(&v, second, "2026-01-02", -1_00, "Kiosk", None);
     book(&v, first, "2026-01-02", -1_00, "Imbiss Stube", None);
-    assert_eq!(names(), ["Imbiss Stube", "Kiosk"]);
+    for accounts in [vec![], vec![first, second]] {
+        let found = names(accounts);
+        let found: Vec<_> = found.iter().filter(|n| n.as_str() != "Markt").collect();
+        assert_eq!(found, ["Imbiss Stube", "Kiosk"]);
+    }
 }
