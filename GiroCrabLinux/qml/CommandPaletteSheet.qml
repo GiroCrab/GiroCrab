@@ -21,10 +21,11 @@ Sheet {
         if (at >= 0 && at !== index) index = at
     }
 
-    /// Item: { title, subtitle, symbol, action, hides, subtitleHides, moveName, moveGroup }:
+    /// Item: { title, subtitle, symbol, action, hides, subtitleHides, moveName, moveGroup, keywords }:
     /// `hides` / `subtitleHides` = what the bug report hides of the title / subtitle (AppModel
     /// redaction bits: account, payee, group or category); `moveName`/`moveGroup`: the title of
-    /// a move command shows only the account name masked (the search still sees the real title).
+    /// a move command shows only the account name masked (the search still sees the real title);
+    /// `keywords`: found by this too, never shown (what the page was called before).
     readonly property var items: {
         const m = AppModel
         const out = []
@@ -68,7 +69,7 @@ Sheet {
         // pages whose rows the sidebar can hide (#3933)
         add(qsTr("Vermögen"), qsTr("Konten"), "chart.pie", () => m.sidebarSelection = "wealth")
         add(qsTr("Geplant"), qsTr("Konten"), "calendar.badge.clock", () => m.sidebarSelection = "planned")
-        add(qsTr("Lastschrifteinzug"), qsTr("Konten"), "arrow.down.left.arrow.up.right.square", () => m.sidebarSelection = "directDebits")
+        add(qsTr("Lastschrifteinzug"), qsTr("Konten"), "arrow.down.left.arrow.up.right.square", () => m.sidebarSelection = "directDebits", 0, 0, { keywords: "Lastschriften" })
         add(qsTr("Abos & Verträge"), qsTr("Konten"), "repeat.circle", () => m.sidebarSelection = "subscriptions")
         add(qsTr("Belege & Postbox"), qsTr("Konten"), "doc.on.doc", () => m.sidebarSelection = "documents")
         add(qsTr("Neue Kontogruppe"), action + " · " + Fmt.keys("Strg+Umschalt+N"), "folder.badge.plus", () => m.groupDialog = { kind: "create", movingAccount: null, parent: null })
@@ -115,7 +116,7 @@ Sheet {
         }
         const q = query.text.trim().toLowerCase()
         if (q === "") return out.slice(0, 14)
-        return out.filter(i => i.title.toLowerCase().indexOf(q) >= 0 || i.subtitle.toLowerCase().indexOf(q) >= 0).slice(0, 14)
+        return out.filter(i => i.title.toLowerCase().indexOf(q) >= 0 || i.subtitle.toLowerCase().indexOf(q) >= 0 || (i.keywords || "").toLowerCase().indexOf(q) >= 0).slice(0, 14)
     }
 
     /// Closes the palette, then runs the action (one sheet at a time).

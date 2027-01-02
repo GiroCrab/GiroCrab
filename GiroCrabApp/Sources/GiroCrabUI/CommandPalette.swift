@@ -26,9 +26,21 @@ struct CommandPaletteView: View {
         /// What the row shows instead of `title` (a name masked inside it);
         /// the search still matches `title`, so a capture keeps the list.
         var shownTitle: String?
+        /// Found by this too, never shown: what the page was called before.
+        var keywords = ""
         /// Commands that may open a bank prompt start after the palette sheet closes.
         var runsAfterDismiss = false
         let action: () -> Void
+
+        /// `query` in lowercase.
+        func matches(_ query: String) -> Bool {
+            [title, subtitle, keywords].contains { $0.lowercased().contains(query) }
+        }
+    }
+
+    static func directDebitsItem(_ model: AppModel) -> Item {
+        Item(title: String(localized: "Lastschrifteinzug"), subtitle: String(localized: "Konten"),
+             symbol: "arrow.down.left.arrow.up.right.square", keywords: "Lastschriften") { model.interactiveSidebarSelection = .directDebits }
     }
 
     #if os(macOS)
@@ -134,7 +146,7 @@ struct CommandPaletteView: View {
         out.append(Item(title: String(localized: "Vermögen"), subtitle: String(localized: "Konten"), symbol: "chart.pie") { model.interactiveSidebarSelection = .wealth })
         #endif
         out.append(Item(title: String(localized: "Geplant"), subtitle: String(localized: "Konten"), symbol: "calendar.badge.clock") { model.interactiveSidebarSelection = .planned })
-        out.append(Item(title: String(localized: "Lastschrifteinzug"), subtitle: String(localized: "Konten"), symbol: "arrow.down.left.arrow.up.right.square") { model.interactiveSidebarSelection = .directDebits })
+        out.append(Self.directDebitsItem(model))
         out.append(Item(title: String(localized: "Abos & Verträge"), subtitle: String(localized: "Konten"), symbol: "repeat.circle") { model.interactiveSidebarSelection = .subscriptions })
         #if os(macOS)
         out.append(Item(title: String(localized: "Belege & Postbox"), subtitle: String(localized: "Konten"), symbol: "doc.on.doc") { model.interactiveSidebarSelection = .documents })
@@ -198,7 +210,7 @@ struct CommandPaletteView: View {
         }
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
         guard !q.isEmpty else { return Array(out.prefix(14)) }
-        return out.filter { $0.title.lowercased().contains(q) || $0.subtitle.lowercased().contains(q) }.prefix(14).map { $0 }
+        return out.filter { $0.matches(q) }.prefix(14).map { $0 }
     }
 
     var body: some View {

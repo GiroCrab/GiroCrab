@@ -51,6 +51,16 @@ final class DirectDebitTests: XCTestCase {
         }
     }
 
+    /// Typing the page's former name still finds it.
+    func testPaletteFindsThePageByItsFormerName() {
+        let item = CommandPaletteView.directDebitsItem(model)
+        XCTAssertTrue(item.matches("lastschriften"))
+        XCTAssertTrue(item.matches("lastschrifteinzug"))
+        XCTAssertFalse(item.matches("geplant"))
+        item.action()
+        XCTAssertEqual(model.sidebarSelection, .directDebits)
+    }
+
     /// The demo vault holds one open return, found at Jan Muster's mandate.
     func testDemoReturnIsFoundAtItsMandate() async throws {
         await model.reloadMandates()

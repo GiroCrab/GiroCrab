@@ -140,6 +140,11 @@ fn plain_vowels(s: &str) -> String {
     s.replace("ae", "a").replace("oe", "o").replace("ue", "u")
 }
 
+/// Former name of a page: found like the title, never shown.
+fn former_name(action: &Action) -> Option<&'static str> {
+    matches!(action, Action::Show(Target::Mandates)).then_some("Lastschriften")
+}
+
 /// Upper bound of spellings tried per query, so many words with digraphs stay cheap.
 const MAX_FORMS: usize = 16;
 
@@ -208,12 +213,13 @@ pub fn search(query: &str, ctx: &Context) -> Vec<Hit> {
             Some(0)
         } else {
             // The title literally and with plain vowels: names stored as "Mueller" match "Müller".
-            let (t, g) = (fold(title), fold(hit.group.label()));
-            let tp = plain_vowels(&t);
-            forms
-                .iter()
-                .flat_map(|q| [rank(&t, &g, q), rank(&tp, &g, q)])
+            let g = fold(hit.group.label());
+            [Some(title), former_name(&hit.action)]
+                .into_iter()
                 .flatten()
+                .map(fold)
+                .flat_map(|t| [plain_vowels(&t), t])
+                .flat_map(|t| forms.iter().filter_map(|q| rank(&t, &g, q)).min())
                 .min()
         };
         if let Some(r) = r {
@@ -343,6 +349,16 @@ mod tests {
         // the literal title stays matched too: "neu" still finds "Neue Umsätze"
         let hits = search("neu", &unlocked(&[], &[]));
         assert_eq!(hits[0].action, Action::Show(Target::NewBookings));
+    }
+
+    #[test]
+    fn former_name_still_finds_the_direct_debits_page() {
+        for q in ["Lastschriften", "lastschrifteinzug"] {
+            let hits = search(q, &unlocked(&[], &[]));
+            assert_eq!(hits.len(), 1, "query {q:?}");
+            assert_eq!(hits[0].action, Action::Show(Target::Mandates));
+            assert_eq!(hits[0].title, Some("Lastschrifteinzug"));
+        }
     }
 
     #[test]
