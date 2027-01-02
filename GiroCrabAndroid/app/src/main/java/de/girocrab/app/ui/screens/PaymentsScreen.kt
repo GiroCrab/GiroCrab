@@ -1464,7 +1464,7 @@ private fun TransferSheet(
         if (recipient.length < 2) emptyList() else known.filter { it.name.contains(recipient, ignoreCase = true) && it.name != recipient }.take(4)
     }
     val masked = state.privacyMode
-    val balance = payable.firstOrNull { it.id == accountId }?.takeUnless { it.balanceUnknown }?.balanceCents
+    val balance = payable.firstOrNull { it.id == accountId }?.takeIf { masked || !it.balanceUnknown }?.balanceCents
     val canSend = canSendTransfer(
         masked = masked,
         accountValid = accountId != null && payable.any { it.id == accountId },

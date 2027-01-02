@@ -105,6 +105,10 @@ data class AccountsBadges(
     val documentsByAccount: Map<String, Int> = emptyMap(),
 )
 
+/** [formatMoney], or [marker] while the balance is unknown. Privacy mode hides both alike. */
+fun balanceText(cents: Long, currency: String, masked: Boolean, unknown: Boolean, marker: String = "—"): String =
+    if (unknown && !masked) marker else formatMoney(cents, currency, masked)
+
 fun formatMoney(cents: Long, currency: String = "EUR", masked: Boolean = false): String {
     if (masked) return "••••"
     val nf = NumberFormat.getCurrencyInstance(Locale.GERMANY)
@@ -332,8 +336,7 @@ fun AccountsAndWealthScreen(
                 Column(Modifier.weight(1f)) {
                     Text("Vermögen", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
                     Text(
-                        if (wealth.hasUnknownBalances) "— (unvollständig)"
-                        else formatMoney(wealth.net, wealth.currency, masked),
+                        balanceText(wealth.net, wealth.currency, masked, wealth.hasUnknownBalances, "— (unvollständig)"),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -536,8 +539,7 @@ private fun AccountGroupSection(
                 val totalCurrency = groupBalanceCurrency(accounts)
                 if (totalCurrency != null) {
                     Text(
-                        if (groupBalanceUnknown(accounts)) "—"
-                        else formatMoney(groupBalanceCents(accounts), currency = totalCurrency, masked = masked),
+                        balanceText(groupBalanceCents(accounts), totalCurrency, masked, groupBalanceUnknown(accounts)),
                         style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Icon(if (open) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
@@ -617,7 +619,7 @@ private fun AccountRow(
         if (!isArchived) {
             val negative = account.balanceCents < 0
             Text(
-                if (account.balanceUnknown) "—" else formatMoney(account.balanceCents, account.currency, masked),
+                balanceText(account.balanceCents, account.currency, masked, account.balanceUnknown),
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
                 color = if (negative) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
@@ -644,8 +646,7 @@ fun WealthOverview(w: WealthBreakdown, masked: Boolean, modifier: Modifier = Mod
             Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("Nettovermögen", fontWeight = FontWeight.SemiBold)
                 Text(
-                    if (w.hasUnknownBalances) "— (unvollständig)"
-                    else formatMoney(w.net, w.currency, masked),
+                    balanceText(w.net, w.currency, masked, w.hasUnknownBalances, "— (unvollständig)"),
                     fontWeight = FontWeight.Bold,
                 )
             }
@@ -685,7 +686,7 @@ private fun WealthCard(
         Column(Modifier.padding(12.dp)) {
             Text(title, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(
-                if (incomplete) "— (unvollständig)" else formatMoney(cents, currency, masked),
+                balanceText(cents, currency, masked, incomplete, "— (unvollständig)"),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold, color = color,
             )
@@ -720,7 +721,7 @@ private fun CompositionBar(
                 Spacer(Modifier.size(8.dp))
                 Text(label, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                 val pct = if (masked || incomplete) "" else " · ${(v * 100.0 / total).toInt()} %"
-                val amount = if (incomplete) "— (unvollständig)" else formatMoney(v, currency, masked)
+                val amount = balanceText(v, currency, masked, incomplete, "— (unvollständig)")
                 Text(amount + pct, style = MaterialTheme.typography.bodySmall)
             }
         }

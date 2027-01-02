@@ -115,6 +115,18 @@ class WealthUnknownBalanceTest {
     }
 
     @Test
+    fun `privacy mode hides an unknown balance like an amount`() {
+        for (marker in listOf("—", "— (unvollständig)")) {
+            assertEquals(
+                balanceText(12_345, "EUR", masked = true, unknown = false, marker = marker),
+                balanceText(0, "EUR", masked = true, unknown = true, marker = marker),
+            )
+            assertEquals(marker, balanceText(0, "EUR", masked = false, unknown = true, marker = marker))
+        }
+        assertEquals(formatMoney(0, "EUR"), balanceText(0, "EUR", masked = false, unknown = false))
+    }
+
+    @Test
     fun `negative holdings stay in the depot sum`() {
         val s = AppUiState(data = VaultSnapshot(
             accounts = listOf(account("depot", kind = AccountKind.Depot, balanceCents = 99_999)),

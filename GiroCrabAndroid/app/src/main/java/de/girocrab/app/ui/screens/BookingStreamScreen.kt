@@ -587,8 +587,7 @@ fun BalanceHeaderCard(
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                if (headerBalanceUnknown(shownAccounts)) "—"
-                else formatMoney(shownAccounts.sumOf { it.balanceCents }, masked = masked),
+                balanceText(shownAccounts.sumOf { it.balanceCents }, "EUR", masked, headerBalanceUnknown(shownAccounts)),
                 style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
                 fontFamily = tabular,
                 fontWeight = FontWeight.Bold,

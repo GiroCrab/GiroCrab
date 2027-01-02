@@ -168,12 +168,12 @@ private fun DepotTab(
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Kpi("Depotwert", if (valueUnknown) "—" else money(value, masked = m), Modifier.weight(1f))
+                    Kpi("Depotwert", if (valueUnknown && !m) "—" else money(value, masked = m), Modifier.weight(1f))
                     Kpi("Einstand", money(cost, masked = m), Modifier.weight(1f))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Kpi("Gewinn/Verlust", if (valueUnknown) "—" else money(gain, masked = m), Modifier.weight(1f), gainColor)
-                    Kpi("Rendite", if (valueUnknown) "—" else pct(gainPct, m), Modifier.weight(1f), gainColor)
+                    Kpi("Gewinn/Verlust", if (valueUnknown && !m) "—" else money(gain, masked = m), Modifier.weight(1f), gainColor)
+                    Kpi("Rendite", if (valueUnknown && !m) "—" else pct(gainPct, m), Modifier.weight(1f), gainColor)
                 }
             }
         }
