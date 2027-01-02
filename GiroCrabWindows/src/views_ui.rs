@@ -885,7 +885,7 @@ pub fn apply_header(win: &MainWindow) {
                 (
                     a.name.clone(),
                     if a.balance_unknown {
-                        "—".into()
+                        mask("—", privacy)
                     } else {
                         eur_text(a.balance_cents, &a.currency, privacy)
                     },

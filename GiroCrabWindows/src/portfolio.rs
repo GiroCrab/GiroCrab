@@ -885,10 +885,20 @@ pub fn depot_csv_file_name(tab: DepotTab, today: &str) -> String {
     format!("GiroCrab-Depot-{kind}-{today}.csv")
 }
 
-/// A sum that leaves out a value nobody reported yet.
+/// A sum that leaves out a value nobody reported yet. Private mode hides that too.
 fn incomplete(text: String, unknown: bool) -> String {
-    if unknown {
+    if unknown && text != crate::daily::MASK {
         format!("{text} (unvollständig)")
+    } else {
+        text
+    }
+}
+
+/// An account's balance, "—" while nobody reported one. Private mode hides both alike.
+fn balance_text(a: &Account, money: &dyn Fn(i64) -> String) -> String {
+    let text = money(a.balance_cents);
+    if a.balance_unknown && text != crate::daily::MASK {
+        "—".into()
     } else {
         text
     }
@@ -943,10 +953,8 @@ pub fn depot_view(
         total: if has_positions {
             let gap = data.account.balance_unknown && holdings.iter().any(unvalued);
             incomplete(money(total), gap)
-        } else if data.account.balance_unknown {
-            "—".into()
         } else {
-            money(data.account.balance_cents)
+            balance_text(&data.account, money)
         },
         note: if tangible {
             "Zeitraum: gilt für Aktivitäten, soweit vorhanden.".into()
@@ -1121,7 +1129,8 @@ pub fn wealth_view(data: &WealthData, tab: WealthTab, money: &dyn Fn(i64) -> Str
     }
 
     let mut note = String::new();
-    if debts != 0 || debts_unknown {
+    let hidden = money(0) == crate::daily::MASK;
+    if debts != 0 || (debts_unknown && !hidden) {
         let amount = incomplete(money(debts.abs()), debts_unknown);
         note.push_str(&format!("Abzüglich Darlehen: {amount}. "));
     }
@@ -1130,7 +1139,7 @@ pub fn wealth_view(data: &WealthData, tab: WealthTab, money: &dyn Fn(i64) -> Str
         ("Cash", cash, cash_unknown),
         ("Wertpapiere", securities, securities_unknown),
     ] {
-        if unknown && cents <= 0 {
+        if unknown && cents <= 0 && !hidden {
             note.push_str(&format!("{label}: {}. ", incomplete(money(cents), true)));
         }
     }
@@ -1159,11 +1168,7 @@ pub fn wealth_view(data: &WealthData, tab: WealthTab, money: &dyn Fn(i64) -> Str
                     .collect::<Vec<_>>()
                     .join(" · "),
                     String::new(),
-                    if a.balance_unknown {
-                        "—".into()
-                    } else {
-                        money(a.balance_cents)
-                    },
+                    balance_text(a, money),
                     String::new(),
                     String::new(),
                 ],
@@ -1644,6 +1649,26 @@ mod tests {
         let v = view(&[2, 5, 6]);
         assert_eq!(v.net_worth, "3500€");
         assert_eq!(share(&v, "Wertpapiere"), "10000€");
+    }
+
+    #[test]
+    fn private_mode_hides_an_unknown_balance_like_an_amount() {
+        let hidden = |_: i64| crate::daily::MASK.to_string();
+        let view = |unknown: bool| {
+            let mut d = wealth_data();
+            for a in &mut d.accounts {
+                a.balance_cents = 0;
+                a.balance_unknown = unknown;
+            }
+            let depot = DepotData {
+                account: d.accounts[1].clone(),
+                holdings: vec![],
+                transactions: vec![],
+            };
+            let depot = depot_view(&depot, Period::All, "2026-11-16", &hidden, &plain);
+            (wealth_view(&d, WealthTab::All, &hidden), depot.total)
+        };
+        assert_eq!(view(true), view(false));
     }
 
     #[test]
