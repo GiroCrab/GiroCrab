@@ -292,11 +292,15 @@ fn account_rows(vault: &Vault, privacy: bool) -> Result<(Vec<AccountRow>, String
                 bank: a.bank_name.clone().into(),
                 iban: daily::mask(&mask_iban(&a.iban, &a.account_number), privacy).into(),
                 dot: hex_color(&a.color_hex).unwrap_or_else(|| dot_color(&a.bank_name)),
-                balance: daily::mask(&if a.balance_unknown {
-                    "—".to_string()
-                } else {
-                    money(a.balance_cents, &a.currency)
-                }, privacy).into(),
+                balance: daily::mask(
+                    &if a.balance_unknown {
+                        "—".to_string()
+                    } else {
+                        money(a.balance_cents, &a.currency)
+                    },
+                    privacy,
+                )
+                .into(),
                 currency: a.currency.clone().into(),
                 negative: a.balance_cents < 0 && !privacy,
                 archived: a.archived_unix.is_some(),
@@ -2189,6 +2193,46 @@ mod fetched_label_tests {
     }
 }
 
+/// "Verfügbar": liquid checking accounts only (EUR, counted in the total).
+fn liquid_text(accounts: &[girocrab_core::Account]) -> String {
+    let liquid: Vec<_> = accounts
+        .iter()
+        .filter(|a| {
+            a.in_total
+                && a.currency == "EUR"
+                && matches!(a.kind, girocrab_core::AccountKind::Checking)
+        })
+        .collect();
+    let text = money(liquid.iter().map(|a| a.balance_cents).sum(), "EUR");
+    if liquid.iter().any(|a| a.balance_unknown) {
+        format!("{text} (unvollständig)")
+    } else {
+        text
+    }
+}
+
+#[cfg(test)]
+mod liquid_text_tests {
+    use super::{liquid_text, money};
+    use crate::nav::testing::account;
+    use girocrab_core::AccountKind::{Checking, Savings};
+
+    #[test]
+    fn an_unknown_checking_account_marks_the_available_sum_incomplete() {
+        let mut accounts = vec![
+            account(1, "Giro", "Bank", Checking, 1_000),
+            account(2, "Zweitkonto", "Bank", Checking, 0),
+            account(3, "Tagesgeld", "Bank", Savings, 0),
+        ];
+        // not part of the sum
+        accounts[2].balance_unknown = true;
+        assert_eq!(liquid_text(&accounts), money(1_000, "EUR"));
+        accounts[1].balance_unknown = true;
+        let expected = format!("{} (unvollständig)", money(1_000, "EUR"));
+        assert_eq!(liquid_text(&accounts), expected);
+    }
+}
+
 /// Redraws the account list and header (balances follow privacy mode).
 /// `selected`: account id, 0 = all accounts, `None` = the first account. Returns the selection.
 fn render_header(
@@ -2210,18 +2254,8 @@ fn render_header(
         .collect();
     win.set_accounts(ModelRc::new(VecModel::from(rows)));
     win.set_total(total.clone().into());
-    // "Verfügbar": liquid checking accounts only (EUR, counted in the total).
     if let Ok(accts) = vault.list_accounts() {
-        let liquid: i64 = accts
-            .iter()
-            .filter(|a| {
-                a.in_total
-                    && a.currency == "EUR"
-                    && matches!(a.kind, girocrab_core::AccountKind::Checking)
-            })
-            .map(|a| a.balance_cents)
-            .sum();
-        win.set_liquid_balance(daily::mask(&money(liquid, "EUR"), win.get_privacy()).into());
+        win.set_liquid_balance(daily::mask(&liquid_text(&accts), win.get_privacy()).into());
         remember_fetch_times(vault, &accts);
     }
     let sel = selected.or(Some(0));

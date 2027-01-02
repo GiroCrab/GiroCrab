@@ -555,12 +555,11 @@ fn build_with(
             // headers always sum their members.
             let core = group.filter(|_| !searching);
             // no currency counts as EUR, codes upper case, like the core (#2154)
-            let mut subtree_members: Vec<&Account> = members.iter().copied().collect();
-            let mut all_subtree_members: Vec<&Account> = members.iter().copied().collect();
+            let mut subtree_members: Vec<&Account> = members.to_vec();
+            let mut all_subtree_members: Vec<&Account> = members.to_vec();
             let mut skip_below: Option<i32> = None;
             for (sub_label, sub_group, sub_members) in &grouped_rows[gi + 1..] {
-                let sub_depth =
-                    1 + (sub_label.len() - sub_label.trim_start().len()) as i32 / 2;
+                let sub_depth = 1 + (sub_label.len() - sub_label.trim_start().len()) as i32 / 2;
                 if sub_depth <= depth {
                     break;
                 }
@@ -596,7 +595,8 @@ fn build_with(
                     a.in_total
                 }
             };
-            let counted: Vec<&Account> = subtree_members.into_iter().filter(|a| counts(a)).collect();
+            let counted: Vec<&Account> =
+                subtree_members.into_iter().filter(|a| counts(a)).collect();
             // A never-reported member makes this sum incomplete, like main.rs (#3873).
             let subtree_unknown = counted.iter().any(|a| a.balance_unknown);
             let mut totals: Vec<(String, i64)> = if let Some(g) = core {

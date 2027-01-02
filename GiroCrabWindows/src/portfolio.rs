@@ -928,6 +928,8 @@ pub fn depot_view(
         title: data.account.name.clone(),
         total: if has_positions {
             money(total)
+        } else if data.account.balance_unknown {
+            "—".into()
         } else {
             money(data.account.balance_cents)
         },
@@ -1046,6 +1048,30 @@ pub fn wealth_view(data: &WealthData, tab: WealthTab, money: &dyn Fn(i64) -> Str
             held.iter().map(|p| p.holding.value_cents).sum()
         }
     };
+    // A sum over an account whose balance nobody reported yet is incomplete. Positions value
+    // their account themselves, so its balance does not matter.
+    let any_unknown = |filter: &dyn Fn(&Account) -> bool| {
+        counted
+            .iter()
+            .any(|a| a.balance_unknown && filter(a) && !data.positions.iter().any(|p| p.0 == a.id))
+    };
+    let marked = |text: String, unknown: bool| {
+        if unknown {
+            format!("{text} (unvollständig)")
+        } else {
+            text
+        }
+    };
+    let cash_unknown = counted
+        .iter()
+        .any(|a| a.balance_unknown && is_cash(data, a));
+    let debts_unknown = any_unknown(&|a| a.kind == AccountKind::Loan);
+    let securities_unknown =
+        any_unknown(&|a| a.kind == AccountKind::Brokerage && !is_tangible(data, a));
+    let net_unknown = cash_unknown
+        || debts_unknown
+        || securities_unknown
+        || any_unknown(&|a| is_tangible(data, a));
 
     let cash: i64 = counted
         .iter()
@@ -1069,7 +1095,7 @@ pub fn wealth_view(data: &WealthData, tab: WealthTab, money: &dyn Fn(i64) -> Str
         .sum();
     let net = cash + securities + tangibles + debts;
 
-    let comp = composition(
+    let mut comp = composition(
         vec![
             ("Cash".into(), cash, "#14B8A6".into()),
             ("Wertpapiere".into(), securities, "#3B82F6".into()),
@@ -1077,10 +1103,16 @@ pub fn wealth_view(data: &WealthData, tab: WealthTab, money: &dyn Fn(i64) -> Str
         ],
         money,
     );
+    for s in &mut comp {
+        let unknown =
+            (s.label == "Cash" && cash_unknown) || (s.label == "Wertpapiere" && securities_unknown);
+        s.value = marked(std::mem::take(&mut s.value), unknown);
+    }
 
     let mut note = String::new();
-    if debts != 0 {
-        note.push_str(&format!("Abzüglich Darlehen: {}. ", money(debts.abs())));
+    if debts != 0 || debts_unknown {
+        let amount = marked(money(debts.abs()), debts_unknown);
+        note.push_str(&format!("Abzüglich Darlehen: {amount}. "));
     }
     if skipped > 0 {
         note.push_str(&format!(
@@ -1107,7 +1139,11 @@ pub fn wealth_view(data: &WealthData, tab: WealthTab, money: &dyn Fn(i64) -> Str
                     .collect::<Vec<_>>()
                     .join(" · "),
                     String::new(),
-                    money(a.balance_cents),
+                    if a.balance_unknown {
+                        "—".into()
+                    } else {
+                        money(a.balance_cents)
+                    },
                     String::new(),
                     String::new(),
                 ],
@@ -1174,7 +1210,7 @@ pub fn wealth_view(data: &WealthData, tab: WealthTab, money: &dyn Fn(i64) -> Str
     };
 
     WealthView {
-        net_worth: money(net),
+        net_worth: marked(money(net), net_unknown),
         note,
         composition: comp,
         columns: columns.into_iter().map(String::from).collect(),
@@ -1542,6 +1578,57 @@ mod tests {
         assert_eq!(all.rows.len(), 3);
         assert_eq!(WealthTab::from_index(3), WealthTab::Tangibles);
         assert_eq!(DepotTab::from_index(1), DepotTab::Activities);
+    }
+
+    #[test]
+    fn unknown_balances_mark_cash_debts_and_net_worth_incomplete() {
+        // account 1: cash, 2: depot with positions, 4: loan
+        let view = |unknown: &[i64]| {
+            let mut d = wealth_data();
+            for a in d.accounts.iter_mut().filter(|a| unknown.contains(&a.id)) {
+                a.balance_unknown = true;
+                a.balance_cents = 0;
+            }
+            let mut savings = account(7, AccountKind::Savings, 500);
+            savings.bank_name = "Andere Bank".into();
+            d.accounts.push(savings);
+            wealth_view(&d, WealthTab::All, &eur)
+        };
+        let share = |v: &WealthView, label: &str| {
+            let s = v.composition.iter().find(|s| s.label == label);
+            s.unwrap().value.clone()
+        };
+
+        let v = view(&[1]);
+        assert_eq!(v.net_worth, "-6500€ (unvollständig)");
+        assert_eq!(share(&v, "Cash"), "500€ (unvollständig)");
+        assert_eq!(share(&v, "Wertpapiere"), "10000€");
+        assert!(v.note.contains("Darlehen: 20000€. "));
+        let row = v.rows.iter().find(|r| r.cells[0] == "Konto 1").unwrap();
+        assert_eq!(row.cells[3], "—");
+
+        let v = view(&[4]);
+        assert_eq!(v.net_worth, "23500€ (unvollständig)");
+        assert_eq!(share(&v, "Cash"), "10500€");
+        assert!(v.note.contains("Darlehen: 0€ (unvollständig). "));
+
+        // neither a depot valued by its positions nor accounts outside the sums count
+        let v = view(&[2, 5, 6]);
+        assert_eq!(v.net_worth, "3500€");
+        assert_eq!(share(&v, "Wertpapiere"), "10000€");
+    }
+
+    #[test]
+    fn a_depot_without_positions_and_balance_shows_no_zero() {
+        let mut data = DepotData {
+            account: account(1, AccountKind::Brokerage, 0),
+            holdings: vec![],
+            transactions: vec![],
+        };
+        let total = |d: &DepotData| depot_view(d, Period::All, "2026-11-16", &eur, &plain).total;
+        assert_eq!(total(&data), "0€");
+        data.account.balance_unknown = true;
+        assert_eq!(total(&data), "—");
     }
 
     #[test]
