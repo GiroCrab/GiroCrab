@@ -178,14 +178,24 @@ fn legacy_candidates(
 
 /// `source_url != ''` repeats the condition of the partial index
 /// `booking_documents_source`, so the row is found through that index and not
-/// by scanning the table (`documents::DOCUMENT_EXISTS_SQL`).
+/// by scanning the table (`documents::DOCUMENT_EXISTS_SQL`). The receipt may also be known under
+/// a further bank name (`document_sources`, #4111); a booking that has its content already keeps
+/// that one copy, as in `documents::LINK_COPY_BOOKING_SQL`.
 pub(crate) const LINK_RECEIPT_BOOKING_SQL: &str = "UPDATE booking_documents SET booking_id = ?1
-                      WHERE source_url = ?2 AND source_url != '' AND booking_id IS NULL
+                      WHERE id IN (SELECT id FROM booking_documents
+                                    WHERE source_url = ?2 AND source_url != ''
+                                   UNION ALL
+                                   SELECT document_id FROM document_sources WHERE source_url = ?2)
+                        AND booking_id IS NULL
                         AND NOT EXISTS (SELECT 1 FROM settings
                               WHERE key = 'doc.unlinked.' || booking_documents.id)
                         AND EXISTS (SELECT 1 FROM transactions WHERE id = ?1 AND deleted_ms IS NULL)
                         AND account_id IN (SELECT id FROM accounts WHERE connection_id = ?3
-                              AND deleted_ms IS NULL AND archived_unix IS NULL)";
+                              AND deleted_ms IS NULL AND archived_unix IS NULL)
+                        AND NOT EXISTS (SELECT 1 FROM booking_documents other
+                                          INDEXED BY booking_documents_hash
+                                         WHERE other.content_sha256 = booking_documents.content_sha256
+                                           AND other.booking_id = ?1)";
 
 /// Same index term as `LINK_RECEIPT_BOOKING_SQL`. The document may also be known under a further
 /// bank name (`document_sources`, #4111).
@@ -4526,19 +4536,12 @@ impl Vault {
     pub(crate) fn c24_known_documents(&self) -> CoreResult<std::collections::HashSet<String>> {
         let db = self.db()?;
         let prefix = super::c24_postbox::SOURCE_PREFIX;
-        let end = format!("{};", prefix.trim_end_matches(':'));
-        let mut st = db.prepare(
-            "SELECT source_url FROM booking_documents
-              WHERE source_url != '' AND source_url >= ?1 AND source_url < ?2",
-        )?;
-        let rows = st.query_map(params![prefix, end], |r| r.get::<_, String>(0))?;
-        let mut known = std::collections::HashSet::new();
-        for source in rows {
-            if let Some(key) = source?.strip_prefix(prefix) {
-                known.insert(key.to_string());
-            }
-        }
-        Ok(known)
+        // also the further names of stored copies (#4111)
+        let rows = crate::documents::sources_with_prefix(&db, prefix)?;
+        Ok(rows
+            .iter()
+            .filter_map(|s| s.strip_prefix(prefix).map(str::to_string))
+            .collect())
     }
 
     /// `source_url` of the comdirect PostBox documents already stored.

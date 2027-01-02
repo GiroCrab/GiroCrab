@@ -62,8 +62,8 @@ import sync_docs  # noqa: E402  (the BANK_MATRIX parser the README and docs/*-co
 
 # `booking_documents` has a single production INSERT (`documents::insert_doc`). A connector reaches it
 # with a `RemoteDocument` in `FetchResult.documents` (stored by `persist::store_fetch`), a direct
-# `insert_doc(` or `portal_statements::store_statement_pdf(`; a `documents_fetch_on` check alone only gates.
-STORES = re.compile(r"RemoteDocument\s*\{|insert_doc\(|store_statement_pdf\(")
+# `insert_doc(` / `insert_doc_once(` or `portal_statements::store_statement_pdf(`; a `documents_fetch_on` check alone only gates.
+STORES = re.compile(r"RemoteDocument\s*\{|insert_doc(?:_once)?\(|store_statement_pdf\(")
 
 # Document sources next to a connector that have no `ConnectorKind` of their own:
 # module -> the BANK_MATRIX row that stands for what they store.

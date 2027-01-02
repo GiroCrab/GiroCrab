@@ -287,6 +287,28 @@ fn a_booking_that_has_the_content_gets_no_second_copy() {
 }
 
 #[test]
+fn a_copy_moved_to_another_login_gets_no_booking() {
+    // like the link through the bank's name: an account of another login keeps its copy unlinked
+    let (_dir, v) = vault("girocrab-dedup-other-login");
+    let c = connection(&v);
+    let _bookings = with_bookings(&v, c);
+    let other = connection(&v);
+    let data = FetchResult {
+        accounts: vec![account("depot")],
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::Ffb, other, data).unwrap();
+    imported(&v, Some(account_id(&v, "depot")), None);
+    let data = FetchResult {
+        documents: vec![at("b", "ffb:postfach:1")],
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::Ffb, c, data).unwrap();
+    assert_eq!(stored(&v).len(), 1);
+    assert_eq!(booking_of(&v, "import:1"), None);
+}
+
+#[test]
 fn a_deleted_document_comes_back_once() {
     // #3020: the deleted copy is no longer in the vault, so its content is new again
     let (_dir, v) = vault("girocrab-dedup-deleted");
@@ -427,4 +449,182 @@ fn the_bank_name_goes_with_the_copy_at_the_named_booking() {
         !v.ffb_stored_documents().unwrap().contains("1"),
         "deleted with the copy it was found as"
     );
+}
+
+/// A Trade Republic receipt found as a stored copy links to its booking when the booking comes
+/// in a later fetch, as a receipt stored under the bank's name does (#1660, #4111).
+#[test]
+fn a_receipt_found_as_a_copy_links_to_its_later_booking() {
+    let (_dir, v) = vault("girocrab-dedup-receipt-link");
+    let c = v
+        .add_bank_connection(ConnectorKind::TradeRepublic, String::new(), "login".into())
+        .unwrap();
+    let store = |transactions: Vec<RemoteTransaction>, documents: Vec<RemoteDocument>| {
+        let data = FetchResult {
+            accounts: vec![account("tr:cash")],
+            transactions,
+            documents,
+            ..Default::default()
+        };
+        store_fetch(&v, ConnectorKind::TradeRepublic, c, data).unwrap();
+    };
+    store(vec![], vec![]);
+    let copy = imported(&v, Some(account_id(&v, "tr:cash")), None);
+    store(vec![], vec![fetched("tr:cash", "tr:doc:1")]);
+    assert_eq!(stored(&v).len(), 1, "the import is the receipt");
+    let booking = RemoteTransaction {
+        account_ref: "tr:cash".into(),
+        external_id: "item-1".into(),
+        booking_date: "2026-11-30".into(),
+        value_date: "2026-11-30".into(),
+        amount_cents: -10_00,
+        currency: "EUR".into(),
+        ..Default::default()
+    };
+    // the later pass sends the known receipt without its bytes
+    let stub = RemoteDocument {
+        booking_external_id: Some("item-1".into()),
+        bytes: Vec::new(),
+        ..fetched("tr:cash", "tr:doc:1")
+    };
+    store(vec![booking], vec![stub]);
+    let linked: Option<i64> = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT booking_id FROM booking_documents WHERE id = ?1",
+            [copy],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(linked.is_some(), "linked through the bank's name");
+}
+
+/// A C24 statement found as a stored copy counts as known: it is not downloaded again (#4111).
+#[test]
+fn a_c24_statement_found_as_a_copy_is_known() {
+    let (_dir, v) = vault("girocrab-dedup-c24");
+    let c = connection(&v);
+    imported(&v, None, None);
+    let data = FetchResult {
+        accounts: vec![account("giro")],
+        documents: vec![fetched("giro", "c24:statement:1:2026-11-30:auszug")],
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::Ffb, c, data).unwrap();
+    assert_eq!(stored(&v).len(), 1);
+    assert!(
+        v.c24_known_documents()
+            .unwrap()
+            .contains("1:2026-11-30:auszug")
+    );
+}
+
+/// Linked through a further bank name, a receipt goes to no booking that has its content
+/// already: one copy per booking (#4111).
+#[test]
+fn a_receipt_found_by_a_further_name_is_not_a_second_copy_at_its_booking() {
+    let (_dir, v) = vault("girocrab-dedup-receipt-twice");
+    let c = v
+        .add_bank_connection(ConnectorKind::TradeRepublic, String::new(), "login".into())
+        .unwrap();
+    let store = |transactions: Vec<RemoteTransaction>, documents: Vec<RemoteDocument>| {
+        let data = FetchResult {
+            accounts: vec![account("tr:cash")],
+            transactions,
+            documents,
+            ..Default::default()
+        };
+        store_fetch(&v, ConnectorKind::TradeRepublic, c, data).unwrap();
+    };
+    let booking = RemoteTransaction {
+        account_ref: "tr:cash".into(),
+        external_id: "item-1".into(),
+        booking_date: "2026-11-30".into(),
+        value_date: "2026-11-30".into(),
+        amount_cents: -10_00,
+        currency: "EUR".into(),
+        ..Default::default()
+    };
+    store(vec![booking.clone()], vec![]);
+    let cash = Some(account_id(&v, "tr:cash"));
+    let booking_id: i64 = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT id FROM transactions WHERE external_id = 'item-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let loose = imported(&v, cash, None);
+    crate::documents::insert_doc(
+        &v.db().unwrap(),
+        Some(booking_id),
+        cash,
+        "Import",
+        "kontoauszug",
+        "application/pdf",
+        "import.pdf",
+        PDF,
+        "import:2",
+        "2026-11-30",
+    )
+    .unwrap();
+    // found without a booking: the name goes with the loose copy
+    store(vec![], vec![fetched("tr:cash", "tr:doc:1")]);
+    let stub = RemoteDocument {
+        booking_external_id: Some("item-1".into()),
+        bytes: Vec::new(),
+        ..fetched("tr:cash", "tr:doc:1")
+    };
+    store(vec![booking], vec![stub]);
+    let at_booking: i64 = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM booking_documents WHERE booking_id = ?1",
+            [booking_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(at_booking, 1, "the copy there is the receipt");
+    assert_eq!(booking_of_id(&v, loose), None);
+}
+
+fn booking_of_id(v: &Vault, id: i64) -> Option<i64> {
+    v.db()
+        .unwrap()
+        .query_row(
+            "SELECT booking_id FROM booking_documents WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+/// A document known by a further bank name is not stored again when a later download brings
+/// other bytes (#4111).
+#[test]
+fn a_document_known_by_a_further_name_is_not_stored_again_with_other_bytes() {
+    let (_dir, v) = vault("girocrab-dedup-other-bytes");
+    imported(&v, None, None);
+    let once = |bytes: &[u8]| {
+        crate::documents::insert_doc_once(
+            &v.db().unwrap(),
+            None,
+            None,
+            "Abrechnung",
+            "kontoauszug",
+            "application/pdf",
+            "abrechnung.pdf",
+            bytes,
+            "portal:statement:1",
+            "2026-11-30",
+        )
+        .unwrap()
+    };
+    assert_eq!(once(PDF), None, "the import is the document");
+    assert_eq!(once(b"%PDF-1.4 Kontoauszug 11/2026, neu erzeugt"), None);
+    assert_eq!(stored(&v).len(), 1);
 }
