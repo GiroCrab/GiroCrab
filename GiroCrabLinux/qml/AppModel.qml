@@ -614,6 +614,7 @@ QtObject {
             categories = []; categoryTree = []; recurring = []; recurringHidden = []; recurringMonth = null
             selectionFlow = null; salaryCycle = null
             vaultState = "open"
+            BackupModel.showNoticeAfterUnlock()
             refreshAssetPrices(false)
             SavingsInterest.bookDue()
         }, err => {

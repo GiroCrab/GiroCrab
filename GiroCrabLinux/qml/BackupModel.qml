@@ -14,6 +14,21 @@ QtObject {
     /// Backup waiting for an explicit RAH-10 adoption decision (GCI-FD-2):
     /// { path, password, prompt, done }. Shown by a ConfirmDialog in each caller.
     property var legacyRah10Pending: null
+    /// Counts the locks: what was prepared before one ends there, even if the vault is open again.
+    property int locks: 0
+    readonly property Connections lock: Connections {
+        target: AppModel
+        function onIsUnlockedChanged() { if (!AppModel.isUnlocked) { backup.locks++; backup.cancelLegacyRah10Pending() } }
+    }
+    /// What a restore had to say that ended while its vault was locked. There is only the one own
+    /// vault file (src/dispatch.rs › vault_path); the app reset starts a new process.
+    property string noticeAfterUnlock: ""
+    /// The own vault is shown again (AppModel.useVault).
+    function showNoticeAfterUnlock() {
+        if (noticeAfterUnlock === "" || !AppModel.isUnlocked || AppModel.demoActive) return
+        AppModel.toast = noticeAfterUnlock
+        noticeAfterUnlock = ""
+    }
 
     /// VaultBackup.acceptable: long enough and typed the same twice.
     function acceptable(password, repeated) {
@@ -68,11 +83,13 @@ QtObject {
             return
         }
         busy = true
+        const started = locks
         // A legacy backup's device-bound RAH-10 keys need the user's explicit decision
         // (GCI-FD-2) before anything may be replaced. Ask before the preview/restore attempt;
         // `legacyRah10Pending` stays busy until resolveLegacyRah10Pending or
         // cancelLegacyRah10Pending answers, so no other restore can race the decision.
         AppModel.coreAsync("legacy_rah10_confirmation_message", { backup_path: path, password: password }, prompt => {
+            if (started !== locks) { busy = false; if (done) done(false, ""); return }
             if (prompt && prompt.length > 0) {
                 legacyRah10Pending = { path: path, password: password, state: state, prompt: prompt, done: done }
             } else {
@@ -80,7 +97,7 @@ QtObject {
             }
         }, err => {
             busy = false
-            if (done) done(false, AppModel.parseCoreError(err).message)
+            if (done) done(false, started !== locks ? "" : AppModel.parseCoreError(err).message)
         })
     }
 
@@ -92,7 +109,7 @@ QtObject {
         restoreConfirmed(p.path, p.password, p.state, confirm, p.done)
     }
 
-    /// Called when the confirmation dialog is dismissed without a choice: nothing is restored.
+    /// The dialog was dismissed without a choice, or the vault was locked: nothing is restored.
     function cancelLegacyRah10Pending() {
         const p = legacyRah10Pending
         if (!p) return
@@ -110,10 +127,13 @@ QtObject {
                 if (!outcome.replaced) { if (done) done(false, "", true); return }
                 // also from the demo an empty vault shows on a new device. The Mac then calls
                 // syncNow() (iCloud merge); Linux has no folder sync yet, so nothing follows.
-                if (AppModel.hasOwnVault) AppModel.useVault(false)
                 const text = qsTr("Tresor aus der Sicherung wiederhergestellt")
                 // also why the old app log is still there: the restore stands all the same (ADR 0007)
-                AppModel.toast = outcome.notice ? (text + "\n" + outcome.notice) : text
+                const all = outcome.notice ? (text + "\n" + outcome.notice) : text
+                const shown = AppModel.hasOwnVault && AppModel.isUnlocked
+                if (outcome.notice && !shown) noticeAfterUnlock = all
+                if (AppModel.hasOwnVault) AppModel.useVault(false)
+                AppModel.toast = shown ? all : text
                 if (done) done(true, "")
             }, err => {
                 busy = false

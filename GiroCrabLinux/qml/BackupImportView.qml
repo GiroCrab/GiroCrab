@@ -107,6 +107,7 @@ ColumnLayout {
         target: BackupModel
         function onLegacyRah10PendingChanged() {
             if (BackupModel.legacyRah10Pending) confirmLegacyRah10.open()
+            else confirmLegacyRah10.close()   // answered, or the vault was locked
         }
     }
 }

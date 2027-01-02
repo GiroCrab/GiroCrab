@@ -134,3 +134,82 @@ test("both ways to restore go through the question", () => {
         assert.ok(!read(file).includes("BackupModel.restoreBackup("), file);
     }
 });
+
+/// BackupModel.qml on its own. `answers`: per core call `{ ok }` or `{ err }`, given by `answer()`.
+function model(answers) {
+    const calls = [], done = [], waiting = [];
+    const s = {
+        busy: false, locks: 0, legacyRah10Pending: null, noticeAfterUnlock: "", qsTr: t => t,
+        AppModel: {
+            hasOwnVault: true, isUnlocked: true, demoActive: false, toast: "", useVault() {},
+            parseCoreError: e => ({ message: e }),
+            coreAsync(method, args, ok, failed) {
+                calls.push(method);
+                const a = answers.shift();
+                waiting.push(() => "err" in a ? failed(a.err) : ok(a.ok));
+            },
+        },
+    };
+    s.backup = s;
+    vm.createContext(s);
+    const functions = ["restoreBackup(", "resolveLegacyRah10Pending(", "cancelLegacyRah10Pending(", "restoreConfirmed(",
+                       "showNoticeAfterUnlock(", "onIsUnlockedChanged("]
+        .filter(f => backup.includes("function " + f)).map(f => block(backup, "function " + f));
+    vm.runInContext(functions.join("\n"), s);
+    const set = open => { s.AppModel.isUnlocked = s.AppModel.hasOwnVault = open; if (s.onIsUnlockedChanged) s.onIsUnlockedChanged() };
+    s.restoreBackup("/b", "pw", "s1", null, (ok, error) => done.push([ok, error]));
+    return { s, calls, done, answer() { waiting.shift()() }, lock() { set(false) },
+             // AppModel.useVault(false) once the accounts are there
+             unlock() { set(true); if (s.showNoticeAfterUnlock) s.showNoticeAfterUnlock() } };
+}
+
+test("locked while the question about the keys is prepared: the restore ends, late answers are dropped", () => {
+    for (const late of [{ ok: "Schlüssel?" }, { ok: "" }, { err: "kaputt" }]) {
+        for (const again of [false, true]) {
+            const m = model([late, { ok: { replaced: true, notice: "" } }]);
+            m.lock();
+            if (again) m.unlock();
+            m.answer();
+            assert.equal(m.s.legacyRah10Pending, null, "the password is gone");
+            assert.equal(m.s.busy, false);
+            assert.deepEqual(m.done, [[false, ""]]);
+            assert.deepEqual(m.calls, ["legacy_rah10_confirmation_message"], "nothing replaced");
+        }
+    }
+});
+
+test("locked while the question about the keys is open: it is cancelled, a late choice does nothing", () => {
+    const m = model([{ ok: "Schlüssel?" }, { ok: { replaced: true, notice: "" } }]);
+    m.answer();
+    assert.equal(m.s.legacyRah10Pending.prompt, "Schlüssel?");
+    m.lock();
+    assert.equal(m.s.legacyRah10Pending, null);
+    assert.equal(m.s.busy, false);
+    assert.deepEqual(m.done, [[false, ""]]);
+    m.s.resolveLegacyRah10Pending(true);
+    assert.equal(m.calls.length, 1);
+});
+
+test("a restore that ends while the vault is locked tells about skipped keys after unlocking, once", () => {
+    const m = model([{ ok: "" }, { ok: { replaced: true, notice: "Schlüssel fehlen" } }]);
+    m.answer();
+    m.lock();
+    m.answer();
+    assert.deepEqual(m.done, [[true, ""]]);
+    assert.doesNotMatch(m.s.AppModel.toast, /Schlüssel fehlen/, "not on the lock screen");
+    m.s.AppModel.toast = "";
+    m.s.AppModel.demoActive = true;
+    m.unlock();
+    assert.equal(m.s.AppModel.toast, "", "not over the demo");
+    m.s.AppModel.demoActive = false;
+    m.unlock();
+    assert.match(m.s.AppModel.toast, /Schlüssel fehlen/);
+    m.s.AppModel.toast = "";
+    m.unlock();
+    assert.equal(m.s.AppModel.toast, "");
+});
+
+test("showing the own vault brings the waiting notice", () => {
+    const use = block(read("AppModel.qml"), "function useVault(demo)");
+    assert.ok(use.indexOf('vaultState = "open"') < use.indexOf("BackupModel.showNoticeAfterUnlock()"));
+});
