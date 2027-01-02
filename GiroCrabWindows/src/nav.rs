@@ -650,7 +650,7 @@ fn build_with(
         subs.badge = input.planned_count.to_string();
         subs.icon = "calendar".into();
         rows.push(subs);
-        let mut debits = SideRow::new(kind::ITEM, Target::Mandates.key(), "Lastschriften");
+        let mut debits = SideRow::new(kind::ITEM, Target::Mandates.key(), "Lastschrifteinzug");
         debits.depth = 1;
         debits.badge = input.mandate_count.to_string();
         debits.icon = "arrow-in".into();

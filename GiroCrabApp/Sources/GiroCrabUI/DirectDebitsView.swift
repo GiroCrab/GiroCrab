@@ -2,7 +2,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import GiroCrabCore
 
-/// „Lastschriften“ (GitHub #143): mandates of a creditor account, the creditor
+/// „Lastschrifteinzug“ (GitHub #143): mandates of a creditor account, the creditor
 /// ID and the preparation of a collection (`pain.008` files).
 struct DirectDebitsView: View {
     @Environment(AppModel.self) private var model
@@ -41,18 +41,25 @@ struct DirectDebitsView: View {
                     systemImage: "building.columns",
                     description: Text("Lastschriften ziehst du von einem Girokonto mit IBAN ein."))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if model.mandates.isEmpty, typeSize.isAccessibilitySize {
-                ScrollView {
-                    overview
-                    emptyMandates
+            } else if model.mandates.isEmpty {
+                // the explanation in the middle of the free space; where there is not enough (small iPhone, large text)
+                // the page scrolls
+                GeometryReader { page in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 12) {
+                            AmpleHeight { overview }
+                            emptyMandates.frame(maxWidth: .infinity, maxHeight: .infinity)
+                                #if os(iOS)
+                                .padding(.bottom, 18) // clear of the tab bar at the end
+                                #endif
+                        }
+                        .frame(minHeight: page.size.height)
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
                 }
             } else {
                 if !typeSize.isAccessibilitySize { overview }
-                if model.mandates.isEmpty {
-                    emptyMandates.frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    list
-                }
+                list
             }
         }
         .padding(.top, 16)
@@ -100,10 +107,24 @@ struct DirectDebitsView: View {
     private var band: some View {
         let active = model.mandates.filter(\.active).count
         let inactive = model.mandates.count - active
-        return PlainViewBand(title: Text("Lastschriften"),
+        return PlainViewBand(title: Text("Lastschrifteinzug"),
                              value: Text("\(active)"),
                              caption: Text("aktive Mandate"),
                              extra: inactive > 0 ? Text("\(inactive) inaktiv") : nil)
+    }
+
+    /// A scroll view asks for the ideal height; a menu `Picker` on the iPhone then takes one line for an account name
+    /// that it draws on two, over the button below. Offered enough height, it takes both.
+    private struct AmpleHeight: Layout {
+        private func proposal(_ width: CGFloat?) -> ProposedViewSize { ProposedViewSize(width: width, height: 10_000) }
+
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            subviews.first?.sizeThatFits(self.proposal(proposal.width)) ?? .zero
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            subviews.first?.place(at: bounds.origin, proposal: self.proposal(bounds.width))
+        }
     }
 
     private var overview: some View {
@@ -131,11 +152,13 @@ struct DirectDebitsView: View {
         ContentUnavailableView {
             Label("Keine Mandate", systemImage: "doc.text")
         } description: {
+            Text("Mit dem Lastschrifteinzug lassen sich fällige Beträge von anderen Konten einziehen, etwa Mitgliedsbeiträge oder Mieten. Voraussetzung sind eine Gläubiger-ID und eine Vereinbarung mit der Bank. Abbuchungen vom eigenen Konto stehen in den Umsätzen.")
             Text("Lege ein Mandat an oder importiere eine Mitgliederliste (CSV) oder eine SEPA-Lastschriftdatei.")
         } actions: {
             Button("Mandat hinzufügen") { model.newMandate() }
             Button("Importieren …") { showImporter = true }
         }
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     // MARK: controls

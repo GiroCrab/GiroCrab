@@ -85,6 +85,15 @@ test("every page whose row can be hidden is in the command palette", () => {
     assert.match(palette, /m\.scope = "All"; m\.sidebarSelection = "uncategorized"/);
 });
 
+test("the palette finds the direct debits page by its former name", () => {
+    const entry = palette.match(/add\((qsTr\("Lastschrifteinzug"\).*)\)\n/)[1], filter = palette.match(/return (out\.filter\(.*\))\.slice/)[1];
+    const add = palette.match(/const add = (.*\n.*)\n/)[1];
+    const find = q => vm.runInNewContext(`const out = [], add = ${add}; add(${entry}); add("Geplant", "Konten", "", null); ${filter}.map(i => i.title).join()`,
+                                         { q, qsTr: s => s, m: {} });
+    assert.equal(find("lastschriften"), "Lastschrifteinzug");
+    assert.equal(find("geplant"), "Geplant");
+});
+
 test("beside a row's content the sidebar's menu opens, on it the row's own", () => {
     const row = vm.createContext({ area: { x: 8, y: 10, width: 184, height: 30 } });
     vm.runInContext(read("SidebarRow.qml").match(/function onContent\(x, y\) \{.*\}/)[0], row);

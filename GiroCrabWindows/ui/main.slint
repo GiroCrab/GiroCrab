@@ -1518,7 +1518,7 @@ export component MainWindow inherits Window {
                     MenuEntry { text: "Neue Buchungen"; clicked => { root.side-click("new"); } }
                     MenuEntry { text: "Geplante Zahlungen"; clicked => { root.side-click("planned"); } }
                     MenuEntry { text: "Vermögen"; clicked => { root.side-click("wealth"); } }
-                    MenuEntry { text: "Lastschriften"; clicked => { root.side-click("mandates"); } }
+                    MenuEntry { text: "Lastschrifteinzug"; clicked => { root.side-click("mandates"); } }
                     MenuEntry { text: "Dokumente"; clicked => { root.side-click("docs"); } }
                     MenuEntry { text: root.show-fetched ? "✓ Letzten Abruf anzeigen" : "Letzten Abruf anzeigen"; clicked => { root.show-fetched = !root.show-fetched; } }
                     MenuSep {}
@@ -1548,7 +1548,7 @@ export component MainWindow inherits Window {
                     MenuEntry { text: "Tags …"; clicked => { root.tags-request(); } }
                     MenuEntry { text: "Gruppen …"; enabled: !root.busy; clicked => { GroupsState.request(); } }
                     MenuEntry { text: "Sachwerte …"; enabled: !root.busy; clicked => { AssetsState.request(); } }
-                    MenuEntry { text: "Lastschriften …"; enabled: !root.busy; clicked => { MandatesState.request(); } }
+                    MenuEntry { text: "Lastschrifteinzug …"; enabled: !root.busy; clicked => { MandatesState.request(); } }
                     MenuEntry { text: "Budgets …"; clicked => { root.budgets-request(); } }
                     MenuEntry { text: "Vorlagen …"; clicked => { root.templates-request(); } }
                     MenuEntry { text: "Wiederkehrend …"; clicked => { root.rc-request(); } }

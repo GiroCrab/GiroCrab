@@ -3021,7 +3021,7 @@ public final class AppModel {
     /// order's outcome belongs to it. Says so. (⇧⌘D and the settings window work over a sheet.)
     func waitsForOpenForm() -> Bool {
         guard orderFormOpen || mandateDraft != nil || activeTransfer != nil || orderEnding else { return false }
-        showToast(String(localized: "Bitte zuerst das offene Formular schließen, auch unter „Lastschriften“, oder den laufenden Auftrag beenden."),
+        showToast(String(localized: "Bitte zuerst das offene Formular schließen, auch unter „Lastschrifteinzug“, oder den laufenden Auftrag beenden."),
                   notice: true)
         showSettings = false  // iPhone: the sheet with the button would cover the notice
         return true

@@ -979,7 +979,7 @@ struct MainSplitView: View {
                 set: { model.interactiveSidebarSelection = $0 }
             )) {
                 Label("Geplant", systemImage: "calendar.badge.clock").tag(SidebarItem.planned)
-                Label("Lastschriften", systemImage: "arrow.down.left.arrow.up.right.square").tag(SidebarItem.directDebits)
+                Label("Lastschrifteinzug", systemImage: "arrow.down.left.arrow.up.right.square").tag(SidebarItem.directDebits)
                 Label("Abos & Verträge", systemImage: "repeat.circle").tag(SidebarItem.subscriptions)
             }
         } label: {

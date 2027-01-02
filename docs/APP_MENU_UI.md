@@ -1,6 +1,6 @@
 # App-Menü ⋯ (iPhone und iPad)
 
-Das ⋯-Menü „Mehr“ enthält die Einträge der App und steht in jeder Navigationsleiste an derselben Stelle (#2094): in der Seitenleiste, in der Buchungsliste und in Vermögen, Belege & Postbox, Geplant, Lastschriften sowie Abos & Verträge.
+Das ⋯-Menü „Mehr“ enthält die Einträge der App und steht in jeder Navigationsleiste an derselben Stelle (#2094): in der Seitenleiste, in der Buchungsliste und in Vermögen, Belege & Postbox, Geplant, Lastschrifteinzug sowie Abos & Verträge.
 
 ## Einträge
 

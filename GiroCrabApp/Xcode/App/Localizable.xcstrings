@@ -11785,13 +11785,13 @@
         }
       }
     },
-    "Bitte zuerst das offene Formular schließen, auch unter „Lastschriften“, oder den laufenden Auftrag beenden." : {
+    "Bitte zuerst das offene Formular schließen, auch unter „Lastschrifteinzug“, oder den laufenden Auftrag beenden." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Please close the open form first, also under “Direct Debits”, or finish the running order."
+            "value" : "Please close the open form first, also under “Collect Direct Debits”, or finish the running order."
           }
         }
       }
@@ -30032,13 +30032,13 @@
         }
       }
     },
-    "Lastschriften" : {
+    "Lastschrifteinzug" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Direct Debits"
+            "value" : "Collect Direct Debits"
           }
         }
       }
@@ -31755,6 +31755,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Compare with previous year"
+          }
+        }
+      }
+    },
+    "Mit dem Lastschrifteinzug lassen sich fällige Beträge von anderen Konten einziehen, etwa Mitgliedsbeiträge oder Mieten. Voraussetzung sind eine Gläubiger-ID und eine Vereinbarung mit der Bank. Abbuchungen vom eigenen Konto stehen in den Umsätzen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use this to collect amounts due from other accounts by direct debit, such as membership fees or rent. This requires a creditor ID and an agreement with the bank. Debits from your own account are listed in the transactions."
           }
         }
       }

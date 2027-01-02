@@ -4,7 +4,7 @@ import QtQuick.Dialogs
 import QtQuick.Layouts
 import QtCore
 
-// DirectDebitsView.swift: „Lastschriften“ (GitHub #143) – mandates of a creditor account, the
+// DirectDebitsView.swift: „Lastschrifteinzug“ (GitHub #143) – mandates of a creditor account, the
 // creditor ID and the preparation of a collection (`pain.008` files). State: DirectDebits.qml;
 // sheets: MandateEditorSheet.qml, CollectionSheet.qml; inspector: MandateInspector.qml.
 Rectangle {
@@ -35,7 +35,7 @@ Rectangle {
         ColumnLayout {
             Layout.leftMargin: 20; Layout.rightMargin: 20
             spacing: 4
-            Text { text: qsTr("Lastschriften"); font.pixelSize: Theme.title2; font.weight: Font.DemiBold; color: Theme.text }
+            Text { text: qsTr("Lastschrifteinzug"); font.pixelSize: Theme.title2; font.weight: Font.DemiBold; color: Theme.text }
             Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: Theme.caption; color: Theme.secondary
                    text: qsTr("Mandate verwalten und Einzüge als SEPA-Lastschrift-Datei (pain.008) vorbereiten. Dateien lassen sich hierher ziehen.") }
         }
@@ -139,16 +139,25 @@ Rectangle {
                    color: DirectDebits.error !== "" ? Theme.negative : Theme.secondary }
         }
 
-        // ContentUnavailableView „Keine Mandate“ with actions
-        Item {
+        // ContentUnavailableView „Keine Mandate“ with actions; scrolls where the window is too low for it
+        Flickable {
+            id: empty
             visible: DirectDebits.debitAccounts.length > 0 && DirectDebits.mandates.length === 0
             Layout.fillWidth: true; Layout.fillHeight: true
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            contentWidth: width
+            contentHeight: Math.max(height, explanation.implicitHeight)
+            ScrollBar.vertical: AppScrollBar {}
             ColumnLayout {
+                id: explanation
                 anchors.centerIn: parent
-                width: Math.min(parent.width - 40, 420)
+                width: Math.min(empty.width - 40, 420)
                 spacing: 8
                 SFIcon { Layout.alignment: Qt.AlignHCenter; symbol: "doc.text"; size: 36; color: Theme.tertiary }
                 Text { Layout.alignment: Qt.AlignHCenter; text: qsTr("Keine Mandate"); font.pixelSize: Theme.title3; font.weight: Font.DemiBold; color: Theme.text }
+                Text { Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: Theme.body; color: Theme.secondary
+                       text: qsTr("Mit dem Lastschrifteinzug lassen sich fällige Beträge von anderen Konten einziehen, etwa Mitgliedsbeiträge oder Mieten. Voraussetzung sind eine Gläubiger-ID und eine Vereinbarung mit der Bank. Abbuchungen vom eigenen Konto stehen in den Umsätzen.") }
                 Text { Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: Theme.body; color: Theme.secondary
                        text: qsTr("Lege ein Mandat an oder importiere eine Mitgliederliste (CSV) oder eine SEPA-Lastschriftdatei.") }
                 RowLayout {

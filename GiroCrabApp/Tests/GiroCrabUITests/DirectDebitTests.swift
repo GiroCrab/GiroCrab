@@ -3,7 +3,7 @@ import SwiftUI
 import GiroCrabCore
 @testable import GiroCrabUI
 
-/// „Lastschriften“ (#143): the page loads mandates through the core, saves
+/// „Lastschrifteinzug“ (#143): the page loads mandates through the core, saves
 /// them and prepares a collection.
 @MainActor
 final class DirectDebitTests: XCTestCase {
@@ -29,6 +29,94 @@ final class DirectDebitTests: XCTestCase {
         XCTAssertEqual(model.creditorID, "DE98ZZZ09999999999")
         XCTAssertEqual(model.mandates.filter(\.active).count, 3)
     }
+
+    #if os(macOS)
+    /// What assistive programs set in the running app; without it SwiftUI builds no tree. Not stored anywhere.
+    private func assistive(_ on: NSNumber) {
+        NSApplication.shared.perform(NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: on, with: "AXEnhancedUserInterface")
+    }
+
+    /// What the page tells assistive programs, once `text` is in it: `DrawnContent` shows no content of a scroll view.
+    private func said(until text: String) -> String {
+        assistive(true)
+        defer { assistive(false) }
+        let host = NSHostingView(rootView: DirectDebitsView().environment(model))
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        func texts(_ element: NSObject) -> [String] {
+            ["accessibilityLabel", "accessibilityValue"].compactMap { element.value(forKey: $0) as? String }
+                + (element.value(forKey: "accessibilityChildren") as? [NSObject] ?? []).flatMap(texts)
+        }
+        var all = ""
+        for _ in 0..<60 where !all.contains(text) {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            all = texts(host).joined(separator: "\n")
+        }
+        return all
+    }
+
+    /// Heading and navigation share one name; without mandates the page says whose money it is about (#1542).
+    func testEmptyPageExplainsItself() async throws {
+        model.sidebarSelection = .directDebits
+        await model.reloadMandates()
+        let why = "Abbuchungen vom eigenen Konto"
+        let filled = said(until: "Jan Muster")
+        XCTAssertTrue(filled.contains("Jan Muster"), filled)
+        XCTAssertTrue(filled.contains(model.title), filled)
+        XCTAssertFalse(filled.contains(why))
+        for mandate in model.mandates { model.deleteMandate(mandate) }
+        for _ in 0..<100 where !model.mandates.isEmpty {
+            try await Task.sleep(for: .milliseconds(20))
+            await model.reloadMandates()
+        }
+        let empty = said(until: "Lege ein Mandat an")
+        XCTAssertTrue(empty.contains(model.title), empty)
+        for text in ["Keine Mandate", "lassen sich fällige Beträge von anderen Konten einziehen", why, "Lege ein Mandat an"] {
+            XCTAssertTrue(empty.contains(text), "\(text) fehlt in \(empty)")
+        }
+    }
+    #endif
+
+    /// Typing the page's former name still finds it.
+    func testPaletteFindsThePageByItsFormerName() {
+        let item = CommandPaletteView.directDebitsItem(model)
+        XCTAssertTrue(item.matches("lastschriften"))
+        XCTAssertTrue(item.matches("lastschrifteinzug"))
+        XCTAssertFalse(item.matches("geplant"))
+        item.action()
+        XCTAssertEqual(model.sidebarSelection, .directDebits)
+    }
+
+    #if os(macOS)
+    /// Without mandates nothing of the page is out of reach: it scrolls where it is too tall, and only there.
+    func testEmptyPageScrollsWhereItDoesNotFit() async throws {
+        await model.reloadMandates()
+        for mandate in model.mandates { model.deleteMandate(mandate) }
+        for _ in 0..<100 where !model.mandates.isEmpty {
+            try await Task.sleep(for: .milliseconds(20))
+            await model.reloadMandates()
+        }
+        /// How far the page scrolls; nil: not at all, whatever its height.
+        func scrollWay(_ size: CGSize) throws -> CGFloat? {
+            let host = NSHostingView(rootView: DirectDebitsView().environment(model))
+            let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            defer { window.close() }
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+            func scroll(in view: NSView) -> NSScrollView? {
+                (view as? NSScrollView) ?? view.subviews.lazy.compactMap(scroll).first
+            }
+            guard let view = scroll(in: host) else { return nil }
+            return try XCTUnwrap(view.documentView).frame.height - view.contentView.bounds.height
+        }
+        XCTAssertGreaterThan(try XCTUnwrap(scrollWay(CGSize(width: 390, height: 380)), "does not scroll"), 50)
+        XCTAssertEqual(try XCTUnwrap(scrollWay(CGSize(width: 900, height: 700))), 0, accuracy: 1)
+    }
+    #endif
 
     /// The demo vault holds one open return, found at Jan Muster's mandate.
     func testDemoReturnIsFoundAtItsMandate() async throws {

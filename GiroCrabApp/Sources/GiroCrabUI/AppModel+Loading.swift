@@ -2038,7 +2038,7 @@ extension AppModel {
         case .documents: return String(localized: "Belege & Postbox")
         case .newBookings: return String(localized: "Neue Umsätze")
         case .planned: return String(localized: "Geplant")
-        case .directDebits: return String(localized: "Lastschriften")
+        case .directDebits: return String(localized: "Lastschrifteinzug")
         case .subscriptions: return String(localized: "Abos & Verträge")
         case .wealth: return String(localized: "Vermögen")
         }

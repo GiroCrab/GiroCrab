@@ -1,4 +1,4 @@
-//! Pure logic and texts of the "Lastschriften & Mandate" dialog (`ui/mandates_dialog.slint`):
+//! Pure logic and texts of the "Lastschrifteinzug" dialog (`ui/mandates_dialog.slint`):
 //! form parsing, sequence texts, list lines and summaries. No window, no vault, unit-tested.
 
 use girocrab_core::batch_csv::BatchCsvRow;
