@@ -251,6 +251,21 @@ final class SidebarCurrencyTests: XCTestCase {
         }
     }
 
+    /// The sum of a category stands in the currency the sums are in: dollars with the filter on a dollar account.
+    func testACategoryRowDrawsTheSumInTheCurrencyOfTheSums() throws {
+        let id = try XCTUnwrap(model.vault).createOfflineAccount(name: "Dollar", kind: .cash, currency: "USD", openingCents: 0)
+        model.offlineStore.accountIDs.insert(id)
+        model.reloadAccounts()
+        model.sidebarSelection = .uncategorized // the sums follow the account filter of the category views
+        for (accounts, currency, other) in [([], "EUR", "USD"), ([id], "USD", "EUR")] as [([Int64], String, String)] {
+            model.categoryAccountFilter = accounts
+            XCTAssertEqual(model.categorySumCurrency, currency)
+            let drawn = try DrawnContent(row([], width: 300))
+            XCTAssertTrue(drawn.contains(Money.format(-1_234_56, currency: currency)), drawn.text)
+            XCTAssertFalse(drawn.contains(Money.symbol(other)), drawn.text)
+        }
+    }
+
     // MARK: Tooltip, VoiceOver, privacy
 
     private static let explanation = "Weitere Währungen werden nicht umgerechnet und nicht in die Summe einbezogen."
