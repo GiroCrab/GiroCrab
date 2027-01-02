@@ -139,13 +139,20 @@ Rectangle {
                    color: DirectDebits.error !== "" ? Theme.negative : Theme.secondary }
         }
 
-        // ContentUnavailableView „Keine Mandate“ with actions
-        Item {
+        // ContentUnavailableView „Keine Mandate“ with actions; scrolls where the window is too low for it
+        Flickable {
+            id: empty
             visible: DirectDebits.debitAccounts.length > 0 && DirectDebits.mandates.length === 0
             Layout.fillWidth: true; Layout.fillHeight: true
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            contentWidth: width
+            contentHeight: Math.max(height, explanation.implicitHeight)
+            ScrollBar.vertical: AppScrollBar {}
             ColumnLayout {
+                id: explanation
                 anchors.centerIn: parent
-                width: Math.min(parent.width - 40, 420)
+                width: Math.min(empty.width - 40, 420)
                 spacing: 8
                 SFIcon { Layout.alignment: Qt.AlignHCenter; symbol: "doc.text"; size: 36; color: Theme.tertiary }
                 Text { Layout.alignment: Qt.AlignHCenter; text: qsTr("Keine Mandate"); font.pixelSize: Theme.title3; font.weight: Font.DemiBold; color: Theme.text }
