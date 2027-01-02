@@ -2279,9 +2279,9 @@ extension AppModel {
         if let own = account.lastFetchUnix, own > (connection ?? .min) {
             if let connection {
                 let whole = Self.relativeSyncText(connection)
-                help += "\n" + String(localized: "Nur dieses Konto abgerufen. Ganze Verbindung: \(whole)")
+                help += "\n" + String(localized: "Einzelabruf. Ganze Verbindung: \(whole)")
             } else {
-                help += "\n" + String(localized: "Nur dieses Konto abgerufen. Ganze Verbindung noch nie.")
+                help += "\n" + String(localized: "Einzelabruf. Ganze Verbindung noch nie.")
             }
         }
         return (absolute ? time : String(localized: "Abgerufen \(time)"), help)

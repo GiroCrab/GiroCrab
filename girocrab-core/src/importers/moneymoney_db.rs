@@ -2137,13 +2137,7 @@ impl StatementFiles {
     /// first with its checksum), else by checksum anywhere below the folder.
     fn find(&mut self, d: &SrcDoc) -> Option<PathBuf> {
         let name = component(&d.filename)?;
-        let mut hit = self.root.as_ref().and_then(|root| {
-            let at_place = relative_dir(&d.directory).map(|dir| root.join(dir).join(name));
-            at_place
-                .into_iter()
-                .chain([root.join(name)])
-                .find(|c| self.safe_file(c))
-        });
+        let mut hit = self.at_place(d, name);
         if hit.is_none() {
             hit = self.extra_by_name(d, name);
         }
@@ -2165,7 +2159,8 @@ impl StatementFiles {
                         continue;
                     }
                     let small = std::fs::metadata(&f).is_ok_and(|m| m.len() <= MAX_PDF_BYTES);
-                    if let (true, Ok(bytes)) = (small, std::fs::read(&f)) {
+                    // the size first: a file the import would refuse is not read
+                    if let Some(Ok(bytes)) = small.then(|| std::fs::read(&f)) {
                         map.entry(sha256_hex(&bytes)).or_insert(f);
                     }
                 }
@@ -2189,6 +2184,31 @@ impl StatementFiles {
             self.used.insert(h.clone());
         }
         hit
+    }
+
+    /// The file of a listed document at its original place, else by name directly in the folder.
+    fn at_place(&self, d: &SrcDoc, name: &str) -> Option<PathBuf> {
+        self.root.as_ref().and_then(|root| {
+            let at_place = relative_dir(&d.directory).map(|dir| root.join(dir).join(name));
+            at_place
+                .into_iter()
+                .chain([root.join(name)])
+                .find(|c| self.safe_file(c))
+        })
+    }
+
+    /// Counts the file of a listed document that is not imported as listed. A file at its place or
+    /// by name directly in the folder is not read; a moved or renamed one is looked for like
+    /// [`Self::find`] does (by checksum, reading files below the folder).
+    fn mark_listed(&mut self, d: &SrcDoc) {
+        match component(&d.filename).and_then(|name| self.at_place(d, name)) {
+            Some(h) => {
+                self.used.insert(h);
+            }
+            None => {
+                let _ = self.find(d);
+            }
+        }
     }
 
     /// The extra file named like the document whose checksum it lists (any
@@ -4208,8 +4228,15 @@ fn import_document(
             })?,
         )
     };
-    // already there: don't read the file again
-    if !d.digest.is_empty() && exists(&d.digest)? {
+    // already there, also fetched from the bank or stored by hand (#4111): don't read the file
+    // again; a copy without an account gets this one
+    if !d.digest.is_empty()
+        && (exists(&d.digest)?
+            || crate::documents::adopt_copy(conn, &d.digest, None, Some(account_id))?.is_some())
+    {
+        if let Some(f) = files {
+            f.mark_listed(d);
+        }
         res.documents_existing += 1;
         return Ok(());
     }
@@ -4228,6 +4255,13 @@ fn import_document(
     let digest = sha256_hex(&bytes);
     if !bytes.starts_with(b"%PDF") || (!d.digest.is_empty() && d.digest != digest) {
         res.documents_mismatched += 1;
+        return Ok(());
+    }
+    // without a digest in the database the content is known only now
+    if d.digest.is_empty()
+        && crate::documents::adopt_copy(conn, &digest, None, Some(account_id))?.is_some()
+    {
+        res.documents_existing += 1;
         return Ok(());
     }
     let date = d.created_ts.and_then(unix_to_date).unwrap_or_default();

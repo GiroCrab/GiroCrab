@@ -251,8 +251,9 @@ extension AppModel {
         requestSync(connection, by: .user, targets: SyncTargets())
     }
 
-    /// "<Konto> abrufen": only this account of its login (#1124). Login
-    /// prompts and retries of this sync keep to it.
+    /// "<Konto> abrufen": only this account of its login (#1124; a Trade
+    /// Republic depot brings its cash account along). Login prompts
+    /// and retries of this sync keep to it.
     func requestSyncAccount(_ account: Account, by origin: FetchOrigin) {
         guard syncingConnectionID == nil, !account.isArchived, let cid = account.connectionId,
               let connection = connections.first(where: { $0.id == cid }) else { return }

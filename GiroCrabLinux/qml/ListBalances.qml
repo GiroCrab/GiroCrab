@@ -29,7 +29,7 @@ QtObject {
     /// not name. The list and the CSV export share it.
     readonly property bool selectionHasBalances: {
         const s = AppModel.sidebarSelection
-        return s === "all" || s.startsWith("account:") || s.startsWith("group:") || s.startsWith("bank:") || s.startsWith("userGroup:")
+        return s === "all" || s.startsWith("account:") || AppModel.holdsSeveralAccounts(s)
     }
     /// listHasBalances: the list shows running balances.
     readonly property bool listHasBalances: shown && selectionHasBalances
