@@ -211,5 +211,7 @@ test("a restore that ends while the vault is locked tells about skipped keys aft
 
 test("showing the own vault brings the waiting notice", () => {
     const use = block(read("AppModel.qml"), "function useVault(demo)");
-    assert.ok(use.indexOf('vaultState = "open"') < use.indexOf("BackupModel.showNoticeAfterUnlock()"));
+    const open = use.indexOf('vaultState = "open"'), notice = use.indexOf("BackupModel.showNoticeAfterUnlock()");
+    assert.ok(open >= 0 && notice >= 0, `open ${open}, notice ${notice}`);
+    assert.ok(open < notice);
 });

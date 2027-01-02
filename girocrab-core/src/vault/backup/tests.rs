@@ -2097,9 +2097,31 @@ fn restore_allows_empty_folded_login_keys() {
     let here_b = add_login(&dst, "28040000", "max");
     dst.set_setting(format!("fints.tan_function.{here_a}"), "912".into())
         .unwrap();
-    dst.set_setting(format!("fints.tan_function.{here_b}"), String::new())
-        .unwrap();
+    store_empty(&dst, &format!("fints.tan_function.{here_b}"));
     dst.restore_backup(path(&backup), PASSWORD.into()).unwrap();
+}
+
+/// A setting that is stored but empty, as an older app left it: `set_setting` deletes the row.
+fn store_empty(v: &Vault, key: &str) {
+    let db = v.db().unwrap();
+    db.execute(
+        "INSERT INTO settings(key, value, is_secret) VALUES (?1, '', 0)
+         ON CONFLICT(key) DO UPDATE SET value = ''",
+        [key],
+    )
+    .unwrap();
+    let stored: String = db
+        .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(stored, "", "{key}");
+}
+
+fn store_empty_rah10_rows(v: &Vault, id: i64) {
+    for part in ["private", "counter", "bank_keys"] {
+        store_empty(v, &format!("fints.rah10.{part}.{id}"));
+    }
 }
 
 /// Synthetic (non-functional) RAH-10 settings injected into a legacy backup
@@ -2140,10 +2162,7 @@ fn legacy_backup_and_keyless_destination(private: &str) -> (PathBuf, i64, Arc<Va
     }
     let here = add_rah10_login(&dst, "28040000", "erika", "8");
     assert_ne!(here, there);
-    for part in ["private", "counter", "bank_keys"] {
-        dst.set_setting(format!("fints.rah10.{part}.{here}"), String::new())
-            .unwrap();
-    }
+    store_empty_rah10_rows(&dst, here);
     (backup, there, dst, here)
 }
 
@@ -2193,6 +2212,30 @@ fn confirmed_adoption_of_an_unambiguous_legacy_rah10_key() {
         backup_settings(&fresh)
             .keys()
             .all(|k| !k.starts_with("fints.rah10."))
+    );
+}
+
+/// The same where this device has no rows at all for the login.
+#[test]
+fn confirmed_adoption_without_any_local_rows() {
+    let (backup, there, dst, here) =
+        legacy_backup_and_keyless_destination("SYNTHETIC-LEGACY-KEY-ERIKA");
+    dst.db()
+        .unwrap()
+        .execute("DELETE FROM settings WHERE key LIKE 'fints.rah10.%'", [])
+        .unwrap();
+    assert_eq!(
+        dst.get_setting(format!("fints.rah10.private.{here}"))
+            .unwrap(),
+        None
+    );
+    dst.restore_backup_with_legacy_rah10_confirmation(path(&backup), PASSWORD.into(), true)
+        .unwrap();
+    assert_eq!(
+        dst.get_setting(format!("fints.rah10.private.{there}"))
+            .unwrap()
+            .as_deref(),
+        Some("SYNTHETIC-LEGACY-KEY-ERIKA")
     );
 }
 
@@ -2284,10 +2327,7 @@ fn ambiguous_backup_logins_never_adopt_legacy_rah10_keys() {
         add_login(&dst, &format!("9999999{n}"), "filler");
     }
     let here = add_rah10_login(&dst, "28040000", "max", "8");
-    for part in ["private", "counter", "bank_keys"] {
-        dst.set_setting(format!("fints.rah10.{part}.{here}"), String::new())
-            .unwrap();
-    }
+    store_empty_rah10_rows(&dst, here);
     assert!(
         dst.legacy_rah10_confirmation_message(path(&backup), PASSWORD.into())
             .unwrap()
@@ -2532,10 +2572,7 @@ fn ambiguous_destination_logins_never_adopt_legacy_rah10_keys() {
     let (backup, there, dst, _) =
         legacy_backup_and_keyless_destination("SYNTHETIC-LEGACY-KEY-ERIKA");
     let here_b = add_rah10_login(&dst, "28040000", "erika", "9");
-    for part in ["private", "counter", "bank_keys"] {
-        dst.set_setting(format!("fints.rah10.{part}.{here_b}"), String::new())
-            .unwrap();
-    }
+    store_empty_rah10_rows(&dst, here_b);
     assert!(
         dst.legacy_rah10_confirmation_message(path(&backup), PASSWORD.into())
             .unwrap()
