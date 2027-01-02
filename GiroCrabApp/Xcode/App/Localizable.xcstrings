@@ -8726,6 +8726,17 @@
         }
       }
     },
+    "Auswahl aktualisiert." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Selection updated."
+          }
+        }
+      }
+    },
     "Auswahl aufheben" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -8766,6 +8777,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Save selection"
+          }
+        }
+      }
+    },
+    "Auswahl synchronisieren" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sync selection"
+          }
+        }
+      }
+    },
+    "Auswahl synchronisieren?" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sync selection?"
           }
         }
       }
@@ -12825,6 +12858,61 @@
         }
       }
     },
+    "DAB BNP Paribas" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "DAB BNP Paribas"
+          }
+        }
+      }
+    },
+    "DAB-Abruf unvollständig. Bitte Zugang prüfen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "DAB sync incomplete. Please check the connection."
+          }
+        }
+      }
+    },
+    "DAB-Zugang konnte nicht geöffnet werden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not open the DAB connection."
+          }
+        }
+      }
+    },
+    "DAB: Konto, Datum oder Beträge nicht eindeutig. Bitte die vollständige aktuelle Übersicht öffnen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "DAB: Ambiguous account, date or amounts. Open the complete current overview."
+          }
+        }
+      }
+    },
+    "DAB: Übernahme nicht bestätigt. Bitte Konto, Datumsformat und Salden prüfen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "DAB: Import not confirmed. Please check the account, date format and balances."
+          }
+        }
+      }
+    },
     "DE00 0000 0000 0000 0000 00" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -13871,6 +13959,17 @@
         }
       }
     },
+    "Demo-Daten · Keine Bankverbindung" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Demo data · No bank connection"
+          }
+        }
+      }
+    },
     "Demo-Daten – keine echte Bank verbunden" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14362,6 +14461,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The crypto holding was created in the vault that was open before."
+          }
+        }
+      }
+    },
+    "Der DAB-Abruf ist in dieser Version nicht verfügbar." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "DAB sync is not available in this version."
           }
         }
       }
@@ -15362,6 +15472,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The quantity must be greater than 0."
+          }
+        }
+      }
+    },
+    "Die Auswahl hat sich geändert. Bitte erneut prüfen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The selection has changed. Please check again."
           }
         }
       }
@@ -31198,6 +31319,17 @@
         }
       }
     },
+    "Melden Sie sich auf der Bankseite an und öffnen Sie das gewünschte Konto oder Depot." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sign in on the bank page and open the desired account or portfolio."
+          }
+        }
+      }
+    },
     "Melden Sie sich bei AirPlus an, bestätigen Sie die TAN und öffnen Sie die Umsatzübersicht Ihrer Karte. Der Abruf startet dann von selbst." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -35068,6 +35200,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Only when the form is empty. The content is read on this device only and is never stored or logged. Fields are filled in only after you confirm in the notice."
+          }
+        }
+      }
+    },
+    "Nur das ausgewählte Konto oder Depot wird aktualisiert. Der Bankzugang gilt dadurch nicht als vollständig abgerufen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Only the selected account or portfolio will be updated. This does not mark the entire bank connection as fully synced."
           }
         }
       }
@@ -44827,6 +44970,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Manage …"
+          }
+        }
+      }
+    },
+    "Verwende für echte DAB-Zugänge unterschiedliche Bezeichnungen. Eine vorhandene Bezeichnung kann nicht erneut hinzugefügt werden. „demo“ ist der simulierte Testzugang und wird wiederverwendet." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use distinct labels for real DAB connections. An existing label cannot be added again. “demo” is the simulated test connection and is reused."
           }
         }
       }

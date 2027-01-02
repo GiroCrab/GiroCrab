@@ -31,6 +31,7 @@ public final class AppModel {
                 (tagSums, tagSumsLoaded) = ([:], nil) // the other vault's tags can have the same ids
             }
             vaultRevision &+= 1
+            if webLoginConnection?.connector == .dab { webLoginConnection = nil }
             cancelOrderStart()  // a click that waits for the policy check was made for the vault before (also a restore)
             dropWaitingSync()   // so was one that waits for a sync
             stoppedFetch = nil
@@ -1647,6 +1648,16 @@ public final class AppModel {
     /// Screenshot helper: open a sheet pre-filled with fictional data.
     private func presentDemoSheet(_ name: String) {
         switch name {
+        #if os(macOS)
+        case "dab-manual":
+            guard demoActive, let vault else { return }
+            if let login = connections.first(where: { $0.connector == .dab && Self.isMagicDemoLogin($0.loginName) }) {
+                webLoginConnection = login
+            } else if let id = try? vault.addBankConnection(connector: .dab, displayName: "DAB Demo", loginName: "demo") {
+                reloadAccounts()
+                webLoginConnection = connections.first { $0.id == id }
+            }
+        #endif
         case "sync-run", "sync-run-done":
             // "Alle abrufen" window (docs/ABRUF_UI.md) with every status, or its end
             presentDemoSyncRun(finished: name == "sync-run-done")

@@ -139,7 +139,7 @@ pub fn descriptor(kind: ConnectorKind) -> BankDescriptor {
             login_label: tr("Bezeichnung (nur Anzeige)").into(),
             secret_label: tr("(Anmeldung im Browser-Fenster)").into(),
             required_settings: vec![],
-            note: tr("DAB Tradingcenter (macOS). Beim optionalen Schnellabruf werden Zugangsnummer und Identifier im lokalen macOS-Schlüsselbund gespeichert.").into(),
+            note: tr("DAB Tradingcenter (macOS). Anmeldung von Hand, ausgewähltes Konto oder Depot abrufen. Zugangsdaten werden nicht gespeichert.").into(),
         },
         ConnectorKind::Quirion => BankDescriptor {
             kind,

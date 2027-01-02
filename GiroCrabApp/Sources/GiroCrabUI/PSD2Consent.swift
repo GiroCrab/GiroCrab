@@ -85,7 +85,7 @@ extension AppModel {
     }
 
     func supportsSyncSchedule(_ connection: BankConnection) -> Bool {
-        !usesPortal(connection) && !usesFileImport(connection)
+        connection.connector != .dab && !usesPortal(connection) && !usesFileImport(connection)
     }
 
     func syncSchedule(_ id: Int64) -> Int {
