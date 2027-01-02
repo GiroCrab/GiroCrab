@@ -1,0 +1,99 @@
+{
+  "connector": "fints",
+  "description": "Standardfall aus dem Katalog in #3042, frei erfundene Daten: Zahlungen mit Debitkarte und Kreditkarte, jede Ausgabe zählt genau einmal. Die Debitkarte belastet das Girokonto sofort. Die Kreditkarte sammelt zwei Einkäufe, die später in einer Summe vom Girokonto abgehen. Die Einkäufe sind Ausgaben, Ausgleich auf der Karte und Abbuchung vom Girokonto sind Umbuchungen. Der Text der Abbuchung verrät das nicht: Die Gegenbuchungsregel erkennt sie am gleichen Betrag und am Ausgleich auf der Karte einen Tag vorher. Der Einkauf nach der Abrechnung bleibt als Kartensaldo offen. Abbuchungen, die schon ihr Text als Kartenabrechnung ausweist, zeigt comdirect/fints-kreditkartenabrechnung.",
+  "fetches": [
+    {
+      "accounts": [
+        {
+          "external_ref": "giro",
+          "name": "Girokonto",
+          "owner": "Alex Beispiel",
+          "iban": "DE90999999990000004711",
+          "account_number": "4711",
+          "currency": "EUR",
+          "kind": "checking",
+          "balance_cents": 150000,
+          "balance_date": "2026-02-05"
+        },
+        {
+          "external_ref": "karte",
+          "name": "Kreditkarte",
+          "owner": "Alex Beispiel",
+          "account_number": "**** 0002",
+          "currency": "EUR",
+          "kind": "credit_card",
+          "balance_cents": -1799,
+          "balance_date": "2026-02-05"
+        }
+      ],
+      "transactions": [
+        {
+          "account_ref": "karte",
+          "external_id": "camt:karte-1",
+          "booking_date": "2026-01-12",
+          "value_date": "2026-01-12",
+          "amount_cents": -5430,
+          "currency": "EUR",
+          "counterparty": "dm-drogerie markt",
+          "purpose": "Musterstadt",
+          "booking_text": "Kartenumsatz"
+        },
+        {
+          "account_ref": "giro",
+          "external_id": "camt:giro-1",
+          "booking_date": "2026-01-15",
+          "value_date": "2026-01-15",
+          "amount_cents": -3275,
+          "currency": "EUR",
+          "counterparty": "REWE SAGT DANKE",
+          "purpose": "Musterstadt 2026-01-15T17:42 Debitkarte",
+          "booking_text": "Kartenzahlung"
+        },
+        {
+          "account_ref": "karte",
+          "external_id": "camt:karte-2",
+          "booking_date": "2026-01-20",
+          "value_date": "2026-01-20",
+          "amount_cents": -8990,
+          "currency": "EUR",
+          "counterparty": "IKEA Deutschland",
+          "purpose": "Musterstadt",
+          "booking_text": "Kartenumsatz"
+        },
+        {
+          "account_ref": "karte",
+          "external_id": "camt:karte-3",
+          "booking_date": "2026-02-02",
+          "value_date": "2026-02-02",
+          "amount_cents": 14420,
+          "currency": "EUR",
+          "counterparty": "Musterbank",
+          "purpose": "Ausgleich Kartenkonto",
+          "booking_text": "Gutschrift"
+        },
+        {
+          "account_ref": "giro",
+          "external_id": "camt:giro-2",
+          "booking_date": "2026-02-03",
+          "value_date": "2026-02-03",
+          "amount_cents": -14420,
+          "currency": "EUR",
+          "counterparty": "Musterbank",
+          "purpose": "Karte 0002 Januar 2026",
+          "booking_text": "Lastschrift"
+        },
+        {
+          "account_ref": "karte",
+          "external_id": "camt:karte-4",
+          "booking_date": "2026-02-05",
+          "value_date": "2026-02-05",
+          "amount_cents": -1799,
+          "currency": "EUR",
+          "counterparty": "Thalia",
+          "purpose": "Musterstadt",
+          "booking_text": "Kartenumsatz"
+        }
+      ]
+    }
+  ]
+}
