@@ -107,7 +107,7 @@ gleich anfühlen:
 
 Der Seitenrahmen (`AssetAccountFrame`) gibt die Slots vor (Kopf, Kennzahlen, Analyse, Inhalt) und entscheidet
 anhand der verfügbaren Breite zwischen breitem und kompaktem Layout – nicht anhand der Plattform. Sein seitlicher Rand ist
-der von `Vermögen` (`ViewLayout.controlInset`): Auf dem Mac beginnen Karten und Tabellen dort, wo der Text des Kopfs beginnt.
+der von `Vermögen` (`ViewLayout.assetBlockInset` = `controlInset`): Auf dem Mac beginnen Karten und Tabellen dort, wo der Text des Kopfs beginnt.
 
 **Kopf (macOS):** Name, Wert und eine Zusatzzeile stehen auf dem Kopfband (`docs/KOPFBAND_UI.md`). Untertitel, Hinweise, Wertverlauf,
 Zeitraum, Kennzahlen und Zusammensetzung liegen darunter auf dem neutralen Seitengrund. Ohne Wertverlauf wandert die Zeitraumwahl in die Aktionszeile unter dem Band. Der Farbstil (Schiefer oder Graphit, jeweils Akzent oder Dezent) unter Einstellungen › Darstellung färbt das Band. Darunter folgt der graue Fenstergrund (`Theme.systemBackground`) mit der Tabelle. Tabellenzeilen (Positionen, verkaufte Positionen, Aktivitäten, Depotliste in `Vermögen › Wertpapiere`)

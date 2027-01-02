@@ -70,7 +70,7 @@ struct AssetAccountFrame<Top: View, Header: View, Metrics: View, Analysis: View,
                 VStack(alignment: .leading, spacing: ViewLayout.assetBlockSpacing) {
                     #if os(macOS)
                     // The header starts with the band, edge to edge; its other parts keep the inset.
-                    header().padding(.horizontal, -ViewLayout.controlInset).padding(.top, -18)
+                    header().padding(.horizontal, -ViewLayout.assetBlockInset).padding(.top, -18)
                     #endif
                     // Marketing screenshots (`--screenshot`) look like a real vault: no demo banner.
                     if model.demoActive && !LaunchOptions.current.hidesDemoBanner {
@@ -80,7 +80,7 @@ struct AssetAccountFrame<Top: View, Header: View, Metrics: View, Analysis: View,
                     }
                     top()
                     #if os(iOS)
-                    header().padding(.horizontal, -ViewLayout.controlInset)
+                    header().padding(.horizontal, -ViewLayout.assetBlockInset)
                     #endif
                     metrics(wide)
                     // what filters the table stands closer to it than the blocks above
@@ -90,7 +90,7 @@ struct AssetAccountFrame<Top: View, Header: View, Metrics: View, Analysis: View,
                     }
                 }
                 .frame(maxWidth: .infinity, minHeight: minContentHeight, alignment: .topLeading)
-                .padding(.horizontal, ViewLayout.controlInset)
+                .padding(.horizontal, ViewLayout.assetBlockInset)
                 .padding(.top, 18)
                 .padding(.bottom, 18)
                 // a background layer, so it never sees clicks on the rows
