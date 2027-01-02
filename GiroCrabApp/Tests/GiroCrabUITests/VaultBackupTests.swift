@@ -213,6 +213,44 @@ final class VaultBackupTests: XCTestCase {
         XCTAssertEqual(model.toast?.contains("RAH-10"), true, model.toast ?? "no notice")
     }
 
+    /// The sync after a restore waits for a running one; the demo may be shown by the time it starts.
+    func testTheRestoreNoticeIsNotShownOverTheDemo() async throws {
+        let folder = temp("sync")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let sync = CloudSyncManager.shared, wasEnabled = sync.isEnabled
+        if !wasEnabled { sync.isEnabled = true }
+        sync.setFolderForTesting(folder)
+        var released = false
+        sync.testingRunGate = { while !released { try? await Task.sleep(for: .milliseconds(5)) } }
+        defer {
+            sync.testingRunGate = nil
+            sync.setFolderForTesting(nil)
+            sync.stopAutoSync()
+            if sync.isEnabled != wasEnabled { sync.isEnabled = wasEnabled }
+        }
+        sync.prepareAutoSyncForTesting(vault: try XCTUnwrap(model.ownVault))
+        let running = Task { await sync.runForTesting(write: false, poll: true) }
+        await Task.yield()
+
+        let (url, key) = try olderBackup()
+        let ok = await restore(url, key)
+        XCTAssertTrue(ok, model.toast ?? "")
+        model.showDemo()
+        XCTAssertTrue(model.demoActive)
+        model.toast = nil
+        released = true
+        await running.value
+        // the restore's own sync has written this device's state
+        let written = { (try? FileManager.default.contentsOfDirectory(atPath: folder.path))?.isEmpty == false }
+        for _ in 0..<1000 where sync.isSyncing || !written() { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(written())
+        XCTAssertFalse(model.toast?.contains("RAH-10") == true, model.toast ?? "")
+
+        model.showOwnVault()
+        XCTAssertFalse(model.demoActive)
+        XCTAssertEqual(model.toast?.contains("RAH-10"), true, model.toast ?? "no notice")
+    }
+
     /// A wrong password is no change: the reason shows, the question does not come again.
     func testAWrongPasswordForAVaultWithDataFails() async throws {
         let (url, _) = try demoBackup()

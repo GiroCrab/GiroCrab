@@ -162,8 +162,14 @@ extension AppModel {
         showToast(withLogProblem(withNotice(String(localized: "Tresor aus der Sicherung wiederhergestellt"))))
         Task {
             await syncRestoredVault { [weak self] in
+                guard let self else { return }
+                // the demo may be shown by now: a notice waits for its own vault
+                guard vaultState == .open, !demoActive, vault === v else {
+                    if !notice.isEmpty { pendingRestoreNotices[v.filePath()] = notice }
+                    return
+                }
                 let text = String(localized: "Tresor aus der Sicherung wiederhergestellt. Der Stand wird mit Ihren anderen Geräten abgeglichen; das Ergebnis sehen Sie unter Einstellungen › Sicherheit › Abgleich zwischen Geräten.")
-                self?.showToast(withLogProblem(withNotice(text)))
+                showToast(withLogProblem(withNotice(text)))
             }
         }
         return .restored
