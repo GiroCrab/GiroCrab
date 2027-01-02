@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use girocrab_core::export::{BookingCsvRequest, Camt053Request};
-#[cfg(windows)]
+#[cfg(all(windows, not(test)))]
 use girocrab_core::i18n::tr;
 use girocrab_core::importers::moneymoney_db::{
     MoneyMoneyDbImportOptions, MoneyMoneyDbImportProgress, MoneyMoneyImportObserver,
@@ -280,29 +280,7 @@ fn restore(
                     prompt,
                     path: backup_path,
                 }) => {
-                    // Ask on the UI thread (native dialog); the answer decides whether legacy
-                    // keys are adopted, and only then does the restore continue (GCI-FD-2).
-                    let weak = win.as_weak();
-                    std::thread::spawn(move || {
-                        let answer = confirm_legacy_rah10(&prompt);
-                        let _ = weak.upgrade_in_event_loop(move |win| {
-                            // The vault may have been locked (and another opened) while the
-                            // prompt was open: a stale answer must not touch the new vault.
-                            if !vault_now().is_some_and(|now| Arc::ptr_eq(&now, &vault)) {
-                                return;
-                            }
-                            match answer {
-                                Ok(confirm) => {
-                                    restore_after_keys(&win, vault, backup_path, pw, confirm)
-                                }
-                                Err(e) => {
-                                    win.global::<SettingsImportState>()
-                                        .set_backup_password(SharedString::new());
-                                    set_status(&win, e);
-                                }
-                            }
-                        });
-                    });
+                    ask_about_keys(win, vault, prompt, backup_path, pw);
                 }
                 Some(restore::Stop::Done { notice }) => {
                     gs.set_backup_password(SharedString::new());
@@ -317,6 +295,47 @@ fn restore(
             }
         },
     );
+}
+
+/// Asks about the keys of an older backup (GCI-FD-2). The restore counts as running until the
+/// answer: no second one may start meanwhile.
+fn ask_about_keys(
+    win: &MainWindow,
+    vault: Arc<Vault>,
+    prompt: String,
+    path: String,
+    pw: Zeroizing<String>,
+) {
+    begin_job(win, "Sicherung wird eingespielt …");
+    let weak = win.as_weak();
+    std::thread::spawn(move || {
+        let answer = confirm_legacy_rah10(&prompt);
+        let _ = weak.upgrade_in_event_loop(move |win| keys_answered(&win, vault, path, pw, answer));
+    });
+}
+
+/// The answer decides whether legacy keys are adopted; only then does the restore continue.
+fn keys_answered(
+    win: &MainWindow,
+    vault: Arc<Vault>,
+    path: String,
+    pw: Zeroizing<String>,
+    answer: Result<bool, String>,
+) {
+    finish_job(win);
+    // The vault may have been locked (and another opened) while the
+    // prompt was open: a stale answer must not touch the new vault.
+    if !vault_now().is_some_and(|now| Arc::ptr_eq(&now, &vault)) {
+        return;
+    }
+    match answer {
+        Ok(take_keys) => restore_after_keys(win, vault, path, pw, take_keys),
+        Err(e) => {
+            win.global::<SettingsImportState>()
+                .set_backup_password(SharedString::new());
+            set_status(win, e);
+        }
+    }
 }
 
 /// The user answered the question about the keys of an older backup.
@@ -380,14 +399,14 @@ fn save_file(_title: &str, name: &str) -> Option<PathBuf> {
 /// Asks whether to adopt device-bound RAH-10 keys from a legacy backup (GCI-FD-2).
 /// Only `Yes` confirms adoption; `No` rejects adoption but continues the restore
 /// with the core's default-deny and re-setup notice, matching the other clients.
-/// Dismissing the dialog (`Cancel`/`Ok`/custom) still aborts.
-#[cfg(windows)]
+/// `Cancel`, also by closing the dialog, aborts.
+#[cfg(all(windows, not(test)))]
 fn confirm_legacy_rah10(prompt: &str) -> Result<bool, String> {
     match rfd::MessageDialog::new()
         .set_title(tr("Gerätegebundene RAH-10-Schlüssel übernehmen?"))
         .set_description(prompt)
         .set_level(rfd::MessageLevel::Warning)
-        .set_buttons(rfd::MessageButtons::YesNo)
+        .set_buttons(rfd::MessageButtons::YesNoCancel)
         .show()
     {
         rfd::MessageDialogResult::Yes => Ok(true),
@@ -398,9 +417,9 @@ fn confirm_legacy_rah10(prompt: &str) -> Result<bool, String> {
     }
 }
 
-/// Off Windows (e.g. CI compiling the bin tests on ubuntu-latest) there is no native dialog:
-/// keep default-deny and let the restore proceed.
-#[cfg(not(windows))]
+/// Off Windows (e.g. CI compiling the bin tests on ubuntu-latest) and in tests there is no
+/// native dialog: keep default-deny and let the restore proceed.
+#[cfg(any(not(windows), test))]
 fn confirm_legacy_rah10(_prompt: &str) -> Result<bool, String> {
     Ok(false)
 }
@@ -2027,6 +2046,27 @@ pub(super) mod tests {
         });
         assert!(restored);
         drop((old, vault));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn no_second_restore_starts_while_the_question_about_the_keys_is_open() {
+        use slint::ComponentHandle;
+        let win = test_window();
+        let dir = temp_dir("restore-keys-busy");
+        let path = dir.join("v.db").display().to_string();
+        let vault = girocrab_core::Vault::open(path, vec![7; 32]).unwrap();
+        let gs = win.global::<super::SettingsImportState>();
+        let pw = || zeroize::Zeroizing::new("geheim1234".to_string());
+        assert!(!gs.get_busy());
+        // „Wiederherstellen …“ is enabled only while `busy` is off
+        super::ask_about_keys(&win, vault.clone(), "Schlüssel?".into(), "a".into(), pw());
+        assert!(gs.get_busy());
+        // no vault is open here: the answer comes too late, and frees the button all the same
+        super::keys_answered(&win, vault.clone(), "a".into(), pw(), Ok(true));
+        assert!(!gs.get_busy());
+        assert!(vault.list_bank_connections().unwrap().is_empty());
+        drop(vault);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
