@@ -893,8 +893,9 @@ fn a_recipient_of_spending_and_investments_is_one_group() {
     let food = category(&v, "Essen", None, Some(CategoryRole::Consumption));
     let funds = category(&v, "Anlegen", None, Some(CategoryRole::Investment));
     let pay = category(&v, "Lohn", None, Some(CategoryRole::Income));
-    book(&v, giro, "2026-01-01", -2_00, "Imbiss Stube", Some(food));
+    // stored in the other order than dated: the later day is the newer one, not the later entry
     book(&v, giro, "2026-01-02", -30_00, "Imbiss-Stube", Some(funds));
+    book(&v, giro, "2026-01-01", -2_00, "Imbiss Stube", Some(food));
     book(&v, giro, "2026-01-03", 5_00, "IMBISS STUBE", Some(pay));
     book(&v, giro, "2026-01-04", 7_00, "Arbeit AG", Some(pay));
     let all = BookingFilter::default;
@@ -903,7 +904,8 @@ fn a_recipient_of_spending_and_investments_is_one_group() {
     let g = v.group_bookings(all(), BY[0], SIDES[1]).unwrap();
     let income: Vec<_> = rows(&g).iter().map(|r| (r.1, r.2)).collect();
     assert_eq!(income, [(1, 7_00), (1, 5_00)]);
-    book(&v, giro, "2026-01-05", -1_00, "Imbiss Stube", Some(food));
+    book(&v, giro, "2026-01-06", -1_00, "Imbiss Stube", Some(food));
+    book(&v, giro, "2026-01-05", -4_00, "Imbiss-Stube", Some(funds));
     let g = v.group_bookings(all(), BY[0], SIDES[0]).unwrap();
-    assert_eq!(rows(&g), [("Imbiss Stube", 3, 33_00)]);
+    assert_eq!(rows(&g), [("Imbiss Stube", 4, 37_00)]);
 }
