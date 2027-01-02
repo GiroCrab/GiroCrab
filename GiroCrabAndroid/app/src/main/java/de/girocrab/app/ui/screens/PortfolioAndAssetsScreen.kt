@@ -446,7 +446,7 @@ private fun DepotTab(
 
 
 @Composable
-private fun WealthHistoryCard(
+internal fun WealthHistoryCard(
     points: List<WealthHistoryPointRow>,
     other: List<CurrencyWealthHistoryRow>,
     loading: Boolean,
@@ -477,10 +477,13 @@ private fun WealthHistoryCard(
                 val cents = series.points.lastOrNull()?.netCents ?: return@mapNotNull null
                 if (cents == 0L) null else money(cents, series.currency, masked = masked)
             }
+            // Scheitert nur ein Teil (Fremdwährungen), bleibt der geladene Verlauf neben der Meldung stehen.
+            if (error != null) {
+                Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
             when {
                 loading -> Text("Gesamtverlauf wird geladen …", style = MaterialTheme.typography.bodySmall)
-                error != null -> Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                points.isEmpty() && otherText.isEmpty() -> Text(
+                points.isEmpty() && otherText.isEmpty() -> if (error == null) Text(
                     "Kein Gesamtverlauf verfügbar.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
