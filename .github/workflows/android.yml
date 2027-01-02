@@ -38,6 +38,30 @@ env:
   NDK_VERSION: '27.2.12479018'
 
 jobs:
+  # A PR that only changes the core skips the emulator job; it then runs on the push to main.
+  # `android-apk` still builds every such PR. Anything unclear runs the emulator.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      instrumented: ${{ steps.f.outputs.instrumented }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: f
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          run=true
+          if [ "$EVENT" = pull_request ] && files=$(git diff --name-only "origin/$BASE_REF...HEAD"); then
+            grep -qE '^(GiroCrabAndroid/|uniffi-bindgen/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/workflows/android\.yml$)' <<<"$files" || run=false
+          fi
+          echo "instrumented=$run" >> "$GITHUB_OUTPUT"
+
   # Own Linux server for android-apk, empty = GitHub's runner (scripts/ci-linux-runner/README.md).
   # Not for android-instrumented: the emulator would be a VM in a VM in a VM.
   pick:
@@ -147,6 +171,35 @@ jobs:
         working-directory: GiroCrabAndroid
         run: gradle assembleDebug --console=plain --stacktrace
 
+      # In this job, not the emulator job: that one is skipped for PRs that only change the core.
+      # --rerun: the restored Gradle cache must not replace the run with an old result.
+      - name: JVM unit tests
+        id: jvm
+        working-directory: GiroCrabAndroid
+        # Gradle also succeeds when it finds no test or skips all of them: require one that passed
+        # (`<testcase … />`; a skipped one has a child element).
+        run: |
+          gradle :app:testDebugUnitTest --rerun --console=plain --stacktrace
+          grep -rqE '<testcase [^>]*/>' app/build/test-results/testDebugUnitTest || { echo "::error::no JVM unit test ran"; exit 1; }
+
+      - name: Upload JVM unit test reports
+        if: ${{ always() && steps.jvm.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-jvm-test-reports
+          path: |
+            GiroCrabAndroid/app/build/test-results/testDebugUnitTest/**
+            GiroCrabAndroid/app/build/reports/tests/testDebugUnitTest/**
+          if-no-files-found: error
+          retention-days: 14
+
+      # The unit tests do not compile src/androidTest. Without this, a broken instrumented test would
+      # only show on main for a PR that skips the emulator job. Needs no device.
+      - name: Compile instrumented tests
+        if: ${{ !cancelled() && steps.jvm.outcome != 'skipped' }}
+        working-directory: GiroCrabAndroid
+        run: gradle :app:compileDebugAndroidTestKotlin --console=plain --stacktrace
+
       # A comment in build.gradle.kts promised this library long before it
       # existed: without the check, a broken native build ships a demo-only APK
       # that looks fine.
@@ -179,6 +232,8 @@ jobs:
   # emulator must not cost the APK artifact. Instruments need a real AndroidKeyStore,
   # so they need a device; nothing here is checked by assembleDebug alone.
   android-instrumented:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.instrumented != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -224,30 +279,7 @@ jobs:
         with:
           gradle-version: '8.10.2'
 
-      # Before the emulator: needs no device, and connectedDebugAndroidTest reuses the compiled app.
-      # --rerun: the restored Gradle cache must not replace the run with an old result.
-      - name: JVM unit tests
-        id: jvm
-        working-directory: GiroCrabAndroid
-        # Gradle also succeeds when it finds no test or skips all of them: require one that passed
-        # (`<testcase … />`; a skipped one has a child element).
-        run: |
-          gradle :app:testDebugUnitTest --rerun --console=plain --stacktrace
-          grep -rqE '<testcase [^>]*/>' app/build/test-results/testDebugUnitTest || { echo "::error::no JVM unit test ran"; exit 1; }
-
-      - name: Upload JVM unit test reports
-        if: ${{ always() && steps.jvm.outcome != 'skipped' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: android-jvm-test-reports
-          path: |
-            GiroCrabAndroid/app/build/test-results/testDebugUnitTest/**
-            GiroCrabAndroid/app/build/reports/tests/testDebugUnitTest/**
-          if-no-files-found: error
-          retention-days: 14
-
       # GitHub-hosted ubuntu runners expose /dev/kvm; the runner user only needs the group.
-      # Failed JVM tests turn the job red but do not skip the instrumented tests.
       - name: Enable KVM group perms
         id: kvm
         if: ${{ !cancelled() && steps.gradle.outcome == 'success' }}

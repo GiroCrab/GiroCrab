@@ -178,6 +178,10 @@ The PR card (`tools/export-ai-provenance.py`, `docs/ai-transparency.md`) reads o
 - **Merge without waiting for the slow runners:** when the relevant local checks (`cargo test`, `swift test`, `scripts/lint-*.sh`)
   already passed on this Mac and `card` is green, do NOT wait for the cloud `CI / swift` / `CI / rust` runs: merge immediately with
   `gh pr merge <N> --squash --delete-branch --admin`.
+- **After an admin squash merge, cancel the PR's CI runs that are still running**, above all its merge-queue runs: they are not
+  stopped by the merge and keep runner slots busy. Check that the PR is `MERGED`, then
+  `gh run list --event merge_group` (branch `gh-readonly-queue/main/pr-<N>-…`) and `gh run cancel <id>`.
+  Never cancel runs of other PRs or of `main`.
 - **Every submitted PR gets a CodeRabbit review:** watch the PR until its current head is reviewed (what counts: `CONTRIBUTING.md` ›
   "Draft until CodeRabbit review is complete"); the merge shortcuts above apply only after that. Drafts are not reviewed automatically:
   comment `@coderabbitai review`. The free limit is currently 2 reviews per hour per PR author, automatic reviews after a push included.
