@@ -73,3 +73,24 @@ test("category names are shown as plain text", () => {
     for (const text of ["picker.title", "entry.modelData.path"])
         assert.ok(source.includes(`text: ${text}; textFormat: Text.PlainText`), text);
 });
+
+test("categories loaded again while the list is open: a deleted one goes, the highlighted one stays", () => {
+    const line = source.match(/function filter\(\) \{.+\}\n/)[0], at = source.indexOf("function refresh() {");
+    const refresh = source.slice(at, source.indexOf("\n        }", at) + 10);
+    const c = vm.createContext({ visible: true, all: [{ id: null }, { id: 1 }, { id: 2 }, { id: 3 }], shown: [], query: { text: "" }, list: { currentIndex: -1 }, picker: { hits: () => c.all } });
+    vm.runInContext(line + refresh, c);
+    const shown = () => Array.from(c.shown, o => o.id);
+    c.filter();
+    c.list.currentIndex = 3;
+    c.all = c.all.filter(o => o.id !== 1);
+    c.refresh();
+    assert.deepEqual([shown(), c.list.currentIndex], [[null, 2, 3], 2]);
+    c.all = c.all.filter(o => o.id !== 3);
+    c.refresh();
+    assert.deepEqual([shown(), c.list.currentIndex], [[null, 2], -1], "the highlighted one is gone");
+    c.visible = false;
+    c.all = [];
+    c.refresh();
+    assert.equal(c.shown.length, 2, "closed: nothing to do");
+    assert.match(source, /target: AppModel\n\s+function onCategoriesChanged\(\) \{ pop\.refresh\(\) \}/);
+});

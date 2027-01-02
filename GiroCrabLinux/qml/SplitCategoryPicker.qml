@@ -65,6 +65,18 @@ AbstractButton {
         id: pop
         property var shown: []
         function filter() { shown = picker.hits(query.text); list.currentIndex = query.text.trim() !== "" && shown.length ? 0 : -1 }
+        /// The categories were loaded again while the list is open: a deleted one goes, the highlighted one stays.
+        function refresh() {
+            if (!visible) return
+            const at = list.currentIndex, row = at >= 0 && at < shown.length ? shown[at].id : undefined
+            filter()
+            const i = row === undefined ? -1 : shown.findIndex(o => o.id === row)
+            if (i >= 0) list.currentIndex = i
+        }
+        readonly property Connections reload: Connections {
+            target: AppModel
+            function onCategoriesChanged() { pop.refresh() }
+        }
         /// Above the button when the whole list has no room below; decided once on opening, so the
         /// popover stays at its button while typing makes the list shorter.
         property bool above: false
