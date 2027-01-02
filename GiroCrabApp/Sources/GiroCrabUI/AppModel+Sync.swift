@@ -576,7 +576,7 @@ extension AppModel {
         // a batch waiting for its browser login keeps its queue: no second batch over it, and none over the prompt
         // of a single fetch (⌘R works over a sheet) or the requests that wait: they would be lost
         guard syncingConnectionID == nil, syncRun == nil, portalBatchConnectionID == nil,
-              promptedLogin == nil, syncQueue.isEmpty else { return }
+              !retiredVaultFetchBarrier, promptedLogin == nil, syncQueue.isEmpty else { return }
         // iOS: the sync window cannot appear over the Einstellungen sheet (#1831)
         if showSettings {
             let current = vault
@@ -591,7 +591,7 @@ extension AppModel {
         let revision = vaultRevision  // not the logins of another vault opened meanwhile
         startFetch(nil, by: .user, if: { [self] in vaultRevision == revision }) { [self] in
             guard syncingConnectionID == nil, syncRun == nil, portalBatchConnectionID == nil,
-                  promptedLogin == nil, syncQueue.isEmpty else { return }
+                  !retiredVaultFetchBarrier, promptedLogin == nil, syncQueue.isEmpty else { return }
             let batch = logins()
             // Logins the banking policy blocks are skipped; the window names them.
             let blocked = batch.filter { bankingGate(for: $0) != nil }
@@ -644,14 +644,19 @@ extension AppModel {
         clearSyncTargets()
         syncGeneration &+= 1
         let generation = syncGeneration
+        if s != nil { fetchesEnding += 1 }
         Task {
             // end the bank dialog first: the next login may be the same bank.
             // syncingConnectionID stays set until then, so neither a scheduled
             // sync nor a new "Alle abrufen" can start in between.
             await self.end(s, givenUp, outcome: .skipped, message: Self.skippedByUser)
+            if s != nil { self.finishClosingBankFetch() }
             // "Alle abbrechen", a lock or a new sync meanwhile own the state now:
             // never end a session this skip did not start.
-            guard self.syncGeneration == generation else { return }
+            guard self.syncGeneration == generation else {
+                if !self.syncRunActive { self.resumeAfterScheduledSync() }
+                return
+            }
             self.syncingConnectionID = nil
             self.syncNextInQueue()
         }
@@ -734,6 +739,47 @@ extension AppModel {
 
     func resumeOnceErrorIsClosed() {
         if !syncRunActive, !syncQueue.isEmpty { errorOnClose = { [weak self] in self?.resumeAfterScheduledSync() } }
+    }
+
+    /// Discard the old vault's UI and queue synchronously; the detached bank
+    /// session must finish closing, but must never publish to the replacement.
+    func discardSyncForVaultReplacement() {
+        let session = promptedFetch
+        syncGeneration &+= 1
+        endFetchPrompt()
+        activeSession = nil
+        syncingConnectionID = nil
+        syncingAccountID = nil
+        quietSyncConnectionID = nil
+        pendingLogin = nil
+        setupRequest = nil
+        failedSyncSecret = nil
+        afterSettingsDismiss = nil
+        fetchesStarting = []
+        queuedSyncTargets = [:]
+        clearSyncTargets()
+        resetSyncBatch()
+        webLoginConnection = nil
+        closeRetiredBankFetch(session)
+    }
+
+    /// Unlike reporting a cancelled fetch, retirement never writes a log or
+    /// reports a result. Count before scheduling cancellation so a replacement
+    /// vault cannot start a second interactive login while the old one closes.
+    func closeRetiredBankFetch(_ session: (any SyncSessionDriving)?) {
+        if fetchesEnding > 0 || session != nil { retiredVaultFetchBarrier = true }
+        guard let session else { return }
+        fetchesEnding += 1
+        Task {
+            await session.cancel()
+            finishClosingBankFetch()
+            if !syncRunActive { resumeAfterScheduledSync() }
+        }
+    }
+
+    private func finishClosingBankFetch() {
+        fetchesEnding -= 1
+        if fetchesEnding == 0 { retiredVaultFetchBarrier = false }
     }
 
     /// Ends a run at once, its window included (lock, off to Settings).
@@ -920,7 +966,8 @@ extension AppModel {
         let itsTurn = !queued && (status == .waiting || status == .running)
         // Outside a run a cancelled fetch still closes its bank dialog. A scheduled one asks nothing and starts beside
         // it, and an answered prompt keeps its PIN.
-        let isClosing = fetchesEnding > 0 && quietSyncConnectionID != connection.id && promptedLogin == nil
+        let isClosing = (retiredVaultFetchBarrier && fetchesEnding > 0)
+            || (fetchesEnding > 0 && quietSyncConnectionID != connection.id && promptedLogin == nil)
         // an open prompt is for the fetch it was opened for, not for something else of the same login
         let isPrompted = promptedLogin.map { $0.id == connection.id && targets == syncTargets } ?? true
         let isNext = syncRunActive ? itsTurn : !isClosing && isPrompted
@@ -1063,7 +1110,7 @@ extension AppModel {
         let generation = syncGeneration
         fetchGeneration = generation
         Task {
-            guard syncGeneration == generation else { return }  // cancelled before it began: no session for it
+            guard syncGeneration == generation, self.vault === vault else { return }  // cancelled or swapped before it began
             var started: SyncSession?
             do {
                 let session: SyncSession
@@ -1099,7 +1146,7 @@ extension AppModel {
                 }
                 self.handle(step, connection: connection)
             } catch {
-                if strict, self.syncGeneration != generation || self.vault !== vault { dropFetch(generation); return }
+                if self.syncGeneration != generation || self.vault !== vault { dropFetch(generation); return }
                 if let started, self.activeSession !== started { return }
                 // Kept for the "use GiroCrab's registration" retry of a rejected product ID,
                 // so the login is not asked again; finishSync takes it and clears it.
@@ -1139,9 +1186,14 @@ extension AppModel {
                 syncGeneration &+= 1
                 let generation = syncGeneration
                 // as in skipCurrentSync: the bank dialog ends before the next login starts
+                if s != nil { fetchesEnding += 1 }
                 Task {
                     await s?.cancel()
-                    guard self.syncGeneration == generation else { return }
+                    if s != nil { self.finishClosingBankFetch() }
+                    guard self.syncGeneration == generation else {
+                        if !self.syncRunActive { self.resumeAfterScheduledSync() }
+                        return
+                    }
                     self.syncingConnectionID = nil
                     self.continueAfterScheduledSync()
                 }
@@ -1434,7 +1486,7 @@ extension AppModel {
             if s != nil { fetchesEnding += 1 }  // without a session there is nothing to wait for
             Task {
                 await self.end(s, givenUp, message: message)
-                if s != nil { self.fetchesEnding -= 1 }
+                if s != nil { self.finishClosingBankFetch() }
                 if self.fetchesEnding == 0, !self.syncRunActive { self.resumeAfterScheduledSync() }
             }
             // no bank dialog to wait for (a PIN or setup prompt was open): the run is over now
@@ -1443,9 +1495,14 @@ extension AppModel {
         }
         // As in skipCurrentSync: the bank dialog ends first, so an "Erneut versuchen" in the
         // window (queued meanwhile) never meets it still open at the same bank.
+        fetchesEnding += 1
         Task {
             await self.end(session, givenUp, message: message)
-            guard self.syncGeneration == generation else { return }
+            self.finishClosingBankFetch()
+            guard self.syncGeneration == generation else {
+                if !self.syncRunActive { self.resumeAfterScheduledSync() }
+                return
+            }
             pausing?(session.stored())
             self.syncingConnectionID = nil
             self.syncNextInQueue()
@@ -1586,6 +1643,7 @@ extension AppModel {
         let wholeLogin: Bool
         /// The vault the sync started in; nil if another one was opened before the user gave up.
         let vault: Vault?
+        let revision: Int
         /// As they were when the user gave up: what changed since belongs to a newer fetch.
         let reports: Int?
         let scaBlock: Double?
@@ -1594,7 +1652,7 @@ extension AppModel {
     private var syncToGiveUp: GivenUpSync {
         GivenUpSync(connection: connections.first { $0.id == syncingConnectionID }, source: syncLogSource(for: syncingConnectionID),
                     wholeLogin: syncingAccountID == nil, vault: syncVaultRevision == vaultRevision ? vault : nil,
-                    reports: syncingConnectionID.flatMap { historyReports[$0] },
+                    revision: vaultRevision, reports: syncingConnectionID.flatMap { historyReports[$0] },
                     scaBlock: syncingConnectionID.map { AutoSync.scaBlock(connectionID: $0, defaults: AppDefaults.store) })
     }
 
@@ -1605,7 +1663,8 @@ extension AppModel {
         guard let session else { return }
         await session.cancel()
         // locked or swapped meanwhile: the log of this vault is out of reach
-        guard let vault = sync.vault, self.vault === vault, let connection = sync.connection else { return }
+        guard let vault = sync.vault, self.vault === vault, vaultRevision == sync.revision,
+              let connection = sync.connection else { return }
         guard let summary = session.stored() else {
             logSync(connectionID: connection.id, source: sync.source, outcome: outcome, message: message)
             return
