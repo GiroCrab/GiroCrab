@@ -646,12 +646,8 @@ private fun HoldingClassificationDialog(
 ) {
     val initialClass = state.classificationAssetClass
     val initialInstrument = state.classificationInstrument
-    val initialClassChoice = if (state.classificationAssetClassSource.equals("USER", ignoreCase = true)) {
-        initialClass.takeIf { it.isNotBlank() } ?: "AUTO"
-    } else "AUTO"
-    val initialInstrumentChoice = if (state.classificationInstrumentSource.equals("USER", ignoreCase = true)) {
-        initialInstrument.takeIf { it.isNotBlank() } ?: "AUTO"
-    } else "AUTO"
+    val initialClassChoice = state.classificationAssetClassOverride ?: "AUTO"
+    val initialInstrumentChoice = state.classificationInstrumentOverride ?: "AUTO"
     var assetClass by rememberSaveable(state.classificationKey) { mutableStateOf(initialClassChoice) }
     var instrument by rememberSaveable(state.classificationKey) { mutableStateOf(initialInstrumentChoice) }
     AlertDialog(

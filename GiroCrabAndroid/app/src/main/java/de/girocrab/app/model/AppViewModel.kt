@@ -538,6 +538,12 @@ data class AppUiState(
 
     val selectedAccountId get() = (scope as? Scope.OneAccount)?.accountId
 
+    /** The user's own choices behind the open classification dialog; null = automatic. */
+    val classificationAssetClassOverride: String?
+        get() = classificationAssetClass.takeIf { it.isNotBlank() && classificationAssetClassSource == "USER" }
+    val classificationInstrumentOverride: String?
+        get() = classificationInstrument.takeIf { it.isNotBlank() && classificationInstrumentSource == "USER" }
+
     val scopedAccountIds: Set<String>
         get() = when (val s = scope) {
             Scope.All -> data.accounts.map { it.id }.toSet()
@@ -4665,9 +4671,20 @@ class AppViewModel(
         }
     }
 
-    /** 4.7: saves the chosen overrides (`null` = automatic) and closes the dialog. */
+    /**
+     * 4.7: saves the chosen overrides (`null` = automatic) and closes the dialog. Only changed fields
+     * are written: each write gets a new time stamp, so an untouched one would replace a newer
+     * choice of another device at the next merge.
+     */
     fun saveHoldingClassification(assetClass: String?, instrument: String?) {
-        val key = _state.value.classificationKey ?: return
+        val shown = _state.value
+        val key = shown.classificationKey ?: return
+        val assetChanged = assetClass != shown.classificationAssetClassOverride
+        val instrumentChanged = instrument != shown.classificationInstrumentOverride
+        if (!assetChanged && !instrumentChanged) {
+            closeHoldingClassification()
+            return
+        }
         val accountId = _state.value.classificationAccountId
         val vault = ownVault
         val gen = synchronized(recipientLock) { classificationGen }
@@ -4718,8 +4735,8 @@ class AppViewModel(
                 }
             },
         ) { v ->
-            v.setAssetClassOverride(key, assetClass)
-            v.setInstrumentOverride(key, instrument)
+            if (assetChanged) v.setAssetClassOverride(key, assetClass)
+            if (instrumentChanged) v.setInstrumentOverride(key, instrument)
         }
     }
 
