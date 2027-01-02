@@ -218,10 +218,6 @@ fn statement_number(s: &syntax::Segment) -> Option<(u32, u32)> {
     Some((s.get(4, 0).parse().ok()?, s.get(5, 0).parse().ok()?))
 }
 
-fn statement_key(s: &syntax::Segment) -> Option<String> {
-    statement_number(s).map(|(year, number)| format!("{year}/{number}"))
-}
-
 fn overview_incomplete() -> String {
     tr("Die Übersicht der Kontoauszüge konnte nicht vollständig geladen werden.").into()
 }
@@ -690,7 +686,7 @@ impl FinTsConnector {
                 {
                     self.st.pending_receipts.push(code);
                 }
-                Self::statement_documents(s, pdf_only, label, &mut docs);
+                Self::statement_documents(s, pdf_only, label, None, &mut docs);
             }
             touchdown = r.code("3040").and_then(|c| c.3.first().cloned());
             if touchdown.is_none() {
@@ -704,21 +700,21 @@ impl FinTsConnector {
         Ok(docs)
     }
 
-    /// The PDFs of one HIEKA/HIEKP segment.
+    /// The PDFs of one HIEKA/HIEKP segment. `asked`: year and number the statement was asked
+    /// for by, for a HIEKA that does not name them (before v5).
     fn statement_documents(
         s: &syntax::Segment,
         pdf_only: bool,
         label: &str,
+        asked: Option<(u32, u32)>,
         docs: &mut Vec<crate::documents::RemoteDocument>,
     ) {
         // the bank's own file name (e.g. DKB), else one of ours
         let bank_file_name = statement_file_name(s);
         // HKEKA: the statement's number and year, part of every title: PDFs of one period and
         // length are the same statement only with the same number (#2378)
-        let number = (!pdf_only)
-            .then(|| statement_number(s))
-            .flatten()
-            .map(|(year, number)| format!("{number}/{year}"));
+        let numbered = (!pdf_only).then(|| statement_number(s).or(asked)).flatten();
+        let number = numbered.map(|(year, number)| format!("{number}/{year}"));
         let (stmt_label, period, date) = if pdf_only {
             hiekp_details(s)
         } else {
@@ -726,10 +722,10 @@ impl FinTsConnector {
             let mut period = format!("{}–{}", s.get(2, 0), to);
             if period == "–" {
                 // no period: the statement's own number keeps two of them apart
-                period = statement_key(s).unwrap_or(period);
+                period = numbered.map_or(period, |(year, number)| format!("{year}/{number}"));
             }
             // the number tells apart what the bank made for the same period (#2378)
-            let named = match statement_number(s) {
+            let named = match numbered {
                 Some((year, number)) if !to.is_empty() => format!("{number}/{year} ({period})"),
                 _ => period.clone(),
             };
@@ -837,6 +833,16 @@ impl FinTsConnector {
         if let Some(known) = self.st.statement_sources.get(label) {
             entries.retain(|e| !known.contains_key(&e.key()));
         }
+        // refused before: after the ones not tried yet; with the whole overview read, only those
+        // still listed stay noted
+        let complete = out.warning.is_none();
+        let refused_before = self.st.statements_refused.remove(label).unwrap_or_default();
+        let refused_before: std::collections::BTreeSet<String> = refused_before
+            .into_iter()
+            .filter(|k| !complete || entries.iter().any(|e| e.key() == *k))
+            .collect();
+        entries.sort_by_key(|e| refused_before.contains(&e.key()));
+        let mut refused_now = refused_before;
         crate::depot_debug::log(&format!(
             "statements: HIKAU listed={listed} retrievable={retrievable} unfetched={}",
             entries.len()
@@ -864,6 +870,7 @@ impl FinTsConnector {
                         .entry(label.to_string())
                         .or_default()
                         .insert(e.key(), docs.collect());
+                    refused_now.remove(&e.key());
                     continue;
                 }
                 // no PDF, or pages left after the page limit: asked for again next time
@@ -875,10 +882,20 @@ impl FinTsConnector {
             };
             out.warning = Some(older_incomplete());
             refused += 1;
+            let goes_on = err.is_none_or(|err| self.may_ask_on("HKEKA", &err));
+            // this statement was refused, not the dialog or the TAN: tried after the others
+            if goes_on {
+                refused_now.insert(e.key());
+            }
             // one statement may not be available; more than that is no reason to go on
-            if refused >= MAX_REFUSED || err.is_some_and(|err| !self.may_ask_on("HKEKA", &err)) {
+            if refused >= MAX_REFUSED || !goes_on {
                 break;
             }
+        }
+        if !refused_now.is_empty() {
+            self.st
+                .statements_refused
+                .insert(label.to_string(), refused_now);
         }
         crate::depot_debug::log(&format!(
             "statements: HKEKA by number delivered {} PDF(s)",
@@ -924,7 +941,7 @@ impl FinTsConnector {
                     s.version(),
                     segment_layout(s)
                 ));
-                Self::statement_documents(s, false, label, docs);
+                Self::statement_documents(s, false, label, Some((e.year, e.number)), docs);
             }
             touchdown = r.code("3040").and_then(|c| c.3.first().cloned());
             if touchdown.is_none() {

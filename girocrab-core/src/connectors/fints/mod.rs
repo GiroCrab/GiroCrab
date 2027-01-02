@@ -320,6 +320,11 @@ struct FinTsState {
     /// together with the PDFs; deleting one of them forgets the statement (#3020).
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     statement_sources: HashMap<String, std::collections::BTreeMap<String, Vec<StatementDoc>>>,
+    /// Account label -> statements (`year/number`) the bank refused when asked for by number: the
+    /// next fetch asks for them after the ones not tried yet, so three that are always refused
+    /// do not keep the older ones out.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    statements_refused: HashMap<String, std::collections::BTreeSet<String>>,
     /// The bank accepted the TAN medium only as `SO:<name>` (BestSign security
     /// object); the user enters the plain device name.
     #[serde(default)]
