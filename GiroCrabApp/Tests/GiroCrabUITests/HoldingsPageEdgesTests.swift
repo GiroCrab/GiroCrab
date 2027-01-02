@@ -35,8 +35,9 @@ final class HoldingsPageEdgesTests: XCTestCase {
                 let xs = (0..<page.width).filter { page.has(band, $0, y) }
                 if xs.count > page.width / 2 { seen[[xs[0], page.width - 1 - xs[xs.count - 1]], default: 0] += 1 }
             }
-            // the head and the tinted rows, not the lines at the rounded corners
-            return seen.max { $0.value < $1.value }.flatMap { $0.value > 30 ? ($0.key[0], $0.key[1]) : nil }
+            // Head, tinted rows and foot of the table. It loads after the card with the accounts, whose single tinted
+            // row has the same colour but stands further in and is lower than this.
+            return seen.max { $0.value < $1.value }.flatMap { $0.value > 80 ? ($0.key[0], $0.key[1]) : nil }
         }
         XCTAssertEqual(edges.left, edges.right)
         return CGFloat(edges.left)
