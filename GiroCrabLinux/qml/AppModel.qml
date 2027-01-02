@@ -3897,21 +3897,39 @@ QtObject {
             const known = manualLoan(accountId)
             const old = known ? known.setup : null
             core("update_manual_loan", { account_id: accountId, setup: setup })
-            if (old) UndoManager.register(qsTr("Darlehen ändern"), () => run(() => saveLoan(old, accountId)))
+            if (old) UndoManager.register(qsTr("Darlehen ändern"), () => undoLoanChange(accountId, old, setup))
         } else {
             id = core("create_manual_loan", { setup: setup })
-            UndoManager.register(qsTr("Darlehen anlegen"), () => removeCreatedLoan(id, setup))
+            // with the bookings its expression linked just now: they are no later change
+            const state = coreOrNull("loan_state", { account_id: id })
+            if (state !== null) UndoManager.register(qsTr("Darlehen anlegen"), () => removeCreatedLoan(id, setup, state))
         }
         reloadAccounts(); reloadLoansNow(); reloadBookings(); reloadHistory()
         return id
     }
-    /// Undo of "Neues Darlehen": removes the loan again (redo creates it anew).
-    function removeCreatedLoan(id, setup) {
-        if (run(() => {
-            core("set_account_archived", { account_id: id, archived: true })
-            core("delete_account", { account_id: id })
-            return true
-        }) === undefined) return
+    /// Undo and redo of "Darlehen ändern": takes back only what that change set, and nothing if one of
+    /// these values was changed since, here or by a sync (#4049, #4482).
+    function undoLoanChange(id, before, after) {
+        const undone = run(() => core("undo_loan_change", { account_id: id, before: before, after: after }))
+        if (undone === undefined) return
+        if (undone) UndoManager.register(qsTr("Darlehen ändern"), () => undoLoanChange(id, after, before))
+        else {
+            errorTitle = qsTr("Änderung nicht übernommen")
+            errorMessage = qsTr("Das Darlehen wurde seitdem noch einmal geändert, hier oder auf einem anderen Gerät. Damit nichts verloren geht, bleibt es, wie es ist.")
+        }
+        reloadAccounts(); reloadLoansNow(); reloadBookings(); reloadHistory()
+    }
+    /// Undo of "Neues Darlehen": removes the loan again (redo creates it anew), unless it was
+    /// changed since, here or by a sync (#4049, #4482). `state`: the loan right after creating it.
+    function removeCreatedLoan(id, setup, state) {
+        const deleted = run(() => core("delete_unchanged_loan", { account_id: id, state: state }))
+        if (deleted === undefined) return
+        if (!deleted) {
+            errorTitle = qsTr("Darlehen nicht gelöscht")
+            errorMessage = qsTr("Das Darlehen oder seine Buchungen haben sich seit dem Anlegen geändert, hier oder auf einem anderen Gerät. Wenn Sie es nicht mehr brauchen, archivieren Sie das Konto und löschen Sie es danach.")
+            reloadAccounts(); reloadLoansNow(); reloadBookings(); reloadHistory()
+            return
+        }
         if (sidebarSelection === "account:" + id) sidebarSelection = "all"
         UndoManager.register(qsTr("Darlehen anlegen"), () => {
             const created = run(() => saveLoan(setup, null))

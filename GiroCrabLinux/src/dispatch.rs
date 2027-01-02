@@ -2589,6 +2589,8 @@ vault_methods! {
     asset_price_on(symbol, date) asset_unit_value_on(item_id, date) asset_item_history(item_id)
     // --- loans / opening balance ---
     list_manual_loans() list_loan_links() create_manual_loan(setup)
+    loan_state(account_id) delete_unchanged_loan(account_id, state)
+    undo_loan_change(account_id, before, after)
     update_manual_loan(account_id, setup) preview_manual_loan(account_id, setup, limit)
     set_booking_loan(transaction_id, loan_account_id)
     set_split_part_loan(transaction_id, part_uuid, loan_account_id)
@@ -5260,6 +5262,52 @@ mod tests {
                 .iter()
                 .any(|l| l["account_id"] == id)
         );
+        // undo (#4482): takes back a change or the loan only while nothing newer is stored
+        let state = call("loan_state", json!({ "account_id": id }));
+        let with = |name: &str| {
+            let mut changed = setup.clone();
+            changed["name"] = json!(name);
+            changed
+        };
+        let update = |name: &str| {
+            call(
+                "update_manual_loan",
+                json!({ "account_id": id, "setup": with(name) }),
+            )
+        };
+        let undo = |before: &str, after: &str| {
+            call(
+                "undo_loan_change",
+                json!({ "account_id": id, "before": with(before), "after": with(after) }),
+            )
+        };
+        let delete = |state: &Value| {
+            call(
+                "delete_unchanged_loan",
+                json!({ "account_id": id, "state": state }),
+            )
+        };
+        update("Geändert");
+        assert_eq!(delete(&state), json!(false));
+        assert_eq!(undo("Testkredit", "Geändert"), json!(true));
+        update("Neuer");
+        assert_eq!(undo("Testkredit", "Geändert"), json!(false));
+        let named = |name: &str| {
+            let loans = call("list_manual_loans", json!({}));
+            let loans = loans.as_array().unwrap();
+            loans.iter().any(|l| l["setup"]["name"] == json!(name))
+        };
+        assert!(named("Neuer"), "the newer name stays");
+        let other = call("create_manual_loan", json!({ "setup": with("Kurz") }));
+        let fresh = call("loan_state", json!({ "account_id": other }));
+        assert_eq!(
+            call(
+                "delete_unchanged_loan",
+                json!({ "account_id": other, "state": fresh })
+            ),
+            json!(true)
+        );
+        assert!(!named("Kurz"));
         call(
             "update_manual_loan",
             json!({ "account_id": id, "setup": setup }),
