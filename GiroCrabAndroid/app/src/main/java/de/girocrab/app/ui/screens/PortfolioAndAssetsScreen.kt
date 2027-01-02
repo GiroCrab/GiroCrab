@@ -58,7 +58,6 @@ import de.girocrab.app.model.VaultState
 import de.girocrab.app.model.TangibleAsset
 import de.girocrab.app.model.WealthHistoryPointRow
 import de.girocrab.app.model.CurrencyWealthHistoryRow
-import de.girocrab.app.model.wealthChangePercent
 import de.girocrab.app.ui.theme.LocalGiroColors
 import java.text.NumberFormat
 import java.time.LocalDate
@@ -493,22 +492,9 @@ private fun WealthHistoryCard(
                 )
                 else -> {
                     val last = points.last().netCents
-                    val change = wealthChangePercent(points)
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(money(last, masked = masked), style = MaterialTheme.typography.titleLarge)
-                        Text(
-                            if (masked) MASK else change?.let { pct(it, false) } ?: "—",
-                            // In privacy mode the masked text must not leak the trend direction
-                            // via its color, so both cases use a neutral color.
-                            color = if (masked || change == null) MaterialTheme.colorScheme.onSurfaceVariant
-                            else if (change >= 0) LocalGiroColors.current.positive else LocalGiroColors.current.negative,
-                            style = MaterialTheme.typography.labelLarge,
-                        )
-                    }
+                    // Betrag und Kurve ohne Prozentzahl: ein neu erfasstes Depot oder ein eingetragener
+                    // Sachwert hebt den Verlauf an und sähe sonst wie ein Gewinn aus.
+                    Text(money(last, masked = masked), style = MaterialTheme.typography.titleLarge)
                     if (!masked && otherText.isNotEmpty()) {
                         Text(
                             "Zusätzlich: ${otherText.joinToString(" · ")}",

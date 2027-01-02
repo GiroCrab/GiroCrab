@@ -2248,7 +2248,7 @@ class NativeVaultOpener {
             return raw.map { row ->
                 val p = row as? CoreWealthHistoryPoint
                     ?: throw IllegalStateException("wealthHistory lieferte einen ungültigen Punkt")
-                VaultSnapshotMapper.wealthHistoryPoint(p)
+                WealthHistoryPointRow(date = p.date, grossCents = p.grossCents, netCents = p.netCents)
             }
         }
 
@@ -2266,7 +2266,9 @@ class NativeVaultOpener {
                     ?: throw IllegalStateException("wealthHistoryOtherCurrencies lieferte eine ungültige Reihe")
                 CurrencyWealthHistoryRow(
                     currency = c.currency,
-                    points = c.points.map(VaultSnapshotMapper::wealthHistoryPoint),
+                    points = c.points.map { p ->
+                        WealthHistoryPointRow(date = p.date, grossCents = p.grossCents, netCents = p.netCents)
+                    },
                 )
             }
         }
