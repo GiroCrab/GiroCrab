@@ -936,6 +936,10 @@ class AppViewModel(
     @Volatile private var assetHistoryGen = 0
     @Volatile private var depotDetailsGen = 0
     @Volatile private var classificationGen = 0
+    /** Fields a failed save may or may not have stored; the dialog's values count again once they are reloaded. */
+    private var classificationUnsure = ClassificationFields()
+    private var classificationSaves = 0
+    private data class ClassificationFields(val assetClass: Boolean = false, val instrument: Boolean = false)
     /** 4.1a: Generation der Dokumentliste; ein älterer Filter darf keinen neueren Stand überschreiben. */
     @Volatile private var documentsGen = 0
     /** 4.1a: zuletzt angeforderter Filter, mit dem auch nach einem Write neu gelesen wird. */
@@ -4618,6 +4622,7 @@ class AppViewModel(
         val accountId = holding.accountId.toLongOrNull() ?: return
         val gen = synchronized(recipientLock) {
             ++classificationGen
+            classificationUnsure = ClassificationFields()
             classificationGen
         }
         _state.update {
@@ -4685,17 +4690,26 @@ class AppViewModel(
      * choice of another device at the next merge.
      */
     fun saveHoldingClassification(assetClass: String?, instrument: String?) {
-        val shown = _state.value
-        val key = shown.classificationKey ?: return
-        val assetChanged = assetClass != shown.classificationAssetClassOverride
-        val instrumentChanged = instrument != shown.classificationInstrumentOverride
+        val key = _state.value.classificationKey ?: return
+        val (assetChanged, instrumentChanged) = synchronized(recipientLock) {
+            val shown = _state.value
+            ClassificationFields(
+                classificationUnsure.assetClass || assetClass != shown.classificationAssetClassOverride,
+                classificationUnsure.instrument || instrument != shown.classificationInstrumentOverride,
+            )
+        }
         if (!assetChanged && !instrumentChanged) {
             closeHoldingClassification()
             return
         }
         val accountId = _state.value.classificationAccountId
         val vault = ownVault
-        val gen = synchronized(recipientLock) { classificationGen }
+        var save = 0
+        val gen = synchronized(recipientLock) {
+            save = ++classificationSaves
+            classificationUnsure = ClassificationFields(assetChanged, instrumentChanged)
+            classificationGen
+        }
         writeThrough(
             "Klassifikation speichern",
             { it },
@@ -4724,8 +4738,9 @@ class AppViewModel(
                                     val row = rows?.firstOrNull { it.securityKey == key } ?: return@launch
                                     synchronized(recipientLock) {
                                         if (classificationGen == gen && ownVault === vault &&
-                                            _state.value.classificationKey == key
+                                            _state.value.classificationKey == key && classificationSaves == save
                                         ) {
+                                            classificationUnsure = ClassificationFields()
                                             _state.update {
                                                 it.copy(
                                                     classificationAssetClass = row.assetClass,

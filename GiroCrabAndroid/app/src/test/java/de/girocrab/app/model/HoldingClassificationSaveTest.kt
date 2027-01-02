@@ -20,10 +20,14 @@ class HoldingClassificationSaveTest {
     private class ClassificationVault(
         var row: HoldingClassificationRow,
         var failInstrument: Boolean = false,
+        var failRead: Boolean = false,
     ) : FakeDebitVault(current = VaultSnapshot()) {
         val writes = mutableListOf<String>()
 
-        override fun classifiedAssets(accountId: Long) = listOf(row)
+        override fun classifiedAssets(accountId: Long): List<HoldingClassificationRow> {
+            if (failRead) throw IllegalStateException("nicht lesbar")
+            return listOf(row)
+        }
 
         override fun setAssetClassOverride(securityKey: String, value: String?) {
             writes += "class=$value"
@@ -117,5 +121,21 @@ class HoldingClassificationSaveTest {
         vm.saveHoldingClassification(assetClass = "BOND", instrument = "FUND")
         settle(vm)
         assertEquals(listOf("class=BOND", "instrument=FUND"), vault.writes)
+    }
+
+    /** Ohne Nachladen sind die Werte im Dialog veraltet: Was beim ersten Mal versucht wurde, wird wieder geschrieben. */
+    @Test
+    fun anotherChoiceAfterAPartialSaveIsWrittenEvenWithoutAReload() {
+        val vault = ClassificationVault(row(), failInstrument = true)
+        val vm = open(vault)
+        vault.failRead = true
+        vm.saveHoldingClassification(assetClass = "BOND", instrument = "FUND")
+        settle(vm)
+        settle(vm)
+        vault.failInstrument = false
+        vm.saveHoldingClassification(assetClass = null, instrument = null)
+        settle(vm)
+        assertEquals(listOf("class=BOND", "class=null", "instrument=null"), vault.writes)
+        assertNull("saved dialog closes", vm.state.value.classificationHoldingId)
     }
 }
