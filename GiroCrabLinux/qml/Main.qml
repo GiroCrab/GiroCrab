@@ -125,6 +125,7 @@ ApplicationWindow {
             Action { text: qsTr("Kopfbereich minimieren"); checkable: true; checked: AppModel.compactHeader; enabled: AppModel.isUnlocked; onToggled: AppModel.compactHeader = checked }
             // ToolbarCustomizeSheet.swift › „Kopfleiste anpassen …“ (#2876): a window of its own
             Action { text: qsTr("Kopfleiste anpassen …"); enabled: AppModel.isUnlocked; onTriggered: BookingHeaderLayout.showCustomizer = true }
+            SidebarOptionsMenu { enabled: AppModel.isUnlocked }   // „Seitenleiste anpassen“ (#3933)
             // RootView.swift › Toggle("Letzten Abruf anzeigen") (#815)
             Action { text: qsTr("Letzten Abruf anzeigen"); checkable: true; checked: LastFetch.shown; enabled: AppModel.isUnlocked
                      onToggled: { LastFetch.setShown(checked); checked = Qt.binding(() => LastFetch.shown) } }

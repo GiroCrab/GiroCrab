@@ -20,6 +20,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::moneymoney_db::{MoneyMoneyDbBookingIssue, MoneyMoneyDbIssueKind, row_issue};
 use super::portal_import::{parse_date, split_csv};
+use crate::booking_category::{Assignment, Stamp, write_category};
+use crate::booking_edits::{EditStamp, write_checked, write_note};
 use crate::dates::now_ms;
 use crate::error::{CoreError, CoreResult};
 use crate::fnv::fnv1a64;
@@ -707,6 +709,9 @@ pub(crate) struct Stats {
     /// The bookings ([`Existing::id`]) the whole of a `held` split booking took
     /// (`without_held_parts`): no other row gets them.
     pub(crate) held_ids: Vec<i64>,
+    /// The bookings for the rules (#2957): new ones, and stored ones whose text or note the
+    /// source changed.
+    pub(crate) for_rules: HashSet<i64>,
 }
 
 pub(crate) struct Existing {
@@ -1975,8 +1980,9 @@ fn run(
             params![st.balance_cents, last, st.account_id],
         )?;
     }
-    // Rows without a MoneyMoney category get the regular rule treatment.
-    Vault::apply_rules_inner(conn, true)?;
+    // New rows without a MoneyMoney category get the regular rule treatment.
+    let open = Vault::without_cleared(conn, &st.for_rules)?;
+    Vault::apply_rules_to_changed(conn, &st.for_rules, &open)?;
     // a category of the export next to an existing split (#1662)
     crate::planning::enforce_split_rules(conn)?;
     Vault::seed_imported_roles(conn, last_category)?;
@@ -2305,6 +2311,7 @@ pub(crate) fn merge_rows(
                          WHERE id = ?1",
                         params![e.id, change.purpose, change.booking_text, fp],
                     )?;
+                    st.for_rules.insert(e.id);
                     changed = true;
                 }
                 remember_source(conn, st.account_id, r, e.id)?;
@@ -2315,11 +2322,7 @@ pub(crate) fn merge_rows(
                 remember_source(conn, st.account_id, r, e.id)?;
             }
             if let Some(c) = cat_id.filter(|_| e.category_source != "manual") {
-                conn.execute(
-                    "UPDATE transactions SET category_id = ?1, rule_id = NULL, category_source = 'manual',
-                            category_ms = next_version_stamp(category_ms) WHERE id = ?2",
-                    params![c, e.id],
-                )?;
+                write_category(conn, e.id, Assignment::Manual(c), Stamp::Edit)?;
                 changed = true;
             }
             // #877: a booking already here (e.g. from the bank) becomes the split
@@ -2335,10 +2338,8 @@ pub(crate) fn merge_rows(
                 changed = true;
             }
             if !note.is_empty() && e.note.trim().is_empty() {
-                conn.execute(
-                    "UPDATE transactions SET note = ?1, note_ms = next_version_stamp(note_ms) WHERE id = ?2",
-                    params![note, e.id],
-                )?;
+                write_note(conn, e.id, note, EditStamp::Edit)?;
+                st.for_rules.insert(e.id);
                 st.notes += notes;
                 changed = true;
             }
@@ -2397,10 +2398,11 @@ pub(crate) fn merge_rows(
             r.stored_e2e()
         ])?;
         let id = conn.last_insert_rowid();
+        st.for_rules.insert(id);
         remember_source(conn, st.account_id, r, id)?;
         if let Some(ids) = fold {
             // checked only when every part was, as on the bank's booking
-            conn.execute("UPDATE transactions SET checked = 0 WHERE id = ?1", [id])?;
+            write_checked(conn, id, false, EditStamp::Keep)?;
             // the parts were counted already and go now
             fold_old_parts(conn, id, r, ids)?;
             st.new += 1;

@@ -286,6 +286,30 @@ fn rule_links_rates_and_drives_the_account_balance() {
     drop(v);
 }
 
+/// Unlinking one booking asks the loans' expressions about this one only (#2957).
+#[test]
+fn unlinking_a_booking_links_no_other_one() {
+    let (v, _dir) = temp_vault();
+    let (giro, rates, _) = seed(&v);
+    let loan = v
+        .create_manual_loan(setup("2026-07-31", 8_400_00, None, "Kreditvertrag"))
+        .unwrap();
+    v.db()
+        .unwrap()
+        .execute(
+            "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose)
+             VALUES (?1, 'r3', '2026-11-01', -30000, 'Autobank AG', 'Rate Kreditvertrag 4711')",
+            [giro],
+        )
+        .unwrap();
+    v.set_booking_loan(rates[2], None).unwrap();
+    let links = v.list_loan_links().unwrap();
+    let mut linked: Vec<i64> = links.iter().map(|l| l.transaction_id).collect();
+    linked.sort_unstable();
+    assert_eq!(linked, rates[..2]);
+    assert_eq!(balance(&v, loan).0, -7_800_00);
+}
+
 #[test]
 fn bookings_of_loan_accounts_cannot_be_linked() {
     let (v, _dir) = temp_vault();
@@ -1315,4 +1339,121 @@ fn an_untouched_loan_is_deleted_with_its_links() {
         v.delete_unchanged_loan(id, state),
         Err(CoreError::NotFound { .. })
     ));
+}
+
+/// #4049: undoing a change of a loan leaves what another device changed meanwhile, on both devices.
+#[test]
+fn undoing_a_loan_change_keeps_what_a_sync_brought() {
+    let before = setup("2026-08-01", 8_400_00, None, "Autobank");
+    let mut rate = before.clone();
+    rate.interest_rate_ppm = Some(49_900);
+    let mut renamed = before.clone();
+    renamed.name = " Kredit Mac ".into();
+    let mut no_amount = before.clone();
+    no_amount.original_cents = None;
+    // the change on the Mac; whether its undo goes through after the iPhone changed name and amount
+    for (after, undone) in [(rate, true), (renamed, false), (no_amount, false)] {
+        let ((mac, mac_dir), (phone, phone_dir)) = (temp_vault(), temp_vault());
+        let merge = |into: &Vault, from: &crate::test_support::TempDir| {
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            let p = from.join("loans.db").to_string_lossy().to_string();
+            into.merge_other_vault(p, vec![7u8; 32]).unwrap();
+        };
+        let loan = |v: &Vault| v.list_manual_loans().unwrap().remove(0);
+        let id = mac.create_manual_loan(before.clone()).unwrap();
+        mac.update_manual_loan(id, after.clone()).unwrap();
+        merge(&phone, &mac_dir);
+        let there = loan(&phone).account_id;
+        phone.rename_account(there, "Kredit iPhone".into()).unwrap();
+        phone
+            .set_account_initial_balance(there, Some(16_000_00))
+            .unwrap();
+        merge(&mac, &phone_dir);
+        let synced = loan(&mac).setup;
+
+        let done = mac.undo_loan_change(id, before.clone(), after).unwrap();
+        assert_eq!(done, undone);
+        merge(&phone, &mac_dir);
+        for v in [&mac, &phone] {
+            let now = loan(v).setup;
+            assert_eq!(now.name, "Kredit iPhone");
+            assert_eq!(now.original_cents, Some(16_000_00));
+        }
+        let mut expected = synced;
+        if undone {
+            expected.interest_rate_ppm = None;
+        }
+        assert_eq!(loan(&mac).setup, expected);
+    }
+}
+
+/// Without a change in between undo and redo restore every value, also a cleared amount. A newer Stand blocks both.
+#[test]
+fn undo_and_redo_of_a_loan_change_restore_every_value() {
+    let (v, _dir) = temp_vault();
+    seed(&v);
+    let first = setup("2026-08-01", 8_400_00, None, "Autobank");
+    let id = v.create_manual_loan(first.clone()).unwrap();
+    let mut other = setup("2026-09-01", 0, Some(49_900), " Kreditvertrag ");
+    other.name = "Umbenannt".into();
+    other.original_cents = None;
+    v.update_manual_loan(id, other.clone()).unwrap();
+    let state = v.loan_state(id).unwrap();
+    let undo = |before: &LoanSetup, after: &LoanSetup| {
+        v.undo_loan_change(id, before.clone(), after.clone())
+            .unwrap()
+    };
+    assert!(undo(&first, &other));
+    assert_eq!(v.list_manual_loans().unwrap()[0].setup, first);
+    assert!(!undo(&first, &other), "already taken back");
+    assert!(undo(&other, &first));
+    assert_eq!(v.loan_state(id).unwrap(), state);
+
+    // a new Stand set since stays, and with it everything else
+    v.set_loan_anchor(id, "2026-10-01".into(), 7_000_00)
+        .unwrap();
+    let newer = v.list_manual_loans().unwrap().remove(0).setup;
+    assert!(!undo(&first, &other));
+    assert_eq!(v.list_manual_loans().unwrap()[0].setup, newer);
+}
+
+/// Undoing a new date must not join the old one with a balance set since (rates in between would count twice).
+#[test]
+fn undoing_a_new_stand_date_leaves_a_newer_balance_with_its_date() {
+    let (v, _dir) = temp_vault();
+    seed(&v);
+    let first = setup("2026-08-01", 8_400_00, None, "Autobank");
+    let id = v.create_manual_loan(first.clone()).unwrap();
+    let mut later = first.clone();
+    later.anchor_date = "2026-09-01".into();
+    v.update_manual_loan(id, later.clone()).unwrap();
+    v.set_loan_anchor(id, "2026-09-01".into(), 7_000_00)
+        .unwrap();
+    let state = v.loan_state(id).unwrap();
+    assert!(!v.undo_loan_change(id, first, later).unwrap());
+    assert_eq!(v.loan_state(id).unwrap(), state);
+}
+
+/// A loan without an original amount has none again after undo, whatever Stand was set since.
+#[test]
+fn undoing_an_original_amount_does_not_put_a_newer_stand_in_its_place() {
+    let (v, _dir) = temp_vault();
+    seed(&v);
+    let mut first = setup("2026-08-01", 0, None, "");
+    first.original_cents = None;
+    let id = v.create_manual_loan(first.clone()).unwrap();
+    let mut entered = first.clone();
+    entered.original_cents = Some(15_000_00);
+    v.update_manual_loan(id, entered.clone()).unwrap();
+    v.set_loan_anchor(id, "2026-09-01".into(), 7_000_00)
+        .unwrap();
+    for (before, after) in [(&first, &entered), (&entered, &first)] {
+        assert!(
+            v.undo_loan_change(id, before.clone(), after.clone())
+                .unwrap()
+        );
+        let now = v.list_manual_loans().unwrap().remove(0).setup;
+        assert_eq!(now.original_cents, before.original_cents);
+        assert_eq!(now.anchor_balance_cents, 7_000_00);
+    }
 }

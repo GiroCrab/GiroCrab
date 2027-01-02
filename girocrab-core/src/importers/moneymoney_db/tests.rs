@@ -4671,6 +4671,108 @@ fn statements_are_imported_from_the_moneymoney_folder() {
 }
 
 #[test]
+fn a_statement_already_fetched_from_the_bank_is_not_imported_again() {
+    // #4111: the same PDF came in through a bank fetch, without an account
+    let folder = temp("mm-folder-fetched");
+    let bank = folder.join("Statements").join("Musterbank");
+    std::fs::create_dir_all(&bank).unwrap();
+    std::fs::create_dir_all(folder.join("Database")).unwrap();
+    std::fs::rename(
+        statements_db(),
+        folder.join("Database").join("MoneyMoney.sqlite"),
+    )
+    .unwrap();
+    std::fs::write(bank.join("Kontoauszug_2026_001.pdf"), pdf("A")).unwrap();
+    std::fs::write(bank.join("Vertragsinformationen.pdf"), pdf("D")).unwrap();
+    let path = folder.to_string_lossy().to_string();
+
+    let v = vault();
+    crate::documents::insert_doc(
+        &v.db().unwrap(),
+        None,
+        None,
+        "Kontoauszug",
+        "kontoauszug",
+        "application/pdf",
+        "auszug.pdf",
+        &pdf("A"),
+        "bank:postbox:1",
+        "2026-01-01",
+    )
+    .unwrap()
+    .unwrap();
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
+    let r = v
+        .import_moneymoney_database(path, PW.into(), options_from(&p, false))
+        .unwrap();
+    assert_eq!((r.documents_imported, r.documents_existing), (1, 1));
+    assert_eq!(
+        r.documents_unlisted, 0,
+        "the listed file is not counted as unlisted"
+    );
+    let all = v
+        .list_all_documents(crate::documents::DocumentFilter::default())
+        .unwrap();
+    assert_eq!(all.len(), 2);
+    let fetched = all
+        .iter()
+        .find(|d| d.source_url == "bank:postbox:1")
+        .unwrap();
+    assert_eq!(
+        fetched.account_id,
+        Some(account_by_name(&v, "Girokonto").id),
+        "the copy gets the account of the import"
+    );
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn a_moved_statement_already_in_the_vault_is_not_unlisted() {
+    // #4111: as above, but the user moved and renamed PDF A: it is found by its checksum
+    let folder = temp("mm-folder-fetched-moved");
+    let bank = folder.join("Statements").join("Musterbank");
+    let other = folder.join("Statements").join("Ablage");
+    std::fs::create_dir_all(&bank).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::create_dir_all(folder.join("Database")).unwrap();
+    std::fs::rename(
+        statements_db(),
+        folder.join("Database").join("MoneyMoney.sqlite"),
+    )
+    .unwrap();
+    std::fs::write(other.join("Auszug_Januar.pdf"), pdf("A")).unwrap();
+    std::fs::write(bank.join("Vertragsinformationen.pdf"), pdf("D")).unwrap();
+    let path = folder.to_string_lossy().to_string();
+
+    let v = vault();
+    crate::documents::insert_doc(
+        &v.db().unwrap(),
+        None,
+        None,
+        "Kontoauszug",
+        "kontoauszug",
+        "application/pdf",
+        "auszug.pdf",
+        &pdf("A"),
+        "bank:postbox:1",
+        "2026-01-01",
+    )
+    .unwrap()
+    .unwrap();
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
+    let r = v
+        .import_moneymoney_database(path, PW.into(), options_from(&p, false))
+        .unwrap();
+    assert_eq!((r.documents_imported, r.documents_existing), (1, 1));
+    assert_eq!(r.documents_unlisted, 0, "the moved file is listed");
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
 fn statements_of_a_backup_come_from_a_separately_saved_folder() {
     // a single database file somewhere: documents are listed, but no files
     let path = statements_db();
@@ -6184,6 +6286,89 @@ fn reimport_updates_source_text_and_requires_an_explicit_existing_account() {
     ).unwrap();
     assert!(purpose.contains("Einkauf korrigiert"));
     assert_eq!(note, "Lokale Notiz");
+}
+
+/// #2957: after a re-import the rules look at the bookings it brings and at those whose text the
+/// source completed. A category and a tag the user removed stay removed.
+#[test]
+fn reimport_applies_rules_to_its_own_bookings_only() {
+    let v = vault();
+    let path = fake_db();
+    let import = || {
+        let p = v
+            .preview_moneymoney_database(path.clone(), PW.into(), None)
+            .unwrap();
+        v.import_moneymoney_database(path.clone(), PW.into(), options_from(&p, false))
+            .unwrap()
+    };
+    let category: i64 = {
+        let db = v.db().unwrap();
+        db.execute("INSERT INTO categories(name) VALUES ('Regel')", [])
+            .unwrap();
+        db.last_insert_rowid()
+    };
+    let tag = v.create_tag("Test".into(), "#808080".into()).unwrap().id;
+    v.save_rule(crate::models::Rule {
+        id: 0,
+        name: "Schmidt".into(),
+        category_id: category,
+        field: crate::models::RuleField::Any,
+        match_kind: MatchKind::Keyword,
+        pattern: "Schmidt".into(),
+        case_sensitive: false,
+        min_amount_cents: None,
+        max_amount_cents: None,
+        account_ids: vec![],
+        priority: 0,
+        enabled: true,
+        match_count: 0,
+        tag_ids: vec![tag],
+    })
+    .unwrap();
+    let state = |name: &str| -> (i64, Option<i64>, i64) {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT id, category_id, (SELECT count(*) FROM transaction_tags g WHERE g.transaction_id = t.id)
+                   FROM transactions t WHERE counterparty = ?1 AND deleted_ms IS NULL",
+                [name],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+    };
+    import();
+    let (bakery, by_rule, tags) = state("Bäckerei Schmidt");
+    assert_eq!((by_rule, tags), (Some(category), 1));
+    v.set_transaction_category(bakery, None).unwrap();
+    v.set_booking_tags(bakery, vec![]).unwrap();
+    v.create_manual_loan(crate::loans::LoanSetup {
+        name: "Kredit".into(),
+        original_cents: None,
+        anchor_date: "2020-01-01".into(),
+        anchor_balance_cents: 1_000_00,
+        interest_rate_ppm: Some(0),
+        match_expr: "Zwei Brötchen".into(),
+    })
+    .unwrap();
+
+    change_db(
+        &path,
+        "UPDATE transactions SET unformatted_purpose = 'Zwei Brötchen' WHERE rowid = 3;
+         UPDATE transactions SET unformatted_purpose = 'Dividende Schmidt' WHERE rowid = 9;
+         INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, currency, timestamp, value_timestamp, booked, unformatted_type, unformatted_purpose, name, checkmark, splitted, split_key, category_key)
+         VALUES (20, 1, '', '', -5.0, 'EUR', 1773057600, 0, 1, 'KARTENZAHLUNG', 'Kaffee', 'Café Schmidt', 0, 0, 20, 1);",
+    );
+    let again = import();
+    assert_eq!((again.bookings_new, again.bookings_enriched), (1, 2));
+    assert_eq!(state("Bäckerei Schmidt"), (bakery, None, 0));
+    // the loans' expressions still look at its new text
+    let links = v.list_loan_links().unwrap();
+    let linked: Vec<i64> = links.iter().map(|l| l.transaction_id).collect();
+    assert_eq!(linked, [bakery]);
+    for name in ["Café Schmidt", "Muster Inc"] {
+        let (_, by_rule, tags) = state(name);
+        assert_eq!((by_rule, tags), (Some(category), 1), "{name}");
+    }
 }
 
 #[test]

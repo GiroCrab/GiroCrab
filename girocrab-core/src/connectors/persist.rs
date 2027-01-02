@@ -7,6 +7,10 @@ use std::sync::Arc;
 
 use rusqlite::{OptionalExtension, params};
 
+use crate::booking_category::take_manual_category;
+use crate::booking_edits::{
+    EditStamp, take_checked_if_untouched, take_note_if_untouched, write_checked,
+};
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::{tr, trf};
 use crate::iban::{normalize_iban, validate_iban};
@@ -183,9 +187,14 @@ pub(crate) const LINK_RECEIPT_BOOKING_SQL: &str = "UPDATE booking_documents SET 
                         AND account_id IN (SELECT id FROM accounts WHERE connection_id = ?3
                               AND deleted_ms IS NULL AND archived_unix IS NULL)";
 
-/// Same index term as `LINK_RECEIPT_BOOKING_SQL`.
+/// Same index term as `LINK_RECEIPT_BOOKING_SQL`. The document may also be known under a further
+/// bank name (`document_sources`, #4111).
 pub(crate) const ASSIGN_DOCUMENT_ACCOUNT_SQL: &str = "UPDATE booking_documents SET account_id = ?1
-                              WHERE source_url = ?2 AND source_url != '' AND account_id IS NULL AND booking_id IS NULL
+                              WHERE id IN (SELECT id FROM booking_documents
+                                            WHERE source_url = ?2 AND source_url != ''
+                                           UNION ALL
+                                           SELECT document_id FROM document_sources WHERE source_url = ?2)
+                                AND account_id IS NULL AND booking_id IS NULL
                               RETURNING id";
 
 /// Id prefix of camt entries with a bank reference (`fints/camt.rs`).
@@ -2347,6 +2356,7 @@ fn store_fetch_inner(
         // every booking this fetch inserted or adopted from an import (settles planned
         // payments, #1881)
         let mut inserted_ids = HashSet::new();
+        let mut booked_holds = Vec::new();
         // Stored bookings that are as good as new to the rules (#2957): this fetch brings them
         // back, gives them another text (the recipient of a comdirect direct debit comes later)
         // or puts them in the place of a duplicate.
@@ -2595,10 +2605,7 @@ fn store_fetch_inner(
                             }
                             imported += 1;
                             if t.checked {
-                                tx.prepare_cached(
-                                    "UPDATE transactions SET checked = 1 WHERE account_id = ?1 AND external_id = ?2",
-                                )?
-                                .execute(params![acc_id, t.external_id])?;
+                                write_checked(&tx, new_id, true, EditStamp::Keep)?;
                             }
                             if !visa && data.adjust_balances {
                                 tx.prepare_cached(
@@ -2834,7 +2841,13 @@ fn store_fetch_inner(
                 }
                 // other banks' hold ids are built from the content, not from a reference
                 let reference_prefix = (kind == ConnectorKind::EnableBanking).then_some(prefix);
-                take_over_hold_entries(&tx, &vanished, &inserted_ids, reference_prefix, &like)?;
+                booked_holds.extend(take_over_hold_entries(
+                    &tx,
+                    &vanished,
+                    &inserted_ids,
+                    reference_prefix,
+                    &like,
+                )?);
                 // FinTS card holds stored as bookings by older versions (#2113): the
                 // ones still open came again above as holds, the rest are booked or gone.
                 // The stored columns can't tell such a row from a booked payment whose
@@ -3009,16 +3022,39 @@ fn store_fetch_inner(
                     params![booking_id, d.source_url, connection_id],
                 )?;
             }
-            let stored_already = match acc_id {
-                Some(id) => fints::mailbox::stored_already(&tx, id, &d.source_url, &d.bytes)?,
-                None => false,
+            // a copy of this content (import, by hand, another way) is the document (#4111)
+            let copy = if d.bytes.is_empty() {
+                None
+            } else {
+                crate::documents::adopt_copy(
+                    &tx,
+                    &crate::documents::sync::content_sha256(&d.bytes),
+                    booking_id,
+                    // never a guessed account
+                    acc_id,
+                )?
             };
+            let stored_already = copy.is_some();
             same_file += u32::from(stored_already);
             // the log's count: content already stored, but not under this name (#4111)
             if stored_already
                 && (d.source_url.is_empty() || !crate::documents::source_known(&tx, &d.source_url)?)
             {
                 duplicates += 1;
+            }
+            // the connector knows it by this name from now on, and does not fetch it again
+            if stored_already {
+                crate::documents::remember_source(
+                    &tx,
+                    &crate::documents::sync::content_sha256(&d.bytes),
+                    booking_id,
+                    &d.source_url,
+                )?;
+            }
+            if let Some(assigned) = copy
+                && match_rules.is_some()
+            {
+                changed_document_ids.extend(assigned);
             }
             // without bytes (download failed) only a stored copy gets its account
             let added = if d.bytes.is_empty() || stored_already {
@@ -3235,6 +3271,9 @@ fn store_fetch_inner(
         // any other stored booking keeps its category, or none (#2957)
         inserted_ids.extend(renewed_ids);
         let categorized = Vault::apply_rules_to_new(&tx, &inserted_ids)?;
+        for (hold, booking) in booked_holds {
+            crate::tags::hand_over_hold_tags(&tx, hold, booking)?;
+        }
         if let Some(state) = &mut data.state {
             fints::drop_tan_medium_emptied_meanwhile(
                 &tx,
@@ -3252,6 +3291,17 @@ fn store_fetch_inner(
                 tx.execute(
                     "UPDATE accounts SET last_fetch_unix = strftime('%s','now') WHERE id = ?1",
                     [id],
+                )?;
+            }
+            // Its bookings move the window of the next full sync, which alone reads all documents
+            // of Trade Republic: that one reaches back to the last full sync for them.
+            if kind == ConnectorKind::TradeRepublic {
+                tx.execute(
+                    "INSERT INTO settings(key, value)
+                     SELECT ?1, date(last_sync_unix, 'unixepoch', '-10 days')
+                       FROM bank_connections WHERE id = ?2 AND last_sync_unix IS NOT NULL
+                     ON CONFLICT(key) DO UPDATE SET value = min(value, excluded.value)",
+                    params![documents_catchup_key(connection_id), connection_id],
                 )?;
             }
         } else if !data.documents_only {
@@ -3579,7 +3629,9 @@ impl Vault {
 
     /// Like [`begin_sync`](Self::begin_sync) for one account of its login
     /// ("<Konto> abrufen", #1124): only its balance and bookings are fetched
-    /// and stored; the login's other accounts stay as they are. An account
+    /// and stored; the login's other accounts stay as they are. A Trade
+    /// Republic depot brings the bookings of its cash account along
+    /// (`trade_republic::stored_along`). An account
     /// still under a MoneyMoney ref (imported and not yet taken over, or
     /// marked by „Abrufweg umstellen“) is not known to the bank under it, so
     /// it gets a sync of the whole login, documents included (see
@@ -4118,7 +4170,7 @@ impl Vault {
                 }
             }
             // Incremental, per account: from its newest booking minus 10 days.
-            let newest: Vec<(String, Option<String>)> = {
+            let all_newest: Vec<(String, Option<String>)> = {
                 let mut st = db.prepare(
                     "SELECT a.external_ref,
                             (SELECT MAX(t.booking_date) FROM transactions t
@@ -4126,14 +4178,15 @@ impl Vault {
                        FROM accounts a
                       WHERE a.connection_id = ?1 AND a.archived_unix IS NULL AND a.deleted_ms IS NULL",
                 )?;
-                let rows = st
-                    .query_map([connection_id], |r| Ok((r.get(0)?, r.get(1)?)))?
-                    .collect::<Result<Vec<(String, Option<String>)>, _>>()?;
-                // one account: the window starts at its own newest booking
-                rows.into_iter()
-                    .filter(|(r, _)| only_account.as_ref().is_none_or(|o| o == r))
-                    .collect()
+                st.query_map([connection_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<Result<_, _>>()?
             };
+            // one account: the window starts at its own newest booking
+            let newest: Vec<_> = all_newest
+                .iter()
+                .filter(|(r, _)| only_account.as_ref().is_none_or(|o| o == r))
+                .cloned()
+                .collect();
             let skipped = super::account_selection::skipped_refs(&db, connection_id)?;
             // one account, archived or switched off: store_fetch would drop all it brings
             if only_account.as_ref().is_some_and(|r| skipped.contains(r)) {
@@ -4168,7 +4221,17 @@ impl Vault {
             let full_days = history
                 .as_deref()
                 .map(|v| super::history::HistoryRange::parse(v).days(kind));
-            let since = since_window(today, days, &newest, full_days);
+            let mut since = since_window(today, days, &newest, full_days);
+            // the account stored along may have been fetched longer ago: no gap in its bookings
+            let along = only_account
+                .as_deref()
+                .and_then(super::trade_republic::stored_along)
+                .filter(|r| !skipped.iter().any(|s| s == r));
+            if let Some(row) = all_newest.iter().find(|(r, _)| along == Some(r.as_str())) {
+                let (start, per) = since_window(today, days, std::slice::from_ref(row), full_days);
+                since.0 = since.0.min(start);
+                since.1.extend(per);
+            }
             let last_fetch_by_account = crate::bank_balance::last_fetch_days(&db, connection_id)?;
             (
                 kind,
@@ -4349,16 +4412,9 @@ impl Vault {
     pub(crate) fn ffb_stored_documents(&self) -> CoreResult<std::collections::HashSet<String>> {
         let db = self.db()?;
         let prefix = super::ffb::POSTFACH_SOURCE;
-        // `;` follows `:`: the range is every source_url with the prefix
-        let end = format!("{};", prefix.trim_end_matches(':'));
-        let mut st = db.prepare(
-            "SELECT source_url FROM booking_documents
-              WHERE source_url != '' AND source_url >= ?1 AND source_url < ?2",
-        )?;
-        let rows = st.query_map(params![prefix, end], |r| r.get::<_, String>(0))?;
         let mut stored = std::collections::HashSet::new();
-        for source in rows {
-            if let Some(id) = source?.strip_prefix(prefix) {
+        for source in crate::documents::sources_with_prefix(&db, prefix)? {
+            if let Some(id) = source.strip_prefix(prefix) {
                 stored.insert(id.to_string());
             }
         }
@@ -4411,11 +4467,7 @@ impl Vault {
         let mut tries: HashMap<&str, u32> = HashMap::new();
         let left_out = before.keys().filter(|url| partial && !failed.contains(url));
         for url in failed.iter().chain(left_out) {
-            let stored: bool = db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM booking_documents WHERE source_url != '' AND source_url = ?1)",
-                [url],
-                |r| r.get(0),
-            )?;
+            let stored = crate::documents::source_known(db, url)?;
             if !stored {
                 let now = u32::from(failed.contains(url));
                 tries.insert(
@@ -4443,16 +4495,9 @@ impl Vault {
     pub(crate) fn ing_known_documents(&self) -> CoreResult<std::collections::HashSet<String>> {
         let db = self.db()?;
         let prefix = super::ing_postbox::SOURCE_PREFIX;
-        // `;` follows `:`: the range is every source_url with the prefix
-        let end = format!("{};", prefix.trim_end_matches(':'));
-        let mut st = db.prepare(
-            "SELECT source_url FROM booking_documents
-              WHERE source_url != '' AND source_url >= ?1 AND source_url < ?2",
-        )?;
-        let rows = st.query_map(params![prefix, end], |r| r.get::<_, String>(0))?;
         let mut known = std::collections::HashSet::new();
-        for source in rows {
-            if let Some(key) = source?.strip_prefix(prefix) {
+        for source in crate::documents::sources_with_prefix(&db, prefix)? {
+            if let Some(key) = source.strip_prefix(prefix) {
                 known.insert(key.to_string());
             }
         }
@@ -4513,14 +4558,8 @@ impl Vault {
         &self,
     ) -> CoreResult<std::collections::HashSet<String>> {
         let db = self.db()?;
-        let prefix = "comdirect:postbox:";
-        let end = format!("{};", prefix.trim_end_matches(':'));
-        let mut st = db.prepare(
-            "SELECT source_url FROM booking_documents
-              WHERE source_url != '' AND source_url >= ?1 AND source_url < ?2",
-        )?;
-        let rows = st.query_map(params![prefix, end], |r| r.get::<_, String>(0))?;
-        rows.collect::<Result<_, _>>().map_err(Into::into)
+        let rows = crate::documents::sources_with_prefix(&db, "comdirect:postbox:")?;
+        Ok(rows.into_iter().collect())
     }
 
     /// Stored PDF bytes of comdirect PostBox documents without an account or
@@ -4532,7 +4571,12 @@ impl Vault {
         let mut st = db.prepare(
             "SELECT source_url, pdf_bytes FROM booking_documents
               WHERE source_url != '' AND source_url >= ?1 AND source_url < ?2
-                AND account_id IS NULL AND booking_id IS NULL",
+                AND account_id IS NULL AND booking_id IS NULL
+             UNION ALL
+             SELECT s.source_url, d.pdf_bytes FROM document_sources s
+               JOIN booking_documents d ON d.id = s.document_id
+              WHERE s.source_url >= ?1 AND s.source_url < ?2
+                AND d.account_id IS NULL AND d.booking_id IS NULL",
         )?;
         let rows = st.query_map(params![prefix, end], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
@@ -4560,6 +4604,13 @@ impl Vault {
             if let Some(id) = source.strip_prefix(super::consorsbank_archive::SOURCE_PREFIX) {
                 known.insert(id.to_string());
             } else if let Some(id) = super::consorsbank_archive::stable_id(&file) {
+                known.insert(id.to_string());
+            }
+        }
+        // further names of stored documents (#4111)
+        let prefix = super::consorsbank_archive::SOURCE_PREFIX;
+        for source in crate::documents::sources_with_prefix(&db, prefix)? {
+            if let Some(id) = source.strip_prefix(prefix) {
                 known.insert(id.to_string());
             }
         }
@@ -5477,12 +5528,13 @@ fn settle_by_new_holds(tx: &rusqlite::Connection, holds: Vec<NewHold>) -> CoreRe
 const MAY_BE_HOLD: &str = "b.booking_date BETWEEN date(h.booking_date, '-7 days') AND date(h.booking_date, '+31 days')
     AND upper(COALESCE(NULLIF(b.currency, ''), a.currency)) = upper(COALESCE(NULLIF(h.currency, ''), a.currency))";
 
-/// The category and note the user set on a hold that `vanished` from one account go to the
+/// The category, note and check mark the user set on a hold that `vanished` from one account go to the
 /// booking in its place (#3232), but only when there is no doubt which: the booking with
 /// the hold's bank reference, whatever its amount (#4045), unless that differs and another
 /// new booking that may be the hold's (`MAY_BE_HOLD`) has the hold's amount. Most banks link the
 /// two by no reference; then one vanished hold of that amount, and one new booking of it from the
 /// hold's day to a week later. What the booking already has of the user's stays.
+/// Returns the pairs of hold and booking: the tags follow once the rules have run.
 fn take_over_hold_entries(
     tx: &rusqlite::Connection,
     vanished: &[i64],
@@ -5491,10 +5543,10 @@ fn take_over_hold_entries(
     reference_prefix: Option<&str>,
     // LIKE pattern of the connector's open holds: never the booking
     open_like: &str,
-) -> CoreResult<()> {
+) -> CoreResult<Vec<(i64, i64)>> {
     let mut read = tx.prepare_cached(
         "SELECT account_id, amount_cents, currency, booking_date,
-                category_source = 'manual' OR note <> '' OR checked = 1
+                category_source = 'manual' OR note <> '' OR checked = 1 OR tags_ms > 0
            FROM transactions WHERE id = ?1",
     )?;
     let holds = vanished
@@ -5523,6 +5575,7 @@ fn take_over_hold_entries(
             }
         }
     }
+    let mut booked_as = Vec::new();
     for (hold, account, amount, date, has_entries) in &holds {
         if !has_entries {
             continue;
@@ -5546,6 +5599,7 @@ fn take_over_hold_entries(
                     .any(|id| inserted.contains(id) && !linked.values().any(|b| *b == (*id, true)));
             if !doubt {
                 copy_hold_entries(tx, *hold, booking)?;
+                booked_as.push((*hold, booking));
             }
             continue;
         }
@@ -5570,8 +5624,9 @@ fn take_over_hold_entries(
             continue;
         }
         copy_hold_entries(tx, *hold, booking)?;
+        booked_as.push((*hold, booking));
     }
-    Ok(())
+    Ok(booked_as)
 }
 
 /// The booking with the bank reference of a hold, in the same direction, and whether it
@@ -5622,31 +5677,10 @@ fn booking_of_hold(
 }
 
 fn copy_hold_entries(tx: &rusqlite::Connection, hold: i64, booking: i64) -> CoreResult<()> {
-    // SET expressions see the old values of the booking
-    // A category, note or check mark the user cleared on the booking stays cleared. Rules only count `category_ms`
-    // up by one; a time in it is the user's (or a rule applied or deleted by hand).
-    const TAKE: &str = "transactions.category_source <> 'manual' AND h.category_source = 'manual' AND h.category_id IS NOT NULL
-        AND NOT (transactions.category_source = 'none' AND transactions.category_ms > 1000000000)";
-    const TAKE_NOTE: &str = "transactions.note = '' AND h.note <> '' AND transactions.note_ms = 0";
-    const TAKE_CHECK: &str =
-        "transactions.checked = 0 AND transactions.checked_ms = 0 AND h.checked = 1";
-    tx.execute(
-        &format!(
-            "UPDATE transactions SET
-                note = CASE WHEN {TAKE_NOTE} THEN h.note ELSE transactions.note END,
-                note_ms = CASE WHEN {TAKE_NOTE} THEN h.note_ms ELSE transactions.note_ms END,
-                checked = CASE WHEN {TAKE_CHECK} THEN 1 ELSE transactions.checked END,
-                checked_ms = CASE WHEN {TAKE_CHECK} THEN h.checked_ms ELSE transactions.checked_ms END,
-                category_id = CASE WHEN {TAKE} THEN h.category_id ELSE transactions.category_id END,
-                category_ms = CASE WHEN {TAKE} THEN h.category_ms ELSE transactions.category_ms END,
-                rule_id = CASE WHEN {TAKE} THEN NULL ELSE transactions.rule_id END,
-                category_source = CASE WHEN {TAKE} THEN 'manual' ELSE transactions.category_source END
-               FROM (SELECT note, note_ms, checked, checked_ms, category_id, category_ms, category_source
-                       FROM transactions WHERE id = ?2) AS h
-              WHERE transactions.id = ?1"
-        ),
-        params![booking, hold],
-    )?;
+    // a note or check mark the user cleared on the booking stays cleared
+    take_note_if_untouched(tx, hold, booking, false)?;
+    take_checked_if_untouched(tx, hold, booking)?;
+    take_manual_category(tx, hold, booking)?;
     // an adopted import may be split: no category of its own next to the parts (#1662)
     crate::planning::enforce_split_rules_for(tx, booking)?;
     Ok(())
@@ -5678,7 +5712,7 @@ impl Vault {
                 booking_text
             ],
         )?;
-        Vault::apply_rules_inner(&db, true)?;
+        Vault::apply_rules_to_new(&db, &HashSet::from([db.last_insert_rowid()]))?;
         Ok(())
     }
 }

@@ -23,6 +23,7 @@ extension AppModel {
                 AppModel.debugLog("amazon import finished after the vault was switched")
                 return false
             }
+            webLoginImportedInSyncRun(c, s)
             toast = String(localized: "\(c.displayName): \(s.transactionsImported) neue Buchungen, \(s.transactionsCategorized) kategorisiert")
             reloadAll()
             return true

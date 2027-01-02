@@ -353,13 +353,75 @@ fn an_opened_group_of_one_account_keeps_other_currencies_apart() {
             (1, "USD"),
             "named beside the sum"
         );
+        // the whole vault has the ones of the dollar account, too
+        let apart = if opened.account_ids.is_empty() {
+            -119_00
+        } else {
+            -20_00
+        };
         // the tag choice adds the same bookings up
         let tags = s.v.tag_totals(opened.clone()).unwrap();
         assert_eq!(
             tags.iter().map(|t| t.sum_cents).sum::<i64>(),
             -listed(&s.v, opened, SIDES[0])
         );
+        // both sums of a tag keep the dollars apart, also for the one account
+        for t in &tags {
+            assert_eq!(t.sum_cents, t.net_cents);
+            assert_eq!(t.other_currencies, t.net_other_currencies);
+        }
+        let others = tags.iter().flat_map(|t| &t.net_other_currencies);
+        assert_eq!(
+            others
+                .map(|c| (c.currency.as_str(), c.cents))
+                .collect::<Vec<_>>(),
+            [("USD", apart)]
+        );
     }
+}
+
+/// The list of a tag: of a split booking only the part with the tag is in a group, and the choice of
+/// further tags counts what the opened group lists.
+#[test]
+fn the_bookings_of_a_tag_are_grouped_by_the_parts_that_carry_it() {
+    let s = small();
+    let trip = s.v.create_tag("Reise".into(), String::new()).unwrap().id;
+    let tax = s.v.create_tag("Steuer".into(), String::new()).unwrap().id;
+    let split = book(&s.v, s.giro, "2026-04-02", -9_00, "Garage Mitte", None);
+    s.v.set_transaction_splits(split, vec![part(s.fuel, -4_00), part(s.parking, -5_00)])
+        .unwrap();
+    let parts = s.v.list_transaction_splits(split).unwrap();
+    let parking = parts.iter().find(|p| p.amount_cents == -5_00).unwrap();
+    s.v.set_part_tags(split, parking.uuid.clone(), vec![trip])
+        .unwrap();
+    let whole = book(&s.v, s.giro, "2026-04-03", -6_00, "Kiosk", Some(s.fuel));
+    s.v.set_booking_tags(whole, vec![trip, tax]).unwrap();
+    let dollars = book(&s.v, s.dollar, "2026-04-04", -8_00, "Diner", Some(s.fuel));
+    s.v.set_booking_tags(dollars, vec![trip]).unwrap();
+
+    let tagged = BookingFilter {
+        tag_ids: vec![trip],
+        category_id: Some(s.mobility),
+        include_subcategories: true,
+        ..Default::default()
+    };
+    let g = s.v.group_bookings(tagged.clone(), BY[1], SIDES[0]).unwrap();
+    assert_eq!(rows(&g), [("Tanken", 1, 6_00), ("Parken", 1, 5_00)]);
+    assert_eq!((g.total_cents, g.other_currency_count), (11_00, 1));
+    assert_groups_open_as_shown(&s.v, &tagged);
+
+    let fuel = open_booking_group(tagged, SIDES[0], g.groups[0].key.clone());
+    let page = s.v.list_transactions(fuel.clone()).unwrap();
+    assert_eq!((page.total_count, page.net_cents), (2, -6_00));
+    let choice = s.v.tag_totals_within(fuel, trip).unwrap();
+    let choice: Vec<_> = choice
+        .iter()
+        .map(|t| (t.tag_id, t.booking_count, t.net_cents, t.sum_cents))
+        .collect();
+    assert_eq!(
+        choice,
+        [(Some(trip), 2, -6_00, -6_00), (Some(tax), 1, -6_00, -6_00)]
+    );
 }
 
 /// No booking of the vault is in dollars, so nothing but the account names the currency of the sums.

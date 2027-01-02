@@ -25,8 +25,8 @@ struct NewBookingsCards: View {
                 NewBookingsCardHeader(section: section)
                     .padding(.top, 14)
                     .macStreamInset()
-            case .row(let booking, let isLast):
-                DayCardRow(booking: booking, isLast: isLast)
+            case .row(let booking, let isLast, let striped):
+                DayCardRow(booking: booking, isLast: isLast, striped: striped)
                     .macStreamInset()
             }
         }

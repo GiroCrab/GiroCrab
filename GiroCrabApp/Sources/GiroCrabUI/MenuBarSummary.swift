@@ -99,25 +99,6 @@ enum MenuBarSummary {
         return ring[((i + step) % ring.count + ring.count) % ring.count]
     }
 
-    /// Latest fetch of the logins behind `accounts`, nil if none ever ran.
-    static func lastUpdate(of accounts: [Account], connections: [BankConnection]) -> Date? {
-        let ids = Set(accounts.compactMap(\.connectionId))
-        return connections.filter { ids.contains($0.id) }
-            .compactMap(\.lastSyncUnix).max()
-            .map { Date(timeIntervalSince1970: TimeInterval($0)) }
-    }
-
-    /// „22:15“ for today, „15.11.26, 22:15“ for an earlier day (the user's locale).
-    static func updatedText(_ date: Date, now: Date = Date(), calendar: Calendar = .current,
-                            locale: Locale = .current) -> String {
-        let f = DateFormatter()
-        f.locale = locale
-        f.timeZone = calendar.timeZone
-        f.timeStyle = .short
-        f.dateStyle = calendar.isDate(date, inSameDayAs: now) ? .none : .short
-        return f.string(from: date)
-    }
-
     /// Text next to the menu bar icon. Locked or private: never an amount or a
     /// name; locked shows nothing at all. „Nur Symbol“: nothing either.
     static func title(_ visibility: Visibility, selected: [Account], focus: String,

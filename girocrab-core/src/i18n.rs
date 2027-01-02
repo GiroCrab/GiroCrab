@@ -719,6 +719,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Commerzbank Firmenkartenportal: Die Umsätze der Karte {0} konnten nicht gelesen werden, sie wurde übersprungen." => {
             "Commerzbank card portal: The transactions of card {0} could not be read; the card was skipped."
         }
+        "Commerzbank Firmenkartenportal: Für die Karte {0} können Umsätze zwischen dem {1} und dem {2} fehlen. Der letzte Abruf liegt länger zurück als die {3} Tage, die das Portal geliefert hat." => {
+            "Commerzbank card portal: Transactions of card {0} between {1} and {2} may be missing. The last fetch was longer ago than the {3} days the portal returned."
+        }
         "Commerzbank Firmenkartenportal: Das Portal hat für die Karte {0} nur einen kürzeren Zeitraum geliefert. Ältere Umsätze können fehlen." => {
             "Commerzbank card portal: The portal returned only a shorter period for card {0}. Older transactions may be missing."
         }
@@ -3401,6 +3404,12 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Ob die Überweisung ausgeführt wurde, ist unklar." => {
             "It is unclear whether the transfer was executed."
+        }
+        "Ob der Dauerauftrag angelegt wurde, ist unklar." => {
+            "It is unclear whether the standing order was created."
+        }
+        "Der Dauerauftrag wurde nicht angelegt, weil GiroCrab ihn vorher nicht speichern konnte." => {
+            "The standing order was not created because GiroCrab could not save it first."
         }
         "Die Bank hat den Auftrag nicht eindeutig bestätigt." => {
             "The bank did not clearly confirm the order."

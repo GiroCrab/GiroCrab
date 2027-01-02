@@ -7,6 +7,8 @@ use rusqlite::{ToSql, params, params_from_iter};
 
 use super::Vault;
 use super::cache::DataStamp;
+use crate::booking_category::{Assignment, Stamp, write_category};
+use crate::booking_edits::{EditStamp, write_checked, write_checked_many, write_note};
 use crate::error::CoreError;
 use crate::i18n::{tr, trf};
 use crate::iban::normalize_iban;
@@ -938,16 +940,16 @@ impl Vault {
         if let Some(m) = &cat_match {
             entry.push(format!("{} {m}", entry_sql::CATEGORY));
         }
+        // both at once keep nothing: „Ohne Tag“ above the list of a tag
         if filter.untagged_only {
             entry.push(entry_sql::untagged());
-        } else {
-            let mut tag_ids = filter.tag_ids.clone();
-            tag_ids.sort_unstable();
-            tag_ids.dedup();
-            for tag in tag_ids {
-                args.push(Box::new(tag));
-                entry.push(entry_sql::tagged(&format!("?{}", args.len())));
-            }
+        }
+        let mut tag_ids = filter.tag_ids.clone();
+        tag_ids.sort_unstable();
+        tag_ids.dedup();
+        for tag in tag_ids {
+            args.push(Box::new(tag));
+            entry.push(entry_sql::tagged(&format!("?{}", args.len())));
         }
         let entry_condition = (!entry.is_empty()).then(|| entry.join(" AND "));
         let share_sql = match &entry_condition {
@@ -1054,8 +1056,11 @@ impl Vault {
                              OR REPLACE(UPPER(IFNULL(a.account_number, '')), ' ', '') LIKE ?{c} ESCAPE '\\'"
                         ));
                         if let Ok(cents) = parse_cents(term) {
-                            args.push(Box::new(cents.abs()));
-                            alt.push_str(&format!(" OR ABS(t.amount_cents) = ?{}", args.len()));
+                            // either sign; no ABS, which i64::MIN overflows here and in SQLite
+                            args.push(Box::new(cents));
+                            args.push(Box::new(cents.wrapping_neg()));
+                            let n = args.len();
+                            alt.push_str(&format!(" OR t.amount_cents IN (?{}, ?{n})", n - 1));
                         }
                     }
                     // The shown merchant name (#1373): an own merchant's name or a bundled
@@ -1148,17 +1153,7 @@ impl Vault {
         ids: &[i64],
         checked: bool,
     ) -> Result<(), CoreError> {
-        for chunk in ids.chunks(500) {
-            let ph = vec!["?"; chunk.len()].join(",");
-            let sql = format!(
-                "UPDATE transactions SET checked = ?1, checked_ms = next_version_stamp(checked_ms)
-                 WHERE id IN ({ph})"
-            );
-            let mut owned: Vec<Box<dyn ToSql>> = vec![Box::new(checked as i64)];
-            owned.extend(chunk.iter().map(|id| Box::new(*id) as Box<dyn ToSql>));
-            tx.execute(&sql, params_from_iter(owned.iter().map(|b| b.as_ref())))?;
-        }
-        Ok(())
+        write_checked_many(tx, ids, checked)
     }
 }
 
@@ -1503,39 +1498,6 @@ impl Vault {
         attach_split_categories(db, &mut out, visible)?;
         Ok(out)
     }
-}
-
-/// Writes a category the user chose (`None` = uncategorised) for one booking.
-pub(crate) fn write_manual_category(
-    conn: &rusqlite::Connection,
-    transaction_id: i64,
-    category_id: Option<i64>,
-) -> Result<(), CoreError> {
-    use rusqlite::OptionalExtension;
-    let stored: Option<i64> = conn
-        .query_row(
-            "SELECT category_ms FROM transactions WHERE id = ?1",
-            [transaction_id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let Some(stored) = stored else {
-        return Err(CoreError::NotFound {
-            what: trf("Buchung {0}", &[&transaction_id]),
-        });
-    };
-    conn.execute(
-        // one stamp for both: the Advanzia matching compares them
-        "UPDATE transactions SET category_id = ?1, rule_id = NULL,
-            category_source = CASE WHEN ?1 IS NULL THEN 'none' ELSE 'manual' END,
-            category_ms = ?3,
-            advanzia_category_clear_ms = CASE WHEN ?1 IS NULL AND
-                (external_id LIKE 'pending-hold-portal-advanzia-%' OR external_id LIKE 'advanzia-hold-%')
-                THEN ?3 ELSE advanzia_category_clear_ms END
-          WHERE id = ?2",
-        params![category_id, transaction_id, crate::dates::next_version_stamp(stored)],
-    )?;
-    Ok(())
 }
 
 /// `filter` has parts SQL can't apply: they need each booking's flow or merchant.
@@ -1926,20 +1888,13 @@ impl Vault {
     }
 }
 
-pub(crate) struct KeptEntry {
-    pub id: i64,
-    pub part: String,
-    pub share: i64,
-    pub other_currency: Option<String>,
-}
-
 impl Vault {
-    /// Booking ID, part UUID, share and any separate currency of every entry `filter` keeps, for aggregates over
-    /// a filter (tag totals, #228): an unsplit booking once with part `""`, a split booking
+    /// Every entry `filter` keeps, for aggregates over a filter (tag totals, #228): an unsplit
+    /// booking once with part `""`, a split booking
     /// with each part the filter's category and tags match (#1662, #2773). Where the filter
     /// `filters_by_class` or names a loan, the parts SQL can't apply (`keeps`) come from
-    /// `booking_classes` per entry. Entries of one booking follow each other. Bookings in
-    /// other currencies keep their share separately from the main sum (#2346).
+    /// `booking_classes` per entry. Entries of one booking follow each other. Bookings of
+    /// every currency are kept; what a sum counts is up to the caller (#569, #2335).
     pub(crate) fn kept_entries(
         &self,
         db: &rusqlite::Connection,
@@ -1952,7 +1907,7 @@ impl Vault {
         };
         let f = self.filter_sql(db, filter)?;
         let sql = format!(
-            "{}SELECT t.id, {}, t.currency {BOOKING_FROM_SQL} WHERE {}",
+            "{}SELECT t.id, {}, t.currency, t.account_id {BOOKING_FROM_SQL} WHERE {}",
             f.cte, f.share_sql, f.where_sql
         );
         // split bookings once (few), not an EXISTS per booking
@@ -1967,10 +1922,9 @@ impl Vault {
                 r.get::<_, i64>(0)?,
                 r.get::<_, i64>(1)?,
                 r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
             ))
         })?;
-        let scope =
-            SumsScope::every_booking(sum_account_count(&filter.account_ids)).of_side(db, filter)?;
         let mut out = Vec::new();
         // whether `filter` keeps the entry (part `None`: the whole booking) by its class
         let kept = |id: i64, part: Option<&str>, share: i64| -> bool {
@@ -1993,16 +1947,15 @@ impl Vault {
             flow.is_some_and(|flow| keeps_entry(filter, flow, share, &c.merchant))
         };
         for row in rows {
-            let (id, share, currency) = row?;
-            let other_currency =
-                (!scope.counts_currency(&currency)).then(|| currency.to_uppercase());
+            let (id, share, currency, account_id) = row?;
             if !split_ids.contains(&id) {
                 if kept(id, None, share) {
                     out.push(KeptEntry {
-                        id,
-                        part: String::new(),
+                        booking_id: id,
+                        account_id,
+                        part_uuid: String::new(),
                         share,
-                        other_currency,
+                        currency,
                     });
                 }
                 continue;
@@ -2010,10 +1963,11 @@ impl Vault {
             for p in split.get(&id).map(Vec::as_slice).unwrap_or_default() {
                 if kept(id, Some(&p.uuid), p.share) {
                     out.push(KeptEntry {
-                        id,
-                        part: p.uuid.clone(),
+                        booking_id: id,
+                        account_id,
+                        part_uuid: p.uuid.clone(),
                         share: p.share,
-                        other_currency: other_currency.clone(),
+                        currency: currency.clone(),
                     });
                 }
             }
@@ -2108,6 +2062,17 @@ pub(crate) struct GroupedEntry<'a> {
     pub(crate) share: i64,
 }
 
+/// An entry `Vault::kept_entries` returns.
+pub(crate) struct KeptEntry {
+    pub(crate) booking_id: i64,
+    pub(crate) account_id: i64,
+    /// Empty: the whole booking.
+    pub(crate) part_uuid: String,
+    /// Its KPI share.
+    pub(crate) share: i64,
+    pub(crate) currency: String,
+}
+
 /// One entry of a booking as a visit hands it to a sum: the whole booking (`part_uuid`
 /// `None`) or one part of a split booking, with its classification and counted share.
 pub(crate) struct Entry<'a> {
@@ -2139,7 +2104,11 @@ impl SumsScope {
 
     /// The bookings of one side add up in one currency, like the groups they come from
     /// (`Vault::group_bookings`): also a single account keeps its other currencies apart (#569).
-    fn of_side(self, db: &rusqlite::Connection, filter: &BookingFilter) -> Result<Self, CoreError> {
+    pub(crate) fn of_side(
+        self,
+        db: &rusqlite::Connection,
+        filter: &BookingFilter,
+    ) -> Result<Self, CoreError> {
         if filter.side.is_none() {
             return Ok(self);
         }
@@ -2313,10 +2282,7 @@ struct PageSums {
     expense: i64,
     consumption: i64,
     investment: i64,
-    /// The currency of `net` (`net_currency`).
-    net_currency: String,
-    /// Currency per account, for bookings without one.
-    account_currencies: HashMap<i64, String>,
+    net_currencies: NetCurrencies,
     net: i64,
     /// Net sum per other currency (#569).
     net_others: std::collections::BTreeMap<String, i64>,
@@ -2344,15 +2310,9 @@ impl PageSums {
     /// take whatever is booked on a single account (`planning::counts_in_sums`). A booking
     /// without a currency is in its account's, also over several accounts.
     fn add_net(&mut self, account_id: i64, currency: &str, share: i64) {
-        let currency = match (currency, self.account_currencies.get(&account_id)) {
-            ("", Some(own)) if !own.is_empty() => own,
-            ("", _) => "EUR",
-            _ => currency,
-        };
-        if currency.eq_ignore_ascii_case(&self.net_currency) {
-            self.net += share;
-        } else {
-            *self.net_others.entry(currency.to_uppercase()).or_default() += share;
+        match self.net_currencies.other(account_id, currency) {
+            None => self.net += share,
+            Some(other) => *self.net_others.entry(other).or_default() += share,
         }
     }
 
@@ -2784,8 +2744,7 @@ impl Vault {
             Self::split_parts(db, &f)?
         };
         let mut sums = PageSums {
-            net_currency: net_currency(db, filter)?,
-            account_currencies: account_currencies(db)?,
+            net_currencies: NetCurrencies::read(db, filter)?,
             ..Default::default()
         };
         let mut kept: Vec<(i64, String)> = Vec::new();
@@ -2916,8 +2875,7 @@ impl Vault {
             limit => start.saturating_add(limit as usize),
         };
         let mut sums = PageSums {
-            net_currency: net_currency(db, filter)?,
-            account_currencies: account_currencies(db)?,
+            net_currencies: NetCurrencies::read(db, filter)?,
             ..Default::default()
         };
         let mut txs: Vec<Booking> = Vec::new();
@@ -2985,8 +2943,8 @@ fn account_currency(
         .optional()?)
 }
 
-/// The currency sums that keep currencies apart are in: the one of the account if exactly one
-/// is chosen, else EUR.
+/// The currency sums that keep currencies apart are in (`BookingPage::net_cents`,
+/// `TagTotal::net_cents`, the groups): the one of the account if exactly one is chosen, else EUR.
 pub(crate) fn net_currency(
     db: &rusqlite::Connection,
     filter: &BookingFilter,
@@ -3006,10 +2964,37 @@ pub(crate) fn net_currency(
         .unwrap_or_else(|| "EUR".into()))
 }
 
-fn account_currencies(db: &rusqlite::Connection) -> Result<HashMap<i64, String>, CoreError> {
-    let mut stmt = db.prepare_cached("SELECT id, currency FROM accounts")?;
-    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
-    Ok(rows.collect::<Result<_, _>>()?)
+/// Which of the net sums (`BookingPage::net_cents`, `TagTotal::net_cents`) a booking belongs to.
+#[derive(Default)]
+pub(crate) struct NetCurrencies {
+    /// The currency of `net_cents` (`net_currency`).
+    net: String,
+    /// Per account, for bookings without a currency.
+    accounts: HashMap<i64, String>,
+}
+
+impl NetCurrencies {
+    pub(crate) fn read(
+        db: &rusqlite::Connection,
+        filter: &BookingFilter,
+    ) -> Result<Self, CoreError> {
+        let mut stmt = db.prepare_cached("SELECT id, currency FROM accounts")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(Self {
+            net: net_currency(db, filter)?,
+            accounts: rows.collect::<Result<_, _>>()?,
+        })
+    }
+
+    /// `None`: the booking counts in `net_cents`, else its currency in upper case.
+    pub(crate) fn other(&self, account_id: i64, currency: &str) -> Option<String> {
+        let currency = match (currency, self.accounts.get(&account_id)) {
+            ("", Some(own)) if !own.is_empty() => own,
+            ("", _) => "EUR",
+            _ => currency,
+        };
+        (!currency.eq_ignore_ascii_case(&self.net)).then(|| currency.to_uppercase())
+    }
 }
 
 /// The accounts whose bookings enter the sums (#337), and the only currency they are in, if any.
@@ -3075,7 +3060,12 @@ impl Vault {
         if let Some(category) = category_id {
             crate::planning::ensure_live_category(&db, category)?;
         }
-        write_manual_category(&db, transaction_id, category_id)
+        write_category(
+            &db,
+            transaction_id,
+            Assignment::by_hand(category_id),
+            Stamp::Edit,
+        )
     }
 
     /// Booking day of one booking ("2026-11-09"); `None` if it does not exist.
@@ -3108,10 +3098,8 @@ impl Vault {
         transaction_id: i64,
         checked: bool,
     ) -> Result<(), CoreError> {
-        self.db()?.execute(
-            "UPDATE transactions SET checked = ?1, checked_ms = next_version_stamp(checked_ms) WHERE id = ?2",
-            params![checked as i64, transaction_id],
-        )?;
+        let db = self.db()?;
+        write_checked(&db, transaction_id, checked, EditStamp::Edit)?;
         Ok(())
     }
 
@@ -3142,11 +3130,7 @@ impl Vault {
         note: String,
     ) -> Result<(), CoreError> {
         let db = self.db()?;
-        db.execute(
-            "UPDATE transactions SET note = ?1, note_ms = next_version_stamp(note_ms)
-              WHERE id = ?2 AND note IS NOT ?1",
-            params![note.trim(), transaction_id],
-        )?;
+        write_note(&db, transaction_id, note.trim(), EditStamp::Edit)?;
         require_booking(&db, transaction_id)
     }
 

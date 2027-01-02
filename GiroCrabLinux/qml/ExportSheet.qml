@@ -57,9 +57,10 @@ Sheet {
     function applyOptions(o) {
         const formatChanged = o.format !== options.format
         options = o
-        if (formatChanged && BookingExport.isCamt(o.format) && !isSelectionExport && !camtAccountOK && firstCamtAccount) {
-            const s = {}; s[firstCamtAccount.id] = true; selectedIDs = s
-        }
+        if (!formatChanged || !BookingExport.isCamt(o.format) || isSelectionExport || camtAccountOK) return
+        const first = selectedAccounts.find(camtUsable) || firstCamtAccount(scopeActiveIDs.concat(scopeArchivedIDs))
+        if (first) { const s = {}; s[first.id] = true; selectedIDs = s }
+        else options = Object.assign({}, o, { format: "csv" })
     }
 
     /// The three format choices; CAMT.053 has a version of its own.
@@ -120,8 +121,8 @@ Sheet {
         return !!account && camtUsable(account)
     }
     readonly property bool camtAccountOK: !BookingExport.isCamt(options.format) || camtSelectionOK(effectiveAccountIDs)
-    /// First account a CAMT.053 statement can cover.
-    readonly property var firstCamtAccount: selectedAccounts.find(camtUsable) || activeAccounts.find(camtUsable) || null
+    /// First account of the sidebar's scope a CAMT.053 statement can cover, never one outside it (#3884).
+    function firstCamtAccount(ids) { return poolAccounts.find(a => ids.indexOf(a.id) >= 0 && camtUsable(a)) || null }
     readonly property bool canExport: !busy && camtAccountOK && effectiveAccountIDs.length > 0 && (isBulk || (previewCount || 0) > 0)
 
     readonly property var accountIDsForSelectedBookings: {
@@ -267,8 +268,9 @@ Sheet {
             ids = o.selectedAccountIDs.filter(id => scope.indexOf(id) >= 0)
             if (!ids.length) ids = scope
             if (BookingExport.isCamt(o.format) && !camtSelectionOK(ids)) {
-                selectedIDs = ({})
-                ids = firstCamtAccount ? [firstCamtAccount.id] : []
+                const first = firstCamtAccount(scopeActiveIDs) || firstCamtAccount(scopeArchivedIDs)
+                if (first) ids = [first.id]
+                else options = Object.assign({}, o, { format: "csv" })
             }
             showDetails = BookingExport.hasNonDefaultContent(o)
         }

@@ -65,9 +65,8 @@ final class BookingHeaderLayoutTests: XCTestCase {
         let store = BookingHeaderLayoutStore(defaults: defaults)
         let visibleByDefault = [ViewLayout.headerBankNameKey, ViewLayout.headerAccountIdentifierKey,
                                 ViewLayout.headerAccountHolderKey, ViewLayout.headerAccountNoteKey,
-                                ViewLayout.headerCardAvailabilityKey]
+                                ViewLayout.headerCardAvailabilityKey, ViewLayout.lastFetchKey]
         for key in visibleByDefault { defaults.set(false, forKey: key) }
-        defaults.set(true, forKey: ViewLayout.lastFetchKey)
         defaults.set(CardAvailabilityPlacement.belowBalance.rawValue, forKey: ViewLayout.headerCardAvailabilityPlacementKey)
         store.layout.setShown(false, for: .documents)
 
@@ -76,7 +75,6 @@ final class BookingHeaderLayoutTests: XCTestCase {
 
         let reopened = try XCTUnwrap(UserDefaults(suiteName: suite))
         for key in visibleByDefault { XCTAssertEqual(reopened.object(forKey: key) as? Bool, true, key) }
-        XCTAssertEqual(reopened.object(forKey: ViewLayout.lastFetchKey) as? Bool, false)
         XCTAssertEqual(reopened.string(forKey: ViewLayout.headerCardAvailabilityPlacementKey),
                        CardAvailabilityPlacement.trailing.rawValue)
         XCTAssertEqual(BookingHeaderLayoutStore(defaults: reopened).layout, BookingHeaderLayout())

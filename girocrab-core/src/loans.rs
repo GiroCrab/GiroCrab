@@ -321,6 +321,14 @@ fn candidates(
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// What [`load_setup`] gives after `setup` was saved in the editor.
+fn as_stored(setup: &LoanSetup) -> CoreResult<LoanSetup> {
+    let mut s = validate(setup)?;
+    let amount = s.original_cents.unwrap_or(s.anchor_balance_cents);
+    s.original_cents = Some(amount).filter(|c| *c > 0);
+    Ok(s)
+}
+
 fn load_setup(conn: &Connection, account_id: i64) -> CoreResult<Option<LoanSetup>> {
     Ok(conn
         .query_row(
@@ -343,6 +351,18 @@ fn load_setup(conn: &Connection, account_id: i64) -> CoreResult<Option<LoanSetup
             },
         )
         .optional()?)
+}
+
+/// Undoes a change of one value from `before` to `after`; `false` if it is another one by now.
+fn take_back<T: Clone + PartialEq>(value: &mut T, before: &T, after: &T) -> bool {
+    if before == after {
+        return true;
+    }
+    let unchanged = value == after;
+    if unchanged {
+        *value = before.clone();
+    }
+    unchanged
 }
 
 fn require_setup(conn: &Connection, account_id: i64) -> CoreResult<LoanSetup> {
@@ -512,13 +532,14 @@ pub(crate) fn unlink_mismatched_currency_links(conn: &Connection) -> CoreResult<
 }
 
 /// Links unlinked bookings by the loans' search expressions (see `link_by_rules`),
-/// then refreshes every manual loan's balance. Called after every
-/// import (via `apply_rules_inner`) and after loan edits.
+/// then refreshes every manual loan's balance. Called when the user applies all
+/// rules (`Vault::apply_rules`) and after loan edits.
 pub(crate) fn apply_loan_rules(conn: &Connection) -> CoreResult<u32> {
     link_and_refresh(conn, None)
 }
 
-/// `apply_loan_rules` that links only the bookings in `ids`: a fetch its new ones (#2957).
+/// `apply_loan_rules` that links only the bookings in `ids`: the new ones of a fetch, an import
+/// or another step (#2957).
 pub(crate) fn apply_loan_rules_to(conn: &Connection, ids: &HashSet<i64>) -> CoreResult<u32> {
     link_and_refresh(conn, Some(ids))
 }
@@ -1008,6 +1029,49 @@ impl Vault {
         Ok(())
     }
 
+    /// Undo of a change of a manual loan (`update_manual_loan`) from `before` to `after`, and its redo the
+    /// other way round: takes back only the values it changed (the Stand is one value). `false`: one of them is a newer one by
+    /// now, set here or by a sync, and nothing changes (#4049). Comparing and storing are one step.
+    pub fn undo_loan_change(
+        &self,
+        account_id: i64,
+        before: LoanSetup,
+        after: LoanSetup,
+    ) -> Result<bool, CoreError> {
+        let (before, after) = (as_stored(&before)?, as_stored(&after)?);
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        let mut s = require_setup(&tx, account_id)?;
+        // date and balance are one value: the old date with a newer balance is a Stand nobody entered
+        let stand_of = |s: &LoanSetup| (s.anchor_date.clone(), s.anchor_balance_cents);
+        let mut stand = stand_of(&s);
+        let undone = take_back(&mut s.name, &before.name, &after.name)
+            && take_back(
+                &mut s.original_cents,
+                &before.original_cents,
+                &after.original_cents,
+            )
+            && take_back(&mut stand, &stand_of(&before), &stand_of(&after))
+            && take_back(
+                &mut s.interest_rate_ppm,
+                &before.interest_rate_ppm,
+                &after.interest_rate_ppm,
+            )
+            && take_back(&mut s.match_expr, &before.match_expr, &after.match_expr);
+        if !undone {
+            return Ok(false);
+        }
+        (s.anchor_date, s.anchor_balance_cents) = stand;
+        let amount_changed = before.original_cents != after.original_cents;
+        if amount_changed {
+            // no amount again: `store_setup` would put the Stand in its place, as the editor wants it
+            s.original_cents = s.original_cents.or(Some(0));
+        }
+        Self::store_setup(&tx, account_id, &s, amount_changed)?;
+        tx.commit()?;
+        Ok(true)
+    }
+
     /// Sets a new Stand (e.g. from the lender's annual statement). Reads the
     /// setup and stores the new one in one transaction under the same guard, so
     /// an edit in between cannot be written back with a stale original amount
@@ -1338,7 +1402,7 @@ impl Vault {
                 }
                 if whole && previous.is_some() {
                     // another loan's expression may claim it now, if this loan's does not match
-                    apply_loan_rules(&tx)?;
+                    apply_loan_rules_for(&tx, transaction_id)?;
                 }
             }
         }

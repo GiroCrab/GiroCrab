@@ -4652,6 +4652,53 @@ async fn the_closing_balance_of_the_bookings_is_the_balance_with_its_date() {
 }
 
 #[tokio::test]
+async fn mt940_nonref_preserves_debits_credits_and_reversals_on_reimport() {
+    // #1834: the placeholder and an empty :86: say nothing about the direction.
+    // All four bookings have the same absolute amount and booking day.
+    let mt940 = ":20:STARTUMSE\r\n:25:52090000/0012345678\r\n:60F:C250101EUR100,00\r\n\
+        :61:2501020102DR7,43NDDTNONREF\r\n\
+        :61:2501020102CR7,43NTRFNONREF\r\n:86:\r\n\
+        :61:2501020102RDR7,43NDDTNONREF\r\n\
+        :61:2501020102RCR7,43NTRFNONREF\r\n:86:105?00TEST\r\n\
+        :62F:C250102EUR100,00\r\n";
+    let (url, _) = mock_bank(vec![reply_with_binary("HIKAZ:3:7:3+", mt940)]);
+    let state = serde_json::json!({
+        "system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "",
+        "versions": {"HKKAZ": [7]}, "tan_required": {}
+    });
+    let mut c = two_step_connector(&url, state);
+    c.upd = vec![upd_acc("0532013000", "", IBAN_A, "Kreditkarte", &["HKKAZ"])];
+    let ctx = ConnectContext {
+        only_account: Some(IBAN_A.into()),
+        ..test_ctx()
+    };
+    let result = c.fetch(&ctx).await.unwrap();
+    assert_eq!(
+        result
+            .transactions
+            .iter()
+            .map(|t| t.amount_cents)
+            .collect::<Vec<_>>(),
+        [-743, 743, 743, -743]
+    );
+    let (_dir, vault) = crate::test_support::open("mt940-nonref");
+    let kind = crate::models::ConnectorKind::FinTsGeneric;
+    let id = vault
+        .add_bank_connection(kind, String::new(), "login".into())
+        .unwrap();
+    for (fetch, expected) in [(result.clone(), 4), (result, 0)] {
+        let summary = crate::connectors::store_fetch(&vault, kind, id, fetch).unwrap();
+        assert_eq!(summary.transactions_imported, expected);
+    }
+    let rows = vault.db().unwrap()
+        .prepare("SELECT amount_cents FROM transactions WHERE booking_date = '2025-01-02' ORDER BY amount_cents")
+        .unwrap()
+        .query_map([], |row| row.get::<_, i64>(0)).unwrap()
+        .collect::<Result<Vec<_>, _>>().unwrap();
+    assert_eq!(rows, [-743, -743, 743, 743]);
+}
+
+#[tokio::test]
 async fn mt940_fallback_does_not_store_a_booking_the_camt_fetch_stored_again() {
     // #2549: camt first, MT940 later (fallback): the camt row stays the only one
     let mt940 = ":20:STARTUMSE\r\n:25:52090000/0012345678\r\n:28C:00000/001\r\n:60F:C250101EUR1000,00\r\n\
@@ -5766,10 +5813,14 @@ async fn sparkasse_messages_without_account_stay_unassigned() {
     }
 }
 
-#[tokio::test]
-async fn sparkasse_statements_fall_back_to_e_postfach_when_fints_offers_none() {
-    // #2633: Sparkasse BLZ (29050101) whose HIUPD omits HKEKA/HKEKP falls back
-    // directly to the myif e-Postfach instead of returning the "no statements" hint.
+/// A sync of a Sparkasse login with one Girokonto whose HIUPD omits HKEKA/HKEKP,
+/// so statements come from the e-Postfach, whose inbox holds one row titled `row`.
+async fn fetch_via_e_postfach(
+    row: &str,
+) -> (
+    FetchResult,
+    std::sync::Arc<std::sync::Mutex<Vec<Vec<String>>>>,
+) {
     use crate::connectors::sparkasse_postfach::{Binary, Page, PostfachState};
     use std::collections::VecDeque;
     use std::sync::Mutex;
@@ -5780,10 +5831,10 @@ async fn sparkasse_statements_fall_back_to_e_postfach_when_fints_offers_none() {
             <button type="submit" name="dl" disabled>Herunterladen</button>
             <tr class="postbox-message-row"><td>
                 <input type="checkbox" name="cb" value="t1">
-                <a class="postbox-message" href="/doc1">Kontoauszug 11/2026 vom 01.12.2026 zu Konto 12345678</a>
+                <a class="postbox-message" href="/doc1">ROW</a>
             </td></tr>
         </form></body></html>"##
-        .to_string();
+        .replace("ROW", row);
     let sammel = r#"<html><body data-wfid="NBF_POSTBOX_MULTIDOWNLOAD">
         <form action="/de/home/onlinebanking/e_postfach/sammeldownload.html?sp:ac=m1" method="post">
             <input type="submit" name="s" value="Senden">
@@ -5834,7 +5885,16 @@ async fn sparkasse_statements_fall_back_to_e_postfach_when_fints_offers_none() {
         documents: crate::connectors::Documents::StatementsOnly(iban.to_string()),
         ..test_ctx()
     };
-    let r = c.fetch(&ctx).await.unwrap();
+    (c.fetch(&ctx).await.unwrap(), seen)
+}
+
+#[tokio::test]
+async fn sparkasse_statements_fall_back_to_e_postfach_when_fints_offers_none() {
+    // #2633: Sparkasse BLZ (29050101) whose HIUPD omits HKEKA/HKEKP falls back
+    // directly to the myif e-Postfach instead of returning the "no statements" hint.
+    let iban = "DE93290501010012345678";
+    let (r, seen) =
+        fetch_via_e_postfach("Kontoauszug 11/2026 vom 01.12.2026 zu Konto 12345678").await;
     assert_eq!(r.documents.len(), 1);
     assert_eq!(r.documents[0].account_ref, iban);
     assert_eq!(r.documents[0].doc_type, "kontoauszug");
@@ -5848,6 +5908,14 @@ async fn sparkasse_statements_fall_back_to_e_postfach_when_fints_offers_none() {
     // Persisted FinTsState keeps the downloaded doc id inside `postfach`.
     let saved: FinTsState = r.state.unwrap().decode().unwrap();
     assert_eq!(saved.postfach.unwrap().documents.len(), 1);
+}
+
+#[tokio::test]
+async fn e_postfach_notice_naming_no_account_stays_without_one() {
+    // the login has a single Girokonto, but the notice names none: no account (#4112)
+    let (r, _) = fetch_via_e_postfach("Kundeninformation vom 01.12.2026").await;
+    assert_eq!(r.documents.len(), 1);
+    assert_eq!(r.documents[0].account_ref, "");
 }
 
 #[tokio::test]

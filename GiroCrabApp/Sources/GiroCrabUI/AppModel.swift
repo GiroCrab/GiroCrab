@@ -26,10 +26,14 @@ public final class AppModel {
             if vault !== newValue { visaPortalWriteGate.close() }
         }
         didSet {
-            if vault !== oldValue { visaPortalWriteGate = VisaPortalWriteGate() }
+            if vault !== oldValue {
+                visaPortalWriteGate = VisaPortalWriteGate()
+                (tagSums, tagSumsLoaded) = ([:], nil) // the other vault's tags can have the same ids
+            }
             vaultRevision &+= 1
             cancelOrderStart()  // a click that waits for the policy check was made for the vault before (also a restore)
             dropWaitingSync()   // so was one that waits for a sync
+            stoppedFetch = nil
             selectionKpiTask?.cancel()
             selectionKpiTask = nil
             selectionShares = [:]
@@ -162,7 +166,11 @@ public final class AppModel {
     @ObservationIgnored var otherCurrenciesTask: Task<Void, Never>?
     /// Live tags in list order with their booking counts (#228).
     var tags: [GiroCrabCore.Tag] = []
-    var categoryTree: [CategoryNode] = []
+    /// Counts the writes of tags (`reloadTags`): their number of bookings can stay the same.
+    var tagsRevision = 0
+    var categoryTree: [CategoryNode] = [] {
+        didSet { if oldValue.isEmpty != categoryTree.isEmpty { settleGrouping() } }
+    }
     var bookings: [Booking] = [] {
         didSet {
             advanziaHoldRevision &+= 1
@@ -808,6 +816,16 @@ public final class AppModel {
     var categoriesCollapsed: Bool = AppDefaults.store.bool(forKey: SidebarPart.categoriesCollapsedKey) {
         didSet { AppDefaults.store.set(categoriesCollapsed, forKey: SidebarPart.categoriesCollapsedKey) }
     }
+    var tagsCollapsed = AppModel.loadTagsCollapsed() {
+        didSet { AppDefaults.store.set(tagsCollapsed, forKey: SidebarPart.tagsCollapsedKey) }
+    }
+    /// Folded away until the user opens them.
+    static func loadTagsCollapsed() -> Bool { AppDefaults.store.object(forKey: SidebarPart.tagsCollapsedKey) as? Bool ?? true }
+    /// Sum per tag for the sidebar, as `loadTagSums` last read them.
+    var tagSums: [Int64: TagTotal] = [:]
+    /// The currency they were read in: the filters can be ahead of them.
+    var tagSumsCurrency = "EUR"
+    @ObservationIgnored var tagSumsLoaded: TagSumsRequest?
     /// Parts of the sidebar switched off (`SidebarPart`).
     var hiddenSidebarParts: Set<SidebarPart> = SidebarPart.loadHidden() {
         didSet {
@@ -1037,7 +1055,12 @@ public final class AppModel {
                 let inBatch = portalBatchConnectionID == c.id
                 if inBatch { portalBatchConnectionID = nil }
                 webLoginConnection = nil
-                if inBatch { skipPortalInSyncBatch(c) } else { showError(gate.title, gate.detail) }
+                if inBatch {
+                    skipPortalInSyncBatch(c)
+                } else {
+                    showError(gate.title, gate.detail)
+                    resumeOnceErrorIsClosed()
+                }
                 return
             }
             if let c = webLoginConnection, orderUsesBankDialog {
@@ -1045,27 +1068,14 @@ public final class AppModel {
                 _ = refusesFetch(c)
                 return
             }
-            // a portal login of "Alle Konten abrufen" closed: on with the next login once
-            // its sheet is gone (RootView's onDismiss), so the next window is not opened
-            // while this one is still being dismissed
-            if webLoginConnection == nil, let id = portalBatchConnectionID, let closed = oldValue, closed.id == id {
-                portalBatchConnectionID = nil
-                let generation = syncBatchGeneration
-                let openedAt = portalBatchOpenedAt
-                afterWebLoginDismiss = { [weak self] in
-                    self?.continueSyncBatchAfterPortal(generation: generation, connection: closed, openedAt: openedAt)
-                }
+            if webLoginConnection == nil, let closed = oldValue {
+                if portalBatchConnectionID == closed.id { portalBatchConnectionID = nil }
+                webLoginClosedInSyncRun(closed)
             }
-            if webLoginConnection == nil, let closed = oldValue { webLoginClosedInSyncRun(closed) }
         }
     }
     /// The portal login "Alle Konten abrufen" opened and waits for (`webLoginConnection`).
     var portalBatchConnectionID: Int64?
-    /// When that window opened (Unix seconds): a login not fetched since then was closed
-    /// without an import and is named as skipped.
-    @ObservationIgnored var portalBatchOpenedAt: Int64 = 0
-    /// Run after the browser login sheet has been dismissed (goes on with "Alle Konten abrufen").
-    @ObservationIgnored var afterWebLoginDismiss: (@MainActor () -> Void)?
     /// Bumped whenever a sync batch starts or ends: a continuation scheduled for an
     /// earlier batch must not resume a later one.
     @ObservationIgnored var syncBatchGeneration = 0
@@ -1165,8 +1175,8 @@ public final class AppModel {
     @ObservationIgnored var errorAlternatives: [(title: String, action: @MainActor () -> Void)] = []
 
     // MARK: FinTS product registration (GiroCrab's own vs. the user's)
-    /// This build carries GiroCrab's own registration (release builds only).
-    let fintsBuiltinAvailable = fintsBuiltinProductIdAvailable()
+    /// This build carries GiroCrab's own registration (release builds only). Changed by tests only.
+    var fintsBuiltinAvailable = fintsBuiltinProductIdAvailable()
     /// Stored choice: "builtin", "own" or "" (not decided yet).
     var fintsProductIDMode = ""
     /// Registration that would be sent now: "builtin", "own" or "" (none).
@@ -1296,32 +1306,43 @@ public final class AppModel {
     /// Bumped by every toggle of `netRefundsInStats`: only the newest write publishes its result.
     var netRefundsWriteGeneration = 0
     var transferBusy = false
-    @ObservationIgnored var waitingOrderStart: (id: UUID, action: @MainActor () -> Void)?
+    /// Observed: a stopped fetch waits for its end (`mayRepeatFetch`).
+    var waitingOrderStart: (id: UUID, action: @MainActor () -> Void)?
     /// Fetches waiting for the banking policy (`startFetch`).
-    @ObservationIgnored var fetchesStarting = 0
-    /// Cancelled ones outside a run that may still store what the bank sent (`cancelSync`).
-    @ObservationIgnored var fetchesEnding = 0
+    var fetchesStarting: [(id: UUID, fetch: RequestedFetch)] = []
+    /// Dropped by a fetch the user asks for or cancels (`dropStoppedFetch`), and with the vault.
+    var stoppedFetch: StoppedFetch?
+    /// The click in the form on screen was refused because of a fetch (`orderRefusal`).
+    var orderRefused = false
+    /// Cancelled ones outside a run that may still store what the bank sent (`cancelSync`). Observed: see `waitingOrderStart`.
+    var fetchesEnding = 0
     /// A fetch and an order share one bank dialog (`activeChallenge`, `pollTask`), so only one of them runs.
     /// `startOrder` asks the first, `refusesFetch` the second: every start goes through one of the two.
-    /// Advanzia has a dialog of its own; it counts all the same.
+    /// Advanzia has a dialog of its own; it counts all the same. After „Abruf unterbrechen“ so does one cancelled
+    /// before that still closes.
     var fetchUsesBankDialog: Bool {
-        syncingConnectionID != nil || fetchesStarting > 0 || syncRunActive || advanziaWorkflow?.usesBank == true
+        syncingConnectionID != nil || !fetchesStarting.isEmpty || syncRunActive || advanziaWorkflow?.usesBank == true
+            || (stoppedFetch != nil && fetchesEnding > 0)
     }
     var orderUsesBankDialog: Bool { activeTransfer != nil || waitingOrderStart != nil || orderEnding }
     var syncQueue: [BankConnection] = []
-    /// What the login waiting in `syncQueue` outside a run was asked for (`waitsForBankDialog`).
-    @ObservationIgnored var queuedSyncTargets = SyncTargets()
+    /// What the logins waiting in `syncQueue` outside a run were asked for, oldest first: a login stands there once
+    /// per request (`waitsForBankDialog`).
+    @ObservationIgnored var queuedSyncTargets: [Int64: [SyncTargets]] = [:]
     /// "Alle abrufen" over several logins: every login with its status. Non-nil keeps the
     /// sync window (`SyncRunSheet`) open, also after the run until the user closes it.
     var syncRun: SyncRun?
     /// What a failed login of the run offers besides "Erneut versuchen" (another FinTS
     /// registration …). Shown once the run is over; using one closes the window first.
     @ObservationIgnored var syncRunActions: [Int64: [(title: String, action: @MainActor () -> Void)]] = [:]
-    /// Bookings a browser window of the run imported itself (FNZ), counted when it closes.
-    @ObservationIgnored var syncRunBrowserImports: [Int64: Int] = [:]
+    /// What a browser window of the run imported itself: new bookings and what it left out.
+    /// Counted when it closes.
+    @ObservationIgnored var syncRunBrowserImports: [Int64: (imported: Int, notes: [String])] = [:]
     /// Bumped by every sync start, cancel, skip and lock: a deferred step of
     /// an older one (e.g. the end of "Überspringen") checks it before acting.
     @ObservationIgnored var syncGeneration = 0
+    /// `syncGeneration` of the last fetch that started: another value means that it was given up.
+    @ObservationIgnored var fetchGeneration = 0
     /// How often a fetch of each login told the state of its history (`rememberHistory`).
     @ObservationIgnored var historyReports: [Int64: Int] = [:]
     /// Security lock for bank connections; tests swap in their own instance.
@@ -1336,6 +1357,9 @@ public final class AppModel {
     @ObservationIgnored var screenLockObservers: [NSObjectProtocol] = []
     /// The running sync was started by the schedule: no login prompts, no error dialogs.
     var quietSyncConnectionID: Int64?
+    /// Set while a scheduled run goes on with the next due login: the seconds its clock is ahead of the real one
+    /// (0 outside of tests).
+    @ObservationIgnored var scheduledRunClock: TimeInterval?
     /// What the last scheduled fetch did, for the menu bar popover (GitHub #546).
     var autoSyncStatus = AutoSyncStatus()
     private(set) var scheduledBankSyncPaused = false
@@ -1535,7 +1559,10 @@ public final class AppModel {
                 // an exact group name selects the group (e.g. the order
                 // overview `--select Bestellungen`); otherwise the account whose
                 // name contains the text, else a group containing it
-                if let g = userGroups.first(where: { $0.name.lowercased() == q && !$0.isUngrouped }) {
+                if q.hasPrefix("tag:"), let tag = tags.first(where: { $0.name.lowercased() == q.dropFirst(4) }) {
+                    tagsCollapsed = false
+                    sidebarSelection = .tag(tag.id)
+                } else if let g = userGroups.first(where: { $0.name.lowercased() == q && !$0.isUngrouped }) {
                     sidebarSelection = .userGroup(g.uuid)
                 } else if let a = allAccounts.first(where: { $0.name.lowercased().contains(q) }) {
                     sidebarSelection = .account(a.id)
@@ -1744,7 +1771,7 @@ public final class AppModel {
         case "error":
             if let c = connections.first {
                 showError(String(localized: "Abruf von „\(c.displayName)“ fehlgeschlagen"),
-                          String(localized: "Die Bank hat nicht geantwortet (Zeitüberschreitung).")) { [weak self] in self?.requestSync(c) }
+                          String(localized: "Die Bank hat nicht geantwortet (Zeitüberschreitung).")) { [weak self] in self?.requestSync(c, by: .app) }
             }
         case "payee-match", "payee-close", "payee-nomatch":
             guard let connection = connections.first else { break }

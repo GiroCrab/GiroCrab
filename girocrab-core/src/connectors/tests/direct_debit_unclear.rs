@@ -9,9 +9,9 @@ use crate::mandates::{CollectionItem, Mandate, MandateInput, MandateScheme};
 use crate::test_support::TempDir;
 use crate::vault::Vault;
 
-/// What the bank does with the collection.
+/// What the bank does with the collection, or another noted order (`standing_order_unclear`).
 #[derive(Clone, Copy, PartialEq)]
-enum Bank {
+pub(super) enum Bank {
     Accepts,
     /// Its answer leaves the result open.
     AnswersUnclear,
@@ -40,6 +40,8 @@ enum Bank {
     DropsBeforeOrder,
     /// Its answer leaves the result open, and it never answers the end of the dialog.
     AnswersUnclearAndHangs,
+    /// The connection drops after the order was sent, and the end of the dialog waits for it.
+    DropsAndHangs,
 }
 
 fn challenge(kind: ChallengeKind) -> Phase {
@@ -88,8 +90,47 @@ impl BankConnector for Bank {
         }
     }
     async fn send_direct_debit(&mut self, _: &ConnectContext, _: &DebitJob) -> CoreResult<Phase> {
+        self.answer().await
+    }
+    async fn send_standing_order(
+        &mut self,
+        _: &ConnectContext,
+        _: &StandingOrderJob,
+    ) -> CoreResult<Phase> {
+        self.answer().await
+    }
+    async fn finish(&mut self, _: &ConnectContext) {
+        if matches!(
+            self,
+            Bank::HangsAtTheEnd | Bank::AnswersUnclearAndHangs | Bank::DropsAndHangs
+        ) {
+            std::future::pending().await
+        }
+    }
+    fn transfer_result(&self) -> TransferResult {
         match self {
-            Bank::Drops | Bank::DropsBeforeOrder => Err(CoreError::Network {
+            Bank::AnswersUnclear | Bank::AnswersUnclearAndHangs => {
+                TransferResult::Unknown { reason: "x".into() }
+            }
+            _ => TransferResult::Executed { instant: false },
+        }
+    }
+    fn order_submitted(&self) -> bool {
+        !matches!(
+            self,
+            Bank::Refuses
+                | Bank::DropsBeforeOrder
+                | Bank::HangsBeforeOrder
+                | Bank::HangsWhilePreparing
+        )
+    }
+}
+
+impl Bank {
+    /// To the order itself.
+    async fn answer(&self) -> CoreResult<Phase> {
+        match self {
+            Bank::Drops | Bank::DropsAndHangs | Bank::DropsBeforeOrder => Err(CoreError::Network {
                 message: "connection lost".into(),
             }),
             Bank::Refuses => Err(CoreError::Bank {
@@ -104,35 +145,13 @@ impl BankConnector for Bank {
             _ => Ok(Phase::Ready),
         }
     }
-    async fn finish(&mut self, _: &ConnectContext) {
-        if matches!(self, Bank::HangsAtTheEnd | Bank::AnswersUnclearAndHangs) {
-            std::future::pending().await
-        }
-    }
-    fn transfer_result(&self) -> TransferResult {
-        match self {
-            Bank::AnswersUnclear | Bank::AnswersUnclearAndHangs => {
-                TransferResult::Unknown { reason: "x".into() }
-            }
-            _ => TransferResult::default(),
-        }
-    }
-    fn order_submitted(&self) -> bool {
-        !matches!(
-            self,
-            Bank::Refuses
-                | Bank::DropsBeforeOrder
-                | Bank::HangsBeforeOrder
-                | Bank::HangsWhilePreparing
-        )
-    }
 }
 
 pub(in crate::connectors) fn day(offset: i64) -> String {
     (crate::dates::today() + crate::dates::days(offset)).to_string()
 }
 
-fn account(v: &Vault) -> i64 {
+pub(super) fn account(v: &Vault) -> i64 {
     v.list_accounts()
         .unwrap()
         .into_iter()
@@ -325,6 +344,18 @@ async fn a_cancel_dropped_while_the_dialog_ends_is_remembered_all_the_same() {
     assert!(ended.is_err(), "control: dropped");
     assert_eq!(unclear(&v, "M-1"), Some(day(5)));
     unclear_cancel(s.cancel().await);
+}
+
+/// The app ends while the dialog does: the bank has already accepted the collection.
+#[tokio::test(start_paused = true)]
+async fn an_accepted_collection_is_stored_before_the_dialog_ends() {
+    let (v, _dir) = vault();
+    let s = session(&v, "M-1", &day(5), Bank::HangsAtTheEnd);
+    s.start().await.unwrap();
+    cut(s.poll()).await;
+    let (next, _dir) = after_a_kill(&v);
+    assert_eq!(mandate(&next, "M-1").last_collected, Some(day(5)));
+    assert_eq!(unclear(&next, "M-1"), None, "certain");
 }
 
 /// The bank executed it before the cancel got there.
@@ -539,7 +570,7 @@ pub(in crate::connectors) fn after_a_kill(v: &Vault) -> (Arc<Vault>, TempDir) {
 }
 
 /// Gives up on `step` once it waits for a bank that does not answer.
-async fn cut(step: impl Future<Output = CoreResult<TransferStep>>) {
+pub(super) async fn cut(step: impl Future<Output = CoreResult<TransferStep>>) {
     let limit = std::time::Duration::from_secs(1);
     let _ = tokio::time::timeout(limit, step).await;
 }
@@ -614,11 +645,16 @@ async fn a_cancel_after_a_tan_without_an_answer_is_unclear() {
 /// The end of the dialog waits for the network, and the caller may give up meanwhile.
 #[tokio::test(start_paused = true)]
 async fn an_unclear_answer_is_remembered_before_the_dialog_ends() {
-    for cancelled in [false, true] {
+    for (bank, cancelled) in [
+        (Bank::AnswersUnclearAndHangs, false),
+        (Bank::AnswersUnclearAndHangs, true),
+        (Bank::DropsAndHangs, false),
+        (Bank::DropsAndHangs, true),
+    ] {
         let (v, _dir) = vault();
-        let s = session(&v, "M-1", &day(5), Bank::AnswersUnclearAndHangs);
+        let s = session(&v, "M-1", &day(5), bank);
         cut(s.start()).await;
-        assert_eq!(unclear(&after_a_kill(&v).0, "M-1"), Some(day(5)));
+        assert_eq!(unclear(&v, "M-1"), Some(day(5)), "still running");
         if cancelled {
             let limit = std::time::Duration::from_secs(1);
             let outcome = tokio::time::timeout(limit, s.cancel()).await;

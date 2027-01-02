@@ -55,7 +55,7 @@ final class ViewOptionTests: XCTestCase {
         // whatever is not compared here has a store of its own
         XCTAssertEqual(Set(ViewOption.all.map(\.key)).subtracting(keys.values),
                        Set([SidebarPart.hiddenKey, AccountSidebarMode.defaultsKey, ToolbarLayout.defaultsKey,
-                            BookingHeaderLayoutStore.defaultsKey, SidebarPart.categoriesCollapsedKey]
+                            BookingHeaderLayoutStore.defaultsKey, SidebarPart.categoriesCollapsedKey, SidebarPart.tagsCollapsedKey]
                            + ViewModeTests.expandedKeys))
     }
 
@@ -141,12 +141,17 @@ final class ViewOptionTests: XCTestCase {
         XCTAssertTrue(model.canArrangeInspector)
     }
 
-    func testTabsWithoutEffectOnTheOpenPageAreNamed() {
+    func testTabsWithoutEffectOnTheOpenPageAreNamed() throws {
         let model = makeModel()
         model.sidebarSelection = .allAccounts
         XCTAssertEqual(ViewTab.allCases.filter(model.affects), ViewTab.allCases)
         XCTAssertTrue(ViewTab.allCases.allSatisfy { model.note(for: $0) == nil })
         XCTAssertEqual(model.tabForOpenPage, .list)
+
+        let depot = try XCTUnwrap(model.allAccounts.first { $0.kind == .brokerage && $0.connectionId != nil })
+        model.sidebarSelection = .account(depot.id)
+        XCTAssertTrue(model.affects(.header), "its bank and fetch time")
+        XCTAssertEqual(model.note(for: .header), String(localized: "Kontonotiz, Kartenbetrag und Schaltflächen wirken auf dieser Seite nicht."))
 
         model.sidebarSelection = .wealth
         XCTAssertEqual(ViewTab.allCases.filter(model.affects), [.sidebar, .toolbar, .list], "its diagram")

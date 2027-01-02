@@ -30,10 +30,13 @@ impl BankConnector for Accepting {
         assert!(!job.order_id.is_empty());
         Ok(Phase::Ready)
     }
+    fn transfer_result(&self) -> TransferResult {
+        TransferResult::Executed { instant: false }
+    }
 }
 
 /// An account with two numbered scheduled transfers, as a fetch leaves them.
-fn vault_with_orders() -> (Arc<Vault>, i64, Vec<i64>) {
+pub(super) fn vault_with_orders() -> (Arc<Vault>, i64, Vec<i64>) {
     let vault = Vault::open(
         crate::test_support::thread_temp_path("scheduled-transfer")
             .to_string_lossy()
@@ -82,7 +85,7 @@ fn vault_with_orders() -> (Arc<Vault>, i64, Vec<i64>) {
     (vault, account_id, ids)
 }
 
-fn job(action: Action, row_id: i64, order_id: &str) -> ScheduledTransferJob {
+pub(super) fn job(action: Action, row_id: i64, order_id: &str) -> ScheduledTransferJob {
     ScheduledTransferJob {
         action,
         row_id,

@@ -204,30 +204,6 @@ fn refused_only(e: &CoreError) -> bool {
     }
 }
 
-/// Whether the account already has this PDF: the mailbox and HKEKP deliver the same statements.
-/// One from HKEKP is compared only with documents of the mailbox, so nothing changes elsewhere.
-pub(crate) fn stored_already(
-    db: &rusqlite::Connection,
-    account: i64,
-    source: &str,
-    bytes: &[u8],
-) -> CoreResult<bool> {
-    let mailbox = source.starts_with(SOURCE_PREFIX);
-    if !mailbox && !source.starts_with("fints:hkekp:") {
-        return Ok(false);
-    }
-    Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM booking_documents WHERE content_sha256 = ?2
-           AND account_id = ?1 AND (?3 OR source_url LIKE 'fints:hkkaa:%'))",
-        rusqlite::params![
-            account,
-            crate::documents::sync::content_sha256(bytes),
-            mailbox
-        ],
-        |r| r.get(0),
-    )?)
-}
-
 /// Lets a deleted mailbox document be fetched again.
 pub(crate) fn forget(db: &rusqlite::Connection, sources: &[String]) -> CoreResult<()> {
     let logins: Vec<(i64, crate::secret::SecretJson)> = db
