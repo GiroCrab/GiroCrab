@@ -2,7 +2,7 @@
 //! which currency, and how many bookings they come from. The periods, what a group is, its name
 //! and the order of the groups are the caller's (`grouping.rs`).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::hash::Hash;
 
 use crate::error::CoreError;
@@ -13,9 +13,9 @@ use crate::vault::bookings::{GroupedEntry, net_currency, totals_set};
 
 /// Counts bookings whose entries follow each other.
 #[derive(Default)]
-struct Distinct {
+pub(crate) struct Distinct {
     last: Option<i64>,
-    count: u32,
+    pub(crate) count: u32,
 }
 
 impl Distinct {
@@ -146,23 +146,33 @@ impl Sums {
     }
 }
 
-/// What `Vault::aggregate_bookings` adds up for one period.
+/// What `Vault::aggregate_bookings` adds up.
 pub(crate) struct Aggregation<K> {
+    /// The only currency added up (`net_currency`), in upper case; the same for every period.
+    pub(crate) currency: String,
+    /// One for every asked period, in their order.
+    pub(crate) spans: Vec<SpanSums<K>>,
+}
+
+/// What one period adds up to.
+pub(crate) struct SpanSums<K> {
     /// The whole selection: a booking in several groups counts once.
     pub(crate) total: Sums,
     /// Only groups with an entry that counts.
     pub(crate) groups: HashMap<K, Sums>,
     neutral: Neutral,
-    other_currency: Distinct,
+    /// Bookings left out because their currency is not the one of the sums (#569), by that
+    /// currency in upper case.
+    pub(crate) other_currencies: BTreeMap<String, Distinct>,
 }
 
-impl<K> Aggregation<K> {
+impl<K> SpanSums<K> {
     fn new() -> Self {
         Self {
             total: Sums::default(),
             groups: HashMap::new(),
             neutral: Neutral::default(),
-            other_currency: Distinct::default(),
+            other_currencies: BTreeMap::new(),
         }
     }
 
@@ -171,40 +181,55 @@ impl<K> Aggregation<K> {
         self.neutral.count
     }
 
-    /// Bookings left out because their currency is not the one of the sums (#569).
+    /// All bookings of `other_currencies`; the parts of a split one share its currency.
     pub(crate) fn other_currency_count(&self) -> u32 {
-        self.other_currency.count
+        self.other_currencies.values().map(|d| d.count).sum()
     }
 }
 
 impl Vault {
-    /// Adds up the entries of `filter`, each in the group `key` names: one result for every
-    /// period of `spans`, in their order. Each is what its period gives alone, also where they
-    /// overlap. The dates of `filter` apply, too; they also limit what is read. A side in
-    /// `filter` drops entries before anything is counted, the neutral ones included.
+    /// Adds up the entries of `filter`, each in the group `key` names, for every period of
+    /// `spans`. Each is what its period gives alone, also where they overlap. The dates of
+    /// `filter` apply, too; they also limit what is read. A side in `filter` drops entries
+    /// before anything is counted, the neutral ones included.
     pub(crate) fn aggregate_bookings<K: Eq + Hash>(
         &self,
         db: &rusqlite::Connection,
         filter: &BookingFilter,
         spans: &[DateSpan<'_>],
         key: impl Fn(&GroupedEntry<'_>) -> K,
-    ) -> Result<Vec<Aggregation<K>>, CoreError> {
+    ) -> Result<Aggregation<K>, CoreError> {
         let scope = totals_set(db, filter)?;
-        let currency = net_currency(db, filter)?;
-        let mut out: Vec<_> = spans.iter().map(|_| Aggregation::new()).collect();
+        let mut out = Aggregation {
+            currency: net_currency(db, filter)?.to_ascii_uppercase(),
+            spans: spans.iter().map(|_| SpanSums::new()).collect(),
+        };
+        // which periods hold the day of the last entry, looked up again when the day changes
+        let periods_of = |day: &str, at: &mut Vec<usize>| {
+            at.clear();
+            at.extend((0..spans.len()).filter(|&i| spans[i].holds(day)));
+        };
+        let (mut day, mut at) = (String::new(), Vec::new());
+        periods_of(&day, &mut at);
         self.visit_kept_entries(db, filter, |e| {
             if !scope.has(e.account_id) {
                 return;
             }
             // also within one account: a loan lists rates paid in another currency
-            let is_other = !e.currency.is_empty() && !e.currency.eq_ignore_ascii_case(&currency);
+            let is_other =
+                !e.currency.is_empty() && !e.currency.eq_ignore_ascii_case(&out.currency);
             let side = kpi_side(e.flow, e.share);
-            for (span, sums) in spans.iter().zip(&mut out) {
-                if !span.holds(e.date) {
-                    continue;
-                }
+            if day != e.date {
+                day.clear();
+                day.push_str(e.date);
+                periods_of(&day, &mut at);
+            }
+            for &i in &at {
+                let sums = &mut out.spans[i];
                 if is_other {
-                    sums.other_currency.add(e.booking_id);
+                    let currency = e.currency.to_ascii_uppercase();
+                    let bookings = sums.other_currencies.entry(currency).or_default();
+                    bookings.add(e.booking_id);
                     continue;
                 }
                 sums.neutral.see(e.booking_id, side == KpiSide::Neutral);

@@ -214,6 +214,7 @@ impl Vault {
             .aggregate_bookings(&db, &filter, &[DateSpan::default()], |e| {
                 lookup.key(by, base, e)
             })?
+            .spans
             .remove(0);
         let (neutral_count, other_currency_count) =
             (sums.neutral_count(), sums.other_currency_count());

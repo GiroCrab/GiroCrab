@@ -23,7 +23,8 @@ struct Shown {
     outflows: (i64, u32),
     groups: BTreeMap<Option<i64>, Figures>,
     neutral: u32,
-    other_currency: u32,
+    /// Bookings of every currency left out.
+    other_currency: BTreeMap<String, u32>,
 }
 
 struct World {
@@ -116,7 +117,8 @@ impl World {
             .v
             .aggregate_bookings(&db, filter, &spans, |e| e.category_id)
             .unwrap();
-        out.iter()
+        out.spans
+            .iter()
             .map(|a| {
                 let outflows = a.total.side(FlowSide::Expenses);
                 Shown {
@@ -124,7 +126,11 @@ impl World {
                     outflows: (outflows.sum_cents, outflows.booking_count),
                     groups: a.groups.iter().map(|(k, s)| (*k, figures(s))).collect(),
                     neutral: a.neutral_count(),
-                    other_currency: a.other_currency_count(),
+                    other_currency: a
+                        .other_currencies
+                        .iter()
+                        .map(|(currency, bookings)| (currency.clone(), bookings.count))
+                        .collect(),
                 }
             })
             .collect()
@@ -149,7 +155,7 @@ impl World {
             let what = format!("{from}..{to} {filter:?}");
             assert_eq!(*sums, self.all(&dated), "{what}");
 
-            let apart = (sums.neutral, sums.other_currency);
+            let apart = (sums.neutral, sums.other_currency.values().sum());
             for (side, cents) in [
                 (FlowSide::Income, sums.total[0].0),
                 (FlowSide::Expenses, sums.outflows.0),
@@ -215,12 +221,12 @@ fn income_expenses_and_invested_stand_apart() {
         ]
         .into(),
         neutral: 3,
-        other_currency: 0,
+        other_currency: BTreeMap::new(),
     };
     for dollars in [false, true] {
         if dollars {
             w.book_on(w.dollar, "USD", "2026-01-08", -40_00, Some(w.food), "");
-            want.other_currency = 1;
+            want.other_currency = [("USD".to_string(), 1)].into();
         }
         for net_refunds in [false, true] {
             w.v.set_net_refunds_in_stats(net_refunds).unwrap();
@@ -428,7 +434,71 @@ fn a_dollar_account_alone_adds_up_dollars() {
     let got = w.check(&alone, &months);
     assert_eq!(got[0].total, [(0, 0), (40_00, 1), (60_00, 1)]);
     assert_eq!(got[1].total, [(70_00, 1), (0, 0), (0, 0)]);
-    assert_eq!((got[0].other_currency, got[1].other_currency), (0, 1));
+    assert!(got[0].other_currency.is_empty());
+    assert_eq!(got[1].other_currency, [("EUR".to_string(), 1)].into());
+}
+
+/// The sums say which currency they are in, and each period which ones it left out.
+#[test]
+fn currencies_are_named_in_upper_case() {
+    let w = world("agg-currencies");
+    let small = insert_account(&w.v, "Reise", AccountKind::Cash, "chf", 0, "", None);
+    let currency = |account_ids: &[i64]| {
+        let filter = BookingFilter {
+            account_ids: account_ids.to_vec(),
+            ..Default::default()
+        };
+        let db = w.v.db().unwrap();
+        let out = w.v.aggregate_bookings(&db, &filter, &[], |_| ()).unwrap();
+        out.currency
+    };
+    assert_eq!(currency(&[]), "EUR");
+    assert_eq!(currency(&[w.giro, w.dollar]), "EUR");
+    assert_eq!(currency(&[w.dollar]), "USD");
+    assert_eq!(currency(&[small]), "CHF");
+
+    w.book("2026-01-05", -1_00, w.food);
+    for (code, date) in [
+        ("USD", "2026-01-05"),
+        ("chf", "2026-01-05"),
+        ("usd", "2026-01-06"),
+        ("Usd", "2026-02-05"),
+    ] {
+        w.book_on(w.dollar, code, date, -9_00, Some(w.food), "");
+    }
+    // two parts, one booking; a neutral one is left out as well
+    let split = w.split("2026-01-07", &[(w.food, -2_00), (w.own, -3_00)]);
+    let db = w.v.db().unwrap();
+    db.execute(
+        "UPDATE transactions SET currency = 'chf' WHERE id = ?1",
+        [split],
+    )
+    .unwrap();
+    drop(db);
+    let spans = [
+        ("2026-01-01", "2026-01-31"),
+        ("2026-02-01", "2026-02-28"),
+        ("2026-01-06", "2026-02-28"),
+        ("2026-03-01", "2026-03-31"),
+    ];
+    let got = w.check(&BookingFilter::default(), &spans);
+    let left_out: Vec<Vec<_>> = got
+        .iter()
+        .map(|s| {
+            s.other_currency
+                .iter()
+                .map(|(c, n)| (c.as_str(), *n))
+                .collect()
+        })
+        .collect();
+    let want: [&[(&str, u32)]; 4] = [
+        &[("CHF", 2), ("USD", 2)],
+        &[("USD", 1)],
+        &[("CHF", 1), ("USD", 2)],
+        &[],
+    ];
+    assert_eq!(left_out, want);
+    assert_eq!(got[0].total[1], (1_00, 1));
 }
 
 #[test]
@@ -448,13 +518,19 @@ fn accounts_outside_the_totals_count_only_when_asked() {
     }
 }
 
-/// What the rules say a generated entry is: booking, day, category, cents, in euros or not.
+/// What the rules say a generated entry is: booking, day, category, cents, currency.
 struct Made {
     id: i64,
     day: String,
     category: i64,
     cents: i64,
-    is_euro: bool,
+    currency: &'static str,
+}
+
+impl Made {
+    fn is_euro(&self) -> bool {
+        self.currency == "EUR"
+    }
 }
 
 /// The sums of one period from the generated entries, without the code under test.
@@ -475,13 +551,13 @@ fn expected(w: &World, made: &[Made], from: &str, to: &str) -> Shown {
         let ids: HashSet<i64> = inside().filter(|m| keep(m)).map(|m| m.id).collect();
         ids.len() as u32
     };
-    for m in inside().filter(|m| m.is_euro) {
+    for m in inside().filter(|m| m.is_euro()) {
         if let Some((at, cents)) = measure(m) {
             out.total[at].0 += cents;
             out.groups.entry(Some(m.category)).or_default()[at].0 += cents;
         }
     }
-    let is_in = |m: &Made, at: usize| m.is_euro && measure(m).is_some_and(|x| x.0 == at);
+    let is_in = |m: &Made, at: usize| m.is_euro() && measure(m).is_some_and(|x| x.0 == at);
     for at in 0..3 {
         out.total[at].1 = count(&|m| is_in(m, at));
         for (group, figures) in &mut out.groups {
@@ -492,9 +568,14 @@ fn expected(w: &World, made: &[Made], from: &str, to: &str) -> Shown {
         out.total[1].0 + out.total[2].0,
         count(&|m| is_in(m, 1) || is_in(m, 2)),
     );
-    let counted = count(&|m| m.is_euro && measure(m).is_some());
-    out.other_currency = count(&|m| !m.is_euro);
-    out.neutral = count(&|m| m.is_euro) - counted;
+    let counted = count(&|m| m.is_euro() && measure(m).is_some());
+    for currency in ["CHF", "USD"] {
+        let bookings = count(&|m| m.currency.eq_ignore_ascii_case(currency));
+        if bookings > 0 {
+            out.other_currency.insert(currency.into(), bookings);
+        }
+    }
+    out.neutral = count(&|m| m.is_euro()) - counted;
     out
 }
 
@@ -521,11 +602,14 @@ fn generated_bookings_add_up_as_the_rules_say() {
         };
         let parts: Vec<(i64, i64)> = (0..4).map(|_| entry()).collect();
         let kind = next(5);
-        let is_euro = kind != 0;
+        let currency = match kind {
+            0 => ["USD", "usd", "CHF"][next(3) as usize],
+            _ => "EUR",
+        };
         let (id, parts) = match kind {
             0 => {
                 let (category, cents) = parts[0];
-                let id = w.book_on(w.dollar, "USD", &day, cents, Some(category), "");
+                let id = w.book_on(w.dollar, currency, &day, cents, Some(category), "");
                 (id, &parts[..1])
             }
             // a booking over nothing cannot be split
@@ -551,7 +635,7 @@ fn generated_bookings_add_up_as_the_rules_say() {
             day: day.clone(),
             category,
             cents,
-            is_euro,
+            currency,
         }));
     }
     let spans = [
@@ -571,7 +655,10 @@ fn generated_bookings_add_up_as_the_rules_say() {
     }
     let last = &got[7];
     assert!(last.total.iter().all(|f| f.0 != 0 && f.1 > 20), "{last:?}");
-    assert!(last.neutral > 20 && last.other_currency > 20, "{last:?}");
+    assert!(
+        last.neutral > 20 && last.other_currency["USD"] > 20,
+        "{last:?}"
+    );
 
     // the number of bookings, against the list: of one account, which has no dollars
     let giro = BookingFilter {
