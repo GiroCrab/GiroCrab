@@ -273,6 +273,13 @@ struct WebLoginContent: View {
     var body: some View {
         let c = connection
         if c.connector == .tradeRepublic { WebLoginSheet(connection: c) }
+        else if c.connector == .dab {
+            #if os(macOS)
+            DABManualSheet(connection: c)
+            #else
+            Text("Der DAB-Abruf ist in dieser Version nicht verfügbar.")
+            #endif
+        }
         else if c.connector == .amazonOrders { AmazonWebSheet(connection: c) }
         else if c.connector == .fnz { FnzWebSheet(connection: c) }
         else if c.connector == .equatePlus { EquatePlusWebSheet(connection: c) }

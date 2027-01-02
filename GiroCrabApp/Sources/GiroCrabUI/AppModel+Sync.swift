@@ -9,6 +9,7 @@ extension AppModel {
     /// and allows this login; otherwise explains why not. Without `targets` it goes on with
     /// those in the model (a retry, an answered prompt).
     func requestSync(_ connection: BankConnection, by origin: FetchOrigin, selectedAccountID: Int64? = nil, targets: SyncTargets? = nil) {
+        if connection.connector == .dab, webLoginConnection?.id == connection.id { return }
         // kept here: another request may replace those in the model before this one starts,
         // and while a fetch runs they are that one's
         var asked = targets ?? (syncingConnectionID == nil ? syncTargets : SyncTargets())
@@ -159,6 +160,12 @@ extension AppModel {
     }
 
     private func requestSyncChecked(_ connection: BankConnection, advanziaAccountID: Int64? = nil) {
+        if connection.connector == .dab, syncRunActive, !isDemo, !Self.isMagicDemoLogin(connection.loginName) {
+            syncRun?.skip(connection.id, reason: String(localized: "Übersprungen: eigener Abruf-Ablauf, bitte einzeln abrufen"))
+            syncNextInQueue()
+            return
+        }
+        if connection.connector == .dab, webLoginConnection?.id == connection.id { return }
         syncRun?.start(connection.id)
         // a new attempt: an import an earlier browser window reported does not count for it
         syncRunBrowserImports[connection.id] = nil
@@ -338,7 +345,7 @@ extension AppModel {
         guard canStartSelectedSync else { return false }
         let ids = Self.fetchableLoginIDs(pickedAccounts)
         return connections.contains {
-            ids.contains($0.id) && portalWithoutAppLookup($0) != true && !usesFileImport($0) && bankingGate(for: $0) == nil
+            ids.contains($0.id) && $0.connector != .dab && portalWithoutAppLookup($0) != true && !usesFileImport($0) && bankingGate(for: $0) == nil
         }
     }
 
@@ -369,7 +376,7 @@ extension AppModel {
     private func syncConnections(of accounts: [Account]) -> [BankConnection] {
         let ids = Self.fetchableLoginIDs(accounts)
         return connections.filter {
-            ids.contains($0.id) && !usesPortal($0) && !usesFileImport($0) && !needsTradeRepublicBrowserLogin($0)
+            ids.contains($0.id) && $0.connector != .dab && !usesPortal($0) && !usesFileImport($0) && !needsTradeRepublicBrowserLogin($0)
         }
     }
 
@@ -383,7 +390,7 @@ extension AppModel {
     /// Logins with their own flow (web portal, file import, Advanzia) fetch
     /// everything, also for "<Konto> abrufen".
     func supportsAccountSync(_ connection: BankConnection) -> Bool {
-        !usesPortal(connection) && !usesFileImport(connection) && connection.connector != .advanzia
+        connection.connector != .dab && !usesPortal(connection) && !usesFileImport(connection) && connection.connector != .advanzia
     }
 
     /// Whether the sidebar shows `account` as being fetched: its login syncs,
@@ -404,6 +411,7 @@ extension AppModel {
     /// sheet (Abruf). FNZ remains a normal direct/PIN sync: its browser login is only the
     /// fallback already offered by the manual flow. Advanzia has its own workflow.
     func offersSyncAllPortal(_ connection: BankConnection) -> Bool {
+        guard connection.connector != .dab else { return false }  // manual selection only
         let fnzBrowserFallback = connection.connector == .fnz && !Self.isMagicDemoLogin(connection.loginName)
         return (usesPortal(connection) || fnzBrowserFallback)
             && !usesFileImport(connection) && connection.connector != .advanzia
@@ -798,6 +806,14 @@ extension AppModel {
         stored.imported += Int(s.transactionsImported)
         stored.notes += syncRunNotes(s, connection).filter { !stored.notes.contains($0) }
         syncRunBrowserImports[connection.id] = stored
+    }
+
+    /// Rechecked before each DAB browser navigation and capture, including after suspension.
+    func dabManualSessionCurrent(_ connection: BankConnection, pin: VaultPin, revision: Int) -> Bool {
+        !isDemo && !Self.isMagicDemoLogin(connection.loginName)
+            && isCurrent(pin) && vaultRevision == revision && exportAllowed
+            && webLoginConnection?.id == connection.id && webLoginConnection?.connector == .dab
+            && bankingGate(for: connection) == nil && !orderUsesBankDialog
     }
 
     /// A browser login of the run closed without a sync of its own: the run goes on. Only an

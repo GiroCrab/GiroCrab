@@ -43,6 +43,9 @@ extension AppModel {
     /// Nil for cards whose route depends on their Enable Banking application.
     func portalWithoutAppLookup(_ c: BankConnection) -> Bool? {
         if Self.isMagicDemoLogin(c.loginName) { return false }
+        #if os(macOS)
+        if c.connector == .dab { return !isDemo }
+        #endif
         // FNZ: direct login with the Zugangs-ID + PIN (PIN sheet, "PIN im
         // Tresor speichern"). The browser window with the FNZsecure approval
         // is the fallback, offered in the PIN sheet and on a missing PIN.

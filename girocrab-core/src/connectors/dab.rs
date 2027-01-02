@@ -12,9 +12,9 @@ use rust_decimal::{Decimal, prelude::ToPrimitive};
 use serde::Deserialize;
 use std::{collections::HashSet, sync::Arc};
 
-// Part 1 provides storage but no browser UI. Part 2 enables this on macOS.
+// Manual browser capture is implemented on macOS only.
 // Shared vaults can still contain DAB data, but new browser captures require this flag.
-pub(crate) const AVAILABLE: bool = false;
+pub(crate) const AVAILABLE: bool = cfg!(target_os = "macos");
 
 pub(crate) fn unavailable() -> CoreError {
     CoreError::InvalidInput {

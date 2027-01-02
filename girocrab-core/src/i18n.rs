@@ -672,8 +672,8 @@ fn english(de: &str) -> Option<&'static str> {
             "DAB sync is not available in this version."
         }
         "DAB: Konto oder Depot übersprungen." => "DAB: Account or portfolio skipped.",
-        "DAB Tradingcenter (macOS). Beim optionalen Schnellabruf werden Zugangsnummer und Identifier im lokalen macOS-Schlüsselbund gespeichert." => {
-            "DAB Tradingcenter (macOS). Optional quick sync stores the access number and identifier in the local macOS Keychain."
+        "DAB Tradingcenter (macOS). Anmeldung von Hand, ausgewähltes Konto oder Depot abrufen. Zugangsdaten werden nicht gespeichert." => {
+            "DAB Tradingcenter (macOS). Sign in manually and fetch the selected account or portfolio. Credentials are not stored."
         }
         "DAB: Konto, Datum oder Beträge nicht eindeutig. Bitte die vollständige aktuelle Übersicht öffnen." => {
             "DAB: Ambiguous account, date or amounts. Open the complete current overview."
