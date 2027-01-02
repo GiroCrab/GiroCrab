@@ -4,6 +4,7 @@ import de.girocrab.app.model.Account
 import de.girocrab.app.model.AccountKind
 import de.girocrab.app.model.AppUiState
 import de.girocrab.app.model.Holding
+import de.girocrab.app.model.Scope
 import de.girocrab.app.model.TangibleAsset
 import de.girocrab.app.model.VaultSnapshot
 import java.time.LocalDate
