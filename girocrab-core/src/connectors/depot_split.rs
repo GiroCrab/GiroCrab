@@ -116,10 +116,11 @@ pub(super) fn share_out(tx: &Connection, connection_id: i64, data: &FetchResult)
               WHERE id = ?1",
             params![cash, acc.name, AccountKind::Checking.sf_symbol()],
         )?;
-        // not read this time: what is stored is still the depot value
+        // not read this time: what is stored is still the depot value, the cash balance is unknown
         if data.balances_unknown.contains(&split.cash) {
             tx.execute(
-                "UPDATE accounts SET balance_cents = 0 WHERE id = ?1",
+                "UPDATE accounts SET balance_cents = 0, balance_date = '', balance_unknown = 1
+                  WHERE id = ?1",
                 [cash],
             )?;
         }
@@ -285,7 +286,9 @@ mod tests {
         two.balances_reported.retain(|r| r != IBAN);
         two.balances_unknown.push(IBAN.into());
         store_fetch(&v, KIND, id, two).unwrap();
-        assert_eq!(stored(&v)[0].balance_cents, 0);
+        let cash = stored(&v).remove(0);
+        assert_eq!((cash.balance_cents, cash.balance_date.as_str()), (0, ""));
+        assert!(cash.balance_unknown, "a 0 nobody reported is no balance");
         assert_eq!(stored(&v)[1].balance_cents, 5_000);
     }
 
