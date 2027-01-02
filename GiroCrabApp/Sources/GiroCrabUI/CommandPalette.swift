@@ -1,7 +1,7 @@
 import SwiftUI
 import GiroCrabCore
 
-/// ⌘K command palette: views, actions, accounts, categories, merchants.
+/// ⌘K command palette: views, actions, accounts, categories, tags (Mac), merchants.
 struct CommandPaletteView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.reportRedaction) private var redaction
@@ -54,6 +54,15 @@ struct CommandPaletteView: View {
         Item(title: model.uncategorizedLabel, subtitle: String(localized: "Kategorien"), symbol: "questionmark.folder", hides: .labels) {
             model.selectScope(.all) // the entry covers every booking, like the sidebar's row and its count
             model.interactiveSidebarSelection = .uncategorized
+        }
+    }
+
+    /// The tags of the sidebar; its „Tags“ section can be folded or hidden.
+    static func tagItems(_ model: AppModel) -> [Item] {
+        model.tags.map { tag in
+            Item(title: tag.name, subtitle: String(localized: "Tags"), symbol: "tag", hides: .tagNames) {
+                model.interactiveSidebarSelection = .tag(tag.id)
+            }
         }
     }
     #endif
@@ -191,6 +200,9 @@ struct CommandPaletteView: View {
         for c in model.categories {
             out.append(Item(title: c.name, subtitle: String(localized: "Kategorie · \(c.path)"), symbol: c.sfSymbol, hides: .labels, subtitleHides: .labels) { model.interactiveSidebarSelection = .category(c.id) })
         }
+        #if os(macOS)
+        out += Self.tagItems(model)
+        #endif
         var seen = Set<String>()
         for b in model.bookings where seen.insert(b.merchant.key).inserted && seen.count < 300 {
             let name = b.merchant.name
