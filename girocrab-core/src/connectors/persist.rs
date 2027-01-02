@@ -14,7 +14,9 @@ use crate::booking_edits::{
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::{tr, trf};
 use crate::iban::{normalize_iban, validate_iban};
-use crate::importers::portal_import::{CARD_BOOKING_TEXT, CARD_SEPARATOR, settle_amazon_visa_holds};
+use crate::importers::portal_import::{
+    CARD_BOOKING_TEXT, CARD_SEPARATOR, settle_amazon_visa_holds,
+};
 use crate::models::{AccountKind, BatchTransferRequest, ConnectorKind, SepaTransferRequest};
 use crate::secret::{SecretJson, SecretString};
 use crate::vault::{PENDING_SQL, Vault};
