@@ -64,7 +64,9 @@ final class SidebarCurrencyTests: XCTestCase {
         for density in SidebarDensity.allCases {
             AppDefaults.store.set(density.rawValue, forKey: SidebarDensity.defaultsKey)
             for size in AppTextSize.allCases {
-                for width in [240, 280, 480].map({ $0 * size.scale }) { // narrowest, default, widest
+                // narrowest, default, widest; larger text is tightest in the narrowest
+                let bases: [CGFloat] = size == .standard ? [240, 280, 480] : [240]
+                for width in bases.map({ $0 * size.scale }) {
                     let host = NSHostingView(rootView: SidebarView().environment(model).appTextSize(size)
                         .defaultAppStorage(AppDefaults.store))
                     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 3400),
@@ -81,10 +83,19 @@ final class SidebarCurrencyTests: XCTestCase {
                             if everySum, total.netCents == 0 { total.netCents = -1_00 }
                             return (tag.id, total)
                         })
-                        host.layoutSubtreeIfNeeded()
-                        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
-                        let table = try XCTUnwrap(Self.table(in: host))
-                        return (0..<table.numberOfRows).map { table.rect(ofRow: $0).height }
+                        // the list measures its columns first and lays out again: read until nothing moves any more
+                        var last: [CGFloat] = [], still = 0
+                        for _ in 0..<100 {
+                            host.layoutSubtreeIfNeeded()
+                            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+                            let table = try XCTUnwrap(Self.table(in: host))
+                            let now = (0..<table.numberOfRows).map { table.rect(ofRow: $0).height }
+                            still = !now.isEmpty && now == last ? still + 1 : 0
+                            if still == 3 { return now }
+                            last = now
+                        }
+                        XCTFail("the list does not come to rest")
+                        return last
                     }
                     let sums = try heights([], everySum: true)
                     XCTAssertGreaterThan(sums.count, categories.count + model.tags.count)
@@ -173,7 +184,9 @@ final class SidebarCurrencyTests: XCTestCase {
                 try DrawnContent(row(others, cents: cents, width: width, density: .spacious, stacked: true))
             }
             var widths: [Int: CGFloat] = [:], seen: [Int] = []
-            for width in stride(from: CGFloat(480), through: 150, by: -5) { // the narrowest sidebar leaves about 180
+            for width in stride(from: CGFloat(480), through: 110, by: -5) {
+                // The narrowest sidebar leaves about 180. Only short number formats need less until the shortest form is due.
+                if width < 150, Set(seen).count == steps.count { break }
                 let with = try drawn(others, width), plain = try drawn([], width)
                 let step = try form(with, steps, sum, below: "Reisen")
                 seen.append(step)
