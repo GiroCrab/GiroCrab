@@ -18,6 +18,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -1013,23 +1014,7 @@ class DebitApprovalExpiryTest {
         val pollEntered = CountDownLatch(1)
         val releasePoll = CountDownLatch(1)
         val noted = snapshot(unclearDue = due)
-        val vault = object : FakeDebitVault(
-            current = snapshot(),
-            buildResult = listOf(file),
-            startStep = { push(expiresInSeconds = null) },
-            pollStep = {
-                pollEntered.countDown()
-                releasePoll.await(10, TimeUnit.SECONDS)
-                waiting(expiresInSeconds = null)
-            },
-            // Like the core: no approval is reported while a step is under way.
-            awaitsOrderApproval = false,
-        ) {
-            override fun snapshot(): VaultSnapshot {
-                if (releasePoll.count == 0L) current = noted
-                return super.snapshot()
-            }
-        }
+        val vault = openPollVault(pollEntered, releasePoll, noted)
         val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
         vm.adoptOwnVault(snapshot(), vault)
         try {
@@ -1053,6 +1038,60 @@ class DebitApprovalExpiryTest {
         vm.buildCollectionFiles(1L, listOf(item), due.toString())
         vm.lastCollectionBuild?.let { awaitUntil { it.isCompleted } }
         assertEquals("a checked account can collect again", listOf(file), vm.state.value.collectionFiles)
+    }
+
+    @Test
+    fun returningFromTheDemoWaitsForTheInterruptedBankCallToo() {
+        val pollEntered = CountDownLatch(1)
+        val releasePoll = CountDownLatch(1)
+        val noted = snapshot(unclearDue = due)
+        val vault = openPollVault(pollEntered, releasePoll, noted)
+        val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+        vm.adoptOwnVault(snapshot(), vault)
+        try {
+            submit(vm, vault)
+            assertTrue("poll was reached", pollEntered.await(3, TimeUnit.SECONDS))
+            vm.togglePrivacy()
+            vm.togglePrivacy()
+            vm.showDemo()
+            awaitUntil { vm.state.value.vaultState == VaultState.Demo }
+            vm.showOwnVault()
+            // Without the wait this read ends at once and releases the collection.
+            runBlocking { withTimeoutOrNull(1_000) { vm.settingsLoad?.join() } }
+
+            vm.openCollection("1")
+            vm.acknowledgeCollectionUnknown()
+            awaitUntil { "1" !in vm.state.value.collectionUncertainAccountIds }
+            vm.buildCollectionFiles(1L, listOf(item), due.toString())
+            runBlocking { vm.lastCollectionBuild?.join() }
+            assertEquals("no files while the bank call is open", 1, vault.buildCalls.size)
+        } finally {
+            releasePoll.countDown()
+        }
+        awaitUntil(5_000) { vm.state.value.collectionLocksLoaded }
+        assertTrue("the mandates were read after the session ended", vm.state.value.data === noted)
+        assertFalse(collectionLines(vm.state.value.data.mandates, "1", today).single().included)
+        vm.buildCollectionFiles(1L, listOf(item), due.toString())
+        runBlocking { vm.lastCollectionBuild?.join() }
+        assertEquals("a deliberate collection is possible again", 2, vault.buildCalls.size)
+    }
+
+    @Test
+    fun anotherVaultDoesNotWaitForTheInterruptedBankCall() {
+        val pollEntered = CountDownLatch(1)
+        val releasePoll = CountDownLatch(1)
+        val vault = openPollVault(pollEntered, releasePoll, snapshot())
+        val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+        vm.adoptOwnVault(snapshot(), vault)
+        try {
+            submit(vm, vault)
+            assertTrue("poll was reached", pollEntered.await(3, TimeUnit.SECONDS))
+            vm.togglePrivacy()
+            vm.adoptOwnVault(snapshot(), FakeDebitVault(current = snapshot()))
+            awaitUntil { vm.state.value.collectionLocksLoaded }
+        } finally {
+            releasePoll.countDown()
+        }
     }
 
     @Test
@@ -1151,6 +1190,26 @@ class DebitApprovalExpiryTest {
         awaitUntil(5_000) { vm.state.value.collectionLocksLoaded }
         assertTrue("the own vault shows fresh mandates", vm.state.value.data === noted)
     }
+
+    /** A bank call that stays open until [release]; only then does the vault hold [noted]. */
+    private fun openPollVault(entered: CountDownLatch, release: CountDownLatch, noted: VaultSnapshot) =
+        object : FakeDebitVault(
+            current = snapshot(),
+            buildResult = listOf(file),
+            startStep = { push(expiresInSeconds = null) },
+            pollStep = {
+                entered.countDown()
+                release.await(10, TimeUnit.SECONDS)
+                waiting(expiresInSeconds = null)
+            },
+            // Like the core: no approval is reported while a step is under way.
+            awaitsOrderApproval = false,
+        ) {
+            override fun snapshot(): VaultSnapshot {
+                if (release.count == 0L) current = noted
+                return super.snapshot()
+            }
+        }
 
     /** The other device brings an unclear collection; the merge is saved, reading it back fails. */
     private fun mergeVault() = object : FakeDebitVault(current = snapshot(), buildResult = listOf(file)) {

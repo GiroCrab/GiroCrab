@@ -1053,7 +1053,9 @@ class AppViewModel(
             // das blieben `activeSync` und sein Treiber am Leben und schrieben in den neuen Zustand,
             // obwohl ihre Banksitzung zu einem anderen Tresor gehört.
             if (!sameHandle) {
+                // Opening a vault settles what was on its way to the bank: nothing to wait for.
                 mandatesRead = mandatesOutdated
+                interruptedDebit = null
                 // Ein Logo aus dem vorherigen Tresor darf nicht aus dem Sitzungs-Cache in den
                 // neuen Tresor wandern; `loadMerchantLogo` würde es sonst ohne neues `fetchLogo`
                 // ausliefern. `closeOwnVault` leert ihn ebenfalls, hier hält es der Wechsel selbst.
@@ -5636,6 +5638,8 @@ class AppViewModel(
      */
     private var mandatesOutdated = 0
     private var mandatesRead = 0
+    /** The collection given up in the open vault; its bank call may still run ([rereadMandates] waits). */
+    private var interruptedDebit: Job? = null
 
     /**
      * Zählt pro Konto hoch, sobald eine neue Unsicher-Sperre entsteht. Eine Bestätigung, die vor
@@ -6384,15 +6388,9 @@ class AppViewModel(
                 )
             }
         }
-        // As [settingsLoad], so that opening the sheet does not read before the session has ended.
-        settingsLoad = viewModelScope.launch {
-            if (lock) updatePersistedUncertain(vault, accountId, add = true)
-            job?.join()
-            if (!isCurrent(vault)) return@launch
-            ++mandatesOutdated
-            _state.update { if (it.vaultState == VaultState.Own) it.copy(collectionLocksLoaded = false) else it }
-            reloadSettings(vault)
-        }
+        interruptedDebit = job
+        if (lock) viewModelScope.launch { updatePersistedUncertain(vault, accountId, add = true) }
+        reloadSettings(vault)
         if (!unclear) {
             return "Lastschriften teilweise eingereicht ($done von $total) — die weiteren Dateien wurden nicht gesendet."
         }
@@ -10051,6 +10049,9 @@ class AppViewModel(
     }
     /** Replaces outdated mandates and releases the collection; files made from the old ones are dropped. */
     private suspend fun rereadMandates(vault: OwnVault): Boolean {
+        // Whoever reads (also the return from the demo): the core notes an unclear collection only
+        // when its session has ended. Not under the write lock, and another vault does not wait.
+        interruptedDebit?.join()
         val reading = mandatesOutdated
         if (runWrite("Lastschriften laden", vault) { } != WriteOutcome.Written) return false
         mandatesRead = reading
