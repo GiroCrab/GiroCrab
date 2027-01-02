@@ -198,7 +198,8 @@ verkauften Positionen (sie gilt für heute).
 
 Die Positionstabelle braucht 860 pt (mal Schriftgröße); darunter, etwa auf dem iPad im Hochformat, zeigt sie
 Listenzeilen.
-Ob eine Ansicht breit genug ist, entscheidet auf dem Mac die Breite neben der Scrollleiste, auch wenn gerade keine zu sehen ist
+Ob Positionstabelle, Depot, Sachwerte-Konto und Vermögen breit genug sind, entscheidet auf dem Mac die Breite neben der
+Scrollleiste, auch wenn gerade keine zu sehen ist
 (`ScrollPage.swift`): Sonst wechselte die Darstellung mit der Leiste und die Leiste mit der Darstellung, ohne Ende.
 
 Sortierbare Spaltenköpfe tragen ein blasses ⇅, die aktive Spalte den Pfeil ihrer Richtung.
