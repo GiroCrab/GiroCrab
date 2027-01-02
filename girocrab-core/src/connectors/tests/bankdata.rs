@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::connectors::*;
-use crate::models::{AccountKind, BookingFilter, ConnectorKind};
+use crate::models::{AccountKind, BookingFilter, ConnectorKind, TransactionSplitInput};
 use crate::vault::Vault;
 
 #[derive(Deserialize)]
@@ -59,6 +59,25 @@ struct Fetch {
     hold_prefix: Option<String>,
     /// Accounts whose list of holds is not complete although `hold_prefix` is set.
     holds_incomplete: Vec<String>,
+    /// Bookings the user splits after this fetch.
+    splits: Vec<Split>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Split {
+    /// As stored, unique in the case.
+    external_id: String,
+    parts: Vec<Part>,
+}
+
+/// A part of a split booking, in the input and in the golden file.
+#[derive(Serialize, Deserialize, PartialEq, Debug)]
+#[serde(deny_unknown_fields)]
+struct Part {
+    /// Path of a starter category, e.g. "Lebensmittel › Supermarkt"; empty = none.
+    category: String,
+    amount_cents: i64,
 }
 
 #[derive(Deserialize, Default)]
@@ -194,6 +213,9 @@ struct ExpectedBooking {
     mandate_id: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     creditor_id: String,
+    /// Parts of a split booking, in their order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    parts: Vec<Part>,
 }
 
 fn run(case: Case) -> Expected {
@@ -211,8 +233,10 @@ fn run(case: Case) -> Expected {
     let after_fetch = case
         .fetches
         .into_iter()
-        .map(|fetch| {
+        .map(|mut fetch| {
+            let splits = std::mem::take(&mut fetch.splits);
             store_fetch(&v, kind, conn, fetch.into_result()).unwrap();
+            splits.into_iter().for_each(|s| split(&v, s));
             state(&v)
         })
         .collect();
@@ -252,6 +276,35 @@ fn start(v: &Vault, conn: i64, accounts: Vec<StartAccount>) {
     }
 }
 
+/// Splits a stored booking as the user does in the app.
+fn split(v: &Vault, split: Split) {
+    let id = &split.external_id;
+    let page = v.list_transactions(BookingFilter::default()).unwrap();
+    let found: Vec<_> = page
+        .transactions
+        .iter()
+        .filter(|b| b.external_id == *id)
+        .collect();
+    assert_eq!(found.len(), 1, "split: bookings with external_id {id:?}");
+    let paths = Vault::category_paths(&v.db().unwrap()).unwrap();
+    let parts = split
+        .parts
+        .into_iter()
+        .map(|p| TransactionSplitInput {
+            uuid: None,
+            category_id: (!p.category.is_empty()).then(|| {
+                let path = paths.iter().find(|(_, c)| c.1 == p.category);
+                *path
+                    .unwrap_or_else(|| panic!("split: no category {:?}", p.category))
+                    .0
+            }),
+            amount_cents: p.amount_cents,
+            note: String::new(),
+        })
+        .collect();
+    v.set_transaction_splits(found[0].id, parts).unwrap();
+}
+
 fn state(v: &Vault) -> State {
     let mut accounts: Vec<_> = v
         .list_accounts()
@@ -289,6 +342,14 @@ fn state(v: &Vault) -> State {
             end_to_end_id: b.end_to_end_id,
             mandate_id: b.mandate_id,
             creditor_id: b.creditor_id,
+            parts: b
+                .parts
+                .into_iter()
+                .map(|p| Part {
+                    category: p.category_path,
+                    amount_cents: p.amount_cents,
+                })
+                .collect(),
         })
         .collect();
     bookings.sort_by(|a, b| {

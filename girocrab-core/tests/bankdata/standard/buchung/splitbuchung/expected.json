@@ -1,0 +1,76 @@
+{
+  "after_fetch": [
+    {
+      "accounts": [
+        {
+          "name": "Giro",
+          "kind": "checking",
+          "balance_cents": 91580
+        }
+      ],
+      "bookings": [
+        {
+          "account": "Giro",
+          "external_id": "camt:REF1",
+          "booking_date": "2026-12-07",
+          "value_date": "2026-12-07",
+          "amount_cents": -8420,
+          "counterparty": "Landesbank Hessen-Thueringen",
+          "purpose": "Kartenzahlung girocard 2026-12-05",
+          "purpose_code": "",
+          "category": "Supermarkt, Drogerie",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false,
+          "parts": [
+            {
+              "category": "Lebensmittel › Supermarkt",
+              "amount_cents": -6130
+            },
+            {
+              "category": "Einkaufen › Drogerie",
+              "amount_cents": -2290
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "accounts": [
+        {
+          "name": "Giro",
+          "kind": "checking",
+          "balance_cents": 91580
+        }
+      ],
+      "bookings": [
+        {
+          "account": "Giro",
+          "external_id": "camt:REF1",
+          "booking_date": "2026-12-07",
+          "value_date": "2026-12-07",
+          "amount_cents": -8420,
+          "counterparty": "REWE Markt GmbH",
+          "purpose": "Kartenzahlung girocard 2026-12-05",
+          "purpose_code": "",
+          "category": "Supermarkt, Drogerie",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false,
+          "parts": [
+            {
+              "category": "Lebensmittel › Supermarkt",
+              "amount_cents": -6130
+            },
+            {
+              "category": "Einkaufen › Drogerie",
+              "amount_cents": -2290
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,71 @@
+{
+  "connector": "fints",
+  "description": "Standardfall Splitbuchung (#3042, Anwendungsfall 1): Ein Einkauf kommt erst mit dem Clearing-Haus als Empfänger und wird nach dem Abruf in zwei Teile mit eigener Kategorie aufgeteilt. Der nächste Abruf liefert dieselbe Buchung mit dem Händler. Erwartet: Die Buchung trägt den Händler, beide Teile bleiben mit Betrag und Kategorie, und die Buchung selbst bekommt keine Kategorie durch die Regeln (#1662). Erfundene Werte, keine echten Daten.",
+  "fetches": [
+    {
+      "accounts": [
+        {
+          "external_ref": "ACC",
+          "name": "Giro",
+          "currency": "EUR",
+          "kind": "checking",
+          "balance_cents": 91580,
+          "balance_date": "2026-12-07"
+        }
+      ],
+      "transactions": [
+        {
+          "account_ref": "ACC",
+          "external_id": "camt:REF1",
+          "booking_date": "2026-12-07",
+          "value_date": "2026-12-07",
+          "amount_cents": -8420,
+          "currency": "EUR",
+          "counterparty": "Landesbank Hessen-Thueringen",
+          "purpose": "Kartenzahlung girocard 2026-12-05",
+          "booking_text": "Kartenzahlung"
+        }
+      ],
+      "splits": [
+        {
+          "external_id": "camt:REF1",
+          "parts": [
+            {
+              "category": "Lebensmittel › Supermarkt",
+              "amount_cents": -6130
+            },
+            {
+              "category": "Einkaufen › Drogerie",
+              "amount_cents": -2290
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "accounts": [
+        {
+          "external_ref": "ACC",
+          "name": "Giro",
+          "currency": "EUR",
+          "kind": "checking",
+          "balance_cents": 91580,
+          "balance_date": "2026-12-07"
+        }
+      ],
+      "transactions": [
+        {
+          "account_ref": "ACC",
+          "external_id": "camt:REF1",
+          "booking_date": "2026-12-07",
+          "value_date": "2026-12-07",
+          "amount_cents": -8420,
+          "currency": "EUR",
+          "counterparty": "REWE Markt GmbH",
+          "purpose": "Kartenzahlung girocard 2026-12-05",
+          "booking_text": "Kartenzahlung"
+        }
+      ]
+    }
+  ]
+}

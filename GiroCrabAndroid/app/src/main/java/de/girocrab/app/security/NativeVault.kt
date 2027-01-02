@@ -37,6 +37,7 @@ import uniffi.girocrab_core.AssetItem as CoreAssetItem
 import uniffi.girocrab_core.Mandate as CoreMandate
 import uniffi.girocrab_core.ManualLoan as CoreManualLoan
 import uniffi.girocrab_core.ManualBookingSetup as CoreManualBookingSetup
+import uniffi.girocrab_core.LoanSetup as CoreLoanSetup
 import uniffi.girocrab_core.StandingOrderInfo as CoreStandingOrder
 import uniffi.girocrab_core.PlannedPayment as CorePlannedPayment
 import uniffi.girocrab_core.BankConnection as CoreBankConnection
@@ -618,6 +619,18 @@ interface OwnVault : AutoCloseable {
         originalCents: Long,
         remainingCents: Long,
     ): Long = throw UnsupportedOperationException("createOfflineLoan läuft hier nicht über den Kern")
+
+    /** Legt ein manuelles Darlehen (`Vault::create_manual_loan`) an; liefert die Konto-Id. */
+    fun createManualLoan(setup: CoreLoanSetup): Long =
+        throw UnsupportedOperationException("createManualLoan läuft hier nicht über den Kern")
+
+    /** Ändert die Stammdaten eines manuellen Darlehens (`Vault::update_manual_loan`). */
+    fun updateManualLoan(accountId: Long, setup: CoreLoanSetup): Unit =
+        throw UnsupportedOperationException("updateManualLoan läuft hier nicht über den Kern")
+
+    /** Löscht ein archiviertes Konto (`Vault::delete_account`). */
+    fun deleteAccount(accountId: Long): Unit =
+        throw UnsupportedOperationException("deleteAccount läuft hier nicht über den Kern")
 
     /** Stammdatenbearbeitung (4.2): die Setter des Kerns, nur im eigenen Tresor. */
     fun renameAccount(accountId: Long, name: String): Unit =
@@ -1371,6 +1384,20 @@ class NativeVaultOpener {
             val raw = callWith("createOfflineLoan", name, currency, originalCents, remainingCents)
             return (raw as? Number)?.toLong()
                 ?: throw IllegalStateException("createOfflineLoan did not return an id")
+        }
+
+        override fun createManualLoan(setup: CoreLoanSetup): Long {
+            val raw = callWith("createManualLoan", setup)
+            return (raw as? Number)?.toLong()
+                ?: throw IllegalStateException("createManualLoan did not return an id")
+        }
+
+        override fun updateManualLoan(accountId: Long, setup: CoreLoanSetup) {
+            callWith("updateManualLoan", accountId, setup)
+        }
+
+        override fun deleteAccount(accountId: Long) {
+            callWith("deleteAccount", accountId)
         }
 
         override fun renameAccount(accountId: Long, name: String) {

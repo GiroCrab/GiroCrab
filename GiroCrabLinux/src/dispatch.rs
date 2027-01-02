@@ -2633,7 +2633,8 @@ vault_methods! {
     // bookings narrowed by the list's filter, print totals
     booking_kpi_shares(ids) booking_kpi_shares_for_filter(ids, filter)
     set_transaction_category(transaction_id, category_id)
-    replace_split_with_category(transaction_id, category_id)
+    // a category for split bookings: what goes with their split, then the checked replacement (#4049)
+    category_replacement(transaction_ids) replace_splits_with_category(targets, category_id)
     set_transaction_checked(transaction_id, checked)
     set_checked_for_ids(ids, checked)
     update_transaction_note(transaction_id, note)
@@ -4546,9 +4547,30 @@ mod tests {
             .unwrap()
             .is_err()
         );
+        // the question before it names what goes; its answer holds only for that split (#4049)
+        let asked = call(
+            "category_replacement",
+            json!({ "transaction_ids": [b["id"]] }),
+        );
+        assert_eq!(asked["split_count"], json!(1));
+        assert_eq!(asked["notes"], json!(true));
+        let mut outdated = asked["targets"].clone();
+        outdated[0]["split_state"] = editor["split_state"].clone();
+        let refused = dispatch_vault(
+            &v,
+            "replace_splits_with_category",
+            &json!({ "targets": outdated, "category_id": cat["id"] }),
+        )
+        .unwrap()
+        .unwrap_err();
+        assert!(refused.contains("inzwischen geändert"), "{refused}");
+        assert_eq!(
+            call("split_editor_data", json!({ "transaction_id": b["id"] })),
+            saved
+        );
         call(
-            "replace_split_with_category",
-            json!({ "transaction_id": b["id"], "category_id": cat["id"] }),
+            "replace_splits_with_category",
+            json!({ "targets": asked["targets"], "category_id": cat["id"] }),
         );
         assert_eq!(
             call(
