@@ -44,6 +44,48 @@ impl<T: Clone + Ord> Stamped<T> {
     }
 }
 
+/// A synced edit where `None` represents an unstamped (`ms == 0`) local default that
+/// never overrides another device's local default, while any stamped edit (`ms > 0`)
+/// wins over defaults and joins via [`Stamped`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Edited<T>(pub(crate) Option<Stamped<T>>);
+
+impl<T> Default for Edited<T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<T> Edited<T> {
+    pub(crate) fn from_columns(value: T, ms: i64) -> Self {
+        Self((ms > 0).then(|| Stamped::new(value, ms)))
+    }
+
+    pub(crate) fn as_ref(&self) -> Option<&Stamped<T>> {
+        self.0.as_ref()
+    }
+}
+
+impl<T: Clone> Edited<T> {
+    pub(crate) fn merge_by<K: Ord>(&mut self, other: &Self, rank: impl Fn(&T) -> K) {
+        match (&mut self.0, &other.0) {
+            (Some(a), Some(b)) => a.merge_by(b, rank),
+            (None, Some(b)) => self.0 = Some(b.clone()),
+            (_, None) => {}
+        }
+    }
+}
+
+impl<T: Clone + Ord> Edited<T> {
+    pub(crate) fn merge(&mut self, other: &Self) {
+        match (&mut self.0, &other.0) {
+            (Some(a), Some(b)) => a.merge(b),
+            (None, Some(b)) => self.0 = Some(b.clone()),
+            (_, None) => {}
+        }
+    }
+}
+
 /// Monotonic max-date join-semilattice for optional ISO `YYYY-MM-DD` dates
 /// (e.g. `mandates.last_collected`). `Some` beats `None` and lexicographically later dates win.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -145,6 +187,21 @@ mod tests {
         assert_semilattice(&a, &b, &c, join);
         assert_eq!(join(&a, &b).value, "longer");
         assert_eq!(join(&b, &c).value, "longer");
+    }
+
+    #[test]
+    fn edited_is_a_semilattice() {
+        let join = |a: &Edited<String>, b: &Edited<String>| {
+            let mut out = a.clone();
+            out.merge(b);
+            out
+        };
+        let default = Edited::from_columns("local-default".to_string(), 0);
+        let edit_a = Edited::from_columns("alpha".to_string(), 100);
+        let edit_b = Edited::from_columns("beta".to_string(), 100);
+        assert_semilattice(&default, &edit_a, &edit_b, join);
+        assert_eq!(join(&default, &edit_a), edit_a);
+        assert_eq!(join(&edit_a, &edit_b), edit_b);
     }
 
     #[test]

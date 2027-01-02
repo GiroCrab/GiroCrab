@@ -19011,6 +19011,28 @@
         }
       }
     },
+    "Einzelabruf. Ganze Verbindung noch nie." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Single fetch. Whole connection: never."
+          }
+        }
+      }
+    },
+    "Einzelabruf. Ganze Verbindung: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Single fetch. Whole connection: %@"
+          }
+        }
+      }
+    },
     "Einzelbuchungen pro Zahlung" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -35035,28 +35057,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Skip only this request. The rest of the fetch is stored."
-          }
-        }
-      }
-    },
-    "Nur dieses Konto abgerufen. Ganze Verbindung noch nie." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Fetched this account only. Whole connection: never."
-          }
-        }
-      }
-    },
-    "Nur dieses Konto abgerufen. Ganze Verbindung: %@" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Fetched this account only. Whole connection: %@"
           }
         }
       }

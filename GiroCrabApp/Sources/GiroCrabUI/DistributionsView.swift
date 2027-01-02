@@ -182,6 +182,7 @@ struct DistributionsView: View {
 
     private func dataKey(using model: AppModel) -> String {
         let syncs = depots.map { d in model.connections.first { $0.id == d.connectionId }?.lastSyncUnix ?? 0 }
+            + depots.map { $0.lastFetchUnix ?? 0 }
         return "\(accountIds)|\(DateText.iso(today))|\(stamp)|\(syncs)|\(model.vaultRevision)"
     }
 

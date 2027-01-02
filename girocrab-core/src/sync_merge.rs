@@ -39,7 +39,9 @@ mod rules;
 pub(crate) mod stamped;
 pub(crate) mod twins;
 
-pub(crate) use accounts::{merge_accounts, merge_connections, merge_kind_owner_amount};
+pub(crate) use accounts::{
+    AccountMeta, ArchiveState, merge_accounts, merge_connections, merge_kind_owner_amount,
+};
 pub(crate) use bookings::{fold_booking_edits, merge_bookings};
 pub(crate) use categories::{RoleEntry, merge_categories, role_winners};
 pub(crate) use reversal_ids::align_reversal_ids;
@@ -828,7 +830,7 @@ pub(crate) fn live_targets(
 /// The synced state of a vault, one line per row, ordered by sync key and
 /// including soft-deleted rows.
 #[cfg(test)]
-fn synced_state(v: &crate::vault::Vault) -> Vec<String> {
+pub(crate) fn synced_state(v: &crate::vault::Vault) -> Vec<String> {
     use rusqlite::types::Value;
     let db = v.db().unwrap();
     // includes soft-deleted rows
@@ -1051,13 +1053,18 @@ fn synced_state(v: &crate::vault::Vault) -> Vec<String> {
     section(
         "account",
         keyed(
-            // Fields with stamp 0 are local defaults (not synced until edited); compare synced edits + stamps.
+            // Fields with stamp 0 are local defaults (not synced until edited), and deleted
+            // account tombstones take no further kind/owner/iban/initial_balance edits (#2164).
             "SELECT id,
                     CASE WHEN name_ms > 0 THEN name END, name_ms,
-                    CASE WHEN kind_ms > 0 THEN kind END, kind_ms,
-                    CASE WHEN owner_ms > 0 THEN owner END, owner_ms,
-                    CASE WHEN iban_ms > 0 THEN iban END, iban_ms,
-                    CASE WHEN initial_balance_ms > 0 THEN initial_balance_cents END, initial_balance_ms,
+                    CASE WHEN deleted_ms IS NULL AND kind_ms > 0 THEN kind END,
+                    CASE WHEN deleted_ms IS NULL THEN kind_ms END,
+                    CASE WHEN deleted_ms IS NULL AND owner_ms > 0 THEN owner END,
+                    CASE WHEN deleted_ms IS NULL THEN owner_ms END,
+                    CASE WHEN deleted_ms IS NULL AND (iban_ms > 0 OR IFNULL(iban, '') <> '') THEN iban END,
+                    CASE WHEN deleted_ms IS NULL THEN iban_ms END,
+                    CASE WHEN deleted_ms IS NULL AND initial_balance_ms > 0 THEN initial_balance_cents END,
+                    CASE WHEN deleted_ms IS NULL THEN initial_balance_ms END,
                     CASE WHEN archived_ms > 0 THEN archived_unix END, archived_ms,
                     CASE WHEN note_ms > 0 THEN note END, note_ms,
                     CASE WHEN total_ms > 0 THEN include_in_total END, total_ms,

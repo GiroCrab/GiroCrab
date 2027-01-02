@@ -46,7 +46,7 @@ QtObject {
         "exclamationmark.bubble": "dialog-warning", "list.bullet.rectangle": "view-list-details", "list.bullet": "view-list-text",
         "arrow.uturn.backward": "edit-undo", "doc.plaintext": "document-new", "doc.richtext": "document-new",
         "paperplane.circle": "mail-send", "checkmark.seal": "emblem-checked", "clock.arrow.circlepath": "view-history", "scope": "crosshairs", "calendar.badge.clock": "view-calendar-day",
-        "gauge.with.dots.needle.67percent": "office-chart-pie", "sum": "accessories-calculator", "slider.horizontal.3": "configure", "info.circle": "help-about", "ellipsis.circle": "overflow-menu",
+        "gauge.with.dots.needle.67percent": "office-chart-pie", "sum": "accessories-calculator", "slider.horizontal.3": "configure", "switch.2": "view-sidetree", "info.circle": "help-about", "ellipsis.circle": "overflow-menu",
         // SymbolPicker catalogue (SymbolCatalog.sections) – closest Breeze icon
         "dollarsign": "view-currency-list", "wallet.bifold": "wallet-open", "percent": "format-number-percent",
         "giftcard": "view-financial-account-asset", "basket": "view-financial-category-expense", "cup.and.saucer": "food",
