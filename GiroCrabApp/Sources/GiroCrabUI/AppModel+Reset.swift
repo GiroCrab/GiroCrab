@@ -48,6 +48,8 @@ extension AppModel {
         #if os(macOS)
         if !VaultKeyManager.isThrowAwayRun { ViewSets().startSimple() }
         prepareViewSets()
+        #else
+        BookingHeaderLayoutStore.shared.reload()
         #endif
         demoDismissedLock = false
         lockPreview = false

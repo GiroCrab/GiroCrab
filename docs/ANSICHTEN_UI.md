@@ -48,11 +48,12 @@ Dort ist **Ansicht anpassen** eine Seite (`ViewCustomizePage.swift`) statt eines
 | --- | --- |
 | Über der Liste | Diagramm, Auswertungen, Budgets |
 | Kontokopf (eigene Seite) | Bankname, IBAN, Kontoinhaber, Abrufzeit, Kontonotiz |
+| Kopfleiste (eigene Seite) | Schaltflächen über den Buchungen: ein- oder ausgeblendet, Reihenfolge ([Regeln](SYMBOLLEISTE_UI.md#iphone-und-ipad)) |
 | In der Liste | Buchungsdichte, Kategorie in Buchungen, Saldo |
 | Einzelne Buchung | „Ausführliche Buchungsdetails“ (auf dem Mac „Ausführliche Infospalte“) |
 | Seitenleiste (eigene Seite) | Bereiche, „Konten anzeigen“, Dichte, „Archivierte Konten anzeigen“ |
 
-Die Schlüssel sind dieselben wie auf dem Mac, die Werte gelten je Gerät. Der Knopf [Seitenleiste anpassen](EINSTELLUNGEN_UI.md#seitenleiste-auf-iphone-und-ipad) öffnet die Seite „Seitenleiste“ direkt. Schnell umschalten lassen sich weiter das Diagramm in der Navigationsleiste sowie Kontenansicht und archivierte Konten an der Überschrift „Konten“. Zwei Ansichten, Symbolleiste und Elemente der Kopfleiste gibt es dort nicht. Prüfen: `--demo-seed --demo-sheet customize`.
+Die Schlüssel sind dieselben wie auf dem Mac, die Werte gelten je Gerät. Der Knopf [Seitenleiste anpassen](EINSTELLUNGEN_UI.md#seitenleiste-auf-iphone-und-ipad) öffnet die Seite „Seitenleiste“ direkt. Schnell umschalten lassen sich weiter das Diagramm in der Navigationsleiste sowie Kontenansicht und archivierte Konten an der Überschrift „Konten“. Zwei Ansichten und eine anpassbare Symbolleiste gibt es dort nicht. Prüfen: `--demo-seed --demo-sheet customize`.
 
 ## Verzeichnis (`ViewOption.swift`)
 

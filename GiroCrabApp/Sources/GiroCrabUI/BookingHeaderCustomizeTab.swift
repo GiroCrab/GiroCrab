@@ -1,6 +1,6 @@
-#if os(macOS)
 import SwiftUI
 
+#if os(macOS)
 /// „Ansicht anpassen“ › Kopfleiste, see docs/SYMBOLLEISTE_UI.md.
 struct BookingHeaderCustomizeTab: View {
     @AppStorage(ViewLayout.headerCardAvailabilityKey) private var showCardAvailability = true
@@ -82,24 +82,28 @@ struct BookingHeaderCustomizeTab: View {
             .help(Text(title))
     }
 }
+#endif
 
-private extension BookingHeaderLayout.Item {
+extension BookingHeaderLayout.Item {
     var title: LocalizedStringKey {
         switch self {
         case .categorySums: "Kategoriesummen"
         case .period: "Zeitraum"
+        #if os(macOS)
         case .direction: "Eingänge / Ausgänge"
+        case .refreshAccount: "Aktualisieren"
+        #else
+        case .search: "Suche"
+        case .reset: "Filter zurücksetzen"
+        #endif
         case .filters: "Filter"
         case .tags: "Tags"
         case .accounts: "Konten"
         case .amount: "Betrag"
         case .uncategorized: "Ohne Kategorie"
         case .unchecked: "Ungeprüft"
-        case .refreshAccount: "Aktualisieren"
         case .documents: "Dokumente"
         case .analytics: "Analyse"
         }
     }
-
 }
-#endif

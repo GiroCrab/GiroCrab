@@ -3,7 +3,7 @@ import SwiftUI
 
 /// A page behind a row of „Ansicht anpassen“.
 enum ViewCustomizeSubpage: Hashable {
-    case accountHeader, sidebar
+    case accountHeader, header, sidebar
 }
 
 /// „Ansicht anpassen“ on iPhone and iPad: one page for what the app shows, opened from ⋯ „Mehr“ and from
@@ -27,6 +27,7 @@ struct ViewCustomizePage: View {
                 }
                 Toggle("Budgets", isOn: $showBudgets)
                 NavigationLink("Kontokopf", value: ViewCustomizeSubpage.accountHeader)
+                NavigationLink("Kopfleiste", value: ViewCustomizeSubpage.header)
             } header: { Text("Über der Liste").appSectionHeader() }
             Section {
                 SettingsInfoRow("Buchungsdichte", help: Text("Kompakt zeigt Details nur für die gewählte Buchung. Standard kürzt den Verwendungszweck. Großzügig zeigt mehr Details pro Zeile.")) {
@@ -56,6 +57,7 @@ struct ViewCustomizePage: View {
         .navigationDestination(for: ViewCustomizeSubpage.self) { page in
             switch page {
             case .accountHeader: AccountHeaderCustomizePage()
+            case .header: BookingHeaderCustomizePage()
             case .sidebar: SidebarCustomizePage()
             }
         }
@@ -98,6 +100,42 @@ private struct AccountHeaderCustomizePage: View {
         .formStyle(.grouped)
         .navigationTitle("Kontokopf")
         .modifier(CustomizePageBar())
+    }
+}
+
+/// The buttons above the bookings (`BookingHeaderLayout`), see docs/ANSICHTEN_UI.md.
+private struct BookingHeaderCustomizePage: View {
+    @Bindable private var store = BookingHeaderLayoutStore.shared
+
+    var body: some View {
+        let items = store.layout.customizableItems
+        Form {
+            Section {
+                ForEach(items, id: \.self) { item in
+                    Toggle(isOn: Binding(get: { store.layout.isShown(item) }, set: { store.layout.setShown($0, for: item) })) {
+                        Text(item.title)
+                    }
+                    // the way to everything switched off here
+                    .disabled(item == .filters)
+                    .accessibilityAction(named: Text("Nach oben")) { move(item, by: -1) }
+                    .accessibilityAction(named: Text("Nach unten")) { move(item, by: 1) }
+                }
+                .onMove { store.layout.moveItems(fromOffsets: $0, toOffset: $1) }
+            } header: { Text("Schaltflächen").appSectionHeader() } footer: {
+                Text("Zum Sortieren ziehen. Ausgeblendete Schaltflächen stehen im Menü „Filter“ unter „Weitere Filter“, deshalb bleibt „Filter“ immer sichtbar. Ein gesetzter Filter zeigt seine Schaltfläche, solange er wirkt.")
+            }
+        }
+        .formStyle(.grouped)
+        // shows the handles
+        .environment(\.editMode, .constant(.active))
+        .navigationTitle("Kopfleiste")
+        .modifier(CustomizePageBar())
+    }
+
+    private func move(_ item: BookingHeaderLayout.Item, by step: Int) {
+        let items = store.layout.customizableItems
+        guard let index = items.firstIndex(of: item), items.indices.contains(index + step) else { return }
+        store.layout.moveItems(fromOffsets: [index], toOffset: step < 0 ? index - 1 : index + 2)
     }
 }
 

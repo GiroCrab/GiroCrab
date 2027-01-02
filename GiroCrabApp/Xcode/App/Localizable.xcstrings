@@ -48190,6 +48190,16 @@
         }
       }
     },
+    "Zum Sortieren ziehen. Ausgeblendete Schaltflächen stehen im Menü „Filter“ unter „Weitere Filter“, deshalb bleibt „Filter“ immer sichtbar. Ein gesetzter Filter zeigt seine Schaltfläche, solange er wirkt." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Drag to reorder. Hidden buttons are listed in the “Filter” menu under “More filters”, so “Filter” always stays visible. An active filter shows its button for as long as it applies."
+          }
+        }
+      }
+    },
     "Zum Verschieben ziehen" : {
       "extractionState" : "manual",
       "localizations" : {
