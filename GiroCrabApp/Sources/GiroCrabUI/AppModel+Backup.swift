@@ -146,7 +146,10 @@ extension AppModel {
         AppDefaults.store.removeObject(forKey: ViewLayout.legacyAmazonVisaUsedCreditKey)
         // locked meanwhile: the next unlock shows the restored state
         guard ownVault === v else {
-            if !notice.isEmpty { pendingRestoreNotice = notice }
+            if !notice.isEmpty {
+                pendingRestoreNotices[v.filePath()] = notice
+                showPendingRestoreNotice()  // it may be open again already
+            }
             return .restored
         }
         // also from the demo an empty vault shows on a new device
@@ -166,13 +169,11 @@ extension AppModel {
         return .restored
     }
 
-    /// Shows a restore notice that was produced while its own vault was locked.
+    /// Shows what a restore had to say while its vault was locked, once that vault is shown again.
+    /// Over another vault or the demo it keeps waiting.
     func showPendingRestoreNotice() {
-        guard let notice = pendingRestoreNotice, !notice.isEmpty else {
-            pendingRestoreNotice = nil
-            return
-        }
-        pendingRestoreNotice = nil
+        guard vaultState == .open, !demoActive, let file = vault?.filePath(),
+              let notice = pendingRestoreNotices.removeValue(forKey: file) else { return }
         showToast(notice)
     }
 }

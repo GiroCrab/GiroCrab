@@ -47,7 +47,7 @@ extension AppModel {
         vaultKeyChanged()
         // A queued re-setup notice belongs to the vault just deleted; a later
         // fresh vault must not show it as if a backup had been restored into it.
-        pendingRestoreNotice = nil
+        pendingRestoreNotices = [:]
         #if os(macOS)
         if !VaultKeyManager.isThrowAwayRun { ViewSets().startSimple() }
         prepareViewSets()

@@ -2334,8 +2334,8 @@ public final class AppModel {
     /// Set while the lock screen / unlock runs on behalf of an add or import
     /// that must not land in the demo vault; runs once the own vault is open.
     @ObservationIgnored var pendingOwnVaultAction: (() -> Void)?
-    /// Restore notice produced while the own vault was locked; shown after unlock.
-    @ObservationIgnored var pendingRestoreNotice: String?
+    /// What a restore had to say while its vault was locked, by vault file (`showPendingRestoreNotice`).
+    @ObservationIgnored var pendingRestoreNotices: [String: String] = [:]
     /// Starts the unlock for `runInOwnVault` (tests replace it: no Keychain, no vault file).
     @ObservationIgnored var requestOwnVaultUnlock: (() -> Void)?
 

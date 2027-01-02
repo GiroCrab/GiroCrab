@@ -74,6 +74,5 @@ struct BackupImportView: View {
             case .cancelled: break
             }
         }
-
     }
 }

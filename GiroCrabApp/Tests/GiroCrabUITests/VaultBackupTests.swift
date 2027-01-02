@@ -134,6 +134,85 @@ final class VaultBackupTests: XCTestCase {
         XCTAssertTrue(model.allAccounts.isEmpty)
     }
 
+    /// An older backup still holds the key file of a login, new ones never do: a vault file with
+    /// invented contents stands in for it, opened with its raw key. Restoring it leaves that key out.
+    private func olderBackup() throws -> (URL, String) {
+        let url = temp("older")
+        let other = try AppModel.openSeededDemoVault(at: url, key: Data(repeating: 9, count: 32))
+        let login = try XCTUnwrap(try other.listBankConnections().first)
+        try other.setSetting(key: "fints.rah10.private.\(login.id)", value: "erfunden")
+        return (url, "x'" + String(repeating: "09", count: 32) + "'")
+    }
+
+    /// Restores the older backup into the own vault and locks it meanwhile; the vault's file.
+    private func restoreWhileLocking() async throws -> String {
+        let (url, key) = try olderBackup()
+        let file = try XCTUnwrap(model.vaultFilePath)
+        let shown = await model.restorePreview()
+        let preview = try XCTUnwrap(shown)
+        var started = false
+        let restore = Task {
+            started = true
+            return await model.restoreBackup(from: url, password: key, confirmed: preview)
+        }
+        while !started { await Task.yield() }
+        model.lock()
+        let outcome = await restore.value
+        XCTAssertEqual(outcome, .restored)
+        XCTAssertNil(model.toast, "nothing on the lock screen")
+        return file
+    }
+
+    /// Opens the own vault's file again, like `AppModel.unlock()`. The loads of the locked vault let
+    /// go of the file a moment later; if they never do, this throws.
+    private func unlock(_ file: String) async throws {
+        await model.waitForBackupWork(patience: .seconds(3))
+        let key = Data(repeating: 0x5A, count: 32)
+        for _ in 0..<500 {
+            if let opened = try? Vault.open(path: file, key: key) { return try await unlock(opened) }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try await unlock(Vault.open(path: file, key: key))
+    }
+
+    private func unlock(_ opened: Vault) async throws {
+        model.vaultState = .unlocking
+        await model.adoptOpenedOwnVault(opened, isEmpty: false)
+        XCTAssertEqual(model.vaultState, .open)
+        XCTAssertFalse(model.demoActive)
+    }
+
+    func testARestoreNamesKeysItLeftOut() async throws {
+        let (url, key) = try olderBackup()
+        let ok = await restore(url, key)
+        XCTAssertTrue(ok, model.toast ?? "")
+        XCTAssertEqual(model.toast?.contains("RAH-10"), true, model.toast ?? "")
+    }
+
+    func testTheRestoreNoticeComesAfterUnlockingAndOnlyOnce() async throws {
+        let file = try await restoreWhileLocking()
+        try await unlock(file)
+        XCTAssertEqual(model.toast?.contains("RAH-10"), true, model.toast ?? "no notice")
+
+        model.lock()
+        try await unlock(file)
+        XCTAssertNil(model.toast)
+    }
+
+    func testTheRestoreNoticeWaitsForItsOwnVault() async throws {
+        let file = try await restoreWhileLocking()
+        // another vault in between, and the demo
+        let other = try AppModel.openSeededDemoVault(at: temp("another"), key: Data(repeating: 8, count: 32))
+        try await unlock(other)
+        XCTAssertNil(model.toast, "another vault must not show it")
+        model.showDemo()
+        XCTAssertFalse(model.toast?.contains("RAH-10") == true, model.toast ?? "")
+
+        model.lock()
+        try await unlock(file)
+        XCTAssertEqual(model.toast?.contains("RAH-10"), true, model.toast ?? "no notice")
+    }
+
     /// A wrong password is no change: the reason shows, the question does not come again.
     func testAWrongPasswordForAVaultWithDataFails() async throws {
         let (url, _) = try demoBackup()

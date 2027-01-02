@@ -32,7 +32,6 @@ enum UsedCreditDisplay {
     // replace the database, even if the app never returns from the restore.
     // `restore` returns whether it replaced the vault.
     static func withVaultReplacement(defaults: UserDefaults, restore: () throws -> Bool) throws -> Bool {
-
         let cards = ViewLayout.usedCreditAccountsKey
         let legacy = ViewLayout.legacyAmazonVisaUsedCreditKey
         let previous = defaults.object(forKey: cards)
