@@ -503,30 +503,21 @@ impl Vault {
     /// (written by [`Vault::write_backup`], opened with `password`). The data
     /// stays under this device's key; an older backup is migrated, one from a
     /// newer app is refused. Nothing changes if the backup cannot be read or migrated.
-    /// Does not check what it replaces: use `restore_confirmed_backup` where the
-    /// vault may already hold data.
+    ///
+    /// `expected_state` is the `RestorePreview::state` the user has confirmed. `false`: the vault holds
+    /// data and has changed since, nothing is replaced; show the new preview and ask again (#4049).
     ///
     /// Device-bound RAH-10 keys from a legacy backup are **not** adopted here
     /// (GCI-FD-2): callers that want to offer adoption have to ask the user for
-    /// explicit confirmation, show [`Vault::legacy_rah10_confirmation_message`]
-    /// and then call [`Vault::restore_backup_with_legacy_rah10_confirmation`].
-    pub fn restore_backup(&self, backup_path: String, password: String) -> CoreResult<()> {
-        self.restore(&backup_path, password, None, false)
-            .map(|_| ())
-    }
-
-    /// [`restore_backup`](Self::restore_backup) for what the user has confirmed:
-    /// `expected_state` is the `RestorePreview::state` they were shown. `false`: the vault holds
-    /// data and has changed since, nothing is replaced; show the new preview and ask again (#4049).
-    /// Legacy RAH-10 keys are still not adopted; use the legacy-confirmation
-    /// entry point when offering that choice.
+    /// explicit confirmation, show [`Vault::legacy_rah10_confirmation_message`] and then
+    /// call [`Vault::restore_confirmed_backup_with_legacy_rah10_confirmation`].
     pub fn restore_confirmed_backup(
         &self,
         backup_path: String,
         password: String,
         expected_state: String,
     ) -> CoreResult<bool> {
-        self.restore(&backup_path, password, Some(&expected_state), false)
+        self.restore(&backup_path, password, &expected_state, false)
             .map(|r| r.replaced)
     }
 
@@ -545,7 +536,7 @@ impl Vault {
         self.restore(
             &backup_path,
             password,
-            Some(&expected_state),
+            &expected_state,
             confirm_legacy_rah10,
         )
         .map(|r| ConfirmedRestoreOutcome {
@@ -582,21 +573,33 @@ impl Vault {
         remove_with_sidecars(&staging);
         res
     }
+}
 
-    /// Restores a backup after the user has explicitly decided whether to adopt
-    /// device-bound RAH-10 keys from a legacy backup (`confirm_legacy_rah10`).
-    /// Even with confirmation, existing local keys are never overwritten and a
-    /// legacy bundle is only attached to one unambiguously matching live bank
-    /// connection. Returns a localized notice to show when keys were skipped and
-    /// re-setup of a bank connection may be needed, empty otherwise (GCI-FD-2).
-    pub fn restore_backup_with_legacy_rah10_confirmation(
+#[cfg(test)]
+impl Vault {
+    /// Restores over whatever the vault holds now.
+    pub(crate) fn restore_backup(&self, backup_path: String, password: String) -> CoreResult<()> {
+        let state = self.restore_preview()?.state;
+        assert!(self.restore_confirmed_backup(backup_path, password, state)?);
+        Ok(())
+    }
+
+    /// The same with the user's decision on the RAH-10 keys of a legacy backup; the notice.
+    pub(crate) fn restore_backup_with_legacy_rah10_confirmation(
         &self,
         backup_path: String,
         password: String,
         confirm_legacy_rah10: bool,
     ) -> CoreResult<String> {
-        self.restore(&backup_path, password, None, confirm_legacy_rah10)
-            .map(|r| r.notice)
+        let state = self.restore_preview()?.state;
+        let outcome = self.restore_confirmed_backup_with_legacy_rah10_confirmation(
+            backup_path,
+            password,
+            state,
+            confirm_legacy_rah10,
+        )?;
+        assert!(outcome.replaced);
+        Ok(outcome.notice)
     }
 }
 
@@ -694,13 +697,13 @@ impl Vault {
         staging_path(&self.path, suffix).unwrap_or_else(|| format!("{}{suffix}", self.path))
     }
 
-    /// Runs a restore for an optional confirmed vault state and legacy RAH-10
+    /// Runs a restore for the confirmed vault state and the legacy RAH-10
     /// decision; the staging copy is always removed afterwards.
     fn restore(
         &self,
         backup_path: &str,
         password: String,
-        confirmed: Option<&str>,
+        confirmed: &str,
         confirm_legacy_rah10: bool,
     ) -> CoreResult<RestoreOutcome> {
         let password = Zeroizing::new(password);
@@ -762,7 +765,7 @@ impl Vault {
         staging: &str,
         backup_path: &str,
         password: &str,
-        confirmed: Option<&str>,
+        confirmed: &str,
         confirm_legacy_rah10: bool,
     ) -> CoreResult<RestoreOutcome> {
         let (mut tmp, version) = self.open_staged_backup(staging, backup_path, password)?;
@@ -774,9 +777,7 @@ impl Vault {
         // edit in between must neither hand a stored PIN to another login nor be
         // overwritten by the value read here.
         let mut main = self.db()?;
-        if let Some(state) = confirmed
-            && !self.may_restore(&main, state)?
-        {
+        if !self.may_restore(&main, confirmed)? {
             return Ok(RestoreOutcome {
                 replaced: false,
                 notice: String::new(),

@@ -1533,7 +1533,7 @@ mod legacy_rah10_default_deny_tests {
         db.last_insert_rowid()
     }
 
-    /// GCI-FD-2: `restore_backup` (the pre-existing API) must never adopt a
+    /// GCI-FD-2: a restore without the user's decision must never adopt a
     /// device-bound RAH-10 key from a legacy backup without explicit user
     /// confirmation. Synthetic key material only.
     #[test]
