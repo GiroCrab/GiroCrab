@@ -84,7 +84,7 @@ final class DABManualSheetTests: XCTestCase {
                                                         url: URL(string: "https://example.invalid/")))
     }
 
-    func testReportMaskPreservesLocalDemoPage() async throws {
+    func testReportAndPrivacyMaskPreserveLocalDemoPage() async throws {
         let browser = DABManualBrowser()
         defer { browser.stop() }
         browser.showDemo()
@@ -97,6 +97,8 @@ final class DABManualSheetTests: XCTestCase {
         XCTAssertTrue(loaded)
         browser.setReportMasked(true)
         XCTAssertTrue(browser.web.isHidden)
+        let maskedCapture = try await browser.capture()
+        XCTAssertNil(maskedCapture)
         browser.setReportMasked(false)
         XCTAssertFalse(browser.web.isHidden)
         let text = try await browser.web.evaluateJavaScript("document.querySelector('h1')?.textContent") as? String
@@ -155,8 +157,17 @@ final class DABManualSheetTests: XCTestCase {
         model.webLoginConnection = c
         // A current session is allowed; the otherwise identical stale one is not.
         XCTAssertTrue(model.dabManualSessionCurrent(c, pin: pin, revision: revision))
+        XCTAssertTrue(model.dabManualCaptureAllowed(c, pin: pin, revision: revision))
+        // Privacy mode must not lose the bank page or allow a capture.
+        AppDefaults.store.set(true, forKey: PrivacyMode.enabledKey)
+        XCTAssertTrue(model.dabManualSessionCurrent(c, pin: pin, revision: revision))
+        XCTAssertFalse(model.dabManualCaptureAllowed(c, pin: pin, revision: revision))
         XCTAssertFalse(model.dabManualSessionCurrent(c, pin: pin, revision: revision - 1))
+        AppDefaults.store.set(false, forKey: PrivacyMode.enabledKey)
+        XCTAssertTrue(model.dabManualCaptureAllowed(c, pin: pin, revision: revision))
         model.webLoginConnection = nil
+        XCTAssertFalse(model.dabManualSessionCurrent(c, pin: pin, revision: revision))
+        XCTAssertFalse(model.dabManualCaptureAllowed(c, pin: pin, revision: revision))
         model.demoActive = true
     }
 }

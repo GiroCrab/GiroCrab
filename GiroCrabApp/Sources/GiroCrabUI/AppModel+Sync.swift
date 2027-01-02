@@ -808,12 +808,18 @@ extension AppModel {
         syncRunBrowserImports[connection.id] = stored
     }
 
-    /// Rechecked before each DAB browser navigation and capture, including after suspension.
+    /// Rechecked before each DAB browser navigation. Privacy mode masks a
+    /// valid session without invalidating the bank page.
     func dabManualSessionCurrent(_ connection: BankConnection, pin: VaultPin, revision: Int) -> Bool {
         !isDemo && !Self.isMagicDemoLogin(connection.loginName)
-            && isCurrent(pin) && vaultRevision == revision && exportAllowed
+            && isCurrent(pin) && vaultRevision == revision
             && webLoginConnection?.id == connection.id && webLoginConnection?.connector == .dab
             && bankingGate(for: connection) == nil && !orderUsesBankDialog
+    }
+
+    /// Reading the bank's DOM and importing remain forbidden in privacy mode.
+    func dabManualCaptureAllowed(_ connection: BankConnection, pin: VaultPin, revision: Int) -> Bool {
+        exportAllowed && dabManualSessionCurrent(connection, pin: pin, revision: revision)
     }
 
     /// A committed import refreshes the same vault even if its sheet is gone

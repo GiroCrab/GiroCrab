@@ -39,6 +39,7 @@ final class DABManualBrowser: NSObject, ObservableObject, WKNavigationDelegate {
     @Published private(set) var ready = false
     private var navigationRevision = 0
     private var allowed: () -> Bool = { false }
+    private var captureAllowed: () -> Bool = { false }
 
     override init() {
         let config = WKWebViewConfiguration()
@@ -48,8 +49,9 @@ final class DABManualBrowser: NSObject, ObservableObject, WKNavigationDelegate {
         web.navigationDelegate = self
     }
 
-    func start(allowed: @escaping () -> Bool) {
+    func start(allowed: @escaping () -> Bool, captureAllowed: @escaping () -> Bool) {
         self.allowed = allowed
+        self.captureAllowed = captureAllowed
         guard allowed(), let url = URL(string: "https://b2b.dab-bank.de/Tradingcenter/") else { return }
         web.load(URLRequest(url: url))
     }
@@ -74,6 +76,7 @@ final class DABManualBrowser: NSObject, ObservableObject, WKNavigationDelegate {
 
     func stop() {
         allowed = { false }
+        captureAllowed = { false }
         ready = false
         navigationRevision &+= 1
         web.stopLoading()
@@ -81,8 +84,11 @@ final class DABManualBrowser: NSObject, ObservableObject, WKNavigationDelegate {
     }
 
     /// Mask the native web view as well as the surrounding SwiftUI content.
-    /// A report capture must not clear, reload or navigate the current page.
-    func setReportMasked(_ masked: Bool) { web.isHidden = masked }
+    /// Privacy mode and report captures must not clear or reload the current page.
+    func setReportMasked(_ masked: Bool) {
+        if masked != web.isHidden { navigationRevision &+= 1 }
+        web.isHidden = masked
+    }
 
     static func canCapturePage(sessionAllowed: Bool, loading: Bool, url: URL?) -> Bool {
         sessionAllowed && !loading && DABTable.allowed(url)
@@ -90,13 +96,14 @@ final class DABManualBrowser: NSObject, ObservableObject, WKNavigationDelegate {
 
     func capture() async throws -> DABManualCapture? {
         try Task.checkCancellation()
-        guard ready, Self.canCapturePage(sessionAllowed: allowed(), loading: web.isLoading, url: web.url) else { return nil }
+        guard ready, !web.isHidden, captureAllowed(),
+              Self.canCapturePage(sessionAllowed: allowed(), loading: web.isLoading, url: web.url) else { return nil }
         let source = web.url
         let revision = navigationRevision
         let result = try await web.callAsyncJavaScript("return " + DABTable.snapshotScript,
                                                        arguments: [:], in: nil, contentWorld: .defaultClient)
         try Task.checkCancellation()
-        guard allowed(), navigationRevision == revision, ready,
+        guard allowed(), captureAllowed(), !web.isHidden, navigationRevision == revision, ready,
               web.url == source, !web.isLoading, let info = result as? [String: Any] else { return nil }
         return DABManualCapture(info)
     }
@@ -161,6 +168,8 @@ struct DABManualSheet: View {
     @State private var pin: VaultPin?
     @State private var revision: Int?
     @State private var incarnation: Int64?
+    @State private var started = false
+    @State private var invalidated = false
     @State private var job: Task<Void, Never>?
     @State private var busy = false
     @State private var capture: DABManualCapture?
@@ -172,11 +181,18 @@ struct DABManualSheet: View {
     }
 
     private var sessionCurrent: Bool {
-        guard privacyMode.isEmpty, let pin, let revision else { return false }
+        guard !invalidated, let pin, let revision else { return false }
         return model.dabManualSessionCurrent(connection, pin: pin, revision: revision)
     }
 
-    private var permitted: Bool { redaction.isEmpty && sessionCurrent }
+    private var permitted: Bool {
+        guard redaction.isEmpty, privacyMode.isEmpty, sessionCurrent, let pin, let revision else { return false }
+        return model.dabManualCaptureAllowed(connection, pin: pin, revision: revision)
+    }
+
+    private var masked: Bool {
+        !redaction.isEmpty || !privacyMode.isEmpty || (!demoPreview && !permitted)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -186,13 +202,17 @@ struct DABManualSheet: View {
                     Text("Melden Sie sich auf der Bankseite an und öffnen Sie das gewünschte Konto oder Depot.")
                         .appFont(.caption)
                     if demoPreview { Text("Demo-Daten · Keine Bankverbindung").appFont(.caption) }
+                    if !privacyMode.isEmpty {
+                        Text("Der Privatmodus verdeckt die Portalseite. Schalten Sie ihn aus, um sich anzumelden.")
+                            .appFont(.caption)
+                    }
                     if !notice.isEmpty { Text(notice).appFont(.caption).sensitive() }
                 }
                 Spacer()
                 if busy { ProgressView().controlSize(.small) }
             }.padding(14)
             Divider()
-            DABManualWebView(browser: browser, masked: !redaction.isEmpty)
+            DABManualWebView(browser: browser, masked: masked)
                 .frame(minWidth: 850, minHeight: 540).sensitive([.personal, .amounts, .labels])
             Divider()
             HStack {
@@ -208,7 +228,7 @@ struct DABManualSheet: View {
                 browser.showDemo()
                 return
             }
-            guard privacyMode.isEmpty, let pin = model.pinVault() else { return }
+            guard let pin = model.pinVault() else { return }
             let revision = model.vaultRevision
             self.pin = pin
             self.revision = revision
@@ -219,11 +239,7 @@ struct DABManualSheet: View {
                 let token = try await pin.run { try $0.dabSyncIncarnation(connectionId: id) }
                 guard !Task.isCancelled, sessionCurrent else { return }
                 incarnation = token
-                let login = connection
-                browser.start { [weak model] in
-                    guard let model else { return false }
-                    return model.dabManualSessionCurrent(login, pin: pin, revision: revision)
-                }
+                startBrowserIfPermitted()
             } catch {
                 if permitted { notice = String(localized: "DAB-Zugang konnte nicht geöffnet werden.") }
             }
@@ -234,14 +250,32 @@ struct DABManualSheet: View {
         } message: {
             Text("Nur das ausgewählte Konto oder Depot wird aktualisiert. Der Bankzugang gilt dadurch nicht als vollständig abgerufen.")
         }
-        .onChange(of: redaction) { _, value in
-            if !value.isEmpty { job?.cancel(); capture = nil; confirming = false }
+        .onChange(of: permitted) { _, value in
+            if value { startBrowserIfPermitted() }
+            else { job?.cancel(); capture = nil; confirming = false }
         }
         .onChange(of: sessionCurrent) { _, value in
-            if !value { job?.cancel(); browser.stop(); capture = nil; confirming = false }
+            if !value {
+                invalidated = true
+                job?.cancel()
+                browser.stop()
+                capture = nil
+                confirming = false
+            }
         }
         .onDisappear { job?.cancel(); browser.stop(); capture = nil }
         .interactiveDismissDisabled(busy)
+    }
+
+    private func startBrowserIfPermitted() {
+        guard !started, permitted, incarnation != nil, let pin, let revision else { return }
+        started = true
+        let login = connection
+        browser.start(allowed: { [weak model] in
+            model?.dabManualSessionCurrent(login, pin: pin, revision: revision) == true
+        }, captureAllowed: { [weak model] in
+            model?.dabManualCaptureAllowed(login, pin: pin, revision: revision) == true
+        })
     }
 
     private func prepareCapture() {
