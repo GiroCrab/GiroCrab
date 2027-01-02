@@ -194,6 +194,8 @@ Rectangle {
         /// Sums with an account whose balance no bank has reported yet are incomplete.
         s.unknownGross = [s.cash, s.securities, s.tangibles, s.liabilities.filter(mayHoldCredit)].some(list => Fmt.hasUnknown(list, "EUR"))
         s.unknownLiabilities = Fmt.hasUnknown(s.liabilities, "EUR")
+        /// The accounts that owe something, or may: nobody has reported their balance yet.
+        s.debtAccounts = s.liabilities.filter(a => a.balance_cents < 0 || a.balance_unknown)
         return s
     }
     /// A card can hold credit, an asset (`creditCents`); a loan only owes.
@@ -341,6 +343,8 @@ Rectangle {
                 const kept = items.filter(x => !AssetClassification.isDirectProperty(x))
                 out.assets[account.id] = kept
                 const adjusted = Object.assign({}, account, { balance_cents: account.balance_cents - properties.reduce((t, p) => t + p.holding.value_cents, 0) })
+                // the 0 of an unread balance does not contain them, and it stays unread without them
+                if (account.balance_unknown) return account
                 return kept.length === 0 && adjusted.balance_cents === 0 ? null : adjusted
             }).filter(a => a !== null)
         }
@@ -962,7 +966,7 @@ Rectangle {
     readonly property var cashAccounts: scope === "cash" ? summary.cash.filter(a => keeps(String(a.id))) : summary.cash
     readonly property bool showSecurities: !classMode && (scope === "all" || scope === "securities") && section("securities")
     readonly property var shownPositions: scope === "securities" ? positions.filter(p => keeps(p.id)) : positions
-    readonly property var debtAccounts: classMode ? summary.liabilities.filter(a => a.balance_cents < 0) : summary.liabilities
+    readonly property var debtAccounts: classMode ? summary.debtAccounts : summary.liabilities
 
     // MARK: shared holdings parts (securities and Sachwerte tabs, #564)
     /// The securities and Sachwerte tabs use the same building blocks as the depot and Sachwerte views:
@@ -1578,7 +1582,7 @@ Rectangle {
             Bar { visible: wv.showMainContent && wv.scope === "all"; title: qsTr("Verbindlichkeiten"); cents: -sc.debts; unknown: sc.s.unknownLiabilities; fraction: sc.debts / sc.maxCents; tint: Theme.negative
                   opacity: prefs.includeLiabilities ? 1 : 0.45 }
             CheckBox {
-                visible: wv.showMainContent && sc.debts > 0
+                visible: wv.showMainContent && sc.s.debtAccounts.length > 0
                 text: qsTr("Kredite und Karten abziehen")
                 font.pixelSize: Theme.callout + 1
                 checked: prefs.includeLiabilities
@@ -1661,7 +1665,7 @@ Rectangle {
         expandedKey: "wealth." + wv.scope + "CompositionExpanded"
         displayKey: "wealth." + wv.scope + "CompositionDisplay"
         // the ring adds up what it draws: say what its total and shares leave out
-        note: [wv.classMode || wv.scope === "all" ? "" : wv.composition.title, wv.summary.unknownGross ? qsTr("Ohne Konten mit unbekanntem Saldo") : ""]
+        note: [wv.classMode || wv.scope === "all" ? "" : wv.composition.title, wv.summary.unknownGross && (AppModel.effectiveRedaction & AppModel.redactAmounts) === 0 ? qsTr("Ohne Konten mit unbekanntem Saldo") : ""]
               .filter(t => t !== "").join(" · ")
         emptyText: qsTr("Keine Daten")
         // always names the active grouping; one more grouping is one more entry

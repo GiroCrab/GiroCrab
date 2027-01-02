@@ -97,6 +97,10 @@ test("net worth, assets and debts follow the accounts they sum", () => {
     assert.deepEqual([debts.unknownGross, debts.unknownLiabilities, ctx.netText(debts)], [false, true, "—"]);
     ctx.prefs.includeLiabilities = false;
     assert.equal(ctx.netText(debts), "900 EUR");
+    // the debt list and its switch keep the loan whose 0 is only a placeholder
+    assert.deepEqual([debts.debtAccounts.length, view({ liabilities: [account(0, { kind: "Loan" })] }).debtAccounts.length], [1, 0]);
+    assert.ok(wealth.includes("debtAccounts: classMode ? summary.debtAccounts :"));
+    assert.ok(wealth.includes("visible: wv.showMainContent && sc.s.debtAccounts.length > 0"));
 });
 
 test("a card can hold credit, so an unread one leaves the assets open", () => {
@@ -120,6 +124,17 @@ test("class rows carry the unknown balance, without a negative rest for an unrea
     assert.equal(rows.reduce((t, r) => t + r.cents, 0), 2000);
     assert.equal(ctx.rowsText(rows), "—");
     assert.equal(ctx.rowsText(rows.filter(r => !r.balanceUnknown)), "2000 EUR");
+});
+
+test("hidden property is not taken off an unknown balance", () => {
+    const ctx = context({ AssetClassification: { isDirectProperty: () => true } });
+    vm.runInContext(["mayHoldCredit(a)", "summarize(b, foreign)", "select(s, assets, hideDirectProperty)"].map(s => fn(wealth, s)).join("\n"), ctx);
+    const depots = list => ctx.summarize({ cash: [], securities: list, tangibles: [], liabilities: [] }, 0);
+    const assets = { 1: [{ holding: { value_cents: 10000 } }], 2: [{ holding: { value_cents: 10000 } }] };
+    const hidden = ctx.select(depots([unknown({ id: 1 }), account(30000, { id: 2 })]), assets, true);
+    assert.equal(hidden.assets[1].length, 0);
+    assert.equal(hidden.summary.securitiesCents, 20000);
+    assert.equal(hidden.summary.unknownGross, true);
 });
 
 test("a depot has a value without the bank's total only when every position has one", () => {

@@ -41,7 +41,8 @@ Rectangle {
             SFIcon { visible: !card.compact; symbol: "house"; size: 15; color: card.ink.text }
             Text { visible: !card.compact; text: qsTr("Tilgung"); font.pixelSize: Theme.body + 1; font.weight: Font.DemiBold; color: card.ink.text }
             Text { visible: card.repaid !== null; text: qsTr("%1 getilgt").arg(Fmt.percent(card.repaid || 0)); font.pixelSize: Theme.callout + 1; font.weight: Font.DemiBold; color: card.ink.loan; Sensitive { amounts: true } }
-            Text { visible: card.repaid === null; text: card.account && card.account.balance_unknown ? qsTr("Saldo unbekannt") : qsTr("Ursprünglicher Kreditbetrag fehlt"); font.pixelSize: Theme.caption; color: card.ink.secondary }
+            Text { visible: card.repaid === null; text: card.account && card.account.balance_unknown ? qsTr("Saldo unbekannt") : qsTr("Ursprünglicher Kreditbetrag fehlt"); font.pixelSize: Theme.caption; color: card.ink.secondary
+                   Sensitive { amounts: true; when: !!card.account && !!card.account.balance_unknown } }
             Item { Layout.fillWidth: true }
             // manual loans: amount, Stand and rate live in the loan editor
             IconButton {
