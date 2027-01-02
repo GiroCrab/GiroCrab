@@ -103,7 +103,9 @@ extension AppModel {
                 markEnableBankingLogin(login.connectionId, app, vault: vault)
             case .upload(let app):
                 var key: EnableBankingApp?
-                if !app.isEmpty {
+                // Refreshing only the login's creation stamp must not replace
+                // the key another device already shared for this application.
+                if !app.isEmpty, entry?.applicationID != app || apps[app] == nil {
                     let pem = ((try? vault.connectionEnableBankingKey(connectionId: login.connectionId)) ?? nil) ?? ""
                     let full = EnableBankingApp(applicationID: app, pem: pem)
                     guard full.isComplete else { complete = false; continue }

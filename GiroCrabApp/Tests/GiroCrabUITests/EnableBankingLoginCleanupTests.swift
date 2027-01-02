@@ -398,6 +398,20 @@ final class EnableBankingLoginCleanupTests: XCTestCase {
         XCTAssertTrue(model.enableBankingLoginHasConflict(newID))
     }
 
+    func testRefreshingALegacyAssignmentDoesNotRewriteItsKey() async throws {
+        try await open()
+        let key = try syncKey(first)
+        let created = try XCTUnwrap(store.logins[key]?.createdMs)
+        store.logins[key] = .init(applicationID: "app-a", modified: long)
+        store.keys["app-a"] = "peer-key"
+        store.apps["app-a"] = long
+
+        try await open()
+        XCTAssertEqual(store.logins[key]?.createdMs, created)
+        XCTAssertEqual(store.keys["app-a"], "peer-key")
+        XCTAssertEqual(store.apps["app-a"], long)
+    }
+
     func testLateUploadCannotOverwriteARecreatedLogin() async throws {
         try await open()
         let pair = try await deleteOnA()
