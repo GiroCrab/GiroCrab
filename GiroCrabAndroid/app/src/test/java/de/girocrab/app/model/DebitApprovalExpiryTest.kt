@@ -2,6 +2,7 @@ package de.girocrab.app.model
 
 import de.girocrab.app.security.ChallengeKind
 import de.girocrab.app.security.CollectionItem
+import de.girocrab.app.security.CoreMergeStats
 import de.girocrab.app.security.DebitFile
 import de.girocrab.app.security.TransferCancel
 import de.girocrab.app.security.TransferChallenge
@@ -9,6 +10,7 @@ import de.girocrab.app.security.TransferOutcome
 import de.girocrab.app.security.TransferStep
 import de.girocrab.app.ui.screens.collectionLines
 import de.girocrab.app.ui.screens.dateFmt
+import java.io.File
 import java.time.LocalDate
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -921,6 +923,69 @@ class DebitApprovalExpiryTest {
         vm.openCollection("1")
         awaitUntil(10_000) { vm.state.value.collectionLocksLoaded }
         assertEquals("the reopened sheet loaded the locks", 4, calls)
+    }
+
+    @Test
+    fun savedMergeWithFailedReloadDoesNotSubmitFilesFromBefore() {
+        val vault = mergeVault()
+        val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+        vm.adoptOwnVault(snapshot(), vault)
+        awaitUntil { vm.state.value.collectionLocksLoaded }
+        vm.openCollection("1")
+        vm.buildCollectionFiles(1L, listOf(item), due.toString())
+        vm.lastCollectionBuild?.let { awaitUntil { it.isCompleted } }
+        assertEquals(listOf(file), vm.state.value.collectionFiles)
+
+        mergeWithFailedReload(vm, vault)
+        awaitUntil(10_000) { vm.settingsLoad?.isActive != true }
+
+        vm.submitCollection(b2bConfirmed = false, pin = "")
+        assertFalse("files from before the merge are not submitted", vm.state.value.transferBusy)
+        assertNull(vm.lastTransfer)
+    }
+
+    @Test
+    fun afterAFailedMergeReloadTheCollectionWaitsForFreshMandates() {
+        val vault = mergeVault()
+        val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+        vm.adoptOwnVault(snapshot(), vault)
+        awaitUntil { vm.state.value.collectionLocksLoaded }
+        mergeWithFailedReload(vm, vault)
+        awaitUntil(10_000) { vm.settingsLoad?.isActive != true }
+
+        vm.openCollection("1")
+        vm.buildCollectionFiles(1L, listOf(item), due.toString())
+        runBlocking { vm.lastCollectionBuild?.join() }
+        assertEquals("no files from the outdated mandates", 0, vault.buildCalls.size)
+
+        vault.snapshotError = null
+        vm.openCollection("1")
+        awaitUntil(10_000) { vm.state.value.collectionLocksLoaded }
+
+        val line = collectionLines(vm.state.value.data.mandates, "1", today).single()
+        assertFalse("the unclear mandate of the other device is not preselected", line.included)
+        assertNull("the loading message is gone", vm.state.value.collectionError)
+        vm.buildCollectionFiles(1L, listOf(item), due.toString())
+        vm.lastCollectionBuild?.let { awaitUntil { it.isCompleted } }
+        assertEquals("a deliberate collection is possible again", listOf(file), vm.state.value.collectionFiles)
+    }
+
+    /** The other device brings an unclear collection; the merge is saved, reading it back fails. */
+    private fun mergeVault() = object : FakeDebitVault(current = snapshot(), buildResult = listOf(file)) {
+        override fun mergePeerSnapshot(otherPath: String): CoreMergeStats {
+            current = snapshot(unclearDue = due)
+            return CoreMergeStats(changes = 1)
+        }
+    }
+
+    private fun mergeWithFailedReload(vm: AppViewModel, vault: FakeDebitVault) {
+        // Choosing the file needs an Android context: start with the staged copy.
+        val staged = File.createTempFile("girocrab-merge-", ".girocrab").apply { writeText("anderer-tresor") }
+        AppViewModel::class.java.getDeclaredField("pendingMergeFile").apply { isAccessible = true }.set(vm, staged)
+        vault.snapshotError = IllegalStateException("Anzeige kaputt")
+        vm.confirmMerge()
+        awaitUntil { vm.mergeJob?.isCompleted == true }
+        assertTrue(vm.merge.value.error?.contains("Anzeige ließ sich nicht neu laden") == true)
     }
 
     private fun assertDebitNotice(text: String) {

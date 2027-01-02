@@ -239,6 +239,13 @@ class AppViewModelMergeTest {
         )
         runBlocking {
             withTimeout(5_000) {
+                while ("1" !in vm.state.value.collectionUncertainAccountIds) delay(10)
+            }
+        }
+        assertFalse("outdated mandates keep the collection blocked", vm.state.value.collectionLocksLoaded)
+        vault.snapshotFailure = null
+        runBlocking {
+            withTimeout(5_000) {
                 while (!vm.state.value.collectionLocksLoaded) delay(10)
             }
         }

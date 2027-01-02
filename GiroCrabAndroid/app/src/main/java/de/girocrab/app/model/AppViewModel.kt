@@ -1053,6 +1053,7 @@ class AppViewModel(
             // das blieben `activeSync` und sein Treiber am Leben und schrieben in den neuen Zustand,
             // obwohl ihre Banksitzung zu einem anderen Tresor gehört.
             if (!sameHandle) {
+                mandatesRead = mandatesOutdated
                 // Ein Logo aus dem vorherigen Tresor darf nicht aus dem Sitzungs-Cache in den
                 // neuen Tresor wandern; `loadMerchantLogo` würde es sonst ohne neues `fetchLogo`
                 // ausliefern. `closeOwnVault` leert ihn ebenfalls, hier hält es der Wechsel selbst.
@@ -2624,9 +2625,8 @@ class AppViewModel(
                         staged.delete()
                         _merge.value = MergeUiState(result = formatMergeStats(stats))
                     } catch (e: CancellationException) {
-                        if (!committed && locksWereLoaded && isCurrent(vault)) {
-                            _state.update { it.copy(collectionLocksLoaded = true) }
-                        }
+                        // The core may have finished the merge all the same: read before collecting.
+                        if (isCurrent(vault)) ++mandatesOutdated
                         throw e
                     } catch (e: CoreException.WrongKey) {
                         if (!isCurrent(vault)) return@withLock
@@ -2657,7 +2657,10 @@ class AppViewModel(
                                         "(${e.javaClass.simpleName}: ${e.message}).",
                                 )
                                 // The merged fallback locks must be visible even though the full
-                                // snapshot read failed; reloadSettings keeps them blocked until read.
+                                // snapshot read failed; reloadSettings keeps the collection blocked
+                                // until the mandates are read, too.
+                                ++mandatesOutdated
+                                closeCollection()
                                 reloadSettings(vault)
                             }
                         } else if (isCurrent(vault)) {
@@ -5624,6 +5627,14 @@ class AppViewModel(
      * when demo or another vault is adopted).
      */
     private var uncertainMarksAfterLock = false
+
+    /**
+     * [mandatesOutdated] counts up when the vault may know more about the mandates than the screen;
+     * an unclear collection would then be preselected again. Until a read that began afterwards has
+     * succeeded ([mandatesRead]), [reloadSettings] does not release the collection.
+     */
+    private var mandatesOutdated = 0
+    private var mandatesRead = 0
 
     /**
      * Zählt pro Konto hoch, sobald eine neue Unsicher-Sperre entsteht. Eine Bestätigung, die vor
@@ -9937,13 +9948,13 @@ class AppViewModel(
                                     settings = rows.first,
                                     useOwnFintsId = rows.second == FINTS_MODE_OWN,
                                     collectionUncertainAccountIds = old.collectionUncertainAccountIds + persistedLocks,
-                                    collectionLocksLoaded = true,
+                                    collectionLocksLoaded = mandatesRead == mandatesOutdated,
                                 )
                                 loaded.copy(
                                     // On the false→true transition the stale "locks still loading"
                                     // placeholder gives way to the account's current state (including
                                     // a just-loaded fallback lock); unrelated collectionError stays.
-                                    collectionError = if (!old.collectionLocksLoaded) {
+                                    collectionError = if (!old.collectionLocksLoaded && loaded.collectionLocksLoaded) {
                                         collectionErrorAfterLocksLoaded(loaded)
                                     } else old.collectionError,
                                 )
@@ -9951,6 +9962,7 @@ class AppViewModel(
                         }
                         done = true
                     }
+                    if (isCurrent(vault) && mandatesRead != mandatesOutdated) done = rereadMandates(vault)
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -9969,6 +9981,24 @@ class AppViewModel(
                 delay(1000L * attempts)
             }
         }
+    }
+    /** Replaces outdated mandates and releases the collection; files made from the old ones are dropped. */
+    private suspend fun rereadMandates(vault: OwnVault): Boolean {
+        val reading = mandatesOutdated
+        if (runWrite("Lastschriften laden", vault) { } != WriteOutcome.Written) return false
+        mandatesRead = reading
+        if (mandatesRead != mandatesOutdated) return false
+        synchronized(recipientLock) {
+            if (!isCurrent(vault) || _state.value.vaultState != VaultState.Own) return true
+            builtCollection = null
+            _state.update {
+                val loaded = it.copy(
+                    collectionLocksLoaded = true, collectionFiles = emptyList(), collectionDue = null,
+                )
+                loaded.copy(collectionError = collectionErrorAfterLocksLoaded(loaded))
+            }
+        }
+        return true
     }
     /**
      * Ein Einstellungs-Schreibzugriff: derselbe Halter wie die übrigen Schreibzugriffe, aber ohne
