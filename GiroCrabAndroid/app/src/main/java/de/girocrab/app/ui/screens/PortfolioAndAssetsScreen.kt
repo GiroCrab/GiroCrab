@@ -1134,8 +1134,16 @@ private fun AssetEditorDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Field("Name", name, { name = it }, "z. B. Fahrzeug, Immobilie", KeyboardType.Text, enabled = !saving)
-                Field("Aktueller Wert (€)", value, { value = it }, enabled = !saving)
+                // A new asset starts with the value of its purchase date, as on the other platforms.
+                Field(if (initial == null) "Kaufpreis (€)" else "Aktueller Wert (€)", value, { value = it }, enabled = !saving)
                 Field("Erwerbsdatum (JJJJ-MM-TT)", date, { date = it }, keyboard = KeyboardType.Text, enabled = !saving)
+                if (initial == null) {
+                    Text(
+                        "Der Kaufpreis ist der erste Wert im Verlauf. Den heutigen Wert tragen Sie nach dem Anlegen ein: Sachwert antippen.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 Field("Notiz", note, { note = it }, keyboard = KeyboardType.Text, enabled = !saving)
                 (error ?: saveError)?.let {
                     Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)

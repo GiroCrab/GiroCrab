@@ -97,4 +97,15 @@ class TangibleAssetEditorUiTest {
         }
         assertEquals(3, saved.size)
     }
+
+    /** Der erste Wert gilt ab dem Erwerbsdatum: Heißt das Feld „Aktueller Wert“, steht der heutige Wert im Verlauf bis dahin zurück. */
+    @Test
+    fun aNewAssetAsksForThePurchasePrice() {
+        openEditor()
+        compose.onNodeWithText("Aktueller Wert (€)").assertExists()
+        compose.onNodeWithText("Abbrechen").performClick()
+        compose.onNodeWithText("Sachwert anlegen").performClick()
+        compose.onNodeWithText("Kaufpreis (€)").assertExists()
+        compose.onNodeWithText("Aktueller Wert (€)").assertDoesNotExist()
+    }
 }
