@@ -191,6 +191,9 @@ Rectangle {
         /// A positive card balance (credit) is an asset.
         s.creditCents = s.liabilities.reduce((t, a) => t + Math.max(a.balance_cents, 0), 0)
         s.grossCents = s.cashCents + s.assetsCents + s.creditCents
+        /// Sums with an account whose balance no bank has reported yet are incomplete.
+        s.unknownGross = [s.cash, s.securities, s.tangibles].some(list => Fmt.hasUnknown(list, "EUR"))
+        s.unknownLiabilities = Fmt.hasUnknown(s.liabilities, "EUR")
         return s
     }
     /// WealthSummary.scoped(to:): only the bucket of the selected tab.
@@ -209,6 +212,7 @@ Rectangle {
         }
     }
     function netCents(s) { return s.grossCents + (prefs.includeLiabilities ? s.liabilitiesCents : 0) }
+    function netText(s) { return s.unknownGross || (prefs.includeLiabilities && s.unknownLiabilities) ? "—" : Fmt.money(netCents(s)) }
 
     // MARK: WealthOwnerFilter
     function ownerName(a) { return (a.owner || "").trim() }
@@ -1450,7 +1454,6 @@ Rectangle {
                         return wv.select(wv.makeSummary(wv.effectiveAccountsOf(modelData)), wv.effectiveClassified, prefs.hideDirectProperty)
                     }
                     readonly property var shown: wv.scoped(owned.summary, wv.scope)
-                    readonly property real net: wv.netCents(shown)
                     /// Nothing of this owner has a value on the Stichtag: no figure, not 0,00 €.
                     readonly property bool noData: wv.lacksAll(shown, wv.filterMissingAccounts(wv.activeSnapshot, wv.scope, "", modelData),
                                                                owned.assets, wv.unvaluedItems, prefs.includeLiabilities)
@@ -1468,7 +1471,7 @@ Rectangle {
                             font.pixelSize: Theme.callout + 1; font.weight: Font.DemiBold; color: Theme.text
                             Sensitive { when: chip.modelData.startsWith("owner:") }
                         }
-                        Text { text: chip.noData ? qsTr("Keine Daten") : Fmt.money(chip.net); font.pixelSize: Theme.caption; font.features: { "tnum": 1 }; color: Theme.secondary; Sensitive { amounts: true } }
+                        Text { text: chip.noData ? qsTr("Keine Daten") : wv.netText(chip.shown); font.pixelSize: Theme.caption; font.features: { "tnum": 1 }; color: Theme.secondary; Sensitive { amounts: true } }
                     }
                     TapHandler { cursorShape: Qt.PointingHandCursor; onTapped: wv.ownerFilter = chip.modelData }
                     Accessible.role: Accessible.Button
@@ -1527,7 +1530,7 @@ Rectangle {
                     spacing: 2
                     Text {
                         Layout.alignment: Qt.AlignRight
-                        text: wv.lacksAllData ? qsTr("Keine Daten") : Fmt.money(wv.netCents(sc.s))
+                        text: wv.lacksAllData ? qsTr("Keine Daten") : wv.netText(sc.s)
                         font.pixelSize: Theme.largeTitle + 4; font.weight: Font.DemiBold; font.features: { "tnum": 1 }
                         color: Theme.text
                         Sensitive { amounts: true }
@@ -1562,8 +1565,8 @@ Rectangle {
                 selectable: true
                 onSelectDay: day => wv.selectSnapshotDate(day)
             }
-            Bar { visible: wv.showMainContent && wv.scope === "all"; title: qsTr("Vermögenswerte"); cents: sc.assets; fraction: sc.assets / sc.maxCents; tint: Theme.accent }
-            Bar { visible: wv.showMainContent && wv.scope === "all"; title: qsTr("Verbindlichkeiten"); cents: -sc.debts; fraction: sc.debts / sc.maxCents; tint: Theme.negative
+            Bar { visible: wv.showMainContent && wv.scope === "all"; title: qsTr("Vermögenswerte"); cents: sc.assets; unknown: sc.s.unknownGross; fraction: sc.assets / sc.maxCents; tint: Theme.accent }
+            Bar { visible: wv.showMainContent && wv.scope === "all"; title: qsTr("Verbindlichkeiten"); cents: -sc.debts; unknown: sc.s.unknownLiabilities; fraction: sc.debts / sc.maxCents; tint: Theme.negative
                   opacity: prefs.includeLiabilities ? 1 : 0.45 }
             CheckBox {
                 visible: wv.showMainContent && sc.debts > 0
@@ -1614,6 +1617,7 @@ Rectangle {
         id: bar
         property string title
         property real cents
+        property bool unknown: false
         property real fraction
         property color tint
         Layout.fillWidth: true
@@ -1621,7 +1625,7 @@ Rectangle {
         RowLayout {
             Layout.fillWidth: true
             Text { text: bar.title; font.pixelSize: Theme.subheadline + 1; font.weight: Font.Medium; color: Theme.text; Layout.fillWidth: true }
-            Text { text: Fmt.money(bar.cents); font.pixelSize: Theme.subheadline + 1; font.features: { "tnum": 1 }; color: Theme.text; Sensitive { amounts: true } }
+            Text { text: bar.unknown ? "—" : Fmt.money(bar.cents); font.pixelSize: Theme.subheadline + 1; font.features: { "tnum": 1 }; color: Theme.text; Sensitive { amounts: true } }
         }
         Item {
             Layout.fillWidth: true; implicitHeight: 6
@@ -1753,9 +1757,10 @@ Rectangle {
     component CardTitle: RowLayout {
         property string title
         property var total: null
+        property bool unknown: false
         Layout.fillWidth: true
         Text { text: parent.title; font.pixelSize: Theme.subheadline + 2; font.weight: Font.DemiBold; color: Theme.text; Layout.fillWidth: true }
-        Text { visible: parent.total !== null; text: parent.total !== null ? Fmt.money(parent.total) : ""
+        Text { visible: parent.total !== null; text: parent.total === null ? "" : parent.unknown ? "—" : Fmt.money(parent.total)
                font.pixelSize: Theme.subheadline + 2; font.weight: Font.DemiBold; font.features: { "tnum": 1 }; color: Theme.text; Sensitive { amounts: true } }
     }
     component Divider: Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
@@ -1772,7 +1777,7 @@ Rectangle {
         visible: shown && (accounts.length > 0 || missingAccounts.length > 0)
         ColumnLayout {
             width: parent.width; spacing: 8
-            CardTitle { title: lc.title; total: lc.accounts.length > 0 ? lc.total : null }
+            CardTitle { title: lc.title; total: lc.accounts.length > 0 ? lc.total : null; unknown: Fmt.hasUnknown(lc.accounts, "EUR") }
             Divider {}
             Repeater {
                 model: lc.accounts.slice().sort((a, b) => Math.abs(b.balance_cents) - Math.abs(a.balance_cents))
@@ -1794,7 +1799,7 @@ Rectangle {
                             Text { visible: modelData.owner !== ""; text: modelData.owner; font.pixelSize: Theme.caption2; color: Theme.secondary
                                    elide: Text.ElideRight; Layout.fillWidth: true; Layout.minimumWidth: 0; Sensitive {} }
                         } }
-                    Text { text: Fmt.money(modelData.balance_cents); font.pixelSize: Theme.body; font.features: { "tnum": 1 }; color: Theme.text; Sensitive { amounts: true } }
+                    Text { text: Fmt.balance(modelData); font.pixelSize: Theme.body; font.features: { "tnum": 1 }; color: Theme.text; Sensitive { amounts: true } }
                     SFIcon { symbol: "chevron.right"; size: 10; color: Theme.tertiary }
                     TapHandler { cursorShape: Qt.PointingHandCursor; onTapped: AppModel.sidebarSelection = "account:" + modelData.id }
                 }

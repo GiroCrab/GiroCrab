@@ -830,7 +830,7 @@ Rectangle {
             ColumnLayout {
                 spacing: 2; Layout.alignment: Qt.AlignTop
                 Text { visible: nh.account !== null; Layout.alignment: Qt.AlignRight
-                       text: nh.account ? Fmt.money(nh.account.balance_cents, nh.account.currency) : ""
+                       text: nh.account ? Fmt.balance(nh.account) : ""
                        font.pixelSize: Theme.body; font.weight: Font.DemiBold; font.features: { "tnum": 1 }
                        color: nh.account && nh.account.balance_cents < 0 ? Theme.negative : Theme.text; Sensitive { amounts: true } }
                 Text { visible: nh.section !== null && nh.section.pendingCents !== 0; Layout.alignment: Qt.AlignRight

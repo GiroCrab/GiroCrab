@@ -16,7 +16,8 @@ function extract(name) {
     }
     throw new Error(name);
 }
-const ctx = { AppModel: { isTangible: () => false }, DepotMetrics: { has: v => v !== null && v !== undefined } };
+const ctx = { AppModel: { isTangible: () => false }, DepotMetrics: { has: v => v !== null && v !== undefined },
+              Fmt: { hasUnknown: accounts => accounts.some(a => !!a.balance_unknown) } };
 vm.createContext(ctx);
 for (const name of ["buildSnapshotViewData", "makeSummary", "summarize", "bucket", "accountsFingerprint",
                     "ownerName", "makeOwnerOptions", "isForeignDepot", "archivedDepotIds",

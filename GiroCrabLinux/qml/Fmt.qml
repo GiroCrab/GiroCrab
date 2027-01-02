@@ -36,6 +36,15 @@ QtObject {
         const s = Number(cents / 100).toLocaleCurrencyString(locale, currencySymbol(code))
         return s.replace("-", "−")
     }
+    /// Whether no bank has reported a balance yet for one of the accounts (of this currency): its
+    /// balance_cents is a placeholder 0 then.
+    function hasUnknown(accounts, code) {
+        const upper = c => (c || "EUR").toUpperCase()
+        return accounts.some(a => !!a.balance_unknown && upper(a.currency) === upper(code))
+    }
+    /// An account's balance and a sum over accounts, "—" while (part of) it is unknown.
+    function balance(a) { return a.balance_unknown ? "—" : money(a.balance_cents, a.currency) }
+    function sum(cents, code, accounts) { return hasUnknown(accounts, code) ? "—" : money(cents, code) }
     // CardAvailability.usedForDisplay (Swift): optional issuer amount, never an accounting balance.
     function visaUsedCredit(a, enabled) {
         if (!enabled || !a || a.kind !== "CreditCard" || a.connector !== "AmazonVisa"

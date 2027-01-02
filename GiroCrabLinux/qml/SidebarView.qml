@@ -320,7 +320,7 @@ Rectangle {
                         Repeater {
                             model: AppModel.displayAllAccountsTotals
                             Text { required property var modelData
-                                   text: Fmt.money(modelData.cents, modelData.currency)
+                                   text: Fmt.sum(modelData.cents, modelData.currency, AppModel.allAccounts.filter(a => a.in_total))
                                    font.pixelSize: Theme.caption; font.weight: Font.DemiBold; font.features: { "tnum": 1 }
                                    color: allRow.selected ? Theme.text : (modelData.cents < 0 ? Theme.negative : Theme.secondary)
                                    Sensitive { amounts: true } }
@@ -383,7 +383,7 @@ Rectangle {
                                 delegate: Text {
                                     required property var modelData
                                     Layout.alignment: Qt.AlignRight
-                                    text: Fmt.money(modelData.cents, modelData.currency)
+                                    text: Fmt.sum(modelData.cents, modelData.currency, AppModel.userGroupBalanceAccounts(g.uuid))
                                     font.pixelSize: Theme.caption; font.weight: Font.DemiBold; font.features: { "tnum": 1 }
                                     opacity: g.in_total ? 1 : 0.6
                                     color: selected ? Theme.text : (modelData.cents < 0 ? Theme.negative : Theme.secondary)
@@ -416,7 +416,7 @@ Rectangle {
                         Text { id: kindGroupName; text: g.name; font.pixelSize: Theme.body; font.weight: Font.DemiBold; color: Theme.text; elide: Text.ElideRight; Layout.fillWidth: true
                                wrapMode: Text.Wrap; maximumLineCount: 2
                                Sensitive { labels: true; when: !modelData.bank } }   // bank names stay visible
-                        Text { text: Fmt.money(AppModel.displaySectionBalance(g)); font.pixelSize: Theme.caption; font.weight: Font.DemiBold; font.features: { "tnum": 1 }
+                        Text { text: Fmt.sum(AppModel.displaySectionBalance(g), "EUR", g.accounts.filter(AppModel.activeInHeader)); font.pixelSize: Theme.caption; font.weight: Font.DemiBold; font.features: { "tnum": 1 }
                                color: selected ? Theme.text : (AppModel.displaySectionBalance(g) < 0 && isLoanGroup ? Theme.loan : (AppModel.displaySectionBalance(g) < 0 ? Theme.negative : Theme.secondary))
                                Sensitive { amounts: true } }
                     }
@@ -883,7 +883,7 @@ Rectangle {
                        text: qsTr("IBAN"); onTriggered: AppModel.copyToClipboard(accountMenu.a.iban) }
             AppMenuItem { visible: sidebar.menuBIC !== ""; height: visible ? implicitHeight : 0
                        text: qsTr("BIC"); onTriggered: AppModel.copyToClipboard(sidebar.menuBIC) }
-            AppMenuItem { text: qsTr("Kontostand"); onTriggered: AppModel.copyToClipboard(Fmt.clipboard(accountMenu.a.balance_cents)) }
+            AppMenuItem { text: qsTr("Kontostand"); enabled: accountMenu.a !== null && !accountMenu.a.balance_unknown; onTriggered: AppModel.copyToClipboard(Fmt.clipboard(accountMenu.a.balance_cents)) }
         }
         AppMenuItem { text: qsTr("Belege anzeigen"); icon.name: SF.icon("doc.text.magnifyingglass")
                    onTriggered: { AppModel.documentsAccountFilter = accountMenu.a.id; AppModel.documentsConnectionFilter = null; AppModel.sidebarSelection = "documents" } }

@@ -17,7 +17,7 @@ Rectangle {
     readonly property var initial: account && account.initial_balance_cents !== null && Math.abs(account.initial_balance_cents) > 0 ? Math.abs(account.initial_balance_cents) : null
     /// An offline loan (#1981): a positive balance is no debt left, not more debt.
     readonly property var repaid: {
-        if (!initial) return null
+        if (!initial || account.balance_unknown) return null
         const outstanding = OfflineAccounts.isOffline(account.id) ? Math.max(0, -account.balance_cents) : Math.abs(account.balance_cents)
         return Math.max(0, Math.min(1, 1 - outstanding / initial))
     }
@@ -41,7 +41,7 @@ Rectangle {
             SFIcon { visible: !card.compact; symbol: "house"; size: 15; color: card.ink.text }
             Text { visible: !card.compact; text: qsTr("Tilgung"); font.pixelSize: Theme.body + 1; font.weight: Font.DemiBold; color: card.ink.text }
             Text { visible: card.repaid !== null; text: qsTr("%1 getilgt").arg(Fmt.percent(card.repaid || 0)); font.pixelSize: Theme.callout + 1; font.weight: Font.DemiBold; color: card.ink.loan; Sensitive { amounts: true } }
-            Text { visible: card.repaid === null; text: qsTr("Ursprünglicher Kreditbetrag fehlt"); font.pixelSize: Theme.caption; color: card.ink.secondary }
+            Text { visible: card.repaid === null; text: card.account && card.account.balance_unknown ? qsTr("Saldo unbekannt") : qsTr("Ursprünglicher Kreditbetrag fehlt"); font.pixelSize: Theme.caption; color: card.ink.secondary }
             Item { Layout.fillWidth: true }
             // manual loans: amount, Stand and rate live in the loan editor
             IconButton {

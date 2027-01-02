@@ -22,7 +22,7 @@ SidebarRow {
     readonly property bool syncing: AppModel.isSyncing(account)
     /// right click: SidebarView opens accountMenu(_:)
     signal contextMenuRequested()
-    readonly property var repaid: account.kind === "Loan" && account.initial_balance_cents > 0
+    readonly property var repaid: !account.balance_unknown && account.kind === "Loan" && account.initial_balance_cents > 0
         ? Math.max(0, Math.min(1, 1 - (-account.balance_cents) / account.initial_balance_cents)) : null
     /// Bank name (or the user's label for it, #1467) and the account note (#679), e.g. "Bargeld"
     /// without a bank shows just its note; between them what tells accounts of the same name apart
@@ -143,7 +143,7 @@ SidebarRow {
                 // archived accounts show no balance (#667)
                 Text {
                     visible: !row.archived
-                    text: Fmt.money(row.displayBalance, row.account.currency)
+                    text: row.visaUsed !== null ? Fmt.money(row.displayBalance, row.account.currency) : Fmt.balance(row.account)
                     Accessible.name: AppModel.masking((row.visaUsed !== null ? qsTr("Verbraucht") + ": " : "") + text, AppModel.redactAmounts)
                     font.pixelSize: row.compact ? Theme.subheadline : Theme.callout; font.features: { "tnum": 1 }
                     color: row.selected ? Theme.text : (row.account.kind === "Loan" ? Theme.loan

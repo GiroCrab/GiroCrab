@@ -1927,7 +1927,7 @@ QtObject {
             sums[c] = Fmt.adjustUsedCredit(sums[c], c, counted, showUsedCredit)
         // Linux: other currencies that sum to 0 are left out (several of them pushed the euro
         // total out of the narrow row); the euro total always stays.
-        return Object.keys(sums).filter(c => c === "EUR" || sums[c] !== 0)
+        return Object.keys(sums).filter(c => c === "EUR" || sums[c] !== 0 || Fmt.hasUnknown(counted, c))
             .sort((a, b) => (a === "EUR") !== (b === "EUR") ? (a === "EUR" ? 1 : -1) : (a < b ? -1 : a > b ? 1 : 0))
             .map(c => ({ currency: c, cents: sums[c] }))
     }
