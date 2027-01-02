@@ -1,0 +1,146 @@
+{
+  "after_fetch": [
+    {
+      "accounts": [
+        {
+          "name": "Girokonto",
+          "kind": "checking",
+          "balance_cents": 100000
+        }
+      ],
+      "bookings": [
+        {
+          "account": "Girokonto",
+          "external_id": "c497e923df59cd6b2",
+          "booking_date": "2026-01-05",
+          "value_date": "2026-01-05",
+          "amount_cents": -480,
+          "counterparty": "Bäckerei Beispiel",
+          "purpose": "Filiale 12",
+          "purpose_code": "",
+          "category": "Lebensmittel › Bäcker & Metzger",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Girokonto",
+          "external_id": "c497e933df59cd865",
+          "booking_date": "2026-01-05",
+          "value_date": "2026-01-05",
+          "amount_cents": -480,
+          "counterparty": "Bäckerei Beispiel",
+          "purpose": "Filiale 12",
+          "purpose_code": "",
+          "category": "Lebensmittel › Bäcker & Metzger",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Girokonto",
+          "external_id": "c9680874bc67a810e",
+          "booking_date": "2026-01-07",
+          "value_date": "2026-01-07",
+          "amount_cents": 6000,
+          "counterparty": "Kim Muster",
+          "purpose": "Anteil Konzertkarten",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Income",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        }
+      ]
+    },
+    {
+      "accounts": [
+        {
+          "name": "Girokonto",
+          "kind": "checking",
+          "balance_cents": 100000
+        }
+      ],
+      "bookings": [
+        {
+          "account": "Girokonto",
+          "external_id": "cd508e7114f4bc813",
+          "booking_date": "2025-12-30",
+          "value_date": "2025-12-30",
+          "amount_cents": -480,
+          "counterparty": "Bäckerei Beispiel",
+          "purpose": "Filiale 12",
+          "purpose_code": "",
+          "category": "Lebensmittel › Bäcker & Metzger",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Girokonto",
+          "external_id": "c28b181e4b5246094",
+          "booking_date": "2026-01-02",
+          "value_date": "2026-01-02",
+          "amount_cents": -78000,
+          "counterparty": "Hausverwaltung Beispiel",
+          "purpose": "Miete Januar 2026",
+          "purpose_code": "",
+          "category": "Wohnen & Energie › Miete",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Girokonto",
+          "external_id": "c497e923df59cd6b2",
+          "booking_date": "2026-01-05",
+          "value_date": "2026-01-05",
+          "amount_cents": -480,
+          "counterparty": "Bäckerei Beispiel",
+          "purpose": "Filiale 12",
+          "purpose_code": "",
+          "category": "Lebensmittel › Bäcker & Metzger",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Girokonto",
+          "external_id": "c497e933df59cd865",
+          "booking_date": "2026-01-05",
+          "value_date": "2026-01-05",
+          "amount_cents": -480,
+          "counterparty": "Bäckerei Beispiel",
+          "purpose": "Filiale 12",
+          "purpose_code": "",
+          "category": "Lebensmittel › Bäcker & Metzger",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Girokonto",
+          "external_id": "c9680874bc67a810e",
+          "booking_date": "2026-01-07",
+          "value_date": "2026-01-07",
+          "amount_cents": 6000,
+          "counterparty": "Kim Muster",
+          "purpose": "Anteil Konzertkarten",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Income",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        }
+      ]
+    }
+  ]
+}
