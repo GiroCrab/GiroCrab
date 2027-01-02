@@ -232,6 +232,49 @@ final class FetchOrOrderTests: XCTestCase {
         XCTAssertTrue(orders.count == 2 && model.orderRefusal == notSent)
     }
 
+    /// The timer must not take over a manual request while the previous vault's bank dialog closes.
+    func testAScheduledTickDoesNotConsumeAManualFetchAfterVaultReplacement() async throws {
+        let c = try login
+        let now = Date(timeIntervalSince1970: 1_900_000_000)
+        let key = AutoSync.attemptKey(c.id), old = AppDefaults.store.object(forKey: key)
+        defer { AppDefaults.store.set(old, forKey: key); model.demoActive = true }
+        AppDefaults.store.removeObject(forKey: key)
+        let session = try await runFetch()
+        try await waitUntil("the session") { model.activeSession === session }
+        let closing = Gate<Void>()
+        session.closing = closing
+        defer { closing.open(()) }
+        try swapVault()
+        try await waitUntil("old cancellation") { session.cancels == 1 }
+        try await waitUntil("the accounts") { model.accountsLoaded && !model.transferAccounts.isEmpty }
+        let current = try XCTUnwrap(model.connections.first { $0.id == c.id })
+        for other in model.connections { _ = model.setSyncSchedule(other.id, AutoSync.never) }
+        XCTAssertTrue(model.setConnectionPin(current.id, "12345") && model.setSyncSchedule(current.id, 1))
+        model.demoActive = false  // scripted sessions, with automatic fetches enabled
+        XCTAssertTrue(model.retiredVaultFetchBarrier)
+        model.autoSyncTick(now: now)
+        try await settle()
+        XCTAssertNil(model.quietSyncConnectionID)
+        XCTAssertNil(AppDefaults.store.object(forKey: key), "not counted as an attempt")
+        XCTAssertTrue(model.syncQueue.isEmpty)
+        model.requestSync(current)
+        try await waitUntil("the interactive request queued") { model.syncQueue.map(\.id) == [current.id] }
+        XCTAssertEqual(fetches.count, 1)
+        closing.open(())
+        try await waitUntil("the manual fetch") { fetches.count == 2 && model.activeSession === fetches[1] }
+        XCTAssertEqual(fetches[1].login, current.id)
+        XCTAssertFalse(fetches[1].quiet)
+        XCTAssertNil(model.quietSyncConnectionID)
+        XCTAssertNil(AppDefaults.store.object(forKey: key))
+        try await end(fetches[1], .finished)
+        // The schedule was not consumed, and a later tick can fetch the due login quietly.
+        model.autoSyncTick(now: now)
+        try await waitUntil("the scheduled fetch") { fetches.count == 3 && model.activeSession === fetches[2] }
+        XCTAssertTrue(fetches[2].quiet)
+        XCTAssertEqual(model.quietSyncConnectionID, current.id)
+        try await end(fetches[2], .finished)
+    }
+
     // MARK: an order during a fetch
 
     func testAnOrderDuringAFetchStaysInItsFormAndWorksAfterEveryEnd() async throws {
