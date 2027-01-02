@@ -4958,7 +4958,9 @@ class AppViewModel(
                     },
                     onFailure = { e ->
                         if (committed) {
-                            _state.update { it.copy(error = staleText(what, e)) }
+                            // The vault may know of a collection that these mandates do not show.
+                            ++mandatesOutdated
+                            _state.update { it.copy(error = staleText(what, e), collectionLocksLoaded = false) }
                             WriteOutcome.WrittenStaleSnapshot
                         } else {
                             // Ein späterer Setter kann scheitern, nachdem ein früherer schon
@@ -6630,10 +6632,12 @@ class AppViewModel(
         }
         // If the settings load exhausted its attempts earlier, the fail-closed locks guard
         // would keep the sheet unusable forever: retry once per reopen while no load runs.
-        if (!_state.value.collectionLocksLoaded && settingsLoad?.isActive != true) {
-            ownVault?.let { reloadSettings(it) }
-        }
+        if (!_state.value.collectionLocksLoaded) retryCollectionLocks()
         loadCreditorId(chosenId, gen)
+    }
+
+    private fun retryCollectionLocks() {
+        if (settingsLoad?.isActive != true) ownVault?.let { reloadSettings(it) }
     }
 
     /** Stores the lines the user is editing in the open collection sheet (ViewModel memory only). */
@@ -6919,6 +6923,7 @@ class AppViewModel(
         }
         if (!_state.value.collectionLocksLoaded) {
             _state.update { it.copy(collectionOpen = true, collectionError = collectionLocksPendingMessage()) }
+            retryCollectionLocks()
             return
         }
         if (accountId.toString() in _state.value.collectionReconcilingAccountIds) {
@@ -7023,6 +7028,7 @@ class AppViewModel(
         }
         if (!_state.value.collectionLocksLoaded) {
             _state.update { it.copy(collectionOpen = true, collectionError = collectionLocksPendingMessage()) }
+            retryCollectionLocks()
             return
         }
         if (accountId.toString() in _state.value.collectionReconcilingAccountIds) {

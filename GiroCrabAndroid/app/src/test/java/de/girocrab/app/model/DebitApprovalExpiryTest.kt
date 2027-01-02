@@ -1296,6 +1296,37 @@ class DebitApprovalExpiryTest {
         assertTrue("1" in vm.state.value.collectionUncertainAccountIds)
     }
 
+    @Test
+    fun afterAFailedReloadAReleasedAccountStillWaitsForFreshMandates() {
+        val vault = FakeDebitVault(
+            current = snapshot(),
+            buildResult = listOf(file),
+            startStep = { push(expiresInSeconds = 0) },
+            pollStep = { waiting(expiresInSeconds = 0) },
+            cancelOutcome = TransferCancel.Unknown(unclearReason),
+            snapshotError = IllegalStateException("Tresor konnte nicht gelesen werden"),
+        )
+        val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+        vm.adoptOwnVault(snapshot(), vault)
+        submit(vm, vault)
+        runBlocking { vm.lastTransfer?.join() }
+        vault.current = snapshot(unclearDue = due)
+        vm.acknowledgeCollectionUnknown()
+        awaitUntil { "1" !in vm.state.value.collectionUncertainAccountIds }
+
+        vm.buildCollectionFiles(1L, listOf(item), due.toString())
+        runBlocking { vm.lastCollectionBuild?.join() }
+        assertEquals("no files from the outdated mandates", 1, vault.buildCalls.size)
+
+        // The refused attempt has started a new read: it succeeds without reopening the sheet.
+        vault.snapshotError = null
+        awaitUntil(10_000) { vm.state.value.collectionLocksLoaded }
+        assertFalse(collectionLines(vm.state.value.data.mandates, "1", today).single().included)
+        vm.buildCollectionFiles(1L, listOf(item), due.toString())
+        runBlocking { vm.lastCollectionBuild?.join() }
+        assertEquals("a deliberate collection is possible again", 2, vault.buildCalls.size)
+    }
+
     /** A bank call that stays open until [release]; only then does the vault hold [noted]. */
     private fun openPollVault(entered: CountDownLatch, release: CountDownLatch, noted: VaultSnapshot) =
         object : FakeDebitVault(
