@@ -2380,6 +2380,70 @@ fn case_variant_logins_keep_the_local_rah10_bundle() {
     }
 }
 
+/// The backup holds the login in both spellings: this device's settings go to the one written
+/// the same way, and the logins the restore then folds into one keep this device's key file.
+#[test]
+fn a_login_in_two_spellings_in_the_backup_keeps_this_devices_settings() {
+    let (src, _) = filled(1);
+    let lower = add_rah10_login(&src, "28040000", "max", "1");
+    add_rah10_login(&src, "28040000", "Max", "2");
+    let backup = temp_path("bak-spellings");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+    inject_legacy_rah10(&backup, &[(lower, "key-backup", "1", "bank-backup")]);
+
+    let (dst, _) = filled(2);
+    for n in 1..=3 {
+        add_login(&dst, &format!("9999999{n}"), "filler");
+    }
+    let here = add_rah10_login(&dst, "28040000", "Max", "7");
+    set_login_secrets(&dst, here, "here");
+    dst.restore_backup_with_legacy_rah10_confirmation(path(&backup), PASSWORD.into(), true)
+        .unwrap();
+    for (part, value) in [
+        ("fints.rah10.private", "key-here"),
+        ("fints.rah10.counter", "counter-here"),
+        ("fints.rah10.bank_keys", "bank-here"),
+        ("fints.tan_medium", "medium-here"),
+        ("fints.tan_function", "tan-here"),
+    ] {
+        assert_eq!(
+            dst.get_setting(format!("{part}.{lower}"))
+                .unwrap()
+                .as_deref(),
+            Some(value),
+            "{part}"
+        );
+    }
+}
+
+/// This device holds two spellings, the backup one of them: it gets the settings of the login
+/// written the same way, never those of the other one.
+#[test]
+fn a_login_in_two_spellings_here_does_not_swap_their_settings() {
+    for (first, second) in [("Max", "max"), ("max", "Max")] {
+        let (src, _) = filled(1);
+        let there = add_login(&src, "37050198", "max");
+        let backup = temp_path("bak-spellings-here");
+        src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+
+        let (dst, _) = filled(2);
+        // one of the two has the row id the backup uses
+        for login in [first, second] {
+            let id = add_login(&dst, "37050198", login);
+            dst.set_connection_pin(id, Some(format!("pin-{login}")))
+                .unwrap();
+        }
+        dst.restore_backup(path(&backup), PASSWORD.into()).unwrap();
+        assert_eq!(
+            dst.get_setting(format!("pin.conn.{there}"))
+                .unwrap()
+                .as_deref(),
+            Some("pin-max"),
+            "{first}, {second}"
+        );
+    }
+}
+
 #[test]
 fn ambiguous_destination_logins_never_adopt_legacy_rah10_keys() {
     let (backup, there, dst, _) =

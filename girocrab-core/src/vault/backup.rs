@@ -262,15 +262,26 @@ fn login_ids(conn: &Connection) -> CoreResult<Vec<(i64, String)>> {
 /// Where the settings of the login `id` here belong in the backup: at the one
 /// login that is the same there. Where several share what identifies them, only
 /// a login that kept its row id is known to be the same.
+/// Logins that differ only by case are one login to the app (`deduplicate`), but the
+/// one written the same way comes first: where this device holds both spellings,
+/// neither gets what belongs to the other.
 fn login_id_there(id: i64, here: &[(i64, String)], there: &[(i64, String)]) -> Option<i64> {
-    let key = &here.iter().find(|(i, _)| *i == id)?.1;
-    let same = |logins: &[(i64, String)]| -> Vec<i64> {
-        let ids = logins.iter().filter(|(_, k)| k.eq_ignore_ascii_case(key));
+    let key = login_key_of(id, here)?;
+    let ids = |logins: &[(i64, String)], same: fn(&str, &str) -> bool| -> Vec<i64> {
+        let ids = logins.iter().filter(|(_, k)| same(k, key));
         ids.map(|(i, _)| *i).collect()
     };
-    match (same(here).as_slice(), same(there).as_slice()) {
+    let exact: fn(&str, &str) -> bool = |a, b| a == b;
+    match (ids(here, exact).as_slice(), ids(there, exact).as_slice()) {
+        (_, []) => {}
+        ([_], [one]) => return Some(*one),
+        (_, ids) => return ids.contains(&id).then_some(id),
+    }
+    let folded = str::eq_ignore_ascii_case;
+    match (ids(here, folded).as_slice(), ids(there, folded).as_slice()) {
         ([_], [one]) => Some(*one),
-        (_, ids) => ids.contains(&id).then_some(id),
+        ([_], ids) => ids.contains(&id).then_some(id),
+        _ => None,
     }
 }
 
