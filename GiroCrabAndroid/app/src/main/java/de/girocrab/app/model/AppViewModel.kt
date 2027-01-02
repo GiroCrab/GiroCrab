@@ -7433,7 +7433,10 @@ class AppViewModel(
         if (locked) updatePersistedUncertain(vault, accountId, add = true)
     }
 
-    /** On a refusal that may have been executed the core only logs a failed `unclear_due` save. */
+    /**
+     * On a refusal that may have been executed the core only logs a failed `unclear_due` save. It
+     * saves the whole file or nothing: one unmarked mandate is enough, others may be marked from before.
+     */
     private fun debitUnclearMarkerMissing(
         snapshot: VaultSnapshot,
         due: LocalDate,
@@ -7441,9 +7444,9 @@ class AppViewModel(
     ): Boolean {
         if (due < LocalDate.now() || mandateIds.isEmpty()) return false
         val affected = snapshot.mandates.filter { it.id.toLongOrNull() in mandateIds }
-        return affected.isNotEmpty() && affected.none {
-            it.unclearDue == due || due in it.unclearDues ||
-                (it.lastCollected != null && it.lastCollected!! >= due)
+        return affected.any {
+            it.unclearDue != due && due !in it.unclearDues &&
+                (it.lastCollected == null || it.lastCollected < due)
         }
     }
 

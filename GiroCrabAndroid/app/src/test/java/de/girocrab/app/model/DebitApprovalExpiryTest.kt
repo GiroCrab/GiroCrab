@@ -1191,6 +1191,32 @@ class DebitApprovalExpiryTest {
         assertTrue("the own vault shows fresh mandates", vm.state.value.data === noted)
     }
 
+    @Test
+    fun refusedFileWithOneUnmarkedMandateLocksTheAccount() {
+        val items = listOf(item, CollectionItem(12L, 2_000, "Beitrag", false))
+        val both = DebitFile("pain008.xml", MandateScheme.Core, "FRST", 2, 3_250, "<pain/>", listOf(11L, 12L))
+        val all = snapshot(mandateIds = listOf("11", "12"))
+        // 11 was unclear before and ticked again on purpose; the core could not save the marker for 12.
+        val onlyOld = all.copy(
+            mandates = all.mandates.map {
+                if (it.id == "11") it.copy(unclearDue = due, unclearDues = listOf(due)) else it
+            },
+        )
+        val vault = FakeDebitVault(
+            current = onlyOld,
+            buildResult = listOf(both),
+            startStep = {
+                throw IllegalStateException("Abgelehnt. Die Bank kann den Einzug trotzdem angenommen haben.")
+            },
+        )
+        val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+        vm.adoptOwnVault(onlyOld, vault)
+        submit(vm, vault, items = items, files = listOf(both))
+        runBlocking { vm.lastTransfer?.join() }
+
+        assertTrue("mandate 12 would be preselected again", "1" in vm.state.value.collectionUncertainAccountIds)
+    }
+
     /** A bank call that stays open until [release]; only then does the vault hold [noted]. */
     private fun openPollVault(entered: CountDownLatch, release: CountDownLatch, noted: VaultSnapshot) =
         object : FakeDebitVault(
