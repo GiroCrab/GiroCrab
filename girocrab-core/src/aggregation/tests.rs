@@ -5,11 +5,15 @@ use rusqlite::params;
 
 use super::*;
 use crate::grouping::BookingGroupBy;
-use crate::models::{AccountKind, CategoryRole, TransactionSplitInput};
+use crate::models::{AccountKind, BookingScope, CategoryRole, TransactionSplitInput};
 use crate::test_support::{TempDir, insert_account, open};
 
 /// Money and bookings of income, expenses and invested.
 type Figures = [(i64, u32); 3];
+
+/// The bookings behind `expenses` and `invested`: the expense side of the list in this scope.
+const OUTFLOWS: [(usize, BookingScope); 2] =
+    [(1, BookingScope::Everyday), (2, BookingScope::Investments)];
 
 /// An `Aggregation` by category, to compare.
 #[derive(Debug, Default, PartialEq)]
@@ -156,12 +160,14 @@ impl World {
                 assert_eq!((g.neutral_count, g.other_currency_count), apart, "{what}");
                 assert_eq!(self.listed(&dated, side).0, cents, "{side:?} {what}");
             }
-            let invested = BookingFilter {
-                category_id: Some(self.funds),
-                ..dated
-            };
-            let listed = self.listed(&invested, FlowSide::Expenses);
-            assert_eq!(listed.0, sums.total[2].0, "invested {what}");
+            for (at, scope) in OUTFLOWS {
+                let only = BookingFilter {
+                    scope,
+                    ..dated.clone()
+                };
+                let listed = self.listed(&only, FlowSide::Expenses);
+                assert_eq!(listed.0, sums.total[at].0, "{scope:?} {what}");
+            }
         }
         got
     }
@@ -592,6 +598,14 @@ fn generated_bookings_add_up_as_the_rules_say() {
             let listed = |side| w.listed(&dated, side);
             assert_eq!(listed(FlowSide::Income), sums.total[0], "{from}..{to}");
             assert_eq!(listed(FlowSide::Expenses), sums.outflows, "{from}..{to}");
+            for (at, scope) in OUTFLOWS {
+                let only = BookingFilter {
+                    scope,
+                    ..dated.clone()
+                };
+                let listed = w.listed(&only, FlowSide::Expenses);
+                assert_eq!(listed, sums.total[at], "{scope:?} {from}..{to}");
+            }
         }
     }
     let changed = w.sums(&all, &spans);
