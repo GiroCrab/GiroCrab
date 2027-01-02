@@ -98,7 +98,8 @@ Die Hauptspalten (Übersicht, Kennzahlen, Buchungsliste) sind flach wie klassisc
 Systemflächen, Trennlinien und klare Typografie statt Kacheln (#1666). Zeilen mit wechselnder Farbe (auf dem Mac
 auch Buchungen, Abos, Geplant, Lastschriften und Belege) trennt nur `Theme.rowAlternate`, keine Linie. In den
 Buchungs- und Zahlungslisten reichen Zeilen, Auswahl und Linien bis an die Kanten der Spalte, ohne Rundung; Text und Beträge stehen
-bei 16 pt (`listInset`, `listRowPadding`, `streamRowInset`). Der Inspektor nutzt Gruppen wie die Systemeinstellungen (siehe „Inspector Groups“). Andere Ansichten (Vermögen, Depots,
+bei 16 pt (`listInset`, `listRowPadding`, `streamRowInset`). Ausnahme: In der Dichte „Kompakt“ beginnen die
+Linien zwischen Buchungen, die „Kontrast erhöhen“ einblendet, ebenfalls bei 16 pt. Der Inspektor nutzt Gruppen wie die Systemeinstellungen (siehe „Inspector Groups“). Andere Ansichten (Vermögen, Depots,
 Konto-Ansichten, Einrichtung) nutzen noch Karten auf `canvas` (Schiefer-Grautöne, „Daylight“ / „Nightfall“).
 Auf dem iPhone dieselben Inhalte im Navigationsstapel, der Inspektor als Sheet.
 
