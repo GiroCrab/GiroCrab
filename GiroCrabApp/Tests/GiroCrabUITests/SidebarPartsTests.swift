@@ -50,7 +50,7 @@ final class SidebarPartsTests: XCTestCase {
         XCTAssertTrue(model.allAccounts.filter { !$0.isArchived }.allSatisfy(model.isSidebarAccountListed))
     }
 
-    /// Every tag is in ⌘K, also while the sidebar hides its section, and opens the bookings that carry it.
+    /// The palette has an entry for every tag, also while the sidebar hides its section; it selects the tag.
     func testPaletteOpensATag() throws {
         let model = makeModel()
         model.setShownInSidebar(.tags, false)

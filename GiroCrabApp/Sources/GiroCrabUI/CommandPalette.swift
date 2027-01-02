@@ -1,7 +1,7 @@
 import SwiftUI
 import GiroCrabCore
 
-/// ⌘K command palette: views, actions, accounts, categories, merchants.
+/// ⌘K command palette: views, actions, accounts, categories, tags (Mac), merchants.
 struct CommandPaletteView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.reportRedaction) private var redaction
