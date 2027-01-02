@@ -6,13 +6,15 @@ import java.io.File
 import java.security.SecureRandom
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.crypto.Cipher
 
 /** Outcome of importing a backup. */
 sealed interface ImportResult {
     /** The backup was written into a fresh local vault; caller owns the handle. */
-    class Imported(val vault: OwnVault) : ImportResult
+    class Imported(val vault: OwnVault, val notice: String = "") : ImportResult
 
     /** The user aborted the prompt — nothing was written. */
     data object RefusedByUser : ImportResult
@@ -59,16 +61,40 @@ class VaultImporter(
      * import cleanly through [restore]'s rollback.
      */
     private val onBeforeCommit: () -> Unit = {},
+    /**
+     * Called on Main when a legacy backup holds adoptable device-bound RAH-10 keys (GCI-FD-2).
+     * The UI must answer via [decide]; answering false restores the remaining data without the
+     * keys and passes the core's localized re-setup notice through [ImportResult.Imported].
+     * Default-deny when no UI is wired.
+     */
+    private val confirmLegacyRah10: (prompt: String, decide: (Boolean) -> Unit) -> Unit =
+        { _, decide -> decide(false) },
 ) {
     /** One import at a time: two overlapping runs would fight over the same vault file. */
     private var running = false
 
-    private companion object {
+    companion object {
         /**
          * One import at a time across instances: a rotation or a language change rebuilds the
          * Activity and with it the importer, whose own `running` would be false again (#1429).
          */
-        val busy = AtomicBoolean(false)
+        private val busy = AtomicBoolean(false)
+
+        /** No other way may create or open a vault meanwhile: the import replaces the file. */
+        internal val isRunning: Boolean get() = busy.get()
+
+        /** At the start of the app, before it looks for a vault ([settleInterruptedImport]). */
+        fun settleInterrupted(filesDir: File) {
+            if (!busy.compareAndSet(false, true)) return
+            try {
+                val vaultPath = File(NativeVaultOpener().defaultVaultPath(filesDir))
+                settleInterruptedImport(vaultPath, VaultKeyStore(VaultKeyStore.defaultFile(filesDir)).state())
+            } catch (_: Exception) {
+                // the key state cannot be read: nothing is touched, the next start tries again
+            } finally {
+                busy.set(false)
+            }
+        }
     }
     private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
 
@@ -99,6 +125,7 @@ class VaultImporter(
                 ImportResult.Failed("Geräteschlüssel nicht lesbar (${e.javaClass.simpleName}: ${e.message})."),
             )
         }
+        settleInterruptedImport(vaultPath, state)
         // Something is only worth protecting when both parts are usable: a key that still unwraps
         // **and** a vault with content. A zero-byte leftover is not a vault — `unlock` sends the
         // user here for exactly that case, so refusing to replace it would close the only way out.
@@ -192,30 +219,83 @@ class VaultImporter(
         }
     }
 
-    private fun restore(
+    /**
+     * Whether the user takes over the device-bound keys of an older backup (GCI-FD-2). Asked with
+     * an empty vault of its own while the old one is still in place: the answer can take minutes,
+     * and the process may not survive them.
+     */
+    private fun askAboutKeys(
+        key: ByteArray,
+        vaultPath: File,
+        backupPath: String,
+        password: String,
+        open: (String, ByteArray) -> OwnVault?,
+        ask: (String) -> Boolean,
+    ): Boolean? {
+        deleteQuestionVault(vaultPath)
+        try {
+            val empty = open(questionVault(vaultPath).path, key) ?: return null
+            val prompt = try {
+                empty.legacyRah10ConfirmationMessage(backupPath, password)
+            } catch (e: Throwable) {
+                throw ImportFailed(
+                    "RAH-10-Bestätigung nicht lesbar (${e.javaClass.simpleName}: ${e.message})",
+                )
+            } finally {
+                empty.close()
+            }
+            return prompt.isNotEmpty() && ask(prompt)
+        } finally {
+            deleteQuestionVault(vaultPath)
+        }
+    }
+
+    /** The decision arrives on Main; the io thread waits for it before restoring. */
+    private fun waitForDecision(prompt: String): Boolean {
+        val decision = java.util.concurrent.CompletableFuture<Boolean>()
+        mainHandler.post {
+            confirmLegacyRah10(prompt) { accepted -> decision.complete(accepted) }
+        }
+        return try {
+            decision.get(2, TimeUnit.MINUTES)
+        } catch (e: TimeoutException) {
+            // Rotation/recreation loses the Compose decision state; never leave the
+            // static `running` busy flag set forever.
+            throw ImportFailed("Import abgebrochen: RAH-10-Bestätigung nicht erhalten.")
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw ImportFailed("Import abgebrochen.")
+        }
+    }
+
+    internal fun restore(
         authenticated: Cipher,
         key: ByteArray,
         vaultPath: File,
         backupPath: String,
         password: String,
+        open: (String, ByteArray) -> OwnVault? = opener::open,
+        ask: (String) -> Boolean = ::waitForDecision,
         finish: (ImportResult) -> Unit,
     ) {
         var vault: OwnVault? = null
         // The new key cannot open the old file, but the old file must survive a failed attempt:
         // it is moved aside first and only dropped once the restore worked.
-        val previous = if (vaultPath.exists()) File("${vaultPath.path}.replaced") else null
+        val previous = if (vaultPath.exists()) replacedVault(vaultPath) else null
         // Only a file that was really moved may be deleted during the rollback: if the move failed,
         // `vaultPath` still holds the original.
         var moved = false
+        var commitNotice = ""
         val outcome: ImportResult = try {
+            val confirm = askAboutKeys(key, vaultPath, backupPath, password, open, ask)
+                ?: return finish(ImportResult.Unavailable)
             if (previous != null) {
-                previous.delete()
-                if (!vaultPath.renameTo(previous)) {
+                if (!moveVaultAside(vaultPath)) {
                     throw ImportFailed("Vorhandene Tresordatei ließ sich nicht beiseitelegen.")
                 }
                 moved = true
             }
-            val opened = opener.open(vaultPath.path, key)
+            val opened = open(vaultPath.path, key)
             if (opened == null) {
                 restorePrevious(previous, vaultPath)
                 return finish(ImportResult.Unavailable)
@@ -224,9 +304,14 @@ class VaultImporter(
 
             try {
                 // The vault is new: there is nothing to ask about.
-                check(opened.restoreConfirmedBackup(backupPath, password, opened.restorePreview().state)) {
-                    "der neue Tresor ist nicht leer"
-                }
+                val outcome = opened.restoreConfirmedBackupWithLegacyRah10Confirmation(
+                    backupPath,
+                    password,
+                    opened.restorePreview().state,
+                    confirm,
+                )
+                check(outcome.replaced) { "der neue Tresor ist nicht leer" }
+                commitNotice = outcome.notice
             } catch (e: Throwable) {
                 // Includes `UnsatisfiedLinkError`: the core would otherwise leave no result behind.
                 throw ImportFailed(
@@ -241,14 +326,14 @@ class VaultImporter(
             // instead of escaping into the main-thread callback with an unadopted vault.
             commitReplacementVault(onBeforeCommit) { keyStore.storeWrapped(key, authenticated) }
             vault = null // ownership moves to the caller
-            previous?.delete()
-            ImportResult.Imported(opened)
+            previous?.let(::deleteVaultFile)
+            ImportResult.Imported(opened, commitNotice)
         } catch (e: Throwable) {
             runCatching { vault?.close() }
             keyStore.clearWrapped()
             // Delete only what this attempt created: the moved-away original is restored below, and
             // a file that could not be moved is still the user's data.
-            if (previous == null || moved) vaultPath.delete()
+            if (previous == null || moved) deleteVaultFile(vaultPath)
             restorePrevious(if (moved) previous else null, vaultPath)
             val reason = if (e is ImportFailed) {
                 e.message
@@ -266,8 +351,8 @@ class VaultImporter(
     /** Puts a vault file that was moved aside back in place; leaves the target alone otherwise. */
     private fun restorePrevious(previous: File?, vaultPath: File) {
         if (previous == null || !previous.exists()) return
-        vaultPath.delete()
-        runCatching { previous.renameTo(vaultPath) }
+        deleteVaultFile(vaultPath)
+        runCatching { moveVaultBack(vaultPath) }
     }
 
     /** Marks a failure that is already phrased for the lock screen. */

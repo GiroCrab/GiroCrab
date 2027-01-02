@@ -2334,6 +2334,8 @@ public final class AppModel {
     /// Set while the lock screen / unlock runs on behalf of an add or import
     /// that must not land in the demo vault; runs once the own vault is open.
     @ObservationIgnored var pendingOwnVaultAction: (() -> Void)?
+    /// What a restore had to say while its vault was locked, by vault file (`showPendingRestoreNotice`).
+    @ObservationIgnored var pendingRestoreNotices: [String: String] = [:]
     /// Starts the unlock for `runInOwnVault` (tests replace it: no Keychain, no vault file).
     @ObservationIgnored var requestOwnVaultUnlock: (() -> Void)?
 
@@ -2763,6 +2765,7 @@ public final class AppModel {
         // portal sessions of logins deleted while locked or not yet removed (#3001)
         Task { await removeDeletedPortalStores() }
         Task { await WebLoginSheet.clearEarlierWebDataOnce() }
+        showPendingRestoreNotice()
     }
 
     func useVault(_ v: Vault, demo: Bool) {
@@ -2800,6 +2803,7 @@ public final class AppModel {
         // portal sessions of logins deleted while locked or not yet removed (#3001)
         if !demo { Task { await removeDeletedPortalStores() } }
         if !demo { Task { await WebLoginSheet.clearEarlierWebDataOnce() } }
+        if !demo { showPendingRestoreNotice() }
     }
 
     /// (developer) `--eval-suggestions <file>`: the accuracy report of the own vault (#664).

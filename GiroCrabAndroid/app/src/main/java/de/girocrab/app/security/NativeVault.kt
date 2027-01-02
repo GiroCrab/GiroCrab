@@ -37,6 +37,7 @@ import uniffi.girocrab_core.AssetItem as CoreAssetItem
 import uniffi.girocrab_core.Mandate as CoreMandate
 import uniffi.girocrab_core.ManualLoan as CoreManualLoan
 import uniffi.girocrab_core.ManualBookingSetup as CoreManualBookingSetup
+import uniffi.girocrab_core.LoanSetup as CoreLoanSetup
 import uniffi.girocrab_core.StandingOrderInfo as CoreStandingOrder
 import uniffi.girocrab_core.PlannedPayment as CorePlannedPayment
 import uniffi.girocrab_core.BankConnection as CoreBankConnection
@@ -203,6 +204,8 @@ data class CoreMergeStats(
  */
 data class ManagedVault(val id: String, val name: String, val path: String)
 
+data class RestoreOutcome(val replaced: Boolean, val notice: String)
+
 interface OwnVault : AutoCloseable {
     /**
      * Path of the vault file this handle was opened from. Used to keep the open vault from being
@@ -256,6 +259,24 @@ interface OwnVault : AutoCloseable {
      */
     fun restoreConfirmedBackup(backupPath: String, password: String, expectedState: String): Boolean =
         throw UnsupportedOperationException("restoreConfirmedBackup läuft hier nicht über den Kern")
+
+    /**
+     * Confirmed restore that also carries the explicit RAH-10 decision (GCI-FD-2).
+     * `replaced == false`: the vault changed since the preview and nothing was replaced.
+     */
+    fun restoreConfirmedBackupWithLegacyRah10Confirmation(
+        backupPath: String,
+        password: String,
+        expectedState: String,
+        confirmLegacyRah10: Boolean,
+    ): RestoreOutcome = RestoreOutcome(replaced = restoreConfirmedBackup(backupPath, password, expectedState), notice = "")
+
+    /**
+     * Localized prompt before adopting device-bound RAH-10 keys from a legacy backup
+     * (`Vault::legacy_rah10_confirmation_message`); empty when none can be adopted.
+     * Default-deny when no native implementation is wired.
+     */
+    fun legacyRah10ConfirmationMessage(backupPath: String, password: String): String = ""
 
     /**
      * Merges another device's sync snapshot that uses this vault's own key
@@ -598,6 +619,18 @@ interface OwnVault : AutoCloseable {
         originalCents: Long,
         remainingCents: Long,
     ): Long = throw UnsupportedOperationException("createOfflineLoan läuft hier nicht über den Kern")
+
+    /** Legt ein manuelles Darlehen (`Vault::create_manual_loan`) an; liefert die Konto-Id. */
+    fun createManualLoan(setup: CoreLoanSetup): Long =
+        throw UnsupportedOperationException("createManualLoan läuft hier nicht über den Kern")
+
+    /** Ändert die Stammdaten eines manuellen Darlehens (`Vault::update_manual_loan`). */
+    fun updateManualLoan(accountId: Long, setup: CoreLoanSetup): Unit =
+        throw UnsupportedOperationException("updateManualLoan läuft hier nicht über den Kern")
+
+    /** Löscht ein archiviertes Konto (`Vault::delete_account`). */
+    fun deleteAccount(accountId: Long): Unit =
+        throw UnsupportedOperationException("deleteAccount läuft hier nicht über den Kern")
 
     /** Stammdatenbearbeitung (4.2): die Setter des Kerns, nur im eigenen Tresor. */
     fun renameAccount(accountId: Long, name: String): Unit =
@@ -1280,6 +1313,25 @@ class NativeVaultOpener {
         override fun restoreConfirmedBackup(backupPath: String, password: String, expectedState: String): Boolean =
             callWith("restoreConfirmedBackup", backupPath, password, expectedState) as Boolean
 
+        override fun restoreConfirmedBackupWithLegacyRah10Confirmation(
+            backupPath: String,
+            password: String,
+            expectedState: String,
+            confirmLegacyRah10: Boolean,
+        ): RestoreOutcome {
+            val o = callWith(
+                "restoreConfirmedBackupWithLegacyRah10Confirmation",
+                backupPath,
+                password,
+                expectedState,
+                confirmLegacyRah10,
+            ) as uniffi.girocrab_core.ConfirmedRestoreOutcome
+            return RestoreOutcome(replaced = o.replaced, notice = o.notice)
+        }
+
+        override fun legacyRah10ConfirmationMessage(backupPath: String, password: String): String =
+            callWith("legacyRah10ConfirmationMessage", backupPath, password) as String
+
         override fun mergePeerSnapshot(otherPath: String): CoreMergeStats =
             mergeStats(callWith("mergePeerSnapshot", otherPath))
 
@@ -1332,6 +1384,20 @@ class NativeVaultOpener {
             val raw = callWith("createOfflineLoan", name, currency, originalCents, remainingCents)
             return (raw as? Number)?.toLong()
                 ?: throw IllegalStateException("createOfflineLoan did not return an id")
+        }
+
+        override fun createManualLoan(setup: CoreLoanSetup): Long {
+            val raw = callWith("createManualLoan", setup)
+            return (raw as? Number)?.toLong()
+                ?: throw IllegalStateException("createManualLoan did not return an id")
+        }
+
+        override fun updateManualLoan(accountId: Long, setup: CoreLoanSetup) {
+            callWith("updateManualLoan", accountId, setup)
+        }
+
+        override fun deleteAccount(accountId: Long) {
+            callWith("deleteAccount", accountId)
         }
 
         override fun renameAccount(accountId: Long, name: String) {

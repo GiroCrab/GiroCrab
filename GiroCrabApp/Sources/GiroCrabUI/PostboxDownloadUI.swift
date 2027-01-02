@@ -65,7 +65,9 @@ struct PostboxDownloadSheet: View {
             let stored = try await model.requireVaultOffMain {
                 try $0.importPostboxDownload(connectionId: id, fileName: name, bytes: data)
             }
-            if stored { imported += 1; model.documentsVersion += 1 } else { known += 1 }
+            if stored { imported += 1 } else { known += 1 }
+            // also for a known one: a stored copy may have got its account (#4111)
+            model.documentsVersion += 1
             notice = nil
         } catch {
             notice = describe(error)

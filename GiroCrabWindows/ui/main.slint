@@ -1285,6 +1285,8 @@ export component MainWindow inherits Window {
     callback batch-clear();
     callback set-category(int);
     in property <string> replace-category;
+    // what the parts carry besides their categories, as a sentence; empty = nothing (#4049)
+    in property <string> replace-lost;
     in property <bool> category-busy;
     callback replace-answer(bool);
     callback set-checked(bool);
@@ -2662,7 +2664,7 @@ export component MainWindow inherits Window {
             max-height: 180px;
             replace-text := Text {
                 width: replace-scroll.visible-width;
-                text: "Alle Teilbeträge und ihre Notizen werden entfernt. Für die ganze Buchung gilt danach „" + root.replace-category + "“.";
+                text: "Alle Teilbeträge werden entfernt. Für die ganze Buchung gilt danach „" + root.replace-category + "“." + (root.replace-lost == "" ? "" : "\n\n" + root.replace-lost);
                 color: Theme.text; font-size: 13px; wrap: word-wrap;
             }
         }

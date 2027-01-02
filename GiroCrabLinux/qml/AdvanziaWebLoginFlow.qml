@@ -449,7 +449,11 @@ return 'unknown';`
                     if (typeof file?.pdf !== "string") { failed++; return download(pending, index + 1) }
                     return AppModel.corePromise("import_advanzia_statement", Object.assign({}, args, { statement: statement, pdf: file.pdf }))
                         .then(stored => {
-                            if (current() && stored) { added++; AppModel.documentsVersion++ }
+                            // also for a copy that got its account (#4111), and after the flow
+                            // was closed meanwhile, as long as the vault is the same
+                            if (vault === AppModel.vaultGeneration) AppModel.documentsVersion++
+                            // only a new PDF counts
+                            if (current() && stored) added++
                         }, () => failed++)
                         .then(() => download(pending, index + 1))
                 }, () => { failed++; return download(pending, index + 1) })

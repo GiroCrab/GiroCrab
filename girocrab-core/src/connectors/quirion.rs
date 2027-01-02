@@ -370,7 +370,7 @@ impl Vault {
         if !partner_known {
             return Err(invalid("account of the document"));
         }
-        Ok(crate::documents::insert_doc(
+        Ok(crate::documents::insert_doc_once(
             &db,
             None,
             None,

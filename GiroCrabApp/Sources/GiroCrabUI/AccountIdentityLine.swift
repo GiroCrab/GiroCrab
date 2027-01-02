@@ -72,13 +72,21 @@ struct AccountIdentityLine: View {
     let account: Account
     let details: [(id: AccountIdentity.Detail, text: String)]
     let wraps: Bool
+    /// Dots instead of hairlines between the details (a depot); only on a single line.
+    var dots = false
 
     var body: some View {
         // dividerInset: the divider (a hairline, one pixel wide) and the HStack gap after it
-        BookingHeaderDetailsLayout(spacing: 8, maxLines: wraps ? .max : 1, dividerInset: 8 + 1 / displayScale) {
+        BookingHeaderDetailsLayout(spacing: dots ? 5 : 8, maxLines: wraps ? .max : 1, dividerInset: 8 + 1 / displayScale) {
             ForEach(details, id: \.id) { detail in
-                HStack(spacing: 8) {
-                    if detail.id != details.first?.id { Divider().frame(height: 12 * textScale).accessibilityHidden(true) }
+                HStack(spacing: dots ? 5 : 8) {
+                    if detail.id != details.first?.id {
+                        if dots {
+                            Text(verbatim: "·").accessibilityHidden(true)
+                        } else {
+                            Divider().frame(height: 12 * textScale).accessibilityHidden(true)
+                        }
+                    }
                     switch detail.id {
                     case .bank, .identifier:
                         AccountCopyTarget(account: account) { text(detail.text) }

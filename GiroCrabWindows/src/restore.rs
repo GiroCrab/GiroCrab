@@ -8,10 +8,22 @@ use std::sync::Arc;
 /// A backup that waits for the user's answer.
 pub(super) struct Question {
     pub vault: Arc<Vault>,
-    path: String,
+    pub(super) path: String,
     /// The state the figures in `text` belong to.
     state: String,
+    /// The explicit legacy RAH-10 decision already given, if any.
+    legacy: Option<bool>,
     pub text: String,
+}
+
+/// Why a restore stopped without replacing anything.
+pub(super) enum Stop {
+    /// Nothing was replaced yet: ask whether to replace what `text` lists (#4049).
+    Question(Question),
+    /// A legacy backup carries device-bound RAH-10 keys: ask before adopting them (GCI-FD-2).
+    Legacy { prompt: String, path: String },
+    /// The restore replaced the vault and has a notice to show with its success message.
+    Done { notice: String },
 }
 
 /// Restores the backup at `path`. `Some`: nothing was replaced, ask first.
@@ -19,16 +31,31 @@ pub(super) fn start(
     vault: Arc<Vault>,
     path: String,
     password: &str,
-) -> Result<Option<Question>, String> {
-    run(vault, path, password, None)
+) -> Result<Option<Stop>, String> {
+    run(vault, path, password, None, None)
 }
 
-/// The user confirmed `question`. `Some`: the data has changed since, ask again.
-pub(super) fn confirmed(question: Question, password: &str) -> Result<Option<Question>, String> {
+/// The user confirmed `question`. `Some`: the data has changed since, or the legacy
+/// RAH-10 decision is required, ask again.
+pub(super) fn confirmed(question: Question, password: &str) -> Result<Option<Stop>, String> {
     let Question {
-        vault, path, state, ..
+        vault,
+        path,
+        state,
+        legacy,
+        ..
     } = question;
-    run(vault, path, password, Some(state))
+    run(vault, path, password, Some(state), legacy)
+}
+
+/// The user answered the legacy RAH-10 prompt; `confirm_legacy_rah10` is their explicit choice.
+pub(super) fn legacy_confirmed(
+    vault: Arc<Vault>,
+    path: String,
+    password: &str,
+    confirm_legacy_rah10: bool,
+) -> Result<Option<Stop>, String> {
+    run(vault, path, password, None, Some(confirm_legacy_rah10))
 }
 
 fn run(
@@ -36,30 +63,55 @@ fn run(
     path: String,
     password: &str,
     mut state: Option<String>,
-) -> Result<Option<Question>, String> {
+    mut legacy: Option<bool>,
+) -> Result<Option<Stop>, String> {
     // A restore keeps the device's local scope, but can reassign account IDs.
     if vault.local_api_scope().map_err(|e| e.to_string())?.enabled {
         return Err("Bitte zuerst unter „Analyse“ den lokalen Zugriff ausschalten.".into());
     }
+    // A legacy backup needs an explicit answer about its device-bound RAH-10 keys (GCI-FD-2)
+    // before anything is replaced; without one nothing is adopted (default-deny).
+    if legacy.is_none() {
+        let prompt = vault
+            .legacy_rah10_confirmation_message(path.clone(), password.into())
+            .map_err(|e| e.to_string())?;
+        if !prompt.is_empty() {
+            return Ok(Some(Stop::Legacy { prompt, path }));
+        }
+        legacy = Some(false);
+    }
+    let confirm = legacy.unwrap_or(false);
     let mut changed = false;
     loop {
         if let Some(state) = state.take() {
-            let replaced = vault
-                .restore_confirmed_backup(path.clone(), password.into(), state)
+            let outcome = vault
+                .restore_confirmed_backup_with_legacy_rah10_confirmation(
+                    path.clone(),
+                    password.into(),
+                    state,
+                    confirm,
+                )
                 .map_err(|e| e.to_string())?;
-            if replaced {
-                return Ok(None);
+            if outcome.replaced {
+                return if outcome.notice.is_empty() {
+                    Ok(None)
+                } else {
+                    Ok(Some(Stop::Done {
+                        notice: outcome.notice,
+                    }))
+                };
             }
             changed = true;
         }
         let preview = vault.restore_preview().map_err(|e| e.to_string())?;
         if preview.needs_confirmation {
-            return Ok(Some(Question {
+            return Ok(Some(Stop::Question(Question {
                 text: text(&preview, changed),
                 state: preview.state,
                 vault,
                 path,
-            }));
+                legacy: Some(confirm),
+            })));
         }
         state = Some(preview.state);
     }
@@ -121,6 +173,13 @@ mod tests {
         vault.list_tags().unwrap().len()
     }
 
+    fn as_question(stop: Stop) -> Question {
+        match stop {
+            Stop::Question(question) => question,
+            Stop::Legacy { .. } | Stop::Done { .. } => panic!("expected a replace question"),
+        }
+    }
+
     #[test]
     fn an_empty_vault_is_restored_without_a_question() {
         let (vault, backup) = vault("restore-empty");
@@ -131,7 +190,7 @@ mod tests {
     fn own_data_without_accounts_is_named_and_kept_until_confirmed() {
         let (vault, backup) = vault("restore-ask");
         vault.create_tag("Urlaub".into(), String::new()).unwrap();
-        let question = start(vault.clone(), backup, PASSWORD).unwrap().unwrap();
+        let question = as_question(start(vault.clone(), backup, PASSWORD).unwrap().unwrap());
         assert!(question.text.contains("\nTags: 1\n"), "{}", question.text);
         assert!(!question.text.contains("Konten"), "{}", question.text);
         assert_eq!(tags(&vault), 1);
@@ -143,9 +202,9 @@ mod tests {
     fn data_added_after_the_question_is_kept_and_asked_about() {
         let (vault, backup) = vault("restore-changed");
         vault.create_tag("Urlaub".into(), String::new()).unwrap();
-        let question = start(vault.clone(), backup, PASSWORD).unwrap().unwrap();
+        let question = as_question(start(vault.clone(), backup, PASSWORD).unwrap().unwrap());
         vault.create_tag("Steuer".into(), String::new()).unwrap();
-        let again = confirmed(question, PASSWORD).unwrap().unwrap();
+        let again = as_question(confirmed(question, PASSWORD).unwrap().unwrap());
         assert!(
             again
                 .text
@@ -161,7 +220,7 @@ mod tests {
     fn a_wrong_password_replaces_nothing() {
         let (vault, backup) = vault("restore-password");
         vault.create_tag("Urlaub".into(), String::new()).unwrap();
-        let question = start(vault.clone(), backup, PASSWORD).unwrap().unwrap();
+        let question = as_question(start(vault.clone(), backup, PASSWORD).unwrap().unwrap());
         assert!(confirmed(question, "falsch1234").is_err());
         assert_eq!(tags(&vault), 1);
     }

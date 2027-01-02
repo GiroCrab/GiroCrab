@@ -262,6 +262,7 @@ final class AdvanziaWorkflow {
         var added = 0, failed = 0
         var attempted = false
         var completed = false
+        var handedIn = false  // a PDF reached the vault, stored or as a copy that got its account (#4111)
         defer {
             if let model, model.isCurrent(pin), attempted || failed > 0 {
                 let outcome: SyncLogOutcome = failed == 0 ? .ok : (added > 0 ? .partial : .error)
@@ -269,7 +270,7 @@ final class AdvanziaWorkflow {
                 let interrupted: SyncLogOutcome = added > 0 ? .partial : .cancelled
                 model.logSync(connectionID: connection.id, source: .statements, outcome: completed ? outcome : interrupted,
                               message: statementResult(added: added, failed: failed))
-                if added > 0 { model.documentsVersion += 1 }
+                if handedIn { model.documentsVersion += 1 }
             }
         }
         do {
@@ -294,6 +295,7 @@ final class AdvanziaWorkflow {
                             let stored = try await pin.run { try $0.importAdvanziaStatement(connectionId: id,
                                 bankAccountId: account, profileId: profile, targetAccountId: target, statement: statement,
                                 pdfBase64: bytes) }
+                            handedIn = true
                             if stored { added += 1 }
                         } catch is CancellationError { return }
                         catch let error as AdvanziaBrowserError where ["AUTH", "ACCOUNT", "TIMEOUT"].contains(error.code) {

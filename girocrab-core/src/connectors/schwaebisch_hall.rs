@@ -552,7 +552,7 @@ impl Vault {
         let db = self.db()?;
         // A named contract that is not imported never falls back to another one.
         let account_id = document_account(&db, connection_id, &doc)?.ok_or_else(invalid)?;
-        Ok(crate::documents::insert_doc(
+        Ok(crate::documents::insert_doc_once(
             &db,
             None,
             account_id,
