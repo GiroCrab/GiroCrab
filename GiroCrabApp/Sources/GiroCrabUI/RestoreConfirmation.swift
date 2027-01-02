@@ -31,7 +31,9 @@ extension RestorePreview {
 
 /// Asks before a backup replaces data of the own vault, whatever kind it is, also while the demo is
 /// shown (#4049). An empty vault is restored at once. If the data changes while the dialog is open,
-/// nothing is replaced and it asks again with the new figures.
+/// nothing is replaced and it asks again with the new figures. After the replace question, an
+/// optional second question decides whether legacy RAH-10 keys are adopted (GCI-FD-2); both
+/// decisions are passed to the core together.
 private struct RestoreConfirmation: ViewModifier {
     @Environment(AppModel.self) private var model
     @Binding var request: RestoreRequest?
@@ -39,6 +41,8 @@ private struct RestoreConfirmation: ViewModifier {
     @State private var pending: (request: RestoreRequest, preview: RestorePreview)?
     @State private var changed = false
     @State private var asking = false
+    @State private var rah10: (request: RestoreRequest, preview: RestorePreview, prompt: String)?
+    @State private var askingRah10 = false
 
     func body(content: Content) -> some View {
         content
@@ -55,14 +59,24 @@ private struct RestoreConfirmation: ViewModifier {
                 Button("Ersetzen", role: .destructive) {
                     guard let pending else { return }
                     self.pending = nil
-                    Task { await restore(pending.request, pending.preview) }
+                    Task { await prepareLegacy(pending.request, pending.preview) }
                 }
                 Button("Abbrechen", role: .cancel) { cancel() }
             } message: {
                 Text(message)
             }
-            // locking the vault takes the password and the figures away
-            .onChange(of: model.isUnlocked) { _, open in if !open { asking = false; cancel() } }
+            .confirmationDialog("Gerätegebundene RAH-10-Schlüssel übernehmen?",
+                                isPresented: $askingRah10, titleVisibility: .visible) {
+                Button("Schlüssel übernehmen") { decideRah10(true) }
+                Button("Ohne Schlüssel wiederherstellen") { decideRah10(false) }
+                Button("Abbrechen", role: .cancel) { cancelRah10() }
+            } message: {
+                Text(rah10?.prompt ?? "")
+            }
+            // locking the vault takes the password, the figures and the prompt away
+            .onChange(of: model.isUnlocked) { _, open in
+                if !open { asking = false; askingRah10 = false; cancel() }
+            }
     }
 
     private var message: String {
@@ -79,23 +93,55 @@ private struct RestoreConfirmation: ViewModifier {
         // locked meanwhile, maybe with the demo shown since: the figures of a locked vault stay hidden
         // (the Mac keeps the window open)
         guard model.hasOwnVault else { return onDone(.cancelled) }
-        guard preview.needsConfirmation else { return await restore(request, preview) }
+        guard preview.needsConfirmation else { return await prepareLegacy(request, preview) }
         self.changed = changed
         pending = (request, preview)
         asking = true
     }
 
-    private func restore(_ request: RestoreRequest, _ preview: RestorePreview) async {
-        switch await model.restoreBackup(from: request.url, password: request.password, confirmed: preview) {
+    /// After the replace question: ask the core whether legacy RAH-10 keys are
+    /// adoptable, and only then restore with both answers. No prompt means
+    /// default-deny without a second dialog.
+    private func prepareLegacy(_ request: RestoreRequest, _ preview: RestorePreview) async {
+        guard model.hasOwnVault else { return onDone(.cancelled) }
+        guard let prompt = await model.legacyRah10Prompt(from: request.url, password: request.password) else {
+            return onDone(.failed)
+        }
+        guard model.hasOwnVault else { return onDone(.cancelled) }
+        if prompt.isEmpty {
+            await restore(request, preview, confirmLegacyRah10: false)
+        } else {
+            rah10 = (request, preview, prompt)
+            askingRah10 = true
+        }
+    }
+
+    private func decideRah10(_ confirm: Bool) {
+        guard let pending = rah10 else { return }
+        self.rah10 = nil
+        Task { await restore(pending.request, pending.preview, confirmLegacyRah10: confirm) }
+    }
+
+    private func restore(_ request: RestoreRequest, _ preview: RestorePreview, confirmLegacyRah10: Bool) async {
+        switch await model.restoreBackup(from: request.url, password: request.password,
+                                        confirmed: preview, confirmLegacyRah10: confirmLegacyRah10) {
         case .restored: onDone(.restored)
         case .failed: onDone(.failed)
         case .changed(let now): await proceed(request, now, changed: true)
         }
     }
 
+    private func cancelRah10() {
+        rah10 = nil
+        onDone(.cancelled)
+    }
+
     private func cancel() {
-        guard pending != nil else { return }
+        guard pending != nil || rah10 != nil || asking || askingRah10 else { return }
         pending = nil
+        rah10 = nil
+        asking = false
+        askingRah10 = false
         onDone(.cancelled)
     }
 }

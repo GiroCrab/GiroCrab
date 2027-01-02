@@ -204,6 +204,8 @@ data class CoreMergeStats(
  */
 data class ManagedVault(val id: String, val name: String, val path: String)
 
+data class RestoreOutcome(val replaced: Boolean, val notice: String)
+
 interface OwnVault : AutoCloseable {
     /**
      * Path of the vault file this handle was opened from. Used to keep the open vault from being
@@ -257,6 +259,24 @@ interface OwnVault : AutoCloseable {
      */
     fun restoreConfirmedBackup(backupPath: String, password: String, expectedState: String): Boolean =
         throw UnsupportedOperationException("restoreConfirmedBackup läuft hier nicht über den Kern")
+
+    /**
+     * Confirmed restore that also carries the explicit RAH-10 decision (GCI-FD-2).
+     * `replaced == false`: the vault changed since the preview and nothing was replaced.
+     */
+    fun restoreConfirmedBackupWithLegacyRah10Confirmation(
+        backupPath: String,
+        password: String,
+        expectedState: String,
+        confirmLegacyRah10: Boolean,
+    ): RestoreOutcome = RestoreOutcome(replaced = restoreConfirmedBackup(backupPath, password, expectedState), notice = "")
+
+    /**
+     * Localized prompt before adopting device-bound RAH-10 keys from a legacy backup
+     * (`Vault::legacy_rah10_confirmation_message`); empty when none can be adopted.
+     * Default-deny when no native implementation is wired.
+     */
+    fun legacyRah10ConfirmationMessage(backupPath: String, password: String): String = ""
 
     /**
      * Merges another device's sync snapshot that uses this vault's own key
@@ -1292,6 +1312,25 @@ class NativeVaultOpener {
 
         override fun restoreConfirmedBackup(backupPath: String, password: String, expectedState: String): Boolean =
             callWith("restoreConfirmedBackup", backupPath, password, expectedState) as Boolean
+
+        override fun restoreConfirmedBackupWithLegacyRah10Confirmation(
+            backupPath: String,
+            password: String,
+            expectedState: String,
+            confirmLegacyRah10: Boolean,
+        ): RestoreOutcome {
+            val o = callWith(
+                "restoreConfirmedBackupWithLegacyRah10Confirmation",
+                backupPath,
+                password,
+                expectedState,
+                confirmLegacyRah10,
+            ) as uniffi.girocrab_core.ConfirmedRestoreOutcome
+            return RestoreOutcome(replaced = o.replaced, notice = o.notice)
+        }
+
+        override fun legacyRah10ConfirmationMessage(backupPath: String, password: String): String =
+            callWith("legacyRah10ConfirmationMessage", backupPath, password) as String
 
         override fun mergePeerSnapshot(otherPath: String): CoreMergeStats =
             mergeStats(callWith("mergePeerSnapshot", otherPath))

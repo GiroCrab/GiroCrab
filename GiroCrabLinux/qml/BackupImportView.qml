@@ -89,4 +89,25 @@ ColumnLayout {
         onAccepted: { v.filePath = AppModel.localPath(selectedFile); v.error = "" }
     }
     RestoreQuestion { id: question }
+    // GCI-FD-2: legacy RAH-10 keys are only adopted after an explicit choice.
+    ConfirmDialog {
+        id: confirmLegacyRah10
+        heading: qsTr("Gerätegebundene RAH-10-Schlüssel übernehmen?")
+        message: BackupModel.legacyRah10Pending ? BackupModel.legacyRah10Pending.prompt : ""
+        actionTitle: qsTr("Schlüssel übernehmen")
+        destructive: false
+        secondaryTitle: qsTr("Ohne Schlüssel wiederherstellen")
+        onConfirmed: BackupModel.resolveLegacyRah10Pending(true)
+        onSecondary: BackupModel.resolveLegacyRah10Pending(false)
+        // Dismissal without a choice leaves the vault untouched; callLater lets
+        // onConfirmed/onSecondary clear the pending restore first.
+        onClosed: Qt.callLater(BackupModel.cancelLegacyRah10Pending)
+    }
+    Connections {
+        target: BackupModel
+        function onLegacyRah10PendingChanged() {
+            if (BackupModel.legacyRah10Pending) confirmLegacyRah10.open()
+            else confirmLegacyRah10.close()   // answered, or the vault was locked
+        }
+    }
 }

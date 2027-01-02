@@ -1,7 +1,7 @@
 //! Commerzbank RAH-10 keyfile import and separately confirmed bank keys.
 use super::Vault;
 use crate::{error::CoreError, i18n::tr, models::ConnectorKind};
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use zeroize::Zeroizing;
 
 #[uniffi::export]
@@ -67,27 +67,53 @@ impl Vault {
         crate::banking_gate::check_connector(&key)?;
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
-        let exists: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM bank_connections WHERE connector = ?1 AND login_name = ?2 AND deleted_ms IS NULL)",
-            params![key, login], |r| r.get(0))?;
-        if exists {
-            return Err(CoreError::invalid(tr(
-                "Dieser Bankzugang ist bereits vorhanden.",
-            )));
-        }
         let name = if display_name.trim().is_empty() {
             "Commerzbank (RAH-10)".to_string()
         } else {
             display_name.trim().to_string()
         };
-        let (id, created) = Self::add_bank_connection_keyed(
-            &tx,
-            ConnectorKind::FinTsGeneric,
-            &key,
-            Some(&blz),
-            name,
-            login,
-        )?;
+        let existing: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM bank_connections WHERE connector = ?1 AND login_name = ?2 AND deleted_ms IS NULL",
+                params![key, login],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let (id, created) = match existing {
+            Some(id) => {
+                let private_key = format!("fints.rah10.private.{id}");
+                let has_key: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM settings WHERE key = ?1 AND value <> '')",
+                    params![private_key],
+                    |r| r.get(0),
+                )?;
+                if has_key {
+                    return Err(CoreError::invalid(tr(
+                        "Dieser Bankzugang ist bereits vorhanden.",
+                    )));
+                }
+                // A restored connection has no device key yet; replace empty or
+                // stale RAH-10 rows for this connection with the imported key.
+                for part in ["private", "counter", "bank_keys"] {
+                    tx.execute(
+                        "DELETE FROM settings WHERE key = ?1",
+                        params![format!("fints.rah10.{part}.{id}")],
+                    )?;
+                }
+                (id, false)
+            }
+            None => {
+                let (id, created) = Self::add_bank_connection_keyed(
+                    &tx,
+                    ConnectorKind::FinTsGeneric,
+                    &key,
+                    Some(&blz),
+                    name,
+                    login,
+                )?;
+                (id, created)
+            }
+        };
         if created {
             crate::connectors::history::request_default(&tx, id)?;
         }
