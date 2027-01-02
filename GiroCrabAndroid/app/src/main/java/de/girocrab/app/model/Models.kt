@@ -820,7 +820,25 @@ data class WealthHistoryPointRow(
     val date: String,
     val grossCents: Long,
     val netCents: Long,
+    /** Depots with a known value on that day, and all depots that count (0 of 0 without any). */
+    val coveredDepots: Int = 0,
+    val totalDepots: Int = 0,
+    val coverageChanged: Boolean = false,
 )
+
+/**
+ * Change of the net wealth from the first to the last point in percent. Null without a positive
+ * start value, and when the depot coverage changes in between: a depot whose value is known only
+ * from some day on would otherwise look like a gain.
+ */
+fun wealthChangePercent(points: List<WealthHistoryPointRow>): Double? {
+    val first = points.firstOrNull() ?: return null
+    if (first.netCents <= 0L) return null
+    val sameCoverage = points.drop(1).all {
+        !it.coverageChanged && it.coveredDepots == first.coveredDepots && it.totalDepots == first.totalDepots
+    }
+    return if (sameCoverage) (points.last().netCents - first.netCents) * 100.0 / first.netCents else null
+}
 
 /** #3927: one foreign-currency total wealth history series. */
 data class CurrencyWealthHistoryRow(

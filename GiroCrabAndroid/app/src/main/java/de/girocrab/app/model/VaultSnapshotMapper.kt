@@ -33,6 +33,7 @@ import uniffi.girocrab_core.SyncLogEntry as CoreSyncLogEntry
 import uniffi.girocrab_core.Tag as CoreTag
 import uniffi.girocrab_core.TransferReason as CoreTransferReason
 import uniffi.girocrab_core.UserGroup as CoreUserGroup
+import uniffi.girocrab_core.WealthHistoryPoint as CoreWealthHistoryPoint
 
 /**
  * Translates the core's own types into the app's [VaultSnapshot] (#1429, 3.1).
@@ -526,6 +527,15 @@ object VaultSnapshotMapper {
         startValueCents = row.setup.startValueCents,
         symbol = row.setup.symbol,
         acquiredDateRaw = row.setup.purchaseDate,
+    )
+
+    internal fun wealthHistoryPoint(row: CoreWealthHistoryPoint) = WealthHistoryPointRow(
+        date = row.date,
+        grossCents = row.grossCents,
+        netCents = row.netCents,
+        coveredDepots = row.coveredDepots.toInt(),
+        totalDepots = row.totalDepots.toInt(),
+        coverageChanged = row.coverageChanged,
     )
 
     /**

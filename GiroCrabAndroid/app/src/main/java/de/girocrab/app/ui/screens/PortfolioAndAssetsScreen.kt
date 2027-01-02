@@ -57,6 +57,7 @@ import de.girocrab.app.model.ManualLoan
 import de.girocrab.app.model.TangibleAsset
 import de.girocrab.app.model.WealthHistoryPointRow
 import de.girocrab.app.model.CurrencyWealthHistoryRow
+import de.girocrab.app.model.wealthChangePercent
 import de.girocrab.app.ui.theme.LocalGiroColors
 import java.text.NumberFormat
 import java.time.LocalDate
@@ -490,9 +491,8 @@ private fun WealthHistoryCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 else -> {
-                    val first = points.first().netCents
                     val last = points.last().netCents
-                    val diff = last - first
+                    val change = wealthChangePercent(points)
                     Row(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -500,11 +500,11 @@ private fun WealthHistoryCard(
                     ) {
                         Text(money(last, masked = masked), style = MaterialTheme.typography.titleLarge)
                         Text(
-                            if (first > 0L) pct(diff * 100.0 / first, masked) else if (masked) pct(0.0, true) else "—",
+                            if (masked) MASK else change?.let { pct(it, false) } ?: "—",
                             // In privacy mode the masked text must not leak the trend direction
                             // via its color, so both cases use a neutral color.
-                            color = if (masked) MaterialTheme.colorScheme.onSurfaceVariant
-                            else if (diff >= 0) LocalGiroColors.current.positive else LocalGiroColors.current.negative,
+                            color = if (masked || change == null) MaterialTheme.colorScheme.onSurfaceVariant
+                            else if (change >= 0) LocalGiroColors.current.positive else LocalGiroColors.current.negative,
                             style = MaterialTheme.typography.labelLarge,
                         )
                     }
