@@ -33,6 +33,7 @@ const CAMT_VERSIONS: [&str; 2] = [
 struct Ui {
     /// Jobs can finish out of order. Remember the most recently displayed busy message.
     busy_text: Option<&'static str>,
+    pending_previews: u32,
     /// Import targets in menu order; `None` = new archive account.
     targets: Vec<Option<i64>>,
     /// Accounts in the export menu: (id, name).
@@ -111,13 +112,35 @@ pub fn clear_import_names(win: &MainWindow) {
     gs.set_db_progress_named(SharedString::new());
 }
 
+/// Drop both the prepared imports and their controls on a lock or vault switch.
+/// Retire only outstanding previews, leaving unrelated jobs in the shared count.
+pub(super) fn clear_import_previews(win: &MainWindow) {
+    let count = with_ui(|u| {
+        u.file = None;
+        u.db_path = None;
+        u.amazon_json = None;
+        std::mem::take(&mut u.pending_previews)
+    });
+    for _ in 0..count {
+        finish_job(win);
+    }
+    let gs = win.global::<SettingsImportState>();
+    gs.set_file_ready(false);
+    gs.set_file_info(SharedString::new());
+    gs.set_db_ready(false);
+    gs.set_db_info(SharedString::new());
+    gs.set_db_password(SharedString::new());
+    gs.set_amazon_ready(false);
+    gs.set_amazon_info(SharedString::new());
+    clear_import_names(win);
+}
+
 /// Closes the dialog and forgets its state (and every typed password) when the vault locks.
 pub fn on_lock(win: &MainWindow) {
     let gs = win.global::<SettingsImportState>();
     gs.set_open(false);
     gs.set_show_progress(false);
-    clear_import_names(win);
-    gs.set_db_password(SharedString::new());
+    clear_import_previews(win);
     gs.set_backup_password(SharedString::new());
     gs.set_backup_repeat(SharedString::new());
     gs.set_restore_question(SharedString::new());
@@ -177,18 +200,48 @@ pub(super) fn spawn<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
     done: impl FnOnce(&MainWindow, T) + Send + 'static,
 ) {
-    begin_job(win, busy_text);
+    spawn_job(win, busy_text, None, work, done);
+}
+
+fn spawn_job<T: Send + 'static>(
+    win: &MainWindow,
+    busy_text: &'static str,
+    preview: Option<std::sync::Weak<Vault>>,
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+    done: impl FnOnce(&MainWindow, T) + Send + 'static,
+) {
+    let complete = job_callback(win, busy_text, preview, done);
     let weak = win.as_weak();
     std::thread::spawn(move || {
         let result = work();
-        let _ = weak.upgrade_in_event_loop(move |win| {
-            finish_job(&win);
-            match result {
-                Ok(v) => done(&win, v),
-                Err(e) => set_status(&win, e),
-            }
-        });
+        let _ = weak.upgrade_in_event_loop(move |win| complete(&win, result));
     });
+}
+
+fn job_callback<T>(
+    win: &MainWindow,
+    busy_text: &'static str,
+    preview: Option<std::sync::Weak<Vault>>,
+    done: impl FnOnce(&MainWindow, T) + Send + 'static,
+) -> impl FnOnce(&MainWindow, Result<T, String>) + Send + 'static {
+    begin_job(win, busy_text);
+    if preview.is_some() {
+        with_ui(|u| u.pending_previews += 1);
+    }
+    move |win, result| {
+        if let Some(session) = preview {
+            if vault_now().is_none_or(|v| !session.ptr_eq(&Arc::downgrade(&v))) {
+                // Already retired by clear_import_previews, including its busy count.
+                return;
+            }
+            with_ui(|u| u.pending_previews -= 1);
+        }
+        finish_job(win);
+        match result {
+            Ok(v) => done(win, v),
+            Err(e) => set_status(win, e),
+        }
+    }
 }
 
 /// Drops the open question about a restore; nothing is replaced.
@@ -458,20 +511,35 @@ fn target_id(win: &MainWindow) -> Option<i64> {
     with_ui(|u| u.targets.get(i).copied().flatten())
 }
 
+/// Check each new file selection and import, including the File menu and Ctrl+I.
+/// A privacy change after dispatch must not stop work or hide its progress.
+pub(super) fn import_context(weak: &slint::Weak<MainWindow>) -> Option<(MainWindow, Arc<Vault>)> {
+    let win = weak.upgrade()?;
+    if privacy_on(&win) {
+        let gs = win.global::<SettingsImportState>();
+        if !win.get_busy() && !gs.get_busy() {
+            win.set_sync_status(gs.get_import_lock_message());
+        }
+        return None;
+    }
+    Some((win, vault_now()?))
+}
+
 fn wire_import(win: &MainWindow) {
     let gs = win.global::<SettingsImportState>();
 
     // statement file: pick, check, then the core's dry run
     let weak = win.as_weak();
     gs.on_pick_file(move || {
-        let (Some(win), Some(v)) = (weak.upgrade(), vault_now()) else {
+        let Some((win, v)) = import_context(&weak) else {
             return;
         };
         let target = target_id(&win);
         win.global::<SettingsImportState>().set_file_ready(false);
-        spawn(
+        spawn_job(
             &win,
             "Datei wird geprüft …",
+            Some(Arc::downgrade(&v)),
             move || {
                 let path = pick_file(
                     "Kontoauszug wählen",
@@ -504,7 +572,7 @@ fn wire_import(win: &MainWindow) {
 
     let weak = win.as_weak();
     gs.on_run_import(move || {
-        let (Some(win), Some(v)) = (weak.upgrade(), vault_now()) else {
+        let Some((win, v)) = import_context(&weak) else {
             return;
         };
         let Some(path) = with_ui(|u| u.file.clone()) else {
@@ -534,7 +602,7 @@ fn wire_import(win: &MainWindow) {
     // MoneyMoney database
     let weak = win.as_weak();
     gs.on_pick_db(move || {
-        let (Some(win), Some(v)) = (weak.upgrade(), vault_now()) else {
+        let Some((win, v)) = import_context(&weak) else {
             return;
         };
         let password = win
@@ -545,9 +613,10 @@ fn wire_import(win: &MainWindow) {
             set_status(&win, "Bitte zuerst das Passwort der Datenbank eintragen.");
             return;
         }
-        spawn(
+        spawn_job(
             &win,
             "Datenbank wird gelesen …",
+            Some(Arc::downgrade(&v)),
             move || {
                 let path = pick_file(
                     "Datenbank wählen",
@@ -575,13 +644,9 @@ fn wire_import(win: &MainWindow) {
 
     let weak = win.as_weak();
     gs.on_run_db(move || {
-        let (Some(win), Some(v)) = (weak.upgrade(), vault_now()) else {
+        let Some((win, v)) = import_context(&weak) else {
             return;
         };
-        if privacy_on(&win) {
-            set_status(&win, "Im Privatmodus ist der Import gesperrt.");
-            return;
-        }
         let Some(location) = with_ui(|u| u.db_path.clone()) else {
             return;
         };
@@ -662,11 +727,14 @@ fn wire_import(win: &MainWindow) {
     // Amazon orders
     let weak = win.as_weak();
     gs.on_pick_amazon(move || {
-        let Some(win) = weak.upgrade() else { return };
+        let Some((win, v)) = import_context(&weak) else {
+            return;
+        };
         win.global::<SettingsImportState>().set_amazon_ready(false);
-        spawn(
+        spawn_job(
             &win,
             "Datei wird geprüft …",
+            Some(Arc::downgrade(&v)),
             move || {
                 let path = pick_file("Bestell-Export wählen", "JSON", &["json", "txt"])
                     .ok_or("Import abgebrochen.".to_string())?;
@@ -686,7 +754,7 @@ fn wire_import(win: &MainWindow) {
 
     let weak = win.as_weak();
     gs.on_run_amazon(move || {
-        let (Some(win), Some(v)) = (weak.upgrade(), vault_now()) else {
+        let Some((win, v)) = import_context(&weak) else {
             return;
         };
         let idx = usize::try_from(win.global::<SettingsImportState>().get_amazon()).ok();
@@ -1859,6 +1927,191 @@ pub(super) mod tests {
         assert_eq!(gs.get_log().row_count(), 0);
         assert_eq!(gs.get_log_masked().row_count(), 0);
         assert!(gs.get_log_masked_summary().is_empty());
+    }
+
+    #[test]
+    fn stale_preview_cannot_complete_a_new_vaults_job() {
+        use super::{Arc, MainWindow, Mutex, SLOT, SettingsImportState, Vault, job_callback};
+        use slint::ComponentHandle;
+
+        let win = test_window();
+        let gs = win.global::<SettingsImportState>();
+        let open = |name: &str| {
+            let path = crate::test_tmp::path(name);
+            Vault::open(path.to_string_lossy().into_owned(), vec![7; 32]).unwrap()
+        };
+        let old = open("preview-old.sqlite");
+        let next = open("preview-new.sqlite");
+        let slot = Arc::new(Mutex::new(Some(old.clone())));
+        SLOT.with(|s| *s.borrow_mut() = Some(slot.clone()));
+        let start = |v: &Arc<Vault>| {
+            job_callback(
+                &win,
+                "Prüfung",
+                Some(Arc::downgrade(v)),
+                |win: &MainWindow, text: String| {
+                    win.global::<SettingsImportState>()
+                        .set_file_info(text.into());
+                },
+            )
+        };
+        let success = start(&old);
+        let failure = start(&old);
+        *slot.lock().unwrap() = None;
+        super::on_lock(&win);
+        assert!(!gs.get_busy() && gs.get_status().is_empty());
+        *slot.lock().unwrap() = Some(next.clone());
+        let current = start(&next);
+        success(&win, Ok("Alt".into()));
+        failure(&win, Err("Fehler".into()));
+        assert!(gs.get_busy() && gs.get_file_info().is_empty());
+        assert_eq!(gs.get_status(), "Prüfung");
+        current(&win, Ok("Neu".into()));
+        assert!(!gs.get_busy() && gs.get_status().is_empty());
+        assert_eq!(gs.get_file_info(), "Neu");
+        // A direct demo switch must not count an old preview against a different job.
+        let late = start(&next);
+        super::begin_job(&win, "Laden");
+        super::clear_import_previews(&win);
+        *slot.lock().unwrap() = Some(old);
+        late(&win, Err("Alt".into()));
+        assert!(gs.get_busy() && gs.get_file_info().is_empty());
+        assert_eq!(gs.get_status(), "Laden");
+        super::finish_job(&win);
+        assert!(!gs.get_busy());
+        SLOT.with(|s| *s.borrow_mut() = None);
+    }
+
+    #[test]
+    fn locking_forgets_all_import_previews() {
+        use slint::ComponentHandle;
+
+        let win = test_window();
+        let gs = win.global::<super::SettingsImportState>();
+        gs.set_file_ready(true);
+        gs.set_db_ready(true);
+        gs.set_amazon_ready(true);
+        gs.set_file_info("Auszug".into());
+        gs.set_db_info("Datenbank".into());
+        gs.set_amazon_info("Bestellungen".into());
+        super::with_ui(|u| {
+            u.file = Some("demo.csv".into());
+            u.db_path = Some("demo.db".into());
+            u.amazon_json = Some("[]".into());
+        });
+        super::on_lock(&win);
+        assert!(!gs.get_file_ready() && gs.get_file_info().is_empty());
+        assert!(!gs.get_db_ready() && gs.get_db_info().is_empty());
+        assert!(!gs.get_amazon_ready() && gs.get_amazon_info().is_empty());
+        super::with_ui(|u| {
+            assert!(u.file.is_none() && u.db_path.is_none() && u.amazon_json.is_none());
+        });
+    }
+
+    #[test]
+    fn private_and_locked_imports_stop_before_file_selection_or_preview_reset() {
+        use slint::ComponentHandle;
+
+        let win = test_window();
+        super::wire_import(&win);
+        let gs = win.global::<super::SettingsImportState>();
+        gs.set_open(true);
+        gs.set_target(1);
+        gs.set_file_ready(true);
+        gs.set_db_ready(true);
+        gs.set_amazon_ready(true);
+        // No vault or native picker is needed. A missing guard would return
+        // at the empty vault slot without reporting the privacy block.
+        let blocked = || {
+            assert!(win.get_sync_status().contains("Privatmodus"));
+            assert!(!gs.get_busy());
+            assert!(gs.get_file_ready() && gs.get_db_ready() && gs.get_amazon_ready());
+            assert_eq!(gs.get_target(), 1);
+            win.set_sync_status("untouched".into());
+        };
+        win.set_sync_status("untouched".into());
+        for (unlocked, private) in [(true, true), (false, false)] {
+            win.set_unlocked(unlocked);
+            win.set_privacy(private);
+            gs.invoke_pick_file();
+            blocked();
+            gs.invoke_run_import();
+            blocked();
+            gs.invoke_pick_db();
+            blocked();
+            gs.invoke_run_db();
+            blocked();
+            gs.invoke_pick_amazon();
+            blocked();
+            gs.invoke_run_amazon();
+            blocked();
+        }
+        win.set_unlocked(true);
+        gs.invoke_pick_db();
+        assert_eq!(win.get_sync_status(), "untouched");
+    }
+
+    #[test]
+    fn direct_import_rechecks_privacy_after_file_selection() {
+        use crate::checked_import_path;
+        use std::path::PathBuf;
+
+        let win = test_window();
+        win.set_unlocked(true);
+        let picked = Some(PathBuf::from("muster.csv"));
+        win.set_busy(true);
+        assert_eq!(checked_import_path(&win, picked.clone()), picked);
+        assert!(win.get_busy());
+
+        win.set_privacy(true);
+        assert!(checked_import_path(&win, picked).is_none());
+        assert!(!win.get_busy());
+        assert!(win.get_sync_status().contains("Privatmodus"));
+
+        win.set_busy(true);
+        assert!(checked_import_path(&win, None).is_none());
+        assert!(!win.get_busy());
+        assert_eq!(win.get_sync_status(), "Import abgebrochen.");
+    }
+
+    #[test]
+    fn privacy_blocks_new_starts_but_keeps_progress_and_cancellation() {
+        use super::{Arc, AtomicBool, MoneyMoneyDbImportProgress, Ordering, SettingsImportState};
+        use slint::ComponentHandle;
+
+        let win = test_window();
+        super::wire_import(&win);
+        win.set_unlocked(true);
+        let gs = win.global::<SettingsImportState>();
+        gs.set_open(true);
+        gs.set_busy(true);
+        gs.set_show_progress(true);
+        let cancel = Arc::new(AtomicBool::new(false));
+        super::with_ui(|ui| ui.cancel = Some(cancel.clone()));
+        let mut p = MoneyMoneyDbImportProgress {
+            account_index: 1,
+            account_count: 2,
+            account_name: "Musterkonto".into(),
+            fraction: 0.25,
+            ..Default::default()
+        };
+        super::show_progress(&win, &p);
+        let before = gs.get_status();
+        win.set_sync_status("Import läuft".into());
+        win.set_privacy(true);
+        super::clear_import_names(&win);
+        gs.invoke_run_db();
+        assert_eq!(win.get_sync_status(), "Import läuft");
+        assert_eq!(gs.get_status(), before);
+        assert!(gs.get_show_progress() && !cancel.load(Ordering::SeqCst));
+        p.fraction = 0.5;
+        super::show_progress(&win, &p);
+        assert!(gs.get_progress() > 0.25);
+        assert!(gs.get_db_progress_named().is_empty());
+        gs.invoke_cancel_db();
+        assert!(cancel.load(Ordering::SeqCst));
+        assert!(!gs.get_show_progress());
+        super::with_ui(|ui| ui.cancel = None);
     }
 
     #[test]

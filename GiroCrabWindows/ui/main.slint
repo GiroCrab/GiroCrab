@@ -1296,6 +1296,9 @@ export component MainWindow inherits Window {
     callback print-request();
     callback lock();
     callback import-file();
+    in property <bool> import-password-open;
+    in-out property <string> import-password-text;
+    callback import-password-reply(string);
     callback transfer-submit(int, string, string, string, string, bool, string);
     callback transfer-start();
     // clipboard text -> empty transfer fields; GiroCode (EPC QR) for the current fields (#663)
@@ -1416,6 +1419,11 @@ export component MainWindow inherits Window {
     capture-key-pressed(event) => {
         if (root.transfer-open && event.modifiers.control && event.modifiers.shift && (event.text == "V" || event.text == "v" || event.text == "\u{16}")) { root.paste-transfer(); return accept; }
         if (root.unlocked && event.modifiers.control && event.modifiers.shift && (event.text == "P" || event.text == "p" || event.text == "\u{10}")) { root.privacy = !root.privacy; root.privacy-changed(); return accept; }
+        if (root.import-password-open) {
+            if (event.text == "\u{1b}") { root.import-password-reply(""); root.refocus(); return accept; }
+            if (event.modifiers.control && (event.text == "l" || event.text == "L" || event.text == "\u{c}")) { root.lock(); return accept; }
+            return reject;
+        }
         // Bei offenem „Problem melden“ öffnen weder Ctrl+, noch Ctrl+E die Einstellungen darüber.
         if (root.unlocked && !root.report-open && !root.refunds-open && event.modifiers.control && (event.text == "," || event.text == ";")) { SettingsImportState.request(); return accept; }
         if (root.unlocked && !root.busy && !root.report-open && !root.refunds-open && event.modifiers.control && !event.modifiers.shift && (event.text == "e" || event.text == "\u{5}")) { SettingsImportState.request(); SettingsImportState.tab = 1; return accept; }
@@ -1506,7 +1514,7 @@ export component MainWindow inherits Window {
                     MenuEntry { text: "Alle Konten abrufen"; hint: "Strg+R"; enabled: !root.busy; clicked => { root.sync(); } }
                     MenuEntry { text: "Neue Überweisung …"; hint: "Strg+N"; enabled: !root.busy; clicked => { root.transfer-start(); } }
                     MenuSep {}
-                    MenuEntry { text: "Vorhandene Daten importieren …"; hint: "Strg+I"; enabled: !root.busy; clicked => { root.import-file(); } }
+                    MenuEntry { text: "Vorhandene Daten importieren …"; hint: "Strg+I"; enabled: !root.busy && !root.privacy; clicked => { root.import-file(); } }
                     MenuEntry { text: "Umsätze exportieren …"; hint: "Strg+E"; enabled: !root.busy; clicked => { SettingsImportState.request(); SettingsImportState.tab = 1; } }
                     MenuEntry { text: "Drucken …"; hint: "Strg+P"; enabled: !root.busy; clicked => { root.print-request(); } }
                     MenuSep {}
@@ -3341,6 +3349,27 @@ export component MainWindow inherits Window {
         }
         if root.link-status != "": Text { text: root.link-status; color: Theme.negative; font-size: 12px; wrap: word-wrap; }
         HorizontalLayout { alignment: end; Button { text: "Abbrechen"; clicked => { root.link-open = false; root.refocus(); } } }
+    }
+
+    if root.import-password-open && root.unlocked: Dialog {
+        init => { password-input.focus(); }
+        Text { text: "Passwort der Datenbank"; font-size: 18px; font-weight: 700; color: Theme.text; wrap: word-wrap; }
+        Text {
+            text: "Das Passwort wird nur für diesen Import im Speicher gehalten.";
+            color: Theme.muted; font-size: 12px; wrap: word-wrap;
+        }
+        password-input := LineEdit {
+            text <=> root.import-password-text;
+            input-type: password;
+            placeholder-text: "Passwort";
+            accepted(t) => { root.import-password-reply(t); root.refocus(); }
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            Button { text: "Abbrechen"; clicked => { root.import-password-reply(""); root.refocus(); } }
+            Button { text: "Weiter"; primary: true; clicked => { root.import-password-reply(root.import-password-text); root.refocus(); } }
+        }
     }
 
     // ---- About
