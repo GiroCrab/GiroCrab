@@ -78,6 +78,15 @@ struct DepotPositionsTable<RowMenu: View>: View {
         return copy
     }
 
+    /// Exports what the table shows: a button at the end of the header row and an item in the context menu.
+    private var export: (() -> Void)?
+
+    func csvExport(_ export: @escaping () -> Void) -> Self {
+        var copy = self
+        copy.export = export
+        return copy
+    }
+
     func depotLabel(_ label: @escaping (DepotPosition) -> String?) -> Self {
         var copy = self
         copy.depotLabelOf = label
@@ -158,9 +167,29 @@ struct DepotPositionsTable<RowMenu: View>: View {
             .frame(width: valueW, alignment: .trailing)
             label("Anteil").frame(width: shareW, alignment: .trailing)
             sortButton("GuV € / %", .gain, alignment: .trailing).frame(width: gainW, alignment: .trailing)
-            Color.clear.frame(width: editW, height: 1)
+            ZStack(alignment: .trailing) { Color.clear.frame(height: 1); exportButton }.frame(width: editW)
         }
         .padding(.horizontal, 14).padding(.vertical, 8)
+    }
+
+    /// Above the row buttons, sized like them: it costs the table no height of its own.
+    @ViewBuilder
+    private var exportButton: some View {
+        if let export {
+            Button(action: export) {
+                Image(systemName: "square.and.arrow.up").appFont(.callout).foregroundStyle(Theme.secondary)
+                    #if os(iOS)
+                    // a finger's size that takes the header row no height
+                    .mobileTouchTarget().padding(-12)
+                    #else
+                    .padding(.horizontal, 4).contentShape(Rectangle())
+                    #endif
+            }
+            .buttonStyle(.plain)
+            .disabled(!model.exportAllowed)
+            .help("Als CSV exportieren …")
+            .accessibilityLabel("Als CSV exportieren …")
+        }
     }
 
     private func label(_ title: LocalizedStringKey) -> some View {
@@ -188,6 +217,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
             }
             .menuStyle(.borderlessButton).fixedSize()
             Spacer()
+            exportButton
         }
         .padding(.horizontal, 14).padding(.vertical, 8)
     }
@@ -592,6 +622,9 @@ struct DepotPositionsTable<RowMenu: View>: View {
             .disabled(!model.exportAllowed)
         Button("Alle Positionen kopieren", systemImage: "doc.on.doc.fill") { if model.exportAllowed { copyAll() } }
             .disabled(!model.exportAllowed)
+        if let export {
+            Button("Als CSV exportieren …", systemImage: "square.and.arrow.up", action: export).disabled(!model.exportAllowed)
+        }
     }
 
     // MARK: footer
