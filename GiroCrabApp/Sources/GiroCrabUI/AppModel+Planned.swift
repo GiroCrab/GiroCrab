@@ -83,10 +83,12 @@ extension AppModel {
         guard let result = try? await vaultOffMain({ v in
             (try v.listPlannedPayments(from: nil, to: to, accountIds: accounts),
              try v.plannedPaymentTotals(from: nil, to: to, accountIds: accounts),
-             try v.listStandingOrders(accountIds: []))
+             try v.listStandingOrders(accountIds: []),
+             try v.listScheduledTransfers(accountIds: []))
         }) else { return }
         guard request == plannedRequest else { return }
         standingOrders = result.2
+        scheduledTransfers = result.3
         plannedPayments = result.0
         plannedMonths = PlannedMonth.group(result.0)
         loadedPlannedTotals = (request, result.1)

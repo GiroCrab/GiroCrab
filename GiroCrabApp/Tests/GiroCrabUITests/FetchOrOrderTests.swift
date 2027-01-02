@@ -535,6 +535,19 @@ final class FetchOrOrderTests: XCTestCase {
         }
     }
 
+    /// An unclear scheduled-transfer request leaves a warning to read first.
+    func testTheRepeatWaitsForTheWarningOfAnUnclearScheduledTransfer() async throws {
+        _ = try await runFetch()
+        try await refuseAndPause()
+        model.scheduledUnknown = "unklar"
+        closeForm()
+        try await noRepeat("warning unread", fetches: 1)
+        model.scheduledUnknown = nil
+        try await waitUntil("the repeat") { fetches.count == 2 }
+        try await end(fetches[1], .finished)
+        model.toast = nil
+    }
+
     /// The click waits for the banking policy when the repeat asks, and the user goes back.
     func testTheRepeatNoticesThatAWaitingClickEndsWithoutAnOrder() async throws {
         _ = try await runFetch()
