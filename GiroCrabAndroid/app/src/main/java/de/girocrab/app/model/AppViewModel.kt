@@ -67,6 +67,7 @@ import uniffi.girocrab_core.CategoryRole as CoreCategoryRole
 import uniffi.girocrab_core.fintsBuiltinProductIdAvailable
 import uniffi.girocrab_core.TransactionSplitInput as CoreSplitInput
 import uniffi.girocrab_core.ManualBookingSetup as CoreManualBookingSetup
+import uniffi.girocrab_core.LoanSetup as CoreLoanSetup
 import uniffi.girocrab_core.BookingDirection as CoreBookingDirection
 import uniffi.girocrab_core.Category as CoreCategory
 import uniffi.girocrab_core.PeriodCashflow as CorePeriodCashflow
@@ -7617,13 +7618,46 @@ class AppViewModel(
         if (rule.id.isNotBlank() && rule.id != "0") rule
         else rule.copy(id = "0", priority = (_state.value.data.rules.maxOfOrNull { it.priority } ?: 0) + 10)
 
-    /** Demo only: a real loan is written through the core (Stufe 2, #1430). */
-    fun upsertLoan(loan: ManualLoan) = editData { d ->
-        val others = d.loans.filterNot { it.accountId == loan.accountId }
-        d.copy(loans = others + loan)
+    /**
+     * 3.2b: A real loan is a core account with a Stand; own vaults go through
+     * `createManualLoan`/`updateManualLoan`. The demo snapshot keeps its local record.
+     */
+    fun upsertLoan(loan: ManualLoan, onResult: ((Boolean, String?) -> Unit)? = null) = writeThrough(
+        "Darlehen speichern",
+        local = { d ->
+            val others = d.loans.filterNot { it.accountId == loan.accountId }
+            d.copy(loans = others + loan)
+        },
+        onResult = onResult?.let { callback ->
+            { ok ->
+                val saved = ok || _state.value.demoActive
+                callback(ok, if (saved) null else _state.value.error ?: "Darlehen konnte nicht gespeichert werden.")
+            }
+        },
+    ) { v ->
+        val setup = CoreLoanSetup(
+            name = loan.name.trim(),
+            originalCents = loan.originalCents,
+            anchorDate = loan.anchorDate.toString(),
+            anchorBalanceCents = loan.anchorBalanceCents,
+            interestRatePpm = loan.interestRatePpm,
+            matchExpr = loan.matchExpr.trim(),
+        )
+        val accountId = loan.accountId.toLongOrNull()
+        if (accountId != null) v.updateManualLoan(accountId, setup) else v.createManualLoan(setup)
     }
 
-    fun deleteLoan(accountId: String) = editData { d -> d.copy(loans = d.loans.filterNot { it.accountId == accountId }) }
+    /** 3.2b: Removing a real loan archives it and then deletes the account, matching iOS. */
+    fun deleteLoan(accountId: String) = writeThrough(
+        "Darlehen löschen",
+        local = { d -> d.copy(loans = d.loans.filterNot { it.accountId == accountId }) },
+        reloadOnFailedWrite = true,
+    ) { v ->
+        val id = accountId.toLongOrNull()
+            ?: throw IllegalArgumentException("Darlehen ohne Kern-Konto kann nicht gelöscht werden")
+        v.setAccountArchived(id, true)
+        v.deleteAccount(id)
+    }
 
     fun upsertAsset(asset: TangibleAsset) = editData { d ->
         d.copy(assets = if (d.assets.any { it.id == asset.id }) d.assets.map { if (it.id == asset.id) asset else it } else d.assets + asset)

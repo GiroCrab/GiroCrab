@@ -830,12 +830,16 @@ enum DepotActivities {
 struct SecurityActivityTotals: Equatable {
     /// Gross: `value_cents` of the distribution lines, before withholding tax.
     var distributionsCents: Int64 = 0
+    /// What arrived, as in the "Ausschüttungen" tab. Its deductions are part of `feesCents` / `taxesCents` too.
+    var netDistributionsCents: Int64 = 0
     var distributionCount = 0
     var feesCents: Int64 = 0
     var taxesCents: Int64 = 0
     /// Activities of the period in this currency / in other currencies (not summed: no reliable conversion).
     var count = 0
     var otherCurrencyCount = 0
+    /// The distributions among them.
+    var otherCurrencyDistributionCount = 0
     var isEmpty: Bool { count == 0 }
     var costsCents: Int64 { feesCents + taxesCents }
 
@@ -845,11 +849,16 @@ struct SecurityActivityTotals: Equatable {
     static func make(_ transactions: [SecurityTransaction], currency: String, from: String?, to: String?) -> Self {
         var r = Self()
         for t in transactions where DepotActivities.inPeriod(t.bookingDate, from: from, to: to) {
-            guard t.currency == currency else { r.otherCurrencyCount += 1; continue }
+            guard t.currency == currency else {
+                r.otherCurrencyCount += 1
+                if t.direction == .dividend { r.otherCurrencyDistributionCount += 1 }
+                continue
+            }
             r.count += 1
             switch t.direction {
             case .dividend:
                 r.distributionsCents += t.valueCents
+                r.netDistributionsCents += t.netCents
                 r.distributionCount += 1
             case .fee: r.feesCents += t.valueCents != 0 ? abs(t.valueCents) : t.feesCents
             case .tax: r.taxesCents += t.valueCents != 0 ? abs(t.valueCents) : t.taxesCents

@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 import GiroCrabCore
 @testable import GiroCrabUI
@@ -91,4 +92,15 @@ final class BandTests: XCTestCase {
         ViewLayout.migrateDiagramSwitch(defaults)
         XCTAssertFalse(defaults.bool(forKey: ViewLayout.compactHeaderKey))
     }
+
+    #if os(macOS)
+    /// The band of a depot is built like an account's and no higher: figure, label, one more line.
+    func testTheBandHasTheSameHeightWithTwoAndThreeLines() throws {
+        let two = ViewBand { Text(verbatim: "Depot") } value: { Text(verbatim: "1,00 €") } caption: { Text(verbatim: "Depotwert") } extra: { EmptyView() }
+        let three = ViewBand { Text(verbatim: "Karte") } value: { Text(verbatim: "1,00 €") } caption: { Text(verbatim: "Kontostand") }
+            extra: { Text(verbatim: "Verfügbar") }
+        XCTAssertEqual(try DrawnContent(two.frame(width: 700)).size.height, ViewLayout.bandHeight)
+        XCTAssertEqual(try DrawnContent(three.frame(width: 700)).size.height, ViewLayout.bandHeight)
+    }
+    #endif
 }
