@@ -1242,6 +1242,18 @@ impl Vault {
         collect_visa: bool,
     ) -> Result<BalanceHistoryWithVisa, CoreError> {
         let accounts = Self::list_accounts_locked(db)?;
+        // No balance of these accounts was ever reported: no line at 0 that looks like money.
+        let mut asked = accounts
+            .iter()
+            .filter(|a| account_ids.contains(&a.id))
+            .peekable();
+        if asked.peek().is_some() && asked.all(|a| a.balance_unknown) {
+            return Ok(BalanceHistoryWithVisa {
+                points: Vec::new(),
+                active_account_ids: Vec::new(),
+                contributions: Vec::new(),
+            });
+        }
         Self::balance_history_of(
             db,
             &accounts,
@@ -2904,13 +2916,13 @@ mod archived_history_tests {
         let known = add_cash(&v, "known", 100_000, &date, Some(conn));
         book(&v, known, "b2", &date, 2_000);
 
-        // No booking walk back from the 0 placeholder: every point stays flat zero.
-        assert!(
-            v.balance_history(vec![unknown], 5)
-                .unwrap()
-                .iter()
-                .all(|p| p.balance_cents == 0)
-        );
+        // No walk back from the 0 placeholder, and no line at zero that looks like money.
+        assert!(v.balance_history(vec![unknown], 5).unwrap().is_empty());
+        let group = v.balance_history_aggregate(vec![unknown], 5).unwrap();
+        assert!(group.is_empty());
+        // next to a known account only that one is drawn
+        let both = v.balance_history(vec![unknown, known], 5).unwrap();
+        assert_eq!(both.last().map(|p| p.balance_cents), Some(100_000));
         let agg = v.balance_history_aggregate(vec![], 5).unwrap();
         assert_eq!(agg.last().map(|p| p.balance_cents), Some(100_000));
 
