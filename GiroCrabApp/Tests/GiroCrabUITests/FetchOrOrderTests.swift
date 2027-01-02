@@ -1776,6 +1776,9 @@ final class FetchOrOrderTests: XCTestCase {
         let others = c.map(\.id).filter { $0 != c[1].id }
         try await whilePolicyIsHeld([click(c[1]), clickStatements(of: c[0]), clickAll])
         try await checkFetches([c[1].id, nil] + others, inRun: false, "login, statements, all")
+        // the statements already run when it is the login's turn: the run cannot begin, so the login keeps its place
+        try await whilePolicyIsHeld([clickStatements(of: c[0]), click(c[1]), clickAll])
+        try await checkFetches([nil, c[1].id] + others, inRun: false, "statements, login, all")
     }
 
     /// An order form opened during the check refuses the run, not the login clicked before it. Its fetch keeps the order back.
