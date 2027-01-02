@@ -2,8 +2,9 @@
 
 Diese Seite beschreibt das Blatt `ScheduledTransferSheet` für eine bestehende Terminüberweisung: was es zeigt,
 was es nicht tut und welche Regeln für Änderungen gelten. Es gilt für macOS und iPhone/iPad; die Einbindung in
-`RootView` nutzt `.capturableSheet`. Unter „Geplant“ öffnen die Aktionen „Terminüberweisung ändern“ und
-„Terminüberweisung löschen“ das Blatt; den Zustand hält `AppModel+ScheduledTransfers.swift`.
+`RootView` nutzt `.capturableSheet`. Geöffnet wird das Blatt über `editScheduledTransfer` bzw.
+`deleteScheduledTransfer` in `AppModel+ScheduledTransfers.swift`; die Einstiegsaktionen unter „Geplant“ gehören
+nicht zum Blatt selbst.
 
 ## Aufbau
 
