@@ -8,9 +8,9 @@ extension AppModel {
     /// Checking accounts that are connected via FinTS (HKCCS-capable banks).
     var transferAccounts: [Account] { sendableAccounts(of: .checking) }
 
-    /// What the TAN sheet asks the user to compare (#949): only for the TAN of a single transfer or of a
-    /// standing order that was sent (#1475), never for its login SCA or a sync's challenge, and always the
-    /// values sent to the bank.
+    /// What the TAN sheet asks the user to compare (#949): only for the TAN of a single transfer, of a
+    /// standing order that was sent (#1475) or of a scheduled transfer (#3507), never for its login SCA or
+    /// a sync's challenge, and always the values sent to the bank.
     var tanComparison: TanComparison? {
         Self.visibleTanComparison(
             snapshot: activeTransferComparison,
@@ -105,7 +105,7 @@ extension AppModel {
     }
 
     /// Also a collection form hidden behind another page, unlike `showsOrderSheet`.
-    var orderFormOpen: Bool { showTransferSheet || showBatchSheet || showStandingSheet || showCollectionSheet }
+    var orderFormOpen: Bool { showTransferSheet || showBatchSheet || showStandingSheet || showScheduledSheet || showCollectionSheet }
 
     var canTransfer: Bool {
         vault != nil && !transferFormAccounts.isEmpty && syncingConnectionID == nil && activeTransfer == nil && !orderEnding
@@ -114,7 +114,7 @@ extension AppModel {
     /// The form of an order is up, in any step. The collection form belongs to the page „Lastschriften“ (the others
     /// to the window): on another page it waits, unseen, for the way back.
     var showsOrderSheet: Bool {
-        showTransferSheet || showBatchSheet || showStandingSheet || (showCollectionSheet && mainColumn == .directDebits)
+        showTransferSheet || showBatchSheet || showStandingSheet || showScheduledSheet || (showCollectionSheet && mainColumn == .directDebits)
     }
 
     /// A new form may open: never over another one, it would empty the order on its review step. Nor while the form
@@ -413,6 +413,10 @@ extension AppModel {
                 finishStandingOrder()
                 return
             }
+            if activeTransferIsScheduled {
+                finishScheduledTransfer()
+                return
+            }
             plannedVersion += 1 // a scheduled transfer now shows under „Geplant“
             pollTask?.cancel()
             activeChallenge = nil
@@ -443,6 +447,10 @@ extension AppModel {
             }
             if activeTransferIsStanding {
                 standingOrderOutcomeUnknown(reason: reason)
+                return
+            }
+            if activeTransferIsScheduled {
+                scheduledTransferOutcomeUnknown(reason: reason)
                 return
             }
             // May have been executed: no retry button, clear the draft so it
@@ -483,7 +491,7 @@ extension AppModel {
         let name = useBankName ? pending.check.bankName : nil
         let message = name != nil
             ? String(localized: "Name des Kontoinhabers übernommen – bitte prüfen und erneut freigeben. Es wurde nichts gesendet.")
-            : activeTransferIsStanding
+            : activeTransferIsStanding || activeTransferIsScheduled
             ? String(localized: "Vorgang abgebrochen – es wurde nichts gesendet.")
             : String(localized: "Überweisung abgebrochen – es wurde nichts gesendet.")
         if let activeTransfer {
@@ -500,6 +508,7 @@ extension AppModel {
     func sendOrder(_ session: TransferSession, connection: BankConnection) {
         let debit = activeTransferIsDebit
         let standing = activeTransferIsStanding
+        let scheduled = activeTransferIsScheduled
         Task {
             do {
                 let step = try await session.start()
@@ -507,7 +516,7 @@ extension AppModel {
                     handleTransfer(step, connection: connection)
                 } else if case .finished(let outcome) = step, let error = outcome.recordError {
                     reportUnrecordedOrder(error, debit: debit)
-                } else if case .outcomeUnknown(_, let reference) = step, !debit, !standing {
+                } else if case .outcomeUnknown(_, let reference) = step, !debit, !standing, !scheduled {
                     unclearOrder = (ObjectIdentifier(session), reference)
                     if transferCancelNotice?.order == ObjectIdentifier(session) { transferCancelNotice?.reference = reference }
                 }
@@ -537,6 +546,7 @@ extension AppModel {
         debitRun = nil
         batchDraft.pin = ""
         standingDraft.pin = ""
+        scheduledDraft.pin = ""
         Task {
             let outcome = await session.cancel()
             orderEnding = false
@@ -549,14 +559,15 @@ extension AppModel {
             activeTransferIsDebit = false
             activeTransferIsBatch = false
             activeTransferIsStanding = false
+            activeTransferIsScheduled = false
             resumePaymentLink()
         }
     }
 
     /// bunq keeps an order that can be withdrawn and asked about again. Any other bank is not asked: the core
-    /// answers the same each time. Batches and standing orders never go through bunq.
+    /// answers the same each time. Batches, standing orders and changes of scheduled transfers never go through bunq.
     private var orderIsAtBunq: Bool {
-        !activeTransferIsDebit && !activeTransferIsBatch && !activeTransferIsStanding
+        !activeTransferIsDebit && !activeTransferIsBatch && !activeTransferIsStanding && !activeTransferIsScheduled
             && transferDraft.accountID.flatMap { account(for: $0) }?.connector == .bunq
     }
 
@@ -581,6 +592,9 @@ extension AppModel {
         } else if activeTransferIsStanding {
             if let bankName { standingDraft.name = bankName }
             failStandingOrder()
+        } else if activeTransferIsScheduled {
+            if let bankName { scheduledDraft.name = bankName }
+            failScheduledTransfer()
         } else {
             if let bankName { transferDraft.name = bankName }
             showTransferSheet = true
@@ -597,6 +611,8 @@ extension AppModel {
             resetBatchDraft()
         } else if activeTransferIsStanding {
             standingDraft = StandingDraft()
+        } else if activeTransferIsScheduled {
+            scheduledDraft = ScheduledDraft()
         } else {
             transferDraft = TransferDraft(accountID: transferDraft.accountID, instant: false)
         }
@@ -605,7 +621,7 @@ extension AppModel {
         if !atBunq {
             transferCancelNotice?.session = nil  // asked again, the core knows no more
             // without its order the notice has left the vault that holds the booking
-            if !activeTransferIsDebit, !activeTransferIsStanding, transferCancelNotice?.order != nil,
+            if !activeTransferIsDebit, !activeTransferIsStanding, !activeTransferIsScheduled, transferCancelNotice?.order != nil,
                case .cancellationUnknown = outcome {
                 transferCancelNotice?.booked = true
             }
@@ -655,6 +671,8 @@ extension AppModel {
             failDebitRun(error)
         } else if activeTransferIsStanding {
             failStandingOrder()
+        } else if activeTransferIsScheduled {
+            failScheduledTransfer()
         } else if activeTransferIsBatch {
             batchDraft.pin = ""
             activeTransferIsBatch = false

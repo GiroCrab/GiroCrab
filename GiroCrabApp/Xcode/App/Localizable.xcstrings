@@ -16184,6 +16184,28 @@
         }
       }
     },
+    "Die Terminüberweisung hat sich inzwischen geändert. Bitte die Daten prüfen und erneut löschen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The scheduled transfer has changed in the meantime. Please check the details and delete it again."
+          }
+        }
+      }
+    },
+    "Die Terminüberweisung ist nicht mehr vollständig. Bitte die Konten neu abrufen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The scheduled transfer is no longer complete. Please refresh the accounts."
+          }
+        }
+      }
+    },
     "Die Tilgungsübernahme ist nicht mehr aktiv." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -42440,6 +42462,39 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Scheduled transfer"
+          }
+        }
+      }
+    },
+    "Terminüberweisung abgebrochen – es wurde nichts gesendet, solange die TAN nicht bestätigt wurde." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scheduled transfer cancelled – nothing was sent as long as the TAN was not confirmed."
+          }
+        }
+      }
+    },
+    "Terminüberweisung gelöscht" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scheduled transfer deleted"
+          }
+        }
+      }
+    },
+    "Terminüberweisung geändert" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scheduled transfer changed"
           }
         }
       }
