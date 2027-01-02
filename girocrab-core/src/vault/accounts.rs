@@ -1036,12 +1036,17 @@ impl Vault {
     }
 }
 
+/// Connectors whose card balance only the issuer knows; bookings never stand in for it. Advanzia
+/// imports require a checked bank balance, including genuine zero; AirPlus reports the used limit
+/// (#1143), and its bookings lack the payments to the card.
+pub(crate) fn issuer_balance_only(kind: ConnectorKind) -> bool {
+    matches!(kind, ConnectorKind::Advanzia | ConnectorKind::AirPlus)
+}
+
 /// A credit card whose unconfirmed zero is shown as its open amount (`list_accounts`).
 fn derives_open_card_balance(a: &Account) -> bool {
     a.kind == AccountKind::CreditCard
-        // Advanzia imports require a checked bank balance, including genuine zero;
-        // AirPlus reports the used limit, a read 0 is a genuine 0 (#1143).
-        && !matches!(a.connector, Some(ConnectorKind::Advanzia | ConnectorKind::AirPlus))
+        && !a.connector.is_some_and(issuer_balance_only)
         // So does the Commerzbank card portal; without a date the limit was never read.
         && !(a.connector == Some(ConnectorKind::CommerzbankCards) && !a.balance_date.is_empty())
         // The Visa importer derives a booked-only sum, even when it is zero.

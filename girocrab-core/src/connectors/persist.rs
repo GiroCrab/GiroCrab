@@ -2237,7 +2237,7 @@ fn store_fetch_inner(
         // `card_balance_derived` flag: a card stored with 0 or with a previously derived balance,
         // never a balance the bank reported (even if its value happens to match the open sum).
         let mut open_cards: Vec<(i64, bool)> = Vec::new();
-        if !visa && !data.adjust_balances {
+        if !visa && !data.adjust_balances && !crate::vault::accounts::issuer_balance_only(kind) {
             for acc in data.accounts.iter().filter(|a| {
                 a.balance_cents == 0 && !data.balances_reported.contains(&a.external_ref)
             }) {
@@ -2247,12 +2247,18 @@ fn store_fetch_inner(
                 if reported_card_zeros.contains(&id) {
                     continue;
                 }
-                let (stored, derived): (i64, bool) = tx.query_row(
-                    "SELECT balance_cents, card_balance_derived FROM accounts WHERE id = ?1",
+                let (stored, derived, never_reported): (i64, bool, bool) = tx.query_row(
+                    "SELECT balance_cents, card_balance_derived, balance_unknown
+                       FROM accounts WHERE id = ?1",
                     [id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )?;
                 if stored != 0 && !derived {
+                    continue;
+                }
+                // Not read this time: a 0 stored from an earlier fetch stays.
+                if data.balances_unknown.contains(&acc.external_ref) && !derived && !never_reported
+                {
                     continue;
                 }
                 let is_card = kept_kind(&tx, id, acc.kind)? == AccountKind::CreditCard
@@ -6419,5 +6425,79 @@ mod balance_unknown_tests {
             .unwrap();
         assert_eq!(page.running_balances.len(), 1);
         assert_eq!(page.running_balances[0].balance_cents, -2_015);
+    }
+
+    /// One card, one booking per fetch; `reported` = the bank's balance, if it sent one.
+    fn card_fetch(tx: &str, cents: i64, date: &str, reported: Option<i64>) -> FetchResult {
+        let mut card = account("card", reported.unwrap_or(0), date);
+        card.kind = AccountKind::CreditCard;
+        let refs = vec!["card".to_string()];
+        let (balances_reported, balances_unknown) = match reported {
+            Some(_) => (refs, vec![]),
+            None => (vec![], refs),
+        };
+        FetchResult {
+            accounts: vec![card],
+            balances_reported,
+            balances_unknown,
+            transactions: vec![RemoteTransaction {
+                account_ref: "card".into(),
+                external_id: tx.into(),
+                booking_date: date.into(),
+                amount_cents: cents,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn stored_card(v: &crate::vault::Vault) -> (i64, String, bool) {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT balance_cents, balance_date, balance_unknown FROM accounts
+                  WHERE external_ref = 'card'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn a_reported_card_zero_survives_a_later_unread_balance() {
+        let dir = crate::test_support::TempDir::new("reported-zero-unread");
+        let v = crate::vault::Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![7u8; 32],
+        )
+        .unwrap();
+        let conn = v
+            .add_bank_connection(ConnectorKind::Easybank, "Karte".into(), "max".into())
+            .unwrap();
+        let today = crate::dates::today_iso();
+        let day = crate::dates::iso(crate::dates::today() - crate::dates::days(3));
+        let fetch = |f| store_fetch(&v, ConnectorKind::Easybank, conn, f).unwrap();
+        fetch(card_fetch("t1", -2_015, &day, Some(0)));
+        fetch(card_fetch("t2", -500, &today, None));
+        assert_eq!(stored_card(&v), (0, day, false));
+    }
+
+    #[test]
+    fn a_derived_card_balance_follows_new_bookings_while_the_bank_reports_none() {
+        let dir = crate::test_support::TempDir::new("derived-card-unread");
+        let v = crate::vault::Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![7u8; 32],
+        )
+        .unwrap();
+        let conn = v
+            .add_bank_connection(ConnectorKind::Easybank, "Karte".into(), "max".into())
+            .unwrap();
+        let today = crate::dates::today_iso();
+        let fetch = |f| store_fetch(&v, ConnectorKind::Easybank, conn, f).unwrap();
+        fetch(card_fetch("t1", -2_015, &today, None));
+        assert_eq!(stored_card(&v).0, -2_015);
+        fetch(card_fetch("t2", -500, &today, None));
+        assert_eq!(stored_card(&v), (-2_515, today, false));
     }
 }
