@@ -27,7 +27,7 @@ use std::collections::{HashMap, HashSet};
 use jiff::civil::Date;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::dates::{archive_last_day, iso, now_ms, parse_iso, today};
+use crate::dates::{add_days, archive_last_day, iso, now_ms, parse_iso, today};
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::{tr, trf};
 use crate::models::*;
@@ -1574,6 +1574,18 @@ impl Vault {
     /// Daily value of one item from its purchase date until today (the
     /// chart when an item is selected). Sold days are 0.
     pub fn asset_item_history(&self, item_id: i64) -> Result<Vec<DailyBalance>, CoreError> {
+        self.asset_item_history_last(item_id, 0)
+    }
+
+    /// Like [`Self::asset_item_history`], but only the latest `max_days`
+    /// days (0 = all). The day arithmetic happens before any row is built,
+    /// so old purchase dates do not allocate huge vectors just to show the
+    /// last 90 days.
+    pub fn asset_item_history_last(
+        &self,
+        item_id: i64,
+        max_days: u32,
+    ) -> Result<Vec<DailyBalance>, CoreError> {
         let db = self.db()?;
         let (_, _, purchase) = require_item(&db, item_id)?;
         let prices = Prices::load(&db)?;
@@ -1582,6 +1594,12 @@ impl Vault {
         };
         let end = today();
         let mut day = parse_iso(&purchase).unwrap_or(end).min(end);
+        if max_days > 0
+            && let Some(floor) = add_days(end, -(i64::from(max_days) - 1))
+            && day < floor
+        {
+            day = floor;
+        }
         let mut out = Vec::new();
         while day <= end {
             let key = iso(day);

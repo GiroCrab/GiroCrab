@@ -66,6 +66,12 @@ class ParseCentsTest {
     }
 
     @Test
+    fun assetValuesReadDotAndCommaAsDecimalSeparator() {
+        // So liest der Sachwert-Dialog seinen Wert; ein Punkt vor zwei Ziffern ist kein Tausenderpunkt.
+        listOf("12000.50", "12.000,50", "12000,50").forEach { assertEquals(it, 1_200_050L, parseBalanceCents(it)) }
+    }
+
+    @Test
     fun rateReadsDotAndCommaAsDecimalSeparator() {
         assertEquals(2.5, parseRatePct("2.5")!!, 0.0)
         assertEquals(2.5, parseRatePct(" 2,5 ")!!, 0.0)
