@@ -6635,7 +6635,7 @@ fn statement_lookups_use_the_source_indexes() {
     let plan = crate::test_support::query_plan(
         &db,
         super::mailbox::STATEMENT_CANDIDATES_SQL,
-        rusqlite::params!["fints:hkeka:a:b", "00", 1i64, "t"],
+        rusqlite::params!["fints:hkeka:a:b", "00", 1i64, "t", true],
     );
     assert!(plan.contains("booking_documents_source"), "{plan}");
     assert!(!plan.contains("SCAN "), "{plan}");
@@ -7149,6 +7149,26 @@ mod same_period {
         x.store(r);
         x.delete_suffixed();
         assert_eq!(remembered(&x.state()), ["2026/12"]);
+    }
+
+    /// The plain request with HIEKA before v5 names no number: two PDFs of one period and length
+    /// with other content are both stored, the same length without a number is no proof.
+    #[tokio::test]
+    async fn two_pdfs_of_one_period_and_length_without_a_number_are_both_kept() {
+        const V4_TWO: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'HIEKA:3:4:3+3+20261231:20261231+@9@%PDF-1.7a'HIEKA:4:4:3+3+20261231:20261231+@9@%PDF-1.7b'";
+        let plain =
+            STATEMENTS_STATE.replace(r#""eka_by_number": true"#, r#""eka_by_number": false"#);
+        let x = vault();
+        let (_, r) = fetch(vec![V4_TWO], &plain).await;
+        assert_eq!(r.documents.len(), 2);
+        assert_eq!(r.documents[0].title, r.documents[1].title);
+        x.store(r);
+        let stored: i64 =
+            x.v.db()
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM booking_documents", [], |r| r.get(0))
+                .unwrap();
+        assert_eq!(stored, 2);
     }
 
     #[tokio::test]

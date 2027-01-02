@@ -204,19 +204,13 @@ pub(super) fn refused_only(e: &CoreError) -> bool {
     }
 }
 
-/// The `source_url` to store an HKEKA document under. The one the connector gives names only
-/// account and period, which a statement, a closing of accounts and a notice of the same day
-/// share (Sparda-Bank, #2378): another document already stored there gets its content added.
-/// The same document comes back with the one it is stored under, so it is not stored twice. The
-/// same content is the same document; so is one of the same length and title (number and year),
-/// as a bank may create the PDF anew with each fetch. Length alone is not: two statements of one
-/// period can have it.
 /// The stored documents of an HKEKA period `?1`: its source itself or one with `:` and more, and
 /// further names of stored copies (`document_sources`, #4111), each with whether it is the same
-/// document as content `?2`, length `?3` and title `?4` ([`statement_source`]); a further name by
-/// its content only. Ranges on the source indexes: `source_url != ''` for the partial one.
+/// document as content `?2`, or as length `?3` and title `?4` when `?5` (the title names the
+/// statement's number, [`statement_source`]); a further name by its content only. Ranges on the
+/// source indexes: `source_url != ''` for the partial one.
 pub(crate) const STATEMENT_CANDIDATES_SQL: &str = "
-    SELECT source_url, content_sha256 IS ?2 OR (length(pdf_bytes) = ?3 AND title IS ?4)
+    SELECT source_url, content_sha256 IS ?2 OR (?5 AND length(pdf_bytes) = ?3 AND title IS ?4)
       FROM booking_documents
      WHERE source_url != '' AND source_url >= ?1 AND source_url < ?1 || ';'
        AND (source_url = ?1 OR substr(source_url, length(?1) + 1, 1) = ':')
@@ -226,6 +220,14 @@ pub(crate) const STATEMENT_CANDIDATES_SQL: &str = "
      WHERE s.source_url >= ?1 AND s.source_url < ?1 || ';'
        AND (s.source_url = ?1 OR substr(s.source_url, length(?1) + 1, 1) = ':')";
 
+/// The `source_url` to store an HKEKA document under. The one the connector gives names only
+/// account and period, which a statement, a closing of accounts and a notice of the same day
+/// share (Sparda-Bank, #2378): another document already stored there gets its content added.
+/// The same document comes back with the one it is stored under, so it is not stored twice. The
+/// same content is the same document. So is one of the same length and title when the title names
+/// the statement's number and year, as a bank may create the PDF anew with each fetch. Without a
+/// number only the content counts: two statements of one period can have the same length, and
+/// one of them lost is worse than a statement made anew stored twice.
 pub(crate) fn statement_source(
     db: &rusqlite::Connection,
     source: &str,
@@ -239,7 +241,13 @@ pub(crate) fn statement_source(
     let stored: Vec<(String, bool)> = db
         .prepare_cached(STATEMENT_CANDIDATES_SQL)?
         .query_map(
-            rusqlite::params![source, hash, bytes.len() as i64, title],
+            rusqlite::params![
+                source,
+                hash,
+                bytes.len() as i64,
+                title,
+                super::statements::title_names_number(title)
+            ],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?
         .collect::<Result<_, _>>()?;
@@ -263,7 +271,13 @@ pub(super) fn statement_stored(
     let candidates = db
         .prepare_cached(STATEMENT_CANDIDATES_SQL)?
         .query_map(
-            rusqlite::params![doc.source, doc.sha256, doc.len as i64, doc.title],
+            rusqlite::params![
+                doc.source,
+                doc.sha256,
+                doc.len as i64,
+                doc.title,
+                super::statements::title_names_number(&doc.title)
+            ],
             |r| r.get::<_, bool>(1),
         )?
         .collect::<Result<Vec<_>, _>>()?;
