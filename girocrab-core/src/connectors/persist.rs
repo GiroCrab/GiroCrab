@@ -3022,6 +3022,8 @@ fn store_fetch_inner(
                     params![booking_id, d.source_url, connection_id],
                 )?;
             }
+            let source_url =
+                fints::mailbox::statement_source(&tx, &d.source_url, &d.title, &d.bytes)?;
             // a copy of this content (import, by hand, another way) is the document (#4111)
             let copy = if d.bytes.is_empty() {
                 None
@@ -3038,7 +3040,7 @@ fn store_fetch_inner(
             same_file += u32::from(stored_already);
             // the log's count: content already stored, but not under this name (#4111)
             if stored_already
-                && (d.source_url.is_empty() || !crate::documents::source_known(&tx, &d.source_url)?)
+                && (d.source_url.is_empty() || !crate::documents::source_known(&tx, &source_url)?)
             {
                 duplicates += 1;
             }
@@ -3048,7 +3050,7 @@ fn store_fetch_inner(
                     &tx,
                     &crate::documents::sync::content_sha256(&d.bytes),
                     booking_id,
-                    &d.source_url,
+                    &source_url,
                 )?;
             }
             if let Some(assigned) = copy
@@ -3069,7 +3071,7 @@ fn store_fetch_inner(
                     &d.mime_type,
                     &d.file_name,
                     &d.bytes,
-                    &d.source_url,
+                    &source_url,
                     &d.date,
                     &d.delivered,
                 )
@@ -3110,7 +3112,7 @@ fn store_fetch_inner(
                     let assigned: Option<i64> = tx
                         .query_row(
                             ASSIGN_DOCUMENT_ACCOUNT_SQL,
-                            params![acc_id, d.source_url],
+                            params![acc_id, source_url],
                             |row| row.get(0),
                         )
                         .optional()?;
@@ -3282,6 +3284,7 @@ fn store_fetch_inner(
                 state,
             )?;
             fints::keep_listed_of_stored(&tx, connection_id, state)?;
+            fints::keep_statements_in_vault(&tx, state)?;
             crate::vault::connections::store_state(&tx, connection_id, state)?;
         }
         // one account: the others are as old as before (automatic sync, freshness);

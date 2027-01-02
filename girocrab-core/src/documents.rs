@@ -352,7 +352,7 @@ fn seen_on_arrival(date: Option<jiff::civil::Date>) -> Option<i64> {
 /// user's delete does that itself, a merge brings the record with its original time.
 fn remove_stored(conn: &Connection, ids: &[i64]) -> CoreResult<()> {
     let (mut volkswagen, mut sparkasse) = (false, false);
-    let mut mailbox: Vec<String> = Vec::new();
+    let mut fints: Vec<String> = Vec::new();
     for &doc_id in ids {
         // its own name and the further names of the banks (#4111), which go with it
         let sources: Vec<String> = conn
@@ -373,8 +373,8 @@ fn remove_stored(conn: &Connection, ids: &[i64]) -> CoreResult<()> {
         for source in sources {
             volkswagen |= source.starts_with(crate::connectors::volkswagen_bank::SOURCE_PREFIX);
             sparkasse |= source.starts_with(crate::connectors::sparkasse_postfach::SOURCE_PREFIX);
-            if source.starts_with(crate::connectors::fints::mailbox::SOURCE_PREFIX) {
-                mailbox.push(source);
+            if crate::connectors::fints::mailbox::remembered(&source) {
+                fints.push(source);
             }
         }
     }
@@ -385,8 +385,8 @@ fn remove_stored(conn: &Connection, ids: &[i64]) -> CoreResult<()> {
     if sparkasse {
         crate::connectors::sparkasse_postfach::forget_missing_for_logins(conn)?;
     }
-    if !mailbox.is_empty() {
-        crate::connectors::fints::mailbox::forget(conn, &mailbox)?;
+    if !fints.is_empty() {
+        crate::connectors::fints::mailbox::forget(conn, &fints)?;
     }
     Ok(())
 }
