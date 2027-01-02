@@ -203,8 +203,6 @@
   "Im Standardprogramm öffnen": "Open in Default App",
   "Informationen ausblenden (Strg+Alt+I)": "Hide Inspector (Ctrl+Alt+I)",
   "Informationen ein-/ausblenden": "Show/Hide Inspector",
-  "%1 von %2 Buchungen sind aufgeteilt, ihre Teile haben eigene Kategorien und Darlehenszuordnungen. Mit der Kategorie „%3“ wird ihre Aufteilung samt Darlehenszuordnung entfernt.": "%1 of %2 bookings are split, and their parts have their own categories and loan assignments. Giving them the category “%3” removes their split and loan assignments.",
-  "Die Buchung ist aufgeteilt, ihre Teile haben eigene Kategorien und Darlehenszuordnungen. Mit der Kategorie „%1“ wird die Aufteilung samt Darlehenszuordnung entfernt.": "This booking is split, and its parts have their own categories and loan assignments. Giving it the category “%1” removes its split and loan assignments.",
   "Informationen einblenden (Strg+Alt+I)": "Show Inspector (Ctrl+Alt+I)",
   "In %1 wurden keine Finpension-Positionen oder -Buchungen erkannt. Erwartet: CSV oder JSON-Export mit ISIN, Anzahl, Kurs, Marktwert bzw. Datum, Beschreibung, Betrag.": "No Finpension positions or transactions were recognised in %1. Expected: CSV or JSON export with ISIN, quantity, price, market value or date, description, amount.",
   "Interaktive Anleitung (3 Min.)": "Interactive guide (3 min.)",

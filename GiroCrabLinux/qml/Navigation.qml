@@ -59,6 +59,7 @@ QtObject {
     function exists(l) {
         const item = l.item, rest = item.slice(item.indexOf(":") + 1)
         if (item.startsWith("account:")) return AppModel.account(Number(rest)) !== null
+        if (item.startsWith("accounts:")) return AccountPicking.ids(item).every(id => AppModel.account(id) !== null)
         if (item.startsWith("category:")) return AppModel._findCategoryNode(AppModel.categoryTree, Number(rest)) !== null
         if (item.startsWith("group:")) { const g = AppModel.groups.find(x => String(x.id) === rest); return !!g && g.accounts.length > 0 }
         if (item.startsWith("bank:")) return AppModel.bankGroup(rest) !== null

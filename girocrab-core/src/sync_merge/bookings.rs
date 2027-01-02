@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use super::stamped::Stamped;
 use crate::booking_category::{Assignment, Stamp, Stored, clear_categories, write_category};
 use crate::booking_edits::{EditStamp, write_checked, write_note};
 use crate::error::CoreResult;
@@ -15,7 +16,7 @@ use crate::tags::merge::{EntryTags, PartStamps, entry_tags, merge_part_tags, wri
 type SplitLine = (String, Option<String>, i64, String);
 
 /// The category of a booking as uuids of live local rows: set by hand, or by `rule`.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Category {
     uuid: String,
     rule: Option<String>,
@@ -47,32 +48,25 @@ impl Category {
 
 /// The synced fields of a booking. The category is one field, whoever set it (#2957):
 /// a merge takes over the other side's rule result and runs no rules itself.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct BookingEdits {
-    cat: Option<Category>,
-    category_ms: i64,
-    note: String,
-    note_ms: i64,
-    checked: bool,
-    checked_ms: i64,
-    text: (String, String),
-    text_ms: i64,
+    cat: Stamped<Option<Category>>,
+    note: Stamped<String>,
+    checked: Stamped<bool>,
+    text: Stamped<(String, String)>,
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct BookingFields {
     edits: BookingEdits,
-    splits: Vec<SplitLine>,
-    splits_ms: i64,
+    splits: Stamped<Vec<SplitLine>>,
     manual_amount: Option<i64>,
-    manual_dates: Option<(String, Option<String>)>,
     /// edit stamp of `manual_dates` (#714): a date edit syncs on its own. For an Enable Banking
     /// booking the day the bank gave it (#4051)
-    dates_ms: i64,
+    manual_dates: Stamped<Option<(String, Option<String>)>>,
     /// tag uuids, sorted (#228)
-    tags: crate::tags::merge::TagSet,
-    tags_ms: i64,
-    /// part uuid -> edit stamp of its tags, where it is not `tags_ms` (#2773)
+    tags: Stamped<crate::tags::merge::TagSet>,
+    /// part uuid -> edit stamp of its tags, where it is not `tags.ms` (#2773)
     part_tags_ms: PartStamps,
     /// tags of the entries the booking does not show (#3974)
     hidden_tags: EntryTags,
@@ -83,41 +77,16 @@ struct BookingFields {
     restored_ms: i64,
 }
 
-/// Newest stamp wins; equal stamps with different values: the larger `rank`.
-fn take_ranked<T: Clone, K: Ord>(
-    val: &mut T,
-    ms: &mut i64,
-    other: &T,
-    other_ms: i64,
-    rank: impl Fn(&T) -> K,
-) {
-    if other_ms > *ms || (other_ms == *ms && rank(other) > rank(val)) {
-        *val = other.clone();
-        *ms = other_ms;
-    }
-}
-
 impl BookingEdits {
     fn merge(&mut self, o: &Self) {
-        take_ranked(
-            &mut self.cat,
-            &mut self.category_ms,
-            &o.cat,
-            o.category_ms,
-            // by hand before by rule before none
-            |c| c.clone().map(|c| (c.rule.is_none(), std::cmp::Reverse(c))),
-        );
-        take_ranked(&mut self.note, &mut self.note_ms, &o.note, o.note_ms, |n| {
-            (n.chars().count(), n.clone())
+        // by hand before by rule before none
+        self.cat.merge_by(&o.cat, |c| {
+            c.clone().map(|c| (c.rule.is_none(), std::cmp::Reverse(c)))
         });
-        take_ranked(
-            &mut self.checked,
-            &mut self.checked_ms,
-            &o.checked,
-            o.checked_ms,
-            |c| *c,
-        );
-        take_ranked(&mut self.text, &mut self.text_ms, &o.text, o.text_ms, |t| {
+        self.note
+            .merge_by(&o.note, |n| (n.chars().count(), n.clone()));
+        self.checked.merge(&o.checked);
+        self.text.merge_by(&o.text, |t| {
             (
                 crate::text::is_clean(&t.0) && crate::text::is_clean(&t.1),
                 t.clone(),
@@ -138,60 +107,74 @@ pub(crate) fn fold_booking_edits(conn: &Connection, keep: i64, duplicate: i64) -
     let mut read = |id| {
         stmt.query_row([id], |r| {
             Ok(BookingEdits {
-                cat: Category::new(&r.get::<_, String>(9)?, r.get(0)?, r.get(10)?),
-                category_ms: r.get(1)?,
-                note: r.get(2)?,
-                note_ms: r.get(3)?,
-                checked: r.get(4)?,
-                checked_ms: r.get(5)?,
-                text: (r.get(6)?, r.get(7)?),
-                text_ms: r.get(8)?,
+                cat: Stamped::new(
+                    Category::new(&r.get::<_, String>(9)?, r.get(0)?, r.get(10)?),
+                    r.get(1)?,
+                ),
+                note: Stamped::new(r.get(2)?, r.get(3)?),
+                checked: Stamped::new(r.get(4)?, r.get(5)?),
+                text: Stamped::new((r.get(6)?, r.get(7)?), r.get(8)?),
             })
         })
     };
     let mut kept = read(keep)?;
     let mut other = read(duplicate)?;
     // Two legacy, unstamped rows keep their existing bank text and nonempty note.
-    if kept.text_ms == 0 && other.text_ms == 0 {
-        other.text.clone_from(&kept.text);
+    if kept.text.ms == 0 && other.text.ms == 0 {
+        other.text.value.clone_from(&kept.text.value);
     }
-    if kept.note_ms == 0 && other.note_ms == 0 && !kept.note.is_empty() {
-        other.note.clone_from(&kept.note);
+    if kept.note.ms == 0 && other.note.ms == 0 && !kept.note.value.is_empty() {
+        other.note.value.clone_from(&kept.note.value);
     }
     // A rule result was found for the amount and text of its own row: the copy's is no candidate.
-    if Category::by_rule(&other.cat) {
+    if Category::by_rule(&other.cat.value) {
         other.cat.clone_from(&kept.cat);
-        other.category_ms = kept.category_ms;
     }
-    let old_cat = kept.cat.clone();
+    let old_kept = kept.clone();
     kept.merge(&other);
-    let category = if kept.category_ms > 0 && kept.cat != old_cat {
-        let live = |table: &str, uuid: Option<&String>| {
-            conn.query_row(
-                &format!("SELECT id FROM {table} WHERE uuid = ?1 AND deleted_ms IS NULL"),
-                [uuid],
-                |r| r.get(0),
-            )
-            .optional()
+    if kept.cat != old_kept.cat {
+        let category = if kept.cat.ms > 0 && kept.cat.value != old_kept.cat.value {
+            let live = |table: &str, uuid: Option<&String>| {
+                conn.query_row(
+                    &format!("SELECT id FROM {table} WHERE uuid = ?1 AND deleted_ms IS NULL"),
+                    [uuid],
+                    |r| r.get(0),
+                )
+                .optional()
+            };
+            let category = live("categories", kept.cat.value.as_ref().map(|c| &c.uuid))?;
+            let rule = live(
+                "rules",
+                kept.cat.value.as_ref().and_then(|c| c.rule.as_ref()),
+            )?;
+            Category::assignment(&kept.cat.value, category, rule)
+        } else {
+            Stored::read(conn, keep)?.assignment
         };
-        let category = live("categories", kept.cat.as_ref().map(|c| &c.uuid))?;
-        let rule = live("rules", kept.cat.as_ref().and_then(|c| c.rule.as_ref()))?;
-        Category::assignment(&kept.cat, category, rule)
-    } else {
-        Stored::read(conn, keep)?.assignment
-    };
-    write_category(conn, keep, category, Stamp::Exactly(kept.category_ms))?;
-    write_note(conn, keep, &kept.note, EditStamp::Exactly(kept.note_ms))?;
-    write_checked(
-        conn,
-        keep,
-        kept.checked,
-        EditStamp::Exactly(kept.checked_ms),
-    )?;
-    conn.execute(
-        "UPDATE transactions SET counterparty=?2,purpose=?3,text_ms=?4 WHERE id=?1",
-        params![keep, kept.text.0, kept.text.1, kept.text_ms],
-    )?;
+        write_category(conn, keep, category, Stamp::Exactly(kept.cat.ms))?;
+    }
+    if kept.note != old_kept.note {
+        write_note(
+            conn,
+            keep,
+            &kept.note.value,
+            EditStamp::Exactly(kept.note.ms),
+        )?;
+    }
+    if kept.checked != old_kept.checked {
+        write_checked(
+            conn,
+            keep,
+            kept.checked.value,
+            EditStamp::Exactly(kept.checked.ms),
+        )?;
+    }
+    if kept.text != old_kept.text {
+        conn.execute(
+            "UPDATE transactions SET counterparty=?2,purpose=?3,text_ms=?4 WHERE id=?1",
+            params![keep, kept.text.value.0, kept.text.value.1, kept.text.ms],
+        )?;
+    }
     Ok(())
 }
 
@@ -201,18 +184,29 @@ impl BookingFields {
     fn merge_split_tags(&mut self, a: &Self, b: &Self) {
         if [a, b]
             .iter()
-            .all(|f| f.splits.is_empty() && f.hidden_tags.is_empty())
+            .all(|f| f.splits.value.is_empty() && f.hidden_tags.is_empty())
         {
             return;
         }
-        let parts = |f: &Self| f.splits.iter().map(|s| s.0.clone()).collect::<Vec<_>>();
-        let entries = |f: &Self| entry_tags(&parts(f), &f.tags, f.tags_ms, &f.part_tags_ms);
-        (self.tags, self.tags_ms, self.part_tags_ms, self.hidden_tags) = merge_part_tags(
+        let parts = |f: &Self| {
+            f.splits
+                .value
+                .iter()
+                .map(|s| s.0.clone())
+                .collect::<Vec<_>>()
+        };
+        let entries = |f: &Self| entry_tags(&parts(f), &f.tags.value, f.tags.ms, &f.part_tags_ms);
+        (
+            self.tags.value,
+            self.tags.ms,
+            self.part_tags_ms,
+            self.hidden_tags,
+        ) = merge_part_tags(
             [&entries(a), &entries(b)],
             [&a.hidden_tags, &b.hidden_tags],
             &parts(self),
-            a.tags_ms.max(b.tags_ms),
-            [a.splits_ms, b.splits_ms],
+            a.tags.ms.max(b.tags.ms),
+            [a.splits.ms, b.splits.ms],
         );
     }
 
@@ -236,35 +230,21 @@ impl BookingFields {
         let own_amount = self.manual_amount;
         // the date of a manual booking has its own stamp: neither a text edit nor an amount
         // or split edit of a peer can replace a newer date with a stale one
-        take_ranked(
-            &mut self.manual_dates,
-            &mut self.dates_ms,
-            &o.manual_dates,
-            o.dates_ms,
-            Clone::clone,
-        );
-        // amount and parts of a manual booking stay one unit (`splits_ms`)
-        let mut unit = (self.manual_amount, self.splits.clone());
-        let other_unit = (o.manual_amount, o.splits.clone());
+        self.manual_dates.merge(&o.manual_dates);
+        // amount and parts of a manual booking stay one unit (`splits.ms`)
         if self.manual_amount.is_some() && o.manual_amount.is_some() {
-            take_ranked(
-                &mut unit,
-                &mut self.splits_ms,
-                &other_unit,
-                o.splits_ms,
-                Clone::clone,
+            let mut unit = Stamped::new(
+                (self.manual_amount, self.splits.value.clone()),
+                self.splits.ms,
             );
-            (self.manual_amount, self.splits) = unit;
+            let other_unit = Stamped::new((o.manual_amount, o.splits.value.clone()), o.splits.ms);
+            unit.merge(&other_unit);
+            (self.manual_amount, self.splits.value) = unit.value;
+            self.splits.ms = unit.ms;
         } else if self.manual_amount.is_some() || o.manual_amount.is_some() {
             // one manual booking and one statement booking: the parts rank by stamp alone;
             // the caller checks them against the amount the booking keeps
-            take_ranked(
-                &mut self.splits,
-                &mut self.splits_ms,
-                &o.splits,
-                o.splits_ms,
-                Clone::clone,
-            );
+            self.splits.merge(&o.splits);
         }
         // Rules can match amounts, so a rule result belongs to the amount it was found for: the
         // one of the amount that lost is no candidate, however it is stamped.
@@ -275,9 +255,8 @@ impl BookingFields {
             } else {
                 (&o.edits, &mut self.edits)
             };
-            if Category::by_rule(&lost.cat) {
+            if Category::by_rule(&lost.cat.value) {
                 lost.cat.clone_from(&won.cat);
-                lost.category_ms = won.category_ms;
             }
             self.edits.merge(&other);
         } else {
@@ -285,13 +264,7 @@ impl BookingFields {
         }
         // the tag set as a whole; equal stamps: the larger set by value. The caller merges
         // the tags of a split booking per part, once its parts are settled (`merge_part_tags`)
-        take_ranked(
-            &mut self.tags,
-            &mut self.tags_ms,
-            &o.tags,
-            o.tags_ms,
-            Clone::clone,
-        );
+        self.tags.merge(&o.tags);
         // A bank snapshot can supersede a previous snapshot, never a permanent deletion.
         // A booking step 65 brought back on any device outranks the deletions a
         // vault held before step 65 (possibly step 50's); one made since always
@@ -523,29 +496,27 @@ pub(crate) fn merge_bookings(
                 id,
                 BookingFields {
                     edits: BookingEdits {
-                        cat: Category::new(
-                            &r.get::<_, String>(5)?,
-                            local_uuid(r.get(4)?),
-                            local_rule(r.get(26)?),
+                        cat: Stamped::new(
+                            Category::new(
+                                &r.get::<_, String>(5)?,
+                                local_uuid(r.get(4)?),
+                                local_rule(r.get(26)?),
+                            ),
+                            r.get(6)?,
                         ),
-                        category_ms: r.get(6)?,
-                        note: r.get(7)?,
-                        note_ms: r.get(8)?,
-                        checked: r.get(9)?,
-                        checked_ms: r.get(10)?,
-                        text: (r.get(11)?, r.get(12)?),
-                        text_ms: r.get(13)?,
+                        note: Stamped::new(r.get(7)?, r.get(8)?),
+                        checked: Stamped::new(r.get(9)?, r.get(10)?),
+                        text: Stamped::new((r.get(11)?, r.get(12)?), r.get(13)?),
                     },
-                    splits,
-                    splits_ms: r.get(14)?,
+                    splits: Stamped::new(splits, r.get(14)?),
                     manual_amount: r.get::<_, bool>(20)?.then(|| r.get(17)).transpose()?,
-                    manual_dates: r
-                        .get::<_, bool>(20)?
-                        .then(|| Ok::<_, rusqlite::Error>((r.get(16)?, r.get(21)?)))
-                        .transpose()?,
-                    dates_ms: r.get(22)?,
-                    tags: local_tags.remove(&id).unwrap_or_default(),
-                    tags_ms: r.get(19)?,
+                    manual_dates: Stamped::new(
+                        r.get::<_, bool>(20)?
+                            .then(|| Ok::<_, rusqlite::Error>((r.get(16)?, r.get(21)?)))
+                            .transpose()?,
+                        r.get(22)?,
+                    ),
+                    tags: Stamped::new(local_tags.remove(&id).unwrap_or_default(), r.get(19)?),
                     part_tags_ms,
                     hidden_tags: local_hidden.remove(&id).unwrap_or_default(),
                     deleted_ms: r.get(15)?,
@@ -577,29 +548,27 @@ pub(crate) fn merge_bookings(
                 sepa_refs: (27..31).map(|i| r.get(i)).collect::<Result<_, _>>()?,
                 fields: BookingFields {
                     edits: BookingEdits {
-                        cat: Category::new(
-                            &r.get::<_, String>(15)?,
-                            other_uuid(r.get(14)?),
-                            other_rule(r.get(16)?),
+                        cat: Stamped::new(
+                            Category::new(
+                                &r.get::<_, String>(15)?,
+                                other_uuid(r.get(14)?),
+                                other_rule(r.get(16)?),
+                            ),
+                            r.get(17)?,
                         ),
-                        category_ms: r.get(17)?,
-                        note: r.get(18)?,
-                        note_ms: r.get(19)?,
-                        checked: r.get(20)?,
-                        checked_ms: r.get(21)?,
-                        text: (r.get(22)?, r.get(23)?),
-                        text_ms: r.get(24)?,
+                        note: Stamped::new(r.get(18)?, r.get(19)?),
+                        checked: Stamped::new(r.get(20)?, r.get(21)?),
+                        text: Stamped::new((r.get(22)?, r.get(23)?), r.get(24)?),
                     },
-                    splits: Vec::new(),
-                    splits_ms: r.get(25)?,
+                    splits: Stamped::new(Vec::new(), r.get(25)?),
                     manual_amount: r.get::<_, bool>(32)?.then(|| r.get(6)).transpose()?,
-                    manual_dates: r
-                        .get::<_, bool>(32)?
-                        .then(|| Ok::<_, rusqlite::Error>((r.get(4)?, r.get(5)?)))
-                        .transpose()?,
-                    dates_ms: r.get(33)?,
-                    tags: Vec::new(),
-                    tags_ms: r.get(31)?,
+                    manual_dates: Stamped::new(
+                        r.get::<_, bool>(32)?
+                            .then(|| Ok::<_, rusqlite::Error>((r.get(4)?, r.get(5)?)))
+                            .transpose()?,
+                        r.get(33)?,
+                    ),
+                    tags: Stamped::new(Vec::new(), r.get(31)?),
                     part_tags_ms: PartStamps::new(),
                     hidden_tags: EntryTags::new(),
                     deleted_ms: r.get(26)?,
@@ -662,8 +631,9 @@ pub(crate) fn merge_bookings(
             o.fields.deleted_ms,
             other_acc_deleted.get(&o.account_id).copied().flatten(),
         );
-        (o.fields.splits, o.fields.part_tags_ms) = other_splits.remove(&o.id).unwrap_or_default();
-        o.fields.tags = other_tags.remove(&o.id).unwrap_or_default();
+        (o.fields.splits.value, o.fields.part_tags_ms) =
+            other_splits.remove(&o.id).unwrap_or_default();
+        o.fields.tags.value = other_tags.remove(&o.id).unwrap_or_default();
         o.fields.hidden_tags = other_hidden.remove(&o.id).unwrap_or_default();
         let refund_prefix = || {
             o.external_id
@@ -741,13 +711,13 @@ pub(crate) fn merge_bookings(
                 // last: if the bank moves a booking back, a device that has not fetched since
                 // brings the later day again. That can hide an equal refund, but adds no booking.
                 // The stamp of a date edited while the account was offline is no such day.
-                if old.manual_dates.is_none() || o.fields.manual_dates.is_none() {
+                if old.manual_dates.value.is_none() || o.fields.manual_dates.value.is_none() {
                     m.manual_dates = old.manual_dates.clone();
-                    m.dates_ms = old.dates_ms;
                 }
-                if old.manual_dates.is_none() && o.fields.manual_dates.is_none() {
-                    let day = |f: &BookingFields| crate::dates::bank_day_ms(f.dates_ms);
-                    m.dates_ms = day(&old).max(day(&o.fields)).unwrap_or(old.dates_ms);
+                if old.manual_dates.value.is_none() && o.fields.manual_dates.value.is_none() {
+                    let day = |f: &BookingFields| crate::dates::bank_day_ms(f.manual_dates.ms);
+                    m.manual_dates.ms =
+                        day(&old).max(day(&o.fields)).unwrap_or(old.manual_dates.ms);
                 }
                 // Two bookings whose amount is not a synced unit (manual bookings rank
                 // their parts above). An allocation must sum to the amount STORED on its
@@ -764,14 +734,8 @@ pub(crate) fn merge_bookings(
                     let fits = |s: &[SplitLine]| {
                         s.is_empty() || s.iter().map(|sp| sp.2).sum::<i64>() == amount
                     };
-                    match (fits(&old.splits), fits(&o.fields.splits)) {
-                        (true, true) => take_ranked(
-                            &mut m.splits,
-                            &mut m.splits_ms,
-                            &o.fields.splits,
-                            o.fields.splits_ms,
-                            Clone::clone,
-                        ),
+                    match (fits(&old.splits.value), fits(&o.fields.splits.value)) {
+                        (true, true) => m.splits.merge(&o.fields.splits),
                         // the other side's allocation does not sum to the amount this
                         // booking keeps (another unstamped amount, an obsolete allocation):
                         // the local state stays, stamp included
@@ -781,14 +745,13 @@ pub(crate) fn merge_bookings(
                         // explicit clear as it was made
                         (false, true) => {
                             m.splits = o.fields.splits.clone();
-                            m.splits_ms = o.fields.splits_ms;
                         }
                         // nothing fits the stored amount: clear without a clock of
                         // its own (0) — a rejection must not outrank a fitting
                         // allocation that an offline peer stamped before the correction
                         (false, false) => {
-                            m.splits.clear();
-                            m.splits_ms = 0;
+                            m.splits.value.clear();
+                            m.splits.ms = 0;
                         }
                     }
                 }
@@ -797,18 +760,18 @@ pub(crate) fn merge_bookings(
                 // stamped correction has just moved the amount to 0: the parts were dropped
                 // with that correction and summed to the previous amount (#1471)
                 let kept_amount = m.manual_amount.unwrap_or(local_amounts[&id].0);
-                if (!m.splits.is_empty()
+                if (!m.splits.value.is_empty()
                     && m.splits
+                        .value
                         .iter()
                         .try_fold(0i128, |sum, p| sum.checked_add(i128::from(p.2)))
                         != Some(i128::from(kept_amount)))
-                    || (m.splits.is_empty()
-                        && !old.splits.is_empty()
+                    || (m.splits.value.is_empty()
+                        && !old.splits.value.is_empty()
                         && kept_amount == 0
                         && !amount_changed)
                 {
                     m.splits = old.splits.clone();
-                    m.splits_ms = old.splits_ms;
                     m.manual_amount = old.manual_amount;
                 }
                 m.merge_split_tags(&old, &o.fields);
@@ -842,10 +805,10 @@ pub(crate) fn merge_bookings(
                     }
                     continue;
                 }
-                if m.splits != old.splits {
-                    pending_splits.insert(id, m.splits.clone());
+                if m.splits.value != old.splits.value {
+                    pending_splits.insert(id, m.splits.value.clone());
                 }
-                write_booking(conn, id, &old, &m, &cat_id, &rule_ids, &tag_ids)?;
+                write_diff(conn, id, &old, &m, &cat_id, &rule_ids, &tag_ids)?;
                 if let Some(amount) = m.manual_amount {
                     local_amounts.get_mut(&id).unwrap().0 = amount;
                 }
@@ -859,7 +822,8 @@ pub(crate) fn merge_bookings(
                     .or_else(|| o.fields.snapshot_deletion())
                     .or(acc_deleted);
                 let f = &o.fields;
-                let (cat, source, rule) = assignment(&f.edits.cat, &cat_id, &rule_ids).columns();
+                let (cat, source, rule) =
+                    assignment(&f.edits.cat.value, &cat_id, &rule_ids).columns();
                 let mut p: Vec<rusqlite::types::Value> = vec![
                     acc.into(),
                     o.external_id.clone().into(),
@@ -870,20 +834,20 @@ pub(crate) fn merge_bookings(
                     cat.into(),
                     source.to_string().into(),
                     rule.into(),
-                    f.edits.category_ms.into(),
-                    f.edits.note.clone().into(),
-                    f.edits.note_ms.into(),
-                    f.edits.checked.into(),
-                    f.edits.checked_ms.into(),
-                    f.edits.text.0.clone().into(),
-                    f.edits.text.1.clone().into(),
-                    f.edits.text_ms.into(),
-                    f.splits_ms.into(),
+                    f.edits.cat.ms.into(),
+                    f.edits.note.value.clone().into(),
+                    f.edits.note.ms.into(),
+                    f.edits.checked.value.into(),
+                    f.edits.checked.ms.into(),
+                    f.edits.text.value.0.clone().into(),
+                    f.edits.text.value.1.clone().into(),
+                    f.edits.text.ms.into(),
+                    f.splits.ms.into(),
                     f.deleted_ms.into(),
                 ]);
                 p.extend(o.sepa_refs.iter().cloned());
-                p.push(f.tags_ms.into());
-                p.push(f.dates_ms.into());
+                p.push(f.tags.ms.into());
+                p.push(f.manual_dates.ms.into());
                 p.push(o.amount.1.into());
                 p.push(f.advanzia_hold_ms.into());
                 p.push(f.restored_ms.into());
@@ -900,11 +864,11 @@ pub(crate) fn merge_bookings(
                 )?;
                 let id = conn.last_insert_rowid();
                 id_map.insert(o.id, id);
-                if !f.splits.is_empty() {
-                    pending_splits.insert(id, f.splits.clone());
+                if !f.splits.value.is_empty() {
+                    pending_splits.insert(id, f.splits.value.clone());
                 }
-                if !f.tags.is_empty() {
-                    tag_ids.write(conn, id, &f.tags)?;
+                if !f.tags.value.is_empty() {
+                    tag_ids.write(conn, id, &f.tags.value)?;
                 }
                 if !f.hidden_tags.is_empty() {
                     write_hidden(conn, id, &f.hidden_tags)?;
@@ -929,7 +893,7 @@ pub(crate) fn merge_bookings(
     let mut owners: HashMap<String, Vec<(i64, usize)>> = HashMap::new();
     let mut keys = HashMap::new();
     for (&id, fields) in local.iter().filter(|_| !pending_splits.is_empty()) {
-        for (position, line) in fields.splits.iter().enumerate() {
+        for (position, line) in fields.splits.value.iter().enumerate() {
             owners
                 .entry(line.0.clone())
                 .or_default()
@@ -954,9 +918,9 @@ pub(crate) fn merge_bookings(
                         return keys[&b].cmp(&keys[&a]);
                     }
                     let (af, bf) = (&local[&a], &local[&b]);
-                    let (pa, pb) = (&af.splits[ap], &bf.splits[bp]);
-                    (af.splits_ms, &pa.1, pa.2, &pa.3, &keys[&a]).cmp(&(
-                        bf.splits_ms,
+                    let (pa, pb) = (&af.splits.value[ap], &bf.splits.value[bp]);
+                    (af.splits.ms, &pa.1, pa.2, &pa.3, &keys[&a]).cmp(&(
+                        bf.splits.ms,
                         &pb.1,
                         pb.2,
                         &pb.3,
@@ -976,9 +940,9 @@ pub(crate) fn merge_bookings(
             let fields = local.get_mut(&id).unwrap();
             // seeded by the booking key and the part's own colliding UUID (not its position): the
             // same inputs give the same replacement on every device, also after a reorder
-            let old = fields.splits[position].0.clone();
+            let old = fields.splits.value[position].0.clone();
             let seed = format!("split-owner|{}|{old}", keys[&id]);
-            fields.splits[position].0 = (0u64..)
+            fields.splits.value[position].0 = (0u64..)
                 .find_map(|attempt| {
                     let key = if attempt == 0 {
                         seed.clone()
@@ -990,9 +954,9 @@ pub(crate) fn merge_bookings(
                 })
                 .unwrap();
             // the part's tags follow its new identity (#2773); the tags are written above
-            crate::tags::rename_part(conn, id, &old, &fields.splits[position].0)?;
+            crate::tags::rename_part(conn, id, &old, &fields.splits.value[position].0)?;
             if let Some(ms) = fields.part_tags_ms.remove(&old) {
-                let uuid = fields.splits[position].0.clone();
+                let uuid = fields.splits.value[position].0.clone();
                 fields.part_tags_ms.insert(uuid, ms);
             }
             if !repaired_ids.contains(&id) {
@@ -1000,7 +964,7 @@ pub(crate) fn merge_bookings(
             }
         }
         for id in repaired_ids {
-            pending_splits.insert(id, local[&id].splits.clone());
+            pending_splits.insert(id, local[&id].splits.value.clone());
         }
     }
 
@@ -1066,8 +1030,8 @@ fn insert_splits(
     Ok(())
 }
 
-/// Writes the merged fields `m` over the local booking `id` (was `old`).
-fn write_booking(
+/// Writes only the fields that changed between `old` and `m` onto local booking `id`.
+fn write_diff(
     conn: &Connection,
     id: i64,
     old: &BookingFields,
@@ -1076,8 +1040,8 @@ fn write_booking(
     rule_ids: &HashMap<String, i64>,
     tag_ids: &crate::tags::merge::TagIds,
 ) -> CoreResult<()> {
-    if m.manual_dates != old.manual_dates
-        && let Some((date, value_date)) = &m.manual_dates
+    if m.manual_dates.value != old.manual_dates.value
+        && let Some((date, value_date)) = &m.manual_dates.value
     {
         conn.execute(
             "UPDATE transactions SET booking_date=?2,value_date=?3 WHERE id=?1",
@@ -1090,22 +1054,38 @@ fn write_booking(
             params![id, m.manual_amount],
         )?;
     }
-    if (&m.edits.cat, m.edits.category_ms) != (&old.edits.cat, old.edits.category_ms) {
-        let category = if m.edits.cat == old.edits.cat {
+    if m.edits.cat != old.edits.cat {
+        let category = if m.edits.cat.value == old.edits.cat.value {
             Stored::read(conn, id)?.assignment
         } else {
-            assignment(&m.edits.cat, cat_id, rule_ids)
+            assignment(&m.edits.cat.value, cat_id, rule_ids)
         };
-        write_category(conn, id, category, Stamp::Exactly(m.edits.category_ms))?;
+        write_category(conn, id, category, Stamp::Exactly(m.edits.cat.ms))?;
     }
-    if m.tags != old.tags {
-        tag_ids.write(conn, id, &m.tags)?;
+    if m.edits.note != old.edits.note {
+        write_note(
+            conn,
+            id,
+            &m.edits.note.value,
+            EditStamp::Exactly(m.edits.note.ms),
+        )?;
+    }
+    if m.edits.checked != old.edits.checked {
+        write_checked(
+            conn,
+            id,
+            m.edits.checked.value,
+            EditStamp::Exactly(m.edits.checked.ms),
+        )?;
+    }
+    if m.tags.value != old.tags.value {
+        tag_ids.write(conn, id, &m.tags.value)?;
     }
     if m.hidden_tags != old.hidden_tags {
         write_hidden(conn, id, &m.hidden_tags)?;
     }
-    if m.part_tags_ms != old.part_tags_ms && m.splits == old.splits {
-        for (uuid, ..) in &m.splits {
+    if m.part_tags_ms != old.part_tags_ms && m.splits.value == old.splits.value {
+        for (uuid, ..) in &m.splits.value {
             conn.execute(
                 "UPDATE transaction_splits SET tags_ms = ?3 WHERE transaction_id = ?1 AND uuid = ?2",
                 params![id, uuid, m.part_tags_ms.get(uuid)],
@@ -1116,30 +1096,175 @@ fn write_booking(
         // what a deletion does besides the stamp (see soft_delete_booking)
         conn.execute("DELETE FROM loan_links WHERE transaction_id = ?1", [id])?;
     }
-    write_note(conn, id, &m.edits.note, EditStamp::Exactly(m.edits.note_ms))?;
-    write_checked(
-        conn,
-        id,
-        m.edits.checked,
-        EditStamp::Exactly(m.edits.checked_ms),
-    )?;
-    conn.execute(
-        "UPDATE transactions SET counterparty = ?2, purpose = ?3, text_ms = ?4, splits_ms = ?5,
-            deleted_ms = ?6, tags_ms = ?7, date_ms = ?8, advanzia_hold_ms = ?9,
-            restored_ms = ?10
-         WHERE id = ?1",
-        params![
-            id,
-            m.edits.text.0,
-            m.edits.text.1,
-            m.edits.text_ms,
-            m.splits_ms,
-            m.deleted_ms,
-            m.tags_ms,
-            m.dates_ms,
-            m.advanzia_hold_ms,
-            m.restored_ms
-        ],
-    )?;
+    let row_changed = m.edits.text != old.edits.text
+        || m.splits.ms != old.splits.ms
+        || m.deleted_ms != old.deleted_ms
+        || m.tags.ms != old.tags.ms
+        || m.manual_dates.ms != old.manual_dates.ms
+        || m.advanzia_hold_ms != old.advanzia_hold_ms
+        || m.restored_ms != old.restored_ms;
+    if row_changed {
+        conn.execute(
+            "UPDATE transactions SET counterparty = ?2, purpose = ?3, text_ms = ?4, splits_ms = ?5,
+                deleted_ms = ?6, tags_ms = ?7, date_ms = ?8, advanzia_hold_ms = ?9,
+                restored_ms = ?10
+             WHERE id = ?1",
+            params![
+                id,
+                m.edits.text.value.0,
+                m.edits.text.value.1,
+                m.edits.text.ms,
+                m.splits.ms,
+                m.deleted_ms,
+                m.tags.ms,
+                m.manual_dates.ms,
+                m.advanzia_hold_ms,
+                m.restored_ms
+            ],
+        )?;
+    }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sync_merge::stamped::assert_semilattice;
+
+    fn sample_edits(
+        cat: Option<(&str, Option<&str>)>,
+        cat_ms: i64,
+        note: &str,
+        note_ms: i64,
+        checked: bool,
+        checked_ms: i64,
+        text: (&str, &str),
+        text_ms: i64,
+    ) -> BookingEdits {
+        BookingEdits {
+            cat: Stamped::new(
+                cat.map(|(u, r)| Category {
+                    uuid: u.into(),
+                    rule: r.map(Into::into),
+                }),
+                cat_ms,
+            ),
+            note: Stamped::new(note.into(), note_ms),
+            checked: Stamped::new(checked, checked_ms),
+            text: Stamped::new((text.0.into(), text.1.into()), text_ms),
+        }
+    }
+
+    fn base_fields(edits: BookingEdits) -> BookingFields {
+        BookingFields {
+            edits,
+            splits: Stamped::new(Vec::new(), 0),
+            manual_amount: None,
+            manual_dates: Stamped::new(None, 0),
+            tags: Stamped::new(Vec::new(), 0),
+            part_tags_ms: PartStamps::new(),
+            hidden_tags: EntryTags::new(),
+            deleted_ms: None,
+            advanzia_hold_ms: 0,
+            restored_ms: 0,
+        }
+    }
+
+    #[test]
+    fn booking_edits_merge_is_a_semilattice() {
+        let join = |a: &BookingEdits, b: &BookingEdits| {
+            let mut out = a.clone();
+            out.merge(b);
+            out
+        };
+        let a = sample_edits(
+            Some(("cat-b", None)),
+            100,
+            "short",
+            100,
+            false,
+            100,
+            ("Bäcker", "Brötchen"),
+            100,
+        );
+        let b = sample_edits(
+            Some(("cat-a", Some("rule-1"))),
+            100,
+            "longer note",
+            100,
+            true,
+            100,
+            ("BÃ¤cker", "BrÃ¶tchen"),
+            100,
+        );
+        let c = sample_edits(
+            Some(("cat-a", None)),
+            100,
+            "other",
+            200,
+            false,
+            50,
+            ("Supermarkt", "Einkauf"),
+            200,
+        );
+        assert_semilattice(&a, &b, &c, join);
+        // Manual beats rule at equal stamp, smaller category UUID breaks manual-vs-manual tie
+        assert_eq!(
+            join(&a, &b).cat.value,
+            Some(Category {
+                uuid: "cat-b".into(),
+                rule: None
+            })
+        );
+        assert_eq!(
+            join(&a, &c).cat.value,
+            Some(Category {
+                uuid: "cat-a".into(),
+                rule: None
+            })
+        );
+    }
+
+    #[test]
+    fn booking_fields_deletion_and_advanzia_lifecycle_is_a_semilattice() {
+        let join = |a: &BookingFields, b: &BookingFields| {
+            let mut out = a.clone();
+            out.merge(b);
+            out
+        };
+        let empty = sample_edits(None, 0, "", 0, false, 0, ("", ""), 0);
+
+        // Pre-step-65 deletion vs step-65 restore vs post-step-65 deletion
+        let mut a = base_fields(empty.clone());
+        a.deleted_ms = Some(100);
+        a.restored_ms = -1;
+
+        let mut b = base_fields(empty.clone());
+        b.restored_ms = 200;
+
+        let mut c = base_fields(empty.clone());
+        c.deleted_ms = Some(300);
+        c.restored_ms = 0;
+
+        assert_semilattice(&a, &b, &c, join);
+        let merged = join(&join(&a, &b), &c);
+        assert_eq!(merged.deleted_ms, Some(300));
+
+        // Advanzia hold snapshot deletion vs newer live snapshot vs permanent deletion
+        let mut h1 = base_fields(empty.clone());
+        h1.advanzia_hold_ms = -150;
+        h1.deleted_ms = Some(150);
+
+        let mut h2 = base_fields(empty.clone());
+        h2.advanzia_hold_ms = 200;
+
+        let mut h3 = base_fields(empty);
+        h3.deleted_ms = Some(120);
+
+        assert_semilattice(&h1, &h2, &h3, join);
+        // Permanent deletion always outranks Advanzia hold snapshots
+        let merged_h = join(&join(&h1, &h2), &h3);
+        assert_eq!(merged_h.deleted_ms, Some(120));
+        assert_eq!(merged_h.advanzia_hold_ms, 0);
+    }
 }

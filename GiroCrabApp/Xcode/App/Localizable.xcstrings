@@ -4537,6 +4537,17 @@
         }
       }
     },
+    "Abrufzeit anzeigen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show Fetch Time"
+          }
+        }
+      }
+    },
     "Abschnitt" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4588,6 +4599,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Imported with Differences"
+          }
+        }
+      }
+    },
+    "Abzüge der Ausschüttungen sind bei Gebühren und Steuern mitgezählt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deductions from distributions are also counted under fees and taxes"
           }
         }
       }
@@ -5094,17 +5116,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Updated %@"
-          }
-        }
-      }
-    },
-    "Aktualisiert %@ bis %@" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Updated %1$@ to %2$@"
           }
         }
       }
@@ -8489,6 +8500,17 @@
         }
       }
     },
+    "Ausgewählte Konten abrufen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fetch selected accounts"
+          }
+        }
+      }
+    },
     "Ausgewählte Regel exportieren …" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -9762,6 +9784,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "So far at %@"
+          }
+        }
+      }
+    },
+    "Bei Depots die Depotnummer." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "For securities accounts, the account number."
           }
         }
       }
@@ -14069,6 +14102,17 @@
         }
       }
     },
+    "Depotnr. %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Securities account no. %@"
+          }
+        }
+      }
+    },
     "Depotpositionen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -18062,6 +18106,17 @@
         }
       }
     },
+    "Ein Klick öffnet die Ausschüttungen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Click to open the distributions."
+          }
+        }
+      }
+    },
     "Ein Konto dieses Zugangs zeigt in der Seitenleiste einen eigenen Banknamen oder keinen (Kontoeinstellungen)." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -18978,6 +19033,28 @@
         }
       }
     },
+    "Einzelabruf. Ganze Verbindung noch nie." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Single fetch. Whole connection: never."
+          }
+        }
+      }
+    },
+    "Einzelabruf. Ganze Verbindung: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Single fetch. Whole connection: %@"
+          }
+        }
+      }
+    },
     "Einzelbuchungen pro Zahlung" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -19502,6 +19579,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Recognises the merchant of a booking from its counterparty and purpose and shows its name and signet. When off, bookings show their counterparty (without one, the start of the purpose) without a merchant name or logo. What counts as consumption, investment or a recurring payment does not change."
+          }
+        }
+      }
+    },
+    "Erklärung der Kennzahlen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "What the key figures mean"
           }
         }
       }
@@ -21417,6 +21505,17 @@
         }
       }
     },
+    "Für die ausgewählten Konten ist kein Abruf möglich." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The selected accounts cannot be fetched."
+          }
+        }
+      }
+    },
     "Für die gezeigten Depots sind keine Ausschüttungen gespeichert. Nicht jede Bank liefert sie als Wertpapieraktivität." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -21749,6 +21848,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Fees and taxes from the recorded securities activities, own lines and embedded amounts without double counting. Missing entries do not mean there were no costs."
+          }
+        }
+      }
+    },
+    "Gebühren, Steuern und Erklärung der Kennzahlen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fees, taxes and what the key figures mean"
           }
         }
       }
@@ -24716,6 +24826,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Wait in background"
+          }
+        }
+      }
+    },
+    "Im Kopfband" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In the header band"
           }
         }
       }
@@ -27863,6 +27984,17 @@
         }
       }
     },
+    "Kennzahlen gibt es nur für heute, nicht für den Stichtag." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Key figures are only available for today, not for the selected date."
+          }
+        }
+      }
+    },
     "Kette" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -29024,6 +29156,17 @@
         }
       }
     },
+    "Kontonotiz, Kartenbetrag und Schaltflächen wirken auf dieser Seite nicht." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Account note, card amount and buttons have no effect on this page."
+          }
+        }
+      }
+    },
     "Kontonummer" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -30160,6 +30303,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Last fetch"
+          }
+        }
+      }
+    },
+    "Letzter Abruf: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Last fetch: %@"
           }
         }
       }
@@ -34962,28 +35116,6 @@
         }
       }
     },
-    "Nur dieses Konto abgerufen. Ganze Verbindung noch nie." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Fetched this account only. Whole connection: never."
-          }
-        }
-      }
-    },
-    "Nur dieses Konto abgerufen. Ganze Verbindung: %@" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Fetched this account only. Whole connection: %@"
-          }
-        }
-      }
-    },
     "Nur eine Bewertung: %@ · %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -37578,17 +37710,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Reactivate"
-          }
-        }
-      }
-    },
-    "Rechts beim Kontostand" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Right, next to the balance"
           }
         }
       }
@@ -41238,6 +41359,17 @@
         }
       }
     },
+    "Summe der erfassten Ausschüttungen nach Abzug ihrer Steuern und Gebühren. Gilt für den gewählten Zeitraum, nicht für den Bestand. Fehlende Einträge bedeuten nicht, dass es keine Ausschüttungen gab." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Total of the recorded distributions after their taxes and fees. Applies to the selected period, not to the holdings. Missing entries do not mean that there were no distributions."
+          }
+        }
+      }
+    },
     "Summe der erfassten Ausschüttungen. Gilt für den gewählten Zeitraum, nicht für den Bestand. Fehlende Einträge bedeuten nicht, dass es keine Ausschüttungen gab." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -42334,13 +42466,13 @@
         }
       }
     },
-    "Teilweise noch nie aktualisiert" : {
+    "Teilweise noch nie" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Some connections never updated"
+            "value" : "Some never"
           }
         }
       }
@@ -43583,13 +43715,13 @@
         }
       }
     },
-    "Unter dem Kontostand" : {
+    "Unter dem Kopfband" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Below the balance"
+            "value" : "Below the header band"
           }
         }
       }
@@ -46290,6 +46422,17 @@
         }
       }
     },
+    "Wertverlauf" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Value history"
+          }
+        }
+      }
+    },
     "Wertverlauf anzeigen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -47321,6 +47464,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Shows which days of the value history have values and where there are gaps"
+          }
+        }
+      }
+    },
+    "Zeigt, wann Konten, Depots und Gruppen zuletzt abgerufen wurden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shows when accounts, depots and groups were last fetched."
           }
         }
       }

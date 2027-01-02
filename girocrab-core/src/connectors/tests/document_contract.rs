@@ -278,11 +278,8 @@ fn a_failed_download_does_not_stop_the_others() {
 }
 
 /// Rule 6: a document whose account the login does not have stays without an account; it is
-/// neither put on another account nor dropped. Today `store_fetch` takes any account of the
-/// fetch for an unknown `account_ref`, and drops the document when the fetch lists no account
-/// (plan for v1.0.0, step 3: assignment only on a unique match).
+/// neither put on another account nor dropped (assignment only on a unique match, #4112).
 #[test]
-#[ignore = "rule 6 not met yet: store_fetch falls back to an arbitrary account (#4110, step 3)"]
 fn a_document_of_an_unknown_account_stays_without_one() {
     for c in CONNECTORS {
         let (_dir, v, login_id) = login(c);

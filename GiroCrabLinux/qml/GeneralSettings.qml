@@ -82,6 +82,14 @@ ScrollView {
             }
             Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: Theme.caption; color: Theme.secondary
                    text: qsTr("Kompakt öffnet die aktive Buchung mit allen Details. Standard zeigt einen kurzen Verwendungszweck. Großzügig zeigt alle Buchungen ausführlich.") }
+            // ViewLayout.swift › categoryChipsKey (#3387)
+            CheckBox {
+                text: qsTr("Kategorie in Buchungen anzeigen")
+                checked: BookingPrefs.categoryChips
+                onToggled: { BookingPrefs.setCategoryChips(checked); checked = Qt.binding(() => BookingPrefs.categoryChips) }
+            }
+            Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: Theme.caption; color: Theme.secondary
+                   text: qsTr("Zeigt die Kategorie in jeder Buchungszeile. Ausgeschaltet steht sie nur noch in den Details der Buchung. Im Menü eines Kontos lässt sie sich auch nur für dieses Konto ausblenden.") }
             // SidebarDensity.swift (#884): layout of the sidebar's account rows
             SettingsFormRow {
                 label: qsTr("Seitenleiste")

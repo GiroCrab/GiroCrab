@@ -87,6 +87,9 @@ struct CommandPaletteView: View {
                 guard model.vaultRevision == vaultRevision else { return }
                 model.requestSelectedAccountSync(expectedAccountID: accountID)
             })
+        } else if model.canSyncPickedAccounts {
+            out.append(Item(title: String(localized: "Ausgewählte Konten abrufen"), subtitle: "\(action) · ⇧⌘R",
+                            symbol: "arrow.clockwise", runsAfterDismiss: true) { model.requestPickedAccountsSync() })
         }
         #endif
         out.append(Item(title: String(localized: "Regeln bearbeiten"), subtitle: action, symbol: "wand.and.stars") { model.openRuleEditor() })

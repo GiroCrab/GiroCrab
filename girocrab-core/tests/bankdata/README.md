@@ -45,6 +45,10 @@ the default. Unknown fields are rejected. Amounts are cents with a sign
   - `hold_prefix`: id prefix of the holds this fetch lists completely; stored
     ones missing from it are removed. `holds_incomplete`: accounts whose list of
     holds is not complete although `hold_prefix` is set.
+  - `splits`: bookings the user splits after this fetch. Each has the stored
+    `external_id` (unique in the case) and its `parts` with `category` (path of a
+    starter category, e.g. `Lebensmittel › Supermarkt`; empty = none) and
+    `amount_cents`. `expected.json` lists the `parts` of a split booking.
 - **Account:** `external_ref` (stable id at the bank), `name`, `owner`, `iban`,
   `account_number`, `currency`, `kind` (e.g. `checking`), `balance_cents`,
   `balance_date`.

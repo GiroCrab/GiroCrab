@@ -61,6 +61,29 @@ final class ViewModeTests: XCTestCase {
         }
     }
 
+    /// On by default in both views; each keeps what was chosen there, the reset switches it on again.
+    func testEachViewKeepsItsOwnFetchTimeSwitch() {
+        let key = ViewLayout.lastFetchKey
+        defaults.set(false, forKey: key)
+        sets.switchTo(.simple)
+        XCTAssertEqual(defaults.object(forKey: key) as? Bool, true, "on by default")
+        sets.switchTo(.advanced)
+        XCTAssertEqual(defaults.object(forKey: key) as? Bool, false, "the user's choice")
+        sets.switchTo(.simple)
+        defaults.set(false, forKey: key)
+        ViewOption.restore(to: .simple, in: defaults)
+        XCTAssertEqual(defaults.object(forKey: key) as? Bool, true)
+        sets.switchTo(.advanced)
+        XCTAssertEqual(defaults.object(forKey: key) as? Bool, false, "the reset leaves the other view alone")
+    }
+
+    /// A switch never touched has no stored value, also after a detour to the other view: it follows the default.
+    func testUntouchedFetchTimeSwitchStaysWithoutAValue() {
+        sets.switchTo(.simple)
+        sets.switchTo(.advanced)
+        XCTAssertNil(defaults.object(forKey: ViewLayout.lastFetchKey))
+    }
+
     func testSimpleStartsWithLess() {
         XCTAssertEqual(ToolbarLayout.simple.entries.filter(\.shown).compactMap(\.item),
                        [.navigation, .viewTabs, .transfer, .sync, .inspector, .search])

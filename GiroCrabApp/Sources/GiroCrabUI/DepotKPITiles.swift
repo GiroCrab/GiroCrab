@@ -1,88 +1,33 @@
 import SwiftUI
 import GiroCrabCore
 
-/// One figure of a holdings view. A missing figure says so; it is never shown as 0.
-struct DepotMetricTile: View {
-    let title: LocalizedStringKey
+/// One figure of a holdings view, a column of the `DepotFigureRow`. A missing figure says so; it is never shown as 0.
+struct DepotMetricTile {
+    let title: LocalizedStringResource
     let value: String?
     let detail: String?
     let tint: BandText
-    let footnote: String
-    let missing: String
     let help: String
+    /// What `DepotFigureRow` says below the figures: what the figure leaves out, or why it is missing.
+    var note: String?
+    /// A sum over the chosen period, not over today's holdings.
+    var ofPeriod = false
+    /// `DepotFigureRow` shows it behind its info button only: few figures in the row.
+    var inInfo = false
     /// Opens the view behind the figure (the distributions tile opens the distributions).
     var action: (() -> Void)?
-
-    var body: some View {
-        if let action {
-            Button(action: action) { content.contentShape(Rectangle()) }
-                .buttonStyle(.plain)
-        } else {
-            content
-        }
-    }
-
-    private var content: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title).appFont(.caption, weight: .medium).foregroundStyle(BandText.secondary).lineLimit(2)
-            if let value {
-                Text(value).sensitive(.amounts)
-                    .appFont(.title3, weight: .semibold, monospacedDigit: true).foregroundStyle(tint)
-                    .lineLimit(1).minimumScaleFactor(0.75)
-                if let detail {
-                    Text(detail).sensitive(.amounts)
-                        .appFont(.caption, monospacedDigit: true).foregroundStyle(tint.spec == Theme.textSpec ? BandText.secondary : tint)
-                        .lineLimit(2)
-                }
-                Text(footnote).appFont(.caption2).foregroundStyle(BandText.tertiary).lineLimit(3).padding(.top, 2)
-            } else {
-                Text("Nicht verfügbar").appFont(.title3, weight: .semibold).foregroundStyle(BandText.tertiary).lineLimit(1)
-                Text(missing).appFont(.caption2).foregroundStyle(BandText.tertiary).lineLimit(3).padding(.top, 2)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(.horizontal, 10).padding(.vertical, 6)
-        .bandCardSurface(cornerRadius: 9)
-        .help(help)
-        .accessibilityElement(children: .combine)
-    }
 }
 
-/// A row of figure tiles: one row when wide, rows of two otherwise, one per row where even two do not
-/// fit (iPhone with very large text). The tiles of a row share their height.
-struct DepotMetricGrid: View {
-    @Environment(\.textScale) private var textScale
-    let tiles: [DepotMetricTile]
-    let wide: Bool
-    /// Two tiles fit side by side.
-    @State private var fitsTwo = true
-    /// Dynamic Type (iPhone) scales the minimum width of a tile like the text inside it.
-    @ScaledMetric(relativeTo: .body) private var minTileWidth: CGFloat = 170
-
-    private var perRow: Int {
-        if wide { return max(tiles.count, 1) }
-        return fitsTwo ? 2 : 1
-    }
-
-    var body: some View {
-        let rows = stride(from: 0, to: tiles.count, by: perRow).map { Array(tiles[$0..<min($0 + perRow, tiles.count)]) }
-        Grid(horizontalSpacing: 10, verticalSpacing: 10) {
-            ForEach(rows.indices, id: \.self) { r in
-                GridRow { ForEach(rows[r].indices, id: \.self) { rows[r][$0] } }
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .onGeometryChange(for: Bool.self) { [minTileWidth, textScale] in
-            $0.size.width >= 2 * minTileWidth * textScale + 10
-        } action: { fitsTwo = $0 }
-    }
-}
-
-/// The figure tiles of the holdings views, built from finished data so the depot, the Sachwerte
-/// account and the wealth tabs show the same tiles the same way.
+/// The figures of the holdings views, built from finished data so the depot, the Sachwerte
+/// account and the wealth tabs show the same figures the same way.
 enum DepotKPIs {
-    private static func otherCurrencyNote(_ t: SecurityActivityTotals) -> String {
-        t.otherCurrencyCount > 0 ? " · " + String(localized: "\(t.otherCurrencyCount) in Fremdwährung nicht enthalten") : ""
+    private static func otherCurrencyNote(_ count: Int) -> String? {
+        count > 0 ? String(localized: "\(count) in Fremdwährung nicht enthalten") : nil
+    }
+
+    private static func note(_ parts: String?...) -> String? {
+        let known = parts.compactMap { $0 }
+        return known.isEmpty ? nil : known.joined(separator: ", ")
     }
 
     /// Unrealized P&L and day change of the current holdings; distributions and costs of the period.
@@ -101,46 +46,49 @@ enum DepotKPIs {
         let totals = SecurityActivityTotals.make(transactions, currency: currency, from: from, to: to)
         let unrealized = DepotMetrics.unrealized(assets)
         let day = DepotMetrics.dayChange(assets.map(\.holding))
+        let cost = { (title: LocalizedStringResource, cents: Int64) in
+            DepotMetricTile(
+                title: title,
+                value: totals.isEmpty ? nil : Money.format(-cents, currency: currency),
+                detail: nil,
+                tint: cents > 0 ? .negative : .text,
+                help: String(localized: "Gebühren und Steuern aus den erfassten Wertpapieraktivitäten, eigene Zeilen und eingebettete Beträge ohne Doppelzählung. Fehlende Einträge bedeuten nicht, dass keine Kosten anfielen."),
+                note: [String(localized: "Zeitraum: \(period)"), otherCurrencyNote(totals.otherCurrencyCount),
+                       totals.netDistributionsCents != totals.distributionsCents
+                           ? String(localized: "Abzüge der Ausschüttungen sind bei Gebühren und Steuern mitgezählt") : nil].compactMap { $0 }.joined(separator: " · "),
+                ofPeriod: true, inInfo: true)
+        }
         return [
             DepotMetricTile(
                 title: "Unrealisierte GuV",
                 value: unrealized.map { Money.signed($0.amountCents, currency: currency) },
                 detail: unrealized?.percent.map { DepotFormat.percent($0, signed: true) },
                 tint: unrealized.map { BandText.amount($0.amountCents) } ?? .text,
-                footnote: [String(localized: "Aktueller Bestand seit Einstand"),
-                           unrealized.flatMap(DepotFormat.coverage),
-                           (unrealized?.calculated ?? 0) > 0 ? String(localized: "teils berechnet") : nil].compactMap { $0 }.joined(separator: " · "),
-                missing: String(localized: "Keine Einstandsdaten geliefert"),
-                help: String(localized: "Bewertung des aktuellen Bestands gegenüber dem Einstand, nicht realisiert und unabhängig vom Zeitraum. Bankwert, sonst aus dem Einstandskurs berechnet.")),
+                help: String(localized: "Bewertung des aktuellen Bestands gegenüber dem Einstand, nicht realisiert und unabhängig vom Zeitraum. Bankwert, sonst aus dem Einstandskurs berechnet."),
+                note: unrealized == nil ? String(localized: "Keine Einstandsdaten geliefert")
+                    : note(unrealized.flatMap(DepotFormat.coverage), (unrealized?.calculated ?? 0) > 0 ? String(localized: "teils berechnet") : nil)),
             DepotMetricTile(
                 title: "Tagesveränderung",
                 value: day.map { Money.signed($0.amountCents, currency: currency) },
                 detail: day?.percent.map { DepotFormat.percent($0, signed: true) },
                 tint: day.map { BandText.amount($0.amountCents) } ?? .text,
-                footnote: [String(localized: "Aktueller Bestand zum Vortag"), day.flatMap(DepotFormat.coverage)].compactMap { $0 }.joined(separator: " · "),
-                missing: String(localized: "Keine Vortagswerte geliefert"),
-                help: String(localized: "Aus den Vortageswerten der Bank. Käufe und Verkäufe von heute sind nicht herausgerechnet.")),
+                help: String(localized: "Aus den Vortageswerten der Bank. Käufe und Verkäufe von heute sind nicht herausgerechnet."),
+                note: day == nil ? String(localized: "Keine Vortagswerte geliefert") : day.flatMap(DepotFormat.coverage)),
             DepotMetricTile(
                 title: "Ausschüttungen",
-                value: totals.isEmpty ? nil : Money.format(totals.distributionsCents, currency: currency),
-                detail: totals.isEmpty ? nil : String(localized: "\(totals.distributionCount) Zahlungen"),
+                value: totals.isEmpty ? nil : Money.format(totals.netDistributionsCents, currency: currency),
+                detail: totals.isEmpty ? nil : "\(String(localized: "netto")) · \(DistributionsView.payments(totals.distributionCount))",
                 tint: .inflow,
-                footnote: String(localized: "Zeitraum: \(period)") + otherCurrencyNote(totals),
-                missing: String(localized: "Keine Aktivitäten im Zeitraum erfasst"),
-                help: String(localized: "Summe der erfassten Ausschüttungen. Gilt für den gewählten Zeitraum, nicht für den Bestand. Fehlende Einträge bedeuten nicht, dass es keine Ausschüttungen gab."),
+                help: String(localized: "Zeitraum: \(period)") + ". " + String(localized: "Summe der erfassten Ausschüttungen nach Abzug ihrer Steuern und Gebühren. Gilt für den gewählten Zeitraum, nicht für den Bestand. Fehlende Einträge bedeuten nicht, dass es keine Ausschüttungen gab."),
+                note: note(totals.isEmpty ? String(localized: "Keine Aktivitäten im Zeitraum erfasst") : nil, otherCurrencyNote(totals.otherCurrencyDistributionCount)),
+                ofPeriod: true,
                 action: showDistributions),
-            DepotMetricTile(
-                title: "Gebühren & Steuern",
-                value: totals.isEmpty ? nil : Money.format(-totals.costsCents, currency: currency),
-                detail: totals.isEmpty ? nil : String(localized: "Gebühren \(Money.format(totals.feesCents, currency: currency)) · Steuern \(Money.format(totals.taxesCents, currency: currency))"),
-                tint: totals.costsCents > 0 ? .negative : .text,
-                footnote: String(localized: "Zeitraum: \(period)") + otherCurrencyNote(totals),
-                missing: String(localized: "Keine Aktivitäten im Zeitraum erfasst"),
-                help: String(localized: "Gebühren und Steuern aus den erfassten Wertpapieraktivitäten, eigene Zeilen und eingebettete Beträge ohne Doppelzählung. Fehlende Einträge bedeuten nicht, dass keine Kosten anfielen.")),
+            cost("Gebühren", totals.feesCents),
+            cost("Steuern", totals.taxesCents),
         ]
     }
 
-    /// The Sachwerte tiles from the items themselves: gains by purchase data, the day change of the
+    /// The Sachwerte figures from the items themselves: gains by purchase data, the day change of the
     /// automatically priced items from yesterday's price of one piece (`previousUnits`, item id).
     static func tangibles(items: [AssetItem], previousUnits: [Int64: Int64], currency: String) -> [DepotMetricTile] {
         let held = items.filter { !$0.sold }
@@ -173,33 +121,29 @@ enum DepotKPIs {
                 value: covered > 0 ? Money.format(cost, currency: currency) : nil,
                 detail: nil,
                 tint: .text,
-                footnote: [String(localized: "Aktueller Bestand"), coverage(covered, count)].compactMap { $0 }.joined(separator: " · "),
-                missing: String(localized: "Keine Einstandsdaten vorhanden"),
-                help: String(localized: "Summe der Einstandswerte der gehaltenen Objekte, soweit bekannt.")),
+                help: String(localized: "Summe der Einstandswerte der gehaltenen Objekte, soweit bekannt."),
+                note: covered > 0 ? coverage(covered, count) : String(localized: "Keine Einstandsdaten vorhanden")),
             DepotMetricTile(
                 title: "Unrealisierte GuV",
                 value: unrealized.map { Money.signed($0.amountCents, currency: currency) },
                 detail: unrealized?.percent.map { DepotFormat.percent($0, signed: true) },
                 tint: unrealized.map { BandText.amount($0.amountCents) } ?? .text,
-                footnote: [String(localized: "Aktueller Bestand seit Einstand"), coverage(covered, count)].compactMap { $0 }.joined(separator: " · "),
-                missing: String(localized: "Keine Einstandsdaten vorhanden"),
-                help: String(localized: "Wert heute gegenüber dem Einstand, nicht realisiert. Nur Objekte mit bekanntem Einstandspreis.")),
+                help: String(localized: "Wert heute gegenüber dem Einstand, nicht realisiert. Nur Objekte mit bekanntem Einstandspreis."),
+                note: unrealized == nil ? String(localized: "Keine Einstandsdaten vorhanden") : coverage(covered, count)),
             DepotMetricTile(
                 title: "Tagesveränderung",
                 value: days.isEmpty ? nil : Money.signed(dayCents, currency: currency),
                 detail: days.isEmpty || dayBase <= 0 ? nil : DepotFormat.percent(Double(dayCents) / Double(dayBase) * 100, signed: true),
                 tint: days.isEmpty ? .text : BandText.amount(dayCents),
-                footnote: [String(localized: "Aktueller Bestand zum Vortag"), coverage(days.count, automaticCount)].compactMap { $0 }.joined(separator: " · "),
-                missing: String(localized: "Keine Tagespreise vorhanden"),
-                help: String(localized: "Nur automatisch bepreiste Objekte (Edelmetalle) haben einen Tagespreis; manuelle Bewertungen ändern sich nicht täglich.")),
+                help: String(localized: "Aktueller Bestand zum Vortag") + ". " + String(localized: "Nur automatisch bepreiste Objekte (Edelmetalle) haben einen Tagespreis; manuelle Bewertungen ändern sich nicht täglich."),
+                note: days.isEmpty ? String(localized: "Keine Tagespreise vorhanden") : coverage(days.count, automaticCount)),
             DepotMetricTile(
                 title: "Größte Position",
                 value: largestShare.map { DepotFormat.percent($0.percent, digits: 1) },
                 detail: largestShare?.name,
                 tint: .text,
-                footnote: String(localized: "Anteil am gesamten Sachwert"),
-                missing: String(localized: "Noch keine Sachwerte"),
-                help: String(localized: "Das Objekt mit dem höchsten Wert und sein Anteil am gesamten Sachwert.")),
+                help: String(localized: "Das Objekt mit dem höchsten Wert und sein Anteil am gesamten Sachwert."),
+                note: largestShare == nil ? String(localized: "Noch keine Sachwerte") : nil),
         ]
     }
 }

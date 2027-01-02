@@ -2445,9 +2445,100 @@ fn a_typed_iban_syncs_but_never_replaces_a_bank_iban() {
     tick();
     sync_both_ways(&a, &b);
     assert_eq!(account(&a, "Giro").iban, "");
+    assert_eq!(account(&a, "Visa").iban, "DE89370400440532013000");
+    assert!(!account(&a, "Visa").iban_editable);
     let st = a.merge_other_vault(b.file_path(), key).unwrap();
     assert_eq!(st.groups_updated, 0, "merging again changes nothing");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The bank gave the account another IBAN and only one device knows: each keeps what its bank said.
+#[test]
+fn two_ibans_from_the_bank_stay_on_their_devices() {
+    for (on_a, on_b) in [
+        ("DE89370400440532013000", "DE75512108001245126199"),
+        ("DE75512108001245126199", "DE89370400440532013000"),
+    ] {
+        let dir = temp_dir("iban-bank-both");
+        let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+        for (v, iban) in [(&a, on_a), (&b, on_b)] {
+            let id = seed(v)[2];
+            let sql = "UPDATE accounts SET iban = ?1, iban_ms = 0 WHERE id = ?2";
+            v.db().unwrap().execute(sql, params![iban, id]).unwrap();
+        }
+        sync_both_ways(&a, &b);
+        assert_eq!(account(&a, "Visa").iban, on_a);
+        assert_eq!(account(&b, "Visa").iban, on_b);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// A bank-sourced IBAN (`iban_ms = 0`) beats a user-typed IBAN
+/// (`iban_ms > 0`) symmetrically in both merge directions.
+#[test]
+fn bank_iban_beats_typed_iban_symmetrically_in_both_directions() {
+    for a_first in [true, false] {
+        let dir = temp_dir("iban-bank-sym");
+        let a = open(&dir, "a.db");
+        let b = open(&dir, "b.db");
+        let ia = seed(&a);
+        let ib = seed(&b);
+        a.db()
+            .unwrap()
+            .execute(
+                "UPDATE accounts SET iban = 'DE89370400440532013000', iban_ms = 0 WHERE id = ?1",
+                [ia[2]],
+            )
+            .unwrap();
+        b.set_account_iban(ib[2], "DE75512108001245126199".into())
+            .unwrap();
+        tick();
+        if a_first {
+            sync_both_ways(&a, &b);
+        } else {
+            sync_both_ways(&b, &a);
+        }
+        for v in [&a, &b] {
+            let visa = account(v, "Visa");
+            assert_eq!(visa.iban, "DE89370400440532013000", "a_first: {a_first}");
+            assert!(!visa.iban_editable, "a_first: {a_first}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// Concurrent edits to account specs (owner, kind, initial_balance)
+/// and metadata (name, color, include_in_total) converge symmetrically in both merge orders,
+/// and a repeated merge reports zero updates.
+#[test]
+fn live_account_specs_and_meta_converge_symmetrically_across_vaults() {
+    for a_first in [true, false] {
+        let dir = temp_dir("acc-specs-meta-sym");
+        let a = open(&dir, "a.db");
+        let b = open(&dir, "b.db");
+        let ia = seed(&a);
+        let ib = seed(&b);
+        a.set_account_owner(ia[0], "Alice".into()).unwrap();
+        a.rename_account(ia[0], "Hauptkonto".into()).unwrap();
+        tick();
+        b.set_account_kind(ib[0], crate::models::AccountKind::Savings)
+            .unwrap();
+        b.set_account_color(ib[0], Some("#059669".into())).unwrap();
+        b.set_account_include_in_total(ib[0], false).unwrap();
+        if a_first {
+            sync_both_ways(&a, &b);
+        } else {
+            sync_both_ways(&b, &a);
+        }
+        assert_eq!(
+            crate::sync_merge::synced_state(&a),
+            crate::sync_merge::synced_state(&b),
+            "a_first: {a_first}"
+        );
+        let st = a.merge_other_vault(b.file_path(), vec![7u8; 32]).unwrap();
+        assert_eq!(st.groups_updated, 0, "a_first: {a_first}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 /// #2607 review: two devices that typed one IBAN into two different accounts end with
@@ -2474,6 +2565,69 @@ fn one_iban_typed_into_two_accounts_stays_on_the_newer_one() {
         for v in [&a, &b] {
             assert_eq!(account(v, "Giro").iban, "", "a_first: {a_first}");
             assert_eq!(account(v, "Visa").iban, "DE02120300000000202051");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// A peer's genuine IBAN edit at `ms + 1` still wins over a doubled-IBAN repair
+/// (`iban = '', iban_ms = ms + 1`) regardless of merge order, because a non-empty IBAN
+/// outranks `""` at equal stamps.
+#[test]
+fn doubled_iban_repair_converges_with_peer_edit_at_ms_plus_one() {
+    for ab_first in [true, false] {
+        let dir = temp_dir("iban-repair-stamp");
+        let a = open(&dir, "a.db");
+        let b = open(&dir, "b.db");
+        let c = open(&dir, "c.db");
+        for v in [&a, &b, &c] {
+            seed(v);
+        }
+        // A typed DE02... on Giro at 5000; B typed DE02... on Visa at 6000;
+        // C genuinely edited Giro to a different IBAN at 5001 (exactly ms + 1).
+        a.db()
+            .unwrap()
+            .execute(
+                "UPDATE accounts SET iban = 'DE02120300000000202051', iban_ms = 5000 WHERE name = 'Giro'",
+                [],
+            )
+            .unwrap();
+        b.db()
+            .unwrap()
+            .execute(
+                "UPDATE accounts SET iban = 'DE02120300000000202051', iban_ms = 6000 WHERE name = 'Visa'",
+                [],
+            )
+            .unwrap();
+        c.db()
+            .unwrap()
+            .execute(
+                "UPDATE accounts SET iban = 'DE75512108001245126199', iban_ms = 5001 WHERE name = 'Giro'",
+                [],
+            )
+            .unwrap();
+
+        if ab_first {
+            sync_both_ways(&a, &b);
+            assert_eq!(account(&a, "Giro").iban, "");
+            sync_both_ways(&a, &c);
+            sync_both_ways(&b, &c);
+        } else {
+            sync_both_ways(&b, &c);
+            sync_both_ways(&a, &c);
+            sync_both_ways(&a, &b);
+        }
+        for v in [&a, &b, &c] {
+            assert_eq!(
+                account(v, "Giro").iban,
+                "DE75512108001245126199",
+                "ab_first: {ab_first}"
+            );
+            assert_eq!(
+                account(v, "Visa").iban,
+                "DE02120300000000202051",
+                "ab_first: {ab_first}"
+            );
         }
         let _ = std::fs::remove_dir_all(dir);
     }

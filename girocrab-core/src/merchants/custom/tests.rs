@@ -154,6 +154,84 @@ fn saving_cleans_and_checks_the_input() {
 }
 
 #[test]
+fn sixty_char_needle_with_sepa_boilerplate_is_accepted_and_matches() {
+    // CodeRabbit 5066700008 / 6525603219: saving keeps the normalised entered
+    // spelling (max 60 chars), and boilerplate canonicalisation happens when the
+    // rules are compiled, so saving the stored word again is unchanged.
+    let dir = TempDir::new("merchant-custom-sepa-length");
+    let v = open(&dir, "v.db");
+    let entered = format!("zahlung uber lastschrift {}", "x".repeat(35));
+    assert_eq!(entered.chars().count(), 60);
+    let m = v
+        .save_custom_merchant(
+            None,
+            "PayPal Direct Debit".into(),
+            strings(&[&entered]),
+            None,
+        )
+        .unwrap();
+    assert_eq!(m.needles.as_slice(), std::slice::from_ref(&entered));
+    let changed: i64 = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT changed_ms FROM custom_merchants WHERE uuid = ?1",
+            params![m.uuid],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let changes = v.change_count();
+    // Saving the stored 60-char word again with the same uuid succeeds and
+    // writes nothing: no expanded 61-char spelling, no merge timestamp bump.
+    let again = v
+        .save_custom_merchant(
+            Some(m.uuid.clone()),
+            m.name.clone(),
+            strings(&[&entered]),
+            None,
+        )
+        .unwrap();
+    assert_eq!(again.needles, m.needles);
+    let changed_again: i64 = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT changed_ms FROM custom_merchants WHERE uuid = ?1",
+            params![m.uuid],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(changed_again, changed);
+    assert_eq!(v.change_count(), changes);
+    assert!(
+        v.save_custom_merchant(
+            None,
+            "Zu lang".into(),
+            strings(&[&format!("{entered}x")]),
+            None
+        )
+        .is_err()
+    );
+    // Reload from the database: canonicalising at compile time keeps the word
+    // matching both spellings of the boilerplate in counterparty and purpose.
+    let rules = v.merchant_rules(&v.db().unwrap()).unwrap();
+    let key = format!("u:{}", m.uuid);
+    for boilerplate in [
+        "ZAHLUNG UBER LASTSCHRIFT",
+        "ZAHLUNG ÜBER LASTSCHRIFT",
+        "ZAHLUNGUEBERLASTSCHRIFT",
+    ] {
+        let text = format!("{boilerplate} {}", "x".repeat(35));
+        assert_eq!(rules.resolve("", &text).key, key, "purpose: {boilerplate}");
+        assert_eq!(
+            rules.resolve(&text, "").key,
+            key,
+            "counterparty: {boilerplate}"
+        );
+    }
+}
+
+#[test]
 fn unchanged_saves_and_switches_write_nothing() {
     let dir = TempDir::new("merchant-custom-noop");
     let v = open(&dir, "v.db");

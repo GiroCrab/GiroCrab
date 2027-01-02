@@ -71,4 +71,52 @@ final class GroupSyncTests: XCTestCase {
         XCTAssertEqual(model.syncBatchProgress?.total, 2)
         XCTAssertTrue(model.canSkipInSyncBatch)
     }
+
+    func testPickedAccountsOfTwoBanksAreAllFetched() throws {
+        usePolicyWithoutDownload()
+        let (a, b) = try twoAccountsOfDifferentLogins()
+        model.sidebarSelection = .accounts([a.id, b.id].sorted())
+
+        XCTAssertTrue(model.canSyncSelection)
+        model.requestSelectionSync()
+        let run = try XCTUnwrap(model.syncRun, "the sync window opens")
+        XCTAssertEqual(run.total, 2)
+        XCTAssertTrue(run.contains(a.connectionId!))
+        XCTAssertTrue(run.contains(b.connectionId!))
+        XCTAssertFalse(model.canSyncSelection, "not a second time while it runs")
+    }
+
+    func testPickedAccountsOfOneLoginFetchItOnce() throws {
+        usePolicyWithoutDownload()
+        let login = try XCTUnwrap(model.connections.first { c in
+            !model.usesPortal(c) && model.allAccounts.filter { $0.connectionId == c.id && !$0.isArchived }.count > 1
+        })
+        let accounts = model.allAccounts.filter { $0.connectionId == login.id && !$0.isArchived }
+        model.sidebarSelection = .accounts(accounts.map(\.id).sorted())
+
+        model.requestSelectionSync()
+        XCTAssertNil(model.syncRun)
+        XCTAssertEqual(model.syncingConnectionID, login.id)
+        XCTAssertTrue(accounts.allSatisfy(model.isSyncing))
+    }
+
+    func testPickedAccountsWithoutALoginCannotBeFetched() throws {
+        usePolicyWithoutDownload()
+        let (a, _) = try twoAccountsOfDifferentLogins()
+        let offline = model.allAccounts.filter { $0.connectionId == nil }
+        try XCTSkipIf(offline.count < 2, "demo vault needs two offline accounts")
+        model.sidebarSelection = .accounts(offline.prefix(2).map(\.id).sorted())
+        XCTAssertFalse(model.canSyncSelection)
+        // next to an online account only that one's login is fetched
+        model.sidebarSelection = .accounts([a.id, offline[0].id].sorted())
+        model.requestSelectionSync()
+        XCTAssertEqual(model.syncingConnectionID, a.connectionId)
+    }
+
+    /// The fetch starts at once instead of after the policy check.
+    private func usePolicyWithoutDownload() {
+        model.bankingPolicy = BankingPolicy(publicKeys: [], store: MemoryBankingPolicyStore(),
+                                            fetcher: nil, bundled: nil, distribution: .developerID,
+                                            bundleVersion: "1")
+    }
 }
