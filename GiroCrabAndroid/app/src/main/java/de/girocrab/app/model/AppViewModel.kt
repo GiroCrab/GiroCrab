@@ -1105,6 +1105,9 @@ class AppViewModel(
             // das blieben `activeSync` und sein Treiber am Leben und schrieben in den neuen Zustand,
             // obwohl ihre Banksitzung zu einem anderen Tresor gehört.
             if (!sameHandle) {
+                // Opening a vault settles what was on its way to the bank: nothing to wait for.
+                mandatesRead = mandatesOutdated
+                interruptedDebit = null
                 // Ein Logo aus dem vorherigen Tresor darf nicht aus dem Sitzungs-Cache in den
                 // neuen Tresor wandern; `loadMerchantLogo` würde es sonst ohne neues `fetchLogo`
                 // ausliefern. `closeOwnVault` leert ihn ebenfalls, hier hält es der Wechsel selbst.
@@ -1547,6 +1550,7 @@ class AppViewModel(
             // Nur beim echten Wechsel invalidieren; ein verworfener Kaltstart-Load darf
             // keine laufende eigene Flow-Abfrage um ihren Nachweis bringen.
             val discard = onlyWhileNoRealData && _state.value.vaultMayHoldRealData
+            var interrupted: String? = null
             if (!discard) {
                 ++flowTotalsGen
                 ++streamTotalsGen
@@ -1574,7 +1578,7 @@ class AppViewModel(
                 uncertainMarksAfterLock = false
                 // A payment session belongs to the own vault: cancel its driver, close the
                 // session and make late answers stale before the mode changes to Demo.
-                retireTransfer()
+                interrupted = retireTransferInOpenVault()
             }
             val demoSuggestions = if (discard) emptyMap() else computeDemoCategorySuggestions(demo.bookings)
             _state.update {
@@ -1631,7 +1635,7 @@ class AppViewModel(
                     assetHistoryError = null,
                     splitShownCents = null,
                     categorySuggestions = demoSuggestions,
-                    scope = Scope.All, filter = BookingFilter(), search = "", searchAppliedCategoryId = null, error = null,
+                    scope = Scope.All, filter = BookingFilter(), search = "", searchAppliedCategoryId = null, error = interrupted,
                     selectedBookingIds = emptySet(),
                     transferBusy = false, transferChallenge = null, transferPayee = null,
                     transferInstantDeclined = null, transferUnknown = null,
@@ -2704,9 +2708,8 @@ class AppViewModel(
                         staged.delete()
                         _merge.value = MergeUiState(result = formatMergeStats(stats))
                     } catch (e: CancellationException) {
-                        if (!committed && locksWereLoaded && isCurrent(vault)) {
-                            _state.update { it.copy(collectionLocksLoaded = true) }
-                        }
+                        // The core may have finished the merge all the same: read before collecting.
+                        if (isCurrent(vault)) ++mandatesOutdated
                         throw e
                     } catch (e: CoreException.WrongKey) {
                         if (!isCurrent(vault)) return@withLock
@@ -2737,7 +2740,10 @@ class AppViewModel(
                                         "(${e.javaClass.simpleName}: ${e.message}).",
                                 )
                                 // The merged fallback locks must be visible even though the full
-                                // snapshot read failed; reloadSettings keeps them blocked until read.
+                                // snapshot read failed; reloadSettings keeps the collection blocked
+                                // until the mandates are read, too.
+                                ++mandatesOutdated
+                                closeCollection()
                                 reloadSettings(vault)
                             }
                         } else if (isCurrent(vault)) {
@@ -3176,12 +3182,12 @@ class AppViewModel(
         if (next) {
             // A payment waiting for TAN must not finish at the bank while privacy mode is on.
             val wasPaying = _state.value.transferBusy || activeTransfer != null
-            retireTransfer()
+            val interrupted = retireTransferInOpenVault()
             _state.update {
                 it.copy(
                     transferBusy = false, transferChallenge = null, transferPayee = null,
-                    error = if (wasPaying) "Im Datenschutzmodus lassen sich keine Zahlungen senden."
-                    else it.error,
+                    error = interrupted
+                        ?: if (wasPaying) "Im Datenschutzmodus lassen sich keine Zahlungen senden." else it.error,
                 )
             }
         }
@@ -6169,6 +6175,16 @@ class AppViewModel(
     private var uncertainMarksAfterLock = false
 
     /**
+     * [mandatesOutdated] counts up when the vault may know more about the mandates than the screen;
+     * an unclear collection would then be preselected again. Until a read that began afterwards has
+     * succeeded ([mandatesRead]), [reloadSettings] does not release the collection.
+     */
+    private var mandatesOutdated = 0
+    private var mandatesRead = 0
+    /** The collection given up in the open vault; its bank call may still run ([rereadMandates] waits). */
+    private var interruptedDebit: Job? = null
+
+    /**
      * Zählt pro Konto hoch, sobald eine neue Unsicher-Sperre entsteht. Eine Bestätigung, die vor
      * der Sperre begonnen hat, darf die neuere Sperre nicht mehr entfernen (#4529 review).
      */
@@ -6533,7 +6549,7 @@ class AppViewModel(
         val generation = transferGeneration
         lastTransfer = viewModelScope.launch {
             try {
-                driveTransfer(run, withContext(Dispatchers.IO) { run.submitCode(code) }, ownVault, generation)
+                driveTransfer(run, bankStep(run) { it.submitCode(code) }, ownVault, generation)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -6549,7 +6565,7 @@ class AppViewModel(
         val generation = transferGeneration
         lastTransfer = viewModelScope.launch {
             try {
-                driveTransfer(run, withContext(Dispatchers.IO) { run.confirmPayee() }, ownVault, generation)
+                driveTransfer(run, bankStep(run) { it.confirmPayee() }, ownVault, generation)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -6569,7 +6585,7 @@ class AppViewModel(
         val generation = transferGeneration
         lastTransfer = viewModelScope.launch {
             try {
-                when (val outcome = withContext(Dispatchers.IO) { run.cancel() }) {
+                when (val outcome = bankStep(run) { it.cancel() }) {
                     is TransferCancel.Cancelled -> {
                         val standing = activeTransferIsStanding || _state.value.transferIsStanding
                         if (kind == ActiveTransferKind.Debit) {
@@ -6755,7 +6771,7 @@ class AppViewModel(
             // Ask before looking at the clock (#2311 review): the core's last poll is where an
             // approval becomes Finished, InstantDeclined or OutcomeUnknown. Expiring before it would
             // tell the user to start again although the bank may have taken the order.
-            val step = withContext(Dispatchers.IO) { run.poll() }
+            val step = bankStep(run) { it.poll() }
             if (generation != transferGeneration) return null
             if (step !is TransferStep.StillWaiting) return step
             if (expiresAt != null && System.currentTimeMillis() > expiresAt) {
@@ -6767,7 +6783,7 @@ class AppViewModel(
                     // Evaluate the answer: expiring a login approval asks the core to cancel a
                     // session that never submitted an order, so `Cancelled` means nothing was sent.
                     val cancellation = withTimeoutOrNull(2_000) {
-                        runCatching { withContext(Dispatchers.IO) { run.cancel() } }.getOrNull()
+                        runCatching { bankStep(run) { it.cancel() } }.getOrNull()
                     }
                     throw DebitApprovalExpired(cancellation)
                 }
@@ -6867,6 +6883,66 @@ class AppViewModel(
     // ---------------------------------------------------------------------------------------
     // Sammelüberweisung (#240) und Lastschrifteinzug (#143) — shared TAN rail, core validates.
     // ---------------------------------------------------------------------------------------
+
+    /** Bank steps of a payment that have not answered yet, one entry per call. */
+    private val openBankSteps = java.util.concurrent.CopyOnWriteArrayList<TransferRun>()
+
+    private suspend fun <T> bankStep(run: TransferRun, step: suspend (TransferRun) -> T): T {
+        openBankSteps += run
+        try {
+            return withContext(Dispatchers.IO) { step(run) }
+        } finally {
+            openBankSteps -= run
+        }
+    }
+
+    /**
+     * [retireTransfer] while the vault stays open. A collection that may be at the bank locks its
+     * account at once, and the mandates are read again when the session has ended: only then does
+     * the core know that the collection is unclear. Returns what to tell the user, without account
+     * names or amounts (privacy mode); null when nothing of a collection was sent.
+     */
+    private fun retireTransferInOpenVault(): String? {
+        val vault = ownVault
+        val run = debitRun
+        val session = activeTransfer
+        val job = lastTransfer
+        val before = _state.value
+        val done = before.debitProgress?.done ?: 0
+        val total = before.debitProgress?.total ?: 0
+        // As in the core: an order waiting for a TAN that is typed here is not executed without it.
+        val kind = before.transferChallenge?.kind
+        val waitsForCode = before.transferPayee == null && kind != null &&
+            kind != ChallengeKind.PUSH && kind != ChallengeKind.PROGRESS
+        val unclear = session != null &&
+            (session in openBankSteps || (session.awaitsOrderApproval() && !waitsForCode))
+        retireTransfer()
+        if (vault == null || run == null || (!unclear && done == 0)) return null
+        val accountId = run.accountId.toString()
+        val lock = unclear || run.saveFailed
+        ++mandatesOutdated
+        synchronized(recipientLock) {
+            if (lock) noteUncertainLock(accountId)
+            _state.update {
+                it.copy(
+                    collectionLocksLoaded = false,
+                    collectionUncertainAccountIds =
+                        if (lock) it.collectionUncertainAccountIds + accountId else it.collectionUncertainAccountIds,
+                )
+            }
+        }
+        interruptedDebit = job
+        if (lock) viewModelScope.launch { updatePersistedUncertain(vault, accountId, add = true) }
+        reloadSettings(vault)
+        if (!unclear) {
+            return "Lastschriften teilweise eingereicht ($done von $total) — die weiteren Dateien wurden nicht gesendet."
+        }
+        return debitApprovalNotice(
+            expired = false, outcome = null, done = done, total = total,
+            refusalMessage = "Der laufende Einzug wurde unterbrochen, sein Ausgang ist unklar. " +
+                "Bitte im Online-Banking prüfen und nicht erneut einreichen.",
+        )
+    }
 
     /** A session may only begin/continue while the same vault is open and privacy mode is off. */
     private fun paymentStale(vault: OwnVault, generation: Int): Boolean =
@@ -7565,7 +7641,7 @@ class AppViewModel(
             pending = null
             activeTransfer = session
             _state.update { it.copy(transferCancelNotice = null) }
-            driveTransfer(session, withContext(Dispatchers.IO) { session.start() }, vault, generation)
+            driveTransfer(session, bankStep(session) { it.start() }, vault, generation)
         } catch (e: kotlinx.coroutines.CancellationException) {
             pending?.let { runCatching { it.close() } }
             throw e
@@ -7670,7 +7746,7 @@ class AppViewModel(
         }
         activeTransfer = nextRun
         val step = try {
-            withContext(Dispatchers.IO) { nextRun.start() }
+            bankStep(nextRun) { it.start() }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -10623,13 +10699,13 @@ class AppViewModel(
                                     settings = rows.first,
                                     useOwnFintsId = rows.second == FINTS_MODE_OWN,
                                     collectionUncertainAccountIds = old.collectionUncertainAccountIds + persistedLocks,
-                                    collectionLocksLoaded = true,
+                                    collectionLocksLoaded = mandatesRead == mandatesOutdated,
                                 )
                                 loaded.copy(
                                     // On the false→true transition the stale "locks still loading"
                                     // placeholder gives way to the account's current state (including
                                     // a just-loaded fallback lock); unrelated collectionError stays.
-                                    collectionError = if (!old.collectionLocksLoaded) {
+                                    collectionError = if (!old.collectionLocksLoaded && loaded.collectionLocksLoaded) {
                                         collectionErrorAfterLocksLoaded(loaded)
                                     } else old.collectionError,
                                 )
@@ -10637,6 +10713,7 @@ class AppViewModel(
                         }
                         done = true
                     }
+                    if (isCurrent(vault) && mandatesRead != mandatesOutdated) done = rereadMandates(vault)
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -10655,6 +10732,27 @@ class AppViewModel(
                 delay(1000L * attempts)
             }
         }
+    }
+    /** Replaces outdated mandates and releases the collection; files made from the old ones are dropped. */
+    private suspend fun rereadMandates(vault: OwnVault): Boolean {
+        // Whoever reads (also the return from the demo): the core notes an unclear collection only
+        // when its session has ended. Not under the write lock, and another vault does not wait.
+        interruptedDebit?.join()
+        val reading = mandatesOutdated
+        if (runWrite("Lastschriften laden", vault) { } != WriteOutcome.Written) return false
+        mandatesRead = reading
+        if (mandatesRead != mandatesOutdated) return false
+        synchronized(recipientLock) {
+            if (!isCurrent(vault) || _state.value.vaultState != VaultState.Own) return true
+            builtCollection = null
+            _state.update {
+                val loaded = it.copy(
+                    collectionLocksLoaded = true, collectionFiles = emptyList(), collectionDue = null,
+                )
+                loaded.copy(collectionError = collectionErrorAfterLocksLoaded(loaded))
+            }
+        }
+        return true
     }
     /**
      * Ein Einstellungs-Schreibzugriff: derselbe Halter wie die übrigen Schreibzugriffe, aber ohne
