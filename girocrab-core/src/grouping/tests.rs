@@ -861,6 +861,7 @@ fn equal_sums_stand_by_name_and_the_newest_booking_names_a_counterparty() {
     book(&v, first, "2026-01-01", -2_00, "Imbiss Stube", None);
     assert_eq!(names(vec![]), ["Imbiss-Stube", "Kiosk"]);
     // accounts by name although the last one has the lowest id, those of one name by key
+    // at most nine accounts: keys compare as text, so 10 would come before 2
     let more: Vec<_> = (0..6).map(|_| account("Giro")).collect();
     for &a in more.iter().chain([&last]) {
         book(&v, a, "2026-01-02", -5_00, "Markt", None);
