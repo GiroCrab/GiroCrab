@@ -875,7 +875,7 @@ const STARTER_BUDGETS: &[(&str, i64)] = &[("Supermarkt", 60000), ("Restaurants &
 /// Whether the live categories and rules are exactly the untouched starter seed
 /// (#1992): every live row is a starter row (`builtin_role` = name) without an
 /// edit stamp and with the seeded values, and nothing else is live. Also accepts
-/// vaults with the former category and rule for refunds (#3735) and pre-#3247 vaults that still carry the untouched legacy "Saveback & Round up"
+/// vaults with the former keywords (#4589), with the former category and rule for refunds (#3735) and pre-#3247 vaults that still carry the untouched legacy "Saveback & Round up"
 /// category and starter rule (enabled before step 75 or disabled by step 75 with
 /// `updated_ms = 0`). Anything uncertain (custom rows, edits, legacy rows
 /// without provenance) is `false`.
@@ -946,19 +946,26 @@ pub(crate) fn is_untouched_starter(conn: &Connection) -> CoreResult<bool> {
         [],
         |r| r.get(0),
     )?;
-    let untouched = |mut want: Vec<String>| {
-        if had_transfer_rule {
-            want.push(key(&TRANSFER_RULE, TRANSFER_RULE_PRIORITY, 1));
+    let untouched = |starter: &[StarterRule], first_disabled: bool| -> CoreResult<bool> {
+        let former: Vec<_> = starter.iter().map(with_former_keywords).collect();
+        for starter in [starter, &former] {
+            let mut want = want_rules(starter, first_disabled);
+            if had_transfer_rule {
+                want.push(key(&TRANSFER_RULE, TRANSFER_RULE_PRIORITY, 1));
+            }
+            if same_keys(conn, rules, want)? {
+                return Ok(true);
+            }
         }
-        same_keys(conn, rules, want)
+        Ok(false)
     };
     if current_cats {
-        return untouched(want_rules(starter_rules(), false));
+        return untouched(starter_rules(), false);
     }
     let mut former = starter_rules().to_vec();
     former.insert(2, FORMER_REFUND_RULE);
     if former_cats {
-        return untouched(want_rules(&former, false));
+        return untouched(&former, false);
     }
     // Pre-#3247 vaults carry the legacy "Saveback & Round up" category and starter rule
     // (enabled before step 75, disabled by step 75 with updated_ms = 0); keep treating
@@ -974,7 +981,7 @@ pub(crate) fn is_untouched_starter(conn: &Connection) -> CoreResult<bool> {
         None,
     ));
     legacy.extend(former);
-    Ok(untouched(want_rules(&legacy, true))? || untouched(want_rules(&legacy, false))?)
+    Ok(untouched(&legacy, true)? || untouched(&legacy, false)?)
 }
 
 /// Whether `sql` yields exactly the keys in `want` (in any order).
@@ -1028,6 +1035,29 @@ const FORMER_REFUND_RULE: StarterRule = (
     Some(1),
     None,
 );
+
+/// (name, keywords) of the starter rules of vaults seeded before #4589. They also matched inside
+/// a word: "OBI" in "Tobias". The short words now only match as a word of their own.
+const FORMER_KEYWORDS: &[(&str, &str)] = &[
+    ("Aktien-Sparplan", "Bayer"),
+    (
+        "Supermärkte",
+        "REWE|EDEKA|ALDI|LIDL|Alnatura|Kaufland|Penny|Netto",
+    ),
+    ("Lieferdienste", "Lieferando|Wolt"),
+    ("Tanken & Laden", "Aral|Shell|Esso|EnBW|IONITY|Tesla"),
+    ("Baumarkt & Möbel", "HORNBACH|OBI|BAUHAUS|IKEA|toom"),
+    ("Reisen", "Hotel|Lufthansa|Booking.com|Airbnb|Sixt"),
+];
+
+/// `rule` as vaults seeded before #4589 have it.
+fn with_former_keywords(rule: &StarterRule) -> StarterRule {
+    let mut rule = *rule;
+    if let Some((_, words)) = FORMER_KEYWORDS.iter().find(|f| f.0 == rule.0) {
+        (rule.3, rule.4) = ("keyword", *words);
+    }
+    rule
+}
 
 /// The starter rules before [`TRANSFER_RULE`], in priority order.
 fn starter_rules() -> &'static [StarterRule] {
@@ -1099,8 +1129,8 @@ fn starter_rules() -> &'static [StarterRule] {
             "Aktien-Sparplan",
             "Aktien",
             "counterparty",
-            "keyword",
-            "Bayer",
+            "regex",
+            r"\bBayer\b",
             None,
             Some(0),
         ),
@@ -1117,8 +1147,8 @@ fn starter_rules() -> &'static [StarterRule] {
             "Supermärkte",
             "Supermarkt",
             "counterparty",
-            "keyword",
-            "REWE|EDEKA|ALDI|LIDL|Alnatura|Kaufland|Penny|Netto",
+            "regex",
+            r"REWE|EDEKA|\bALDI\b|LIDL|Alnatura|Kaufland|Penny|\bNetto",
             None,
             Some(0),
         ),
@@ -1153,8 +1183,8 @@ fn starter_rules() -> &'static [StarterRule] {
             "Lieferdienste",
             "Lieferdienste",
             "any",
-            "keyword",
-            "Lieferando|Wolt",
+            "regex",
+            r"Lieferando|\bWolt\b",
             None,
             Some(0),
         ),
@@ -1189,8 +1219,8 @@ fn starter_rules() -> &'static [StarterRule] {
             "Tanken & Laden",
             "Tanken",
             "counterparty",
-            "keyword",
-            "Aral|Shell|Esso|EnBW|IONITY|Tesla",
+            "regex",
+            r"\b(Aral|Shell|Esso)\b|EnBW|IONITY|Tesla",
             None,
             Some(0),
         ),
@@ -1198,8 +1228,8 @@ fn starter_rules() -> &'static [StarterRule] {
             "Baumarkt & Möbel",
             "Haushalt",
             "counterparty",
-            "keyword",
-            "HORNBACH|OBI|BAUHAUS|IKEA|toom",
+            "regex",
+            r"HORNBACH|\bOBI\b|BAUHAUS|IKEA|\btoom\b",
             None,
             Some(0),
         ),
@@ -1216,8 +1246,8 @@ fn starter_rules() -> &'static [StarterRule] {
             "Reisen",
             "Reisen",
             "any",
-            "keyword",
-            "Hotel|Lufthansa|Booking.com|Airbnb|Sixt",
+            "regex",
+            r"Hotel|Lufthansa|Booking\.com|Airbnb|\bSixt\b",
             None,
             Some(0),
         ),
@@ -4867,5 +4897,113 @@ mod tests {
         assert_eq!(days.label, "Period of the first fetch");
         drop(v);
         let _ = std::fs::remove_file(&dir);
+    }
+}
+
+/// The starter rules on new and older vaults.
+#[cfg(test)]
+mod starter_rule_tests {
+    use std::collections::HashMap;
+
+    use rusqlite::params;
+
+    use crate::rules::{RuleInput, RuleSet};
+    use crate::test_support::TempDir;
+    use crate::vault::Vault;
+
+    /// The starter rules do not read a shop into a person's name (#4589): "OBI" in "Tobias".
+    #[test]
+    fn starter_rules_find_short_shop_names_only_as_words() {
+        let d = TempDir::new("starter-words");
+        let v = Vault::open(d.join("v.db").to_string_lossy().into(), vec![7u8; 32]).unwrap();
+        v.seed_starter_categories().unwrap();
+        let names: HashMap<i64, String> = v
+            .list_categories(None, None)
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.id, c.name))
+            .collect();
+        let set = RuleSet::new(v.list_rules().unwrap()).unwrap();
+        let category = |counterparty: &str| {
+            let row = RuleInput {
+                id: 0,
+                account_id: 1,
+                amount_cents: -10_00,
+                counterparty,
+                counterparty_iban: "",
+                purpose: "Danke",
+                booking_text: "Überweisung",
+                note: "",
+                currency: "EUR",
+                account_iban: "",
+            };
+            set.categorise(&row).map(|(_, c)| names[&c].clone())
+        };
+        for person in [
+            "Tobias Muster",
+            "Robin Muster",
+            "Geraldine Muster",
+            "Benetton",
+            "Wolters Muster",
+            "Karalis Muster",
+            "Shelley Muster",
+            "Sixtus Muster",
+            "Bayerische Beispielkasse",
+        ] {
+            assert_eq!(category(person), None, "{person}");
+        }
+        for (shop, want) in [
+            ("OBI Bau- und Heimwerkermarkt", "Haushalt"),
+            ("toom Baumarkt", "Haushalt"),
+            ("ALDI SÜD", "Supermarkt"),
+            ("NETTO-MARKEN-DISCOUNT", "Supermarkt"),
+            ("Nettomarkt", "Supermarkt"),
+            ("Wolt", "Lieferdienste"),
+            ("Aral AG", "Tanken"),
+            ("SHELL 1234", "Tanken"),
+            ("Sixt GmbH & Co. Autovermietung", "Reisen"),
+            ("Bayer AG", "Aktien"),
+        ] {
+            assert_eq!(category(shop).as_deref(), Some(want), "{shop}");
+        }
+    }
+
+    /// A vault seeded with the former keywords still counts as untouched, unless the user edits one.
+    #[test]
+    fn older_vaults_with_the_former_keywords_are_untouched() {
+        let d = TempDir::new("starter-former-words");
+        let v = Vault::open(d.join("v.db").to_string_lossy().into(), vec![7u8; 32]).unwrap();
+        v.seed_starter_categories().unwrap();
+        let untouched = || crate::demo::is_untouched_starter(&v.db().unwrap()).unwrap();
+        for (name, words) in [
+            ("Aktien-Sparplan", "Bayer"),
+            (
+                "Supermärkte",
+                "REWE|EDEKA|ALDI|LIDL|Alnatura|Kaufland|Penny|Netto",
+            ),
+            ("Lieferdienste", "Lieferando|Wolt"),
+            ("Tanken & Laden", "Aral|Shell|Esso|EnBW|IONITY|Tesla"),
+            ("Baumarkt & Möbel", "HORNBACH|OBI|BAUHAUS|IKEA|toom"),
+            ("Reisen", "Hotel|Lufthansa|Booking.com|Airbnb|Sixt"),
+        ] {
+            v.db()
+                .unwrap()
+                .execute(
+                    "UPDATE rules SET match_kind = 'keyword', pattern = ?2 WHERE name = ?1",
+                    params![name, words],
+                )
+                .unwrap();
+        }
+        assert!(untouched());
+        crate::demo::add_former_refund_starter(&v.db().unwrap()).unwrap();
+        assert!(untouched());
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE rules SET pattern = 'OBI' WHERE name = 'Baumarkt & Möbel'",
+                [],
+            )
+            .unwrap();
+        assert!(!untouched());
     }
 }
